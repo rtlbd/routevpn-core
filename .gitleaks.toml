@@ -5,3 +5,14 @@ title = "RouteVPN gitleaks config"
 
 [extend]
 useDefault = true
+
+# False positive: the generic-api-key rule treats the version part of a
+# container image reference such as `valkey/valkey:9.2.0-alpine3.24` as a
+# secret (the word "key" is inside "valkey", and the version string has enough
+# entropy). Only the matched value is allowlisted, and only when it is exactly
+# a `MAJOR.MINOR.PATCH-alpine[base]` version string, which cannot be a real
+# credential. Any other value next to the same words is still reported.
+[[allowlists]]
+description = "alpine image version tags matched as generic-api-key"
+targetRules = ["generic-api-key"]
+regexes = ['''^\d+\.\d+\.\d+-alpine[\d.]*$''']
