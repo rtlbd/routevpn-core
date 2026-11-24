@@ -39,11 +39,31 @@ parallel-safe.
 
 ## CI
 
+Each check is its own workflow file in `.github/workflows/`:
+
+| File | Check | Required check name |
+|---|---|---|
+| `lint.yml` | gofmt, go vet, staticcheck, `go mod verify`, tidy | `Format, vet, staticcheck, tidy` |
+| `test.yml` | unit and integration tests, `-race`, coverage (PostgreSQL + Valkey service containers) | `Tests (unit + integration, race detector)` |
+| `migrations.yml` | up, full rollback, up again, file naming | `Migration validation` |
+| `golangci-lint.yml` | golangci-lint (`.golangci.yml`) and its formatter check | `golangci-lint` |
+| `gitleaks.yml` | secret scan over the full git history (`.gitleaks.toml`) | `gitleaks` |
+| `vulncheck.yml` | govulncheck | `Dependency vulnerability scan` |
+| `build.yml` | build api, worker, migrate | `Build binaries` |
+| `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |
+| `e2e.yml` | full compose stack and black-box tests | `End-to-end (compose stack)` |
+
+The workflows are independent. They run in parallel, and there is no ordering
+between them (GitHub `needs` works only inside one file). Use branch
+protection to require all of them.
+
 All jobs run on self-hosted runners labelled `docker-runner` by default
 (`runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}`).
 Set the repository variable `RUNS_ON` (a JSON array) to use other runners.
-Runners need Docker, and must run one job at a time because jobs publish
-fixed host ports (5432, 6379, 8080).
+Runners need Docker, make, bash, openssl and curl.
 
-The `test` job uses service containers `postgres:18.6-alpine` and
-`valkey/valkey:9.2.0-alpine`.
+Parallel jobs on one Docker host do not collide: service containers in
+`test.yml` and `migrations.yml` get random host ports
+(`job.services.<name>.ports[...]`), and `e2e.yml` uses a unique Compose
+project name, a unique image tag and non-default host ports (18080, 15432,
+16379). Images built by `docker.yml` and `e2e.yml` are removed at the end.

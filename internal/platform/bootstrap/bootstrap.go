@@ -51,7 +51,7 @@ func main(args []string, service string, component config.Component, run RunFunc
 		_ = json.NewEncoder(stdout).Encode(buildinfo.Get())
 		return ExitOK
 	default:
-		fmt.Fprintf(stderr, "usage: %s [run|healthcheck|version]\n", service)
+		_, _ = fmt.Fprintf(stderr, "usage: %s [run|healthcheck|version]\n", service)
 		return ExitConfig
 	}
 

@@ -46,7 +46,7 @@ func startRunner(t *testing.T, s *Store, reg *Registry, cfg RunnerConfig) *runni
 	ctx, cancel := context.WithCancel(context.Background())
 	rr := &runningRunner{runner: r, metrics: m, cancel: cancel, done: make(chan error, 1)}
 	go func() { rr.done <- r.Run(ctx) }()
-	t.Cleanup(func() { rr.stop(t) })
+	t.Cleanup(func() { _ = rr.stop(t) })
 	return rr
 }
 

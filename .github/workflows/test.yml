@@ -1,0 +1,68 @@
+# Unit and integration tests with the race detector against real PostgreSQL and Valkey.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# No secrets are used. Deployment is a separate workflow (docs/operations/deployment.md).
+
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # GOTOOLCHAIN stays "auto" so the `toolchain` directive in go.mod is used.
+  GOFLAGS: -mod=readonly
+
+jobs:
+  test:
+    name: Tests (unit + integration, race detector)
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18.6-alpine
+        env:
+          POSTGRES_USER: routevpn
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: routevpn
+        # Container port only: the runner assigns a free host port, so jobs
+        # never collide. Read it as job.services.postgres.ports['5432'].
+        ports: ["5432"]
+        options: >-
+          --health-cmd "pg_isready -U routevpn -d routevpn"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      valkey:
+        image: valkey/valkey:9.2.0-alpine
+        ports: ["6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Tests with race detector and coverage
+        env:
+          ROUTEVPN_TEST_DATABASE_URL: postgres://routevpn:ci-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/routevpn?sslmode=disable
+          ROUTEVPN_TEST_VALKEY_ADDR: 127.0.0.1:${{ job.services.valkey.ports['6379'] }}
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -n 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 14

@@ -24,6 +24,8 @@ make e2e                        # black-box tests through Nginx
 | `make fmt` / `make fmt-check` | gofmt |
 | `make vet` | go vet (incl. `e2e` tag) |
 | `make staticcheck` | staticcheck (pinned) |
+| `make golangci-lint` | golangci-lint v2 (pinned, config `.golangci.yml`) plus formatter check |
+| `make gitleaks` | secret scan of the full git history (Docker, pinned, config `.gitleaks.toml`) |
 | `make vuln` | govulncheck (pinned, needs access to vuln.go.dev) |
 | `make test` | unit tests. Integration tests **skip** (with a message) without dependencies. |
 | `make test-race` | unit tests with `-race` |
@@ -48,6 +50,7 @@ go run ./cmd/worker             # in another terminal (set OPS_ADDR=:9092 to avo
 
 ## Pinned tool versions
 
-Set in the `Makefile`: `STATICCHECK_VERSION=v0.8.2`, `GOVULNCHECK_VERSION=v1.10.0`.
+Set in the `Makefile`: `STATICCHECK_VERSION=v0.8.2`, `GOVULNCHECK_VERSION=v1.10.0`,
+`GOLANGCI_LINT_VERSION=v2.15.0`, `GITLEAKS_VERSION=v8.30.1`.
 CI image scanning uses `aquasec/trivy:0.65.0`. Bump these deliberately in a
 dedicated change.

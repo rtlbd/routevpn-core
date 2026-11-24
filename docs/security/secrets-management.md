@@ -14,6 +14,14 @@
 | TLS edge certificate | nginx | `TLS_CERT_DIR` mount | ACME or 90-day renewal |
 | 3x-ui credentials | Agent (node-local only) | node config | Per node, never sent to Core |
 
+## Detection
+
+`gitleaks` scans the whole git history on every push and pull request
+(`gitleaks.yml`, config `.gitleaks.toml`). Locally, run `make gitleaks`. A
+secret that reaches the history must be rotated immediately. Removing it
+in a later commit is not enough. Your own gitignored `.env` is not scanned
+by the CI job (it only sees commits).
+
 ## Rules
 
 1. **Never commit secrets.** `.env`, `secrets/`, `*.pem` and `*.key` are

@@ -15,7 +15,7 @@
 
 ## CI vs. deployment
 
-`.github/workflows/ci.yml` runs only checks. It has no secrets and no
+The workflows in `.github/workflows/` (one file per check) run only checks. It has no secrets and no
 deploy step. A deployment workflow, added when the target environment exists,
 must:
 

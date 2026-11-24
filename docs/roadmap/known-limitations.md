@@ -36,7 +36,7 @@ Kept current at the end of each phase. As of **Phase 1**:
 - Upgrading an existing PostgreSQL 17 volume to the PostgreSQL 18 image needs a dump and restore (the new container refuses to start on old data). See [deployment.md](../operations/deployment.md#postgresql-major-version-upgrades).
 - One database role is used for both migrations and the application (least-privilege split planned for Phase 7).
 - No deployment workflow yet. CI only verifies.
-- CI jobs publish fixed host ports (5432, 6379, 8080), so each self-hosted `docker-runner` must run one job at a time.
+- The CI workflows have not run on GitHub yet. Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
 - GitHub Actions are pinned to version tags, not commit SHAs.
 
 ## Job queue

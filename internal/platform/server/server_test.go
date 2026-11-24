@@ -35,7 +35,7 @@ func TestServeAndGracefulShutdownWaitsForInFlight(t *testing.T) {
 			respCh <- "error: " + err.Error()
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(resp.Body)
 		respCh <- string(b)
 	}()
@@ -90,7 +90,7 @@ func TestListenErrorOnBusyPort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.ln.Close()
+	defer func() { _ = s.ln.Close() }()
 	if _, err := Listen(Options{Name: "b", Addr: s.Addr().String(), Handler: http.NotFoundHandler()}, logger.Discard()); err == nil {
 		t.Fatal("expected bind error")
 	}

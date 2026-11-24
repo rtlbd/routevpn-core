@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -261,11 +262,7 @@ func TestBodyLimit(t *testing.T) {
 }
 
 func asMaxBytes(err error, target **http.MaxBytesError) bool {
-	e, ok := err.(*http.MaxBytesError)
-	if ok {
-		*target = e
-	}
-	return ok
+	return errors.As(err, target)
 }
 
 func TestTimeoutSetsDeadline(t *testing.T) {

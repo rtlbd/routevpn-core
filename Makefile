@@ -18,6 +18,8 @@ LDFLAGS     := -s -w -X $(BUILDINFO).version=$(VERSION) -X $(BUILDINFO).commit=$
 # Pinned tool versions (update deliberately; see docs/development/development-setup.md).
 GOVULNCHECK_VERSION ?= v1.10.0
 STATICCHECK_VERSION ?= v0.8.2
+GOLANGCI_LINT_VERSION ?= v2.15.0
+GITLEAKS_VERSION ?= v8.30.1
 
 # Integration test dependencies (started by `make deps-up`, matching compose.yaml).
 TEST_DB_URL     ?= postgres://$${POSTGRES_USER:-routevpn}:$${POSTGRES_PASSWORD}@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/$${POSTGRES_DB:-routevpn}?sslmode=disable
@@ -47,6 +49,15 @@ vet: ## Run go vet (including the e2e build tag)
 .PHONY: staticcheck
 staticcheck: ## Run staticcheck (pinned version)
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) $(PKGS)
+
+.PHONY: golangci-lint
+golangci-lint: ## Run golangci-lint (pinned; config in .golangci.yml) and its formatter check
+	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
+	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) fmt --diff ./...
+
+.PHONY: gitleaks
+gitleaks: ## Scan the full git history for secrets (gitleaks in Docker, pinned)
+	docker run --rm --user "$$(id -u):$$(id -g)" -v "$$PWD":/repo ghcr.io/gitleaks/gitleaks:$(GITLEAKS_VERSION) git /repo --no-banner --redact --verbose
 
 .PHONY: tidy-check
 tidy-check: ## Fail if go.mod/go.sum are not tidy
