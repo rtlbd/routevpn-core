@@ -1,0 +1,61 @@
+# Container image build, non-root check, Trivy scan and compose validation.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# No secrets are used. Deployment is a separate workflow (docs/operations/deployment.md).
+
+name: docker
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # GOTOOLCHAIN stays "auto" so the `toolchain` directive in go.mod is used.
+  GOFLAGS: -mod=readonly
+
+jobs:
+  docker:
+    name: Image build, scan and compose validation
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate compose files
+        run: make compose-config
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg VERSION="${GITHUB_SHA::12}" \
+            --build-arg COMMIT="${GITHUB_SHA}" \
+            --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -t routevpn-core:ci-${{ github.run_id }} .
+      - name: Verify image runs as non-root
+        run: |
+          user=$(docker image inspect routevpn-core:ci-${{ github.run_id }} --format '{{.Config.User}}')
+          echo "image user: $user"
+          [ "$user" = "nonroot:nonroot" ]
+          docker run --rm routevpn-core:ci-${{ github.run_id }} /app/api version
+      - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.65.0 image \
+            --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            --scanners vuln --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            routevpn-core:ci-${{ github.run_id }}
+      - name: Remove image
+        if: always()
+        run: docker rmi routevpn-core:ci-${{ github.run_id }} || true

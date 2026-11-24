@@ -102,7 +102,7 @@ detailed design update of `modules/auth.md`, `users.md`, `admin-rbac.md` and
 ### 2026-11-24: Dependabot updates applied
 
 All pending Dependabot version bumps were applied together, because the pins
-are duplicated across `compose.yaml`, `.github/workflows/ci.yml` and the docs.
+are duplicated across `compose.yaml`, `.github/workflows/*.yml` and the docs.
 
 | Component | From | To |
 |---|---|---|

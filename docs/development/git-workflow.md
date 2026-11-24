@@ -1,7 +1,7 @@
 # Git Workflow
 
 - `main` is always releasable and protected: PRs only, required CI checks
-  (`lint`, `test`, `migrations`, `vulncheck`, `build`, `docker`, `e2e`), at
+  (one per workflow file in `.github/workflows/`: `lint`, `test`, `migrations`, `vulncheck`, `build`, `docker`, `e2e`; exact check names in [integration-testing.md](../testing/integration-testing.md#ci)), at
   least one review, linear history (squash or rebase merge).
 - Branches: `feat/<topic>`, `fix/<topic>`, `chore/<topic>`, `docs/<topic>`.
   Automation may use its own prefixes.
