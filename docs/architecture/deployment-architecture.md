@@ -45,7 +45,7 @@ Start order, enforced with Compose `depends_on` conditions:
 | Service | User | Root FS | Capabilities |
 |---|---|---|---|
 | api, worker, migrate | 65532 (distroless `nonroot`) | read-only | all dropped, `no-new-privileges` |
-| nginx | 101 (unprivileged image) | read-only, tmpfs `/tmp`, `/var/cache/nginx` | all dropped |
+| nginx | 101 (official image, forced with `user: "101:101"`) | read-only, tmpfs `/tmp`, `/var/cache/nginx` | all dropped |
 | valkey | drops to `valkey` | read-only, tmpfs `/data` | SETUID, SETGID, CHOWN only |
 | postgres | drops to `postgres` | read-only, tmpfs `/var/run/postgresql`, `/tmp` | default (entrypoint needs chown/setuid) |
 

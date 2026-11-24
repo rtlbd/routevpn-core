@@ -162,7 +162,10 @@ services:
         condition: service_completed_successfully
 
   nginx:
-    image: nginxinc/nginx-unprivileged:1.31-alpine
+    image: nginx:1.31.9-alpine3.24
+    # The official image starts as root. Run it as its unprivileged "nginx"
+    # user (UID 101): nginx.conf listens on 8080 and keeps pid/temp files in /tmp.
+    user: "101:101"
     restart: unless-stopped
     ports:
       - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"

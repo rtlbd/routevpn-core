@@ -108,7 +108,7 @@ are duplicated across `compose.yaml`, `.github/workflows/ci.yml` and the docs.
 |---|---|---|
 | PostgreSQL image (compose and CI) | 17.12-alpine | **18.6-alpine** (major) |
 | Valkey image (compose and CI) | 8.1.12-alpine | **9.2.0-alpine** (major) |
-| nginx-unprivileged | 1.28-alpine | 1.31-alpine |
+| nginx | 1.28-alpine (unprivileged) | 1.31.9-alpine3.24 (official image, `user: "101:101"`) |
 | Prometheus | v3.5.0 | v3.16.0 |
 | Grafana | 12.1.1 | 13.3.1 |
 | actions/checkout, actions/setup-go, actions/upload-artifact | v4 / v5 / v4 | v7 |
