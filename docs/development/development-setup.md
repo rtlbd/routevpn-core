@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go **1.26.11** (`go.mod` pins `toolchain go1.26.11`. With the default
+- Go **1.27.4** (`go.mod` pins `toolchain go1.27.4`. With the default
   `GOTOOLCHAIN=auto`, any Go ≥ 1.21 downloads it automatically.)
 - Docker Engine + the Compose plugin (v2.24+)
 - GNU make, bash, openssl
@@ -52,5 +52,5 @@ go run ./cmd/worker             # in another terminal (set OPS_ADDR=:9092 to avo
 
 Set in the `Makefile`: `STATICCHECK_VERSION=v0.8.2`, `GOVULNCHECK_VERSION=v1.10.0`,
 `GOLANGCI_LINT_VERSION=v2.15.0`, `GITLEAKS_VERSION=v8.30.1`.
-CI image scanning uses `aquasec/trivy:0.65.0`. Bump these deliberately in a
+CI image scanning uses `aquasec/trivy:0.76.2`. Bump these deliberately in a
 dedicated change.

@@ -5,7 +5,7 @@
 # manager) and runs as the unprivileged "nonroot" user (UID 65532).
 # See docs/operations/deployment.md.
 
-ARG GO_VERSION=1.26.11
+ARG GO_VERSION=1.27.4
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src
@@ -31,7 +31,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
       go build -ldflags "${ldflags}" -o "/out/${cmd}" "./cmd/${cmd}"; \
     done
 
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot AS runtime
 LABEL org.opencontainers.image.title="routevpn-core" \
       org.opencontainers.image.description="RouteVPN Core control plane (API, worker, migrate)" \
       org.opencontainers.image.source="https://github.com/routetechnologies/routevpn-core"

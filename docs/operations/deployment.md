@@ -71,24 +71,24 @@ make e2e E2E_BASE_URL=https://api.example.com
 
 ## PostgreSQL major-version upgrades
 
-Container data layout changed in the PostgreSQL 18 images: data lives in
-`/var/lib/postgresql/18/docker` and the single volume is mounted at
-`/var/lib/postgresql` (see `compose.yaml`). A PostgreSQL 18 container
-**refuses to start** on a volume that holds PostgreSQL 17 data. It exits with
-an error and changes nothing, so existing data is safe, but the stack stays
-down until you migrate.
+Since the PostgreSQL 18 images, container data lives in
+`/var/lib/postgresql/<major>/docker` and the single volume is mounted at
+`/var/lib/postgresql` (see `compose.yaml`). A newer-major container
+**refuses to start** on a volume that holds an older major's data (verified for
+17 → 18). It exits with an error and changes nothing, so existing data is
+safe, but the stack stays down until you migrate.
 
 Upgrade an existing installation (dump and restore, with downtime). Take the
 dump **before** pulling or checking out the new `compose.yaml`, while the old
-PostgreSQL 17 container is still running:
+PostgreSQL container is still running:
 
 ```bash
 docker compose stop api worker nginx
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' > pre-upgrade.dump
-git pull                                 # now the PostgreSQL 18 compose.yaml
+git pull                                 # now the newer-PostgreSQL compose.yaml
 docker compose down                      # keeps volumes
 docker volume rm routevpn_pgdata         # only after verifying pre-upgrade.dump (pg_restore --list)
-docker compose up -d postgres --wait     # fresh PostgreSQL 18 volume
+docker compose up -d postgres --wait     # fresh volume on the new major
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --exit-on-error' < pre-upgrade.dump
 docker compose up -d --wait              # migrate, api, worker, nginx
 ```

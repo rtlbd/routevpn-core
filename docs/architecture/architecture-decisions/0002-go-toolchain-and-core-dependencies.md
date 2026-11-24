@@ -1,7 +1,7 @@
-# ADR-0002: Go 1.26 toolchain and core dependencies
+# ADR-0002: Go 1.27 toolchain and core dependencies
 
 - **Status:** Accepted
-- **Date:** 2026-11-24
+- **Date:** 2026-11-24 (updated 2026-11-24: Go 1.27.4)
 
 ## Context
 
@@ -10,11 +10,13 @@ maintained libraries.
 
 ## Decision
 
-- `go.mod` declares `go 1.26.0` and `toolchain go1.26.11`, the latest Go 1.26
-  patch release at the time. The current dependency releases (pgx 5.13,
-  valkey-go 1.0.80, goose 3.30, client_golang 1.25) require Go ≥ 1.25 or
-  1.26, and Go 1.24 no longer receives security fixes. Docker builds use
-  `golang:1.26.11-alpine`.
+- `go.mod` declares `go 1.27.0` and `toolchain go1.27.4`. Docker builds use
+  `golang:1.27.4-alpine`. The project started on Go 1.26.11 (current
+  dependency releases then required Go ≥ 1.25/1.26, and Go 1.24 no longer
+  receives security fixes) and moved to 1.27.4 on request. Go 1.27 changed
+  `net/http` connection handling enough to expose a latent flaw in a test
+  client (see the shutdown test in `internal/app/api`). It was fixed in the
+  test, and the production code was unchanged.
 - Dependencies:
 
 | Concern | Library | Why |
@@ -30,6 +32,9 @@ maintained libraries.
 
 ## Consequences
 
+- `github.com/sethvargo/go-retry` (indirect, via goose) is pinned to v0.6.0:
+  v0.7.0 removed `retry.BackoffFunc`, which goose v3.30.1 uses, and breaks the
+  build. Dependabot is configured to skip it.
 - Toolchain upgrades are deliberate: bump `toolchain` in `go.mod`, the
   Dockerfile `GO_VERSION`, and re-run CI. Dependabot proposes dependency
   updates weekly.

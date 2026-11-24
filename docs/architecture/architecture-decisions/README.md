@@ -8,7 +8,7 @@ ADR-NNNN*.
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-modular-monolith-with-separate-worker.md) | Modular monolith with a separate worker process | Accepted |
-| [0002](0002-go-toolchain-and-core-dependencies.md) | Go 1.26 toolchain and core dependencies | Accepted |
+| [0002](0002-go-toolchain-and-core-dependencies.md) | Go 1.27 toolchain and core dependencies | Accepted |
 | [0003](0003-postgresql-job-queue.md) | PostgreSQL-backed durable job queue | Accepted |
 | [0004](0004-migrations-with-goose-and-separate-migrate-binary.md) | Migrations with goose and a separate migrate binary | Accepted |
 | [0005](0005-configuration-via-environment-and-secret-files.md) | Configuration via environment variables and secret files | Accepted |

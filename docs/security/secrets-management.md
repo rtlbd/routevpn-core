@@ -22,6 +22,13 @@ secret that reaches the history must be rotated immediately. Removing it
 in a later commit is not enough. Your own gitignored `.env` is not scanned
 by the CI job (it only sees commits).
 
+`.gitleaks.toml` has one allowlist entry, for a known false positive: the
+`generic-api-key` rule reads the version in an image reference such as
+`valkey/valkey:9.2.0-alpine3.24` as a secret ("key" is inside "valkey"). It
+matches only a value that is exactly `MAJOR.MINOR.PATCH-alpine[base]`, so any
+other value is still reported. Add new entries only for verified false
+positives, with a comment.
+
 ## Rules
 
 1. **Never commit secrets.** `.env`, `secrets/`, `*.pem` and `*.key` are
