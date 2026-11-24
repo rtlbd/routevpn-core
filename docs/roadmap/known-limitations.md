@@ -33,6 +33,7 @@ Kept current at the end of each phase. As of **Phase 1**:
   Production requires the explicit `DATABASE_ALLOW_INSECURE=true` waiver
   for this topology. The Valkey password is passed on the command line
   (visible via `docker inspect`). Use an ACL file in hardened deployments.
+- Upgrading an existing PostgreSQL 17 volume to the PostgreSQL 18 image needs a dump and restore (the new container refuses to start on old data). See [deployment.md](../operations/deployment.md#postgresql-major-version-upgrades).
 - One database role is used for both migrations and the application (least-privilege split planned for Phase 7).
 - No deployment workflow yet. CI only verifies.
 - CI jobs publish fixed host ports (5432, 6379, 8080), so each self-hosted `docker-runner` must run one job at a time.

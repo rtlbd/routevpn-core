@@ -45,5 +45,5 @@ Set the repository variable `RUNS_ON` (a JSON array) to use other runners.
 Runners need Docker, and must run one job at a time because jobs publish
 fixed host ports (5432, 6379, 8080).
 
-The `test` job uses service containers `postgres:17.12-alpine` and
-`valkey/valkey:8.1.12-alpine`.
+The `test` job uses service containers `postgres:18.6-alpine` and
+`valkey/valkey:9.2.0-alpine`.

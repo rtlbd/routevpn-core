@@ -10,9 +10,9 @@
 | openssl | for `scripts/gen-dev-env.sh` |
 | Go | 1.26.11 (only for building and testing outside Docker) |
 
-Pinned images: `postgres:17.12-alpine`, `valkey/valkey:8.1.12-alpine`,
-`nginxinc/nginx-unprivileged:1.28-alpine`, `prom/prometheus:v3.5.0`,
-`grafana/grafana:12.1.1`, build `golang:1.26.11-alpine`, runtime
+Pinned images: `postgres:18.6-alpine`, `valkey/valkey:9.2.0-alpine`,
+`nginxinc/nginx-unprivileged:1.31-alpine`, `prom/prometheus:v3.16.0`,
+`grafana/grafana:13.3.1`, build `golang:1.26.11-alpine`, runtime
 `gcr.io/distroless/static-debian12:nonroot`.
 
 ## Local / evaluation install

@@ -9,7 +9,7 @@ passed.
 | Level | Where | Dependencies | Runs in |
 |---|---|---|---|
 | Unit | `*_test.go` next to the code | none (fakes, `httptest`) | `make test`, CI |
-| Integration | same packages, gated on `ROUTEVPN_TEST_*` | real PostgreSQL 17 / Valkey 8.1 | `make test-integration`, CI `test` job |
+| Integration | same packages, gated on `ROUTEVPN_TEST_*` | real PostgreSQL 18 / Valkey 9.2 | `make test-integration`, CI `test` job |
 | Migration | `internal/platform/database`, `cmd/migrate` | PostgreSQL | CI `test` + `migrations` jobs |
 | Contract | `internal/app/api` (OpenAPI ↔ router, error enum, docs copy) | spec files | always |
 | End-to-end | `tests/e2e` (`-tags e2e`) | running compose stack | `make e2e`, CI `e2e` job |
