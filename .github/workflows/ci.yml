@@ -1,10 +1,13 @@
 # Continuous integration for RouteVPN Core.
 #
-# Runner selection: set the repository variable CI_RUNS_ON to a JSON value to
-# use self-hosted runners, e.g. '["self-hosted","linux","x64"]'. Default:
-# GitHub-hosted ubuntu-latest. Self-hosted runners need Docker (service
-# containers, image build, Trivy) and outbound access to the Go module proxy,
-# vuln.go.dev and the container registries used below.
+# Runners: every job uses `runs-on: ${{ fromJSON(vars.RUNS_ON || ...) }}`.
+# The default is self-hosted runners labelled `docker-runner`
+# (["self-hosted","docker-runner"]). To use other runners, set the repository
+# variable RUNS_ON to a JSON value, e.g. '["self-hosted","linux","x64"]'.
+# Runners need Docker (service containers, image build, Trivy, Compose), make,
+# bash, openssl, curl, and outbound access to the Go module proxy,
+# vuln.go.dev and the container registries used below. Jobs publish fixed
+# host ports (5432, 6379, 8080), so a runner must execute one job at a time.
 #
 # This workflow never deploys and uses no secrets. Deployment is a separate,
 # manually approved workflow (docs/operations/deployment.md).
@@ -32,7 +35,7 @@ env:
 jobs:
   lint:
     name: Format, vet, staticcheck, tidy
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -54,7 +57,7 @@ jobs:
 
   test:
     name: Tests (unit + integration, race detector)
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 20
     services:
       postgres:
@@ -95,7 +98,7 @@ jobs:
 
   migrations:
     name: Migration validation
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     services:
       postgres:
@@ -135,7 +138,7 @@ jobs:
 
   vulncheck:
     name: Dependency vulnerability scan
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -149,7 +152,7 @@ jobs:
 
   build:
     name: Build binaries
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -168,7 +171,7 @@ jobs:
 
   docker:
     name: Image build, scan and compose validation
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 30
     needs: [lint, test]
     steps:
@@ -202,7 +205,7 @@ jobs:
 
   e2e:
     name: End-to-end (compose stack)
-    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 30
     needs: [docker]
     steps:

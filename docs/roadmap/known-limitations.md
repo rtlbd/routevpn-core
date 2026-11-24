@@ -35,6 +35,7 @@ Kept current at the end of each phase. As of **Phase 1**:
   (visible via `docker inspect`). Use an ACL file in hardened deployments.
 - One database role is used for both migrations and the application (least-privilege split planned for Phase 7).
 - No deployment workflow yet. CI only verifies.
+- CI jobs publish fixed host ports (5432, 6379, 8080), so each self-hosted `docker-runner` must run one job at a time.
 - GitHub Actions are pinned to version tags, not commit SHAs.
 
 ## Job queue

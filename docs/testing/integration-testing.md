@@ -39,6 +39,11 @@ parallel-safe.
 
 ## CI
 
+All jobs run on self-hosted runners labelled `docker-runner` by default
+(`runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}`).
+Set the repository variable `RUNS_ON` (a JSON array) to use other runners.
+Runners need Docker, and must run one job at a time because jobs publish
+fixed host ports (5432, 6379, 8080).
+
 The `test` job uses service containers `postgres:17.12-alpine` and
-`valkey/valkey:8.1.12-alpine`. They work on self-hosted Linux runners with
-Docker.
+`valkey/valkey:8.1.12-alpine`.
