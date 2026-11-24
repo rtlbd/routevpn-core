@@ -135,3 +135,52 @@ Verification (all executed):
 `setup-go` and `checkout` v7 use a newer Node runtime in the action, so
 self-hosted runners must be recent enough for it (see the action's release
 notes). The `docker-runner` version should be checked before relying on CI.
+
+### 2026-11-24: Go 1.27.4 and latest versions of everything
+
+Each version was checked against its registry before use (Docker Hub tags,
+Go module proxy, `go list -m -u`), then verified by running the checks below.
+
+| Component | From | To |
+|---|---|---|
+| Go toolchain (`go.mod`, Dockerfile) | 1.26.11 | **1.27.4** (`go 1.27.0`) |
+| Go modules | pgx 5.13, goose 3.30.1, chi 5.5, valkey-go 1.0.80, client_golang 1.25, uuid 1.6, yaml 3.0.6 | already the latest. Indirect: puddle 2.2.4, prometheus/common 0.74.0 |
+| `go-retry` (indirect) | 0.5.0 | **0.6.0**. v0.7.0 is the latest but breaks goose 3.30.1 (`retry.BackoffFunc` removed), so Dependabot is told to skip it |
+| PostgreSQL | 18.6-alpine | **19.0-alpine3.24** (major) |
+| Valkey | 9.2.0-alpine | 9.2.0-alpine3.24 (same release, pinned alpine base) |
+| nginx | 1.31.9-alpine3.24 | **1.31.10-alpine3.24** |
+| Prometheus, Grafana | v3.16.0, 13.3.1 | already the latest |
+| distroless runtime | static-debian12 | **static-debian13** |
+| Trivy | 0.65.0 | **0.76.2** |
+| staticcheck, govulncheck, golangci-lint, gitleaks | v0.8.2, v1.10.0, v2.15.0, v8.30.1 | already the latest |
+| actionlint (ad hoc, not pinned) | v1.7.7 | v1.7.12 |
+
+Verification (all executed):
+
+- `gofmt`, `go vet`, `staticcheck`, `golangci-lint` (0 issues), `govulncheck`
+  (no vulnerabilities), `go mod verify`, `go mod tidy` (idempotent), `gitleaks`
+  (14 commits, no leaks), `actionlint` v1.7.12: all pass.
+- Full test suite with `-race` on Go 1.27.4 against PostgreSQL 19.0 and
+  Valkey 9.2.0: **134 passed, 0 failed, 0 skipped**, 82.7% coverage. Timing-sensitive
+  packages repeated 5 times: stable.
+- Image rebuilt on Go 1.27.4 and distroless debian13 (user `nonroot`, about 63 MB).
+  Trivy 0.76.2: 0 HIGH/CRITICAL (debian 13.8 and the 3 Go binaries).
+- Fresh compose stack with observability from empty volumes: all healthy,
+  migrations at version 2, data directory `/var/lib/postgresql/19/docker`, data
+  survives a restart, e2e 5/5, no query-string leaks, Prometheus targets up,
+  Grafana datasource OK, `nginx -t` (TLS site, uid 101, read-only) and
+  `promtool` pass.
+
+Findings during the update:
+
+1. **`go get -u` broke the build** by taking go-retry to v0.7.0 (see above).
+2. **Go 1.27 exposed a flaky test** (`TestRunServersGracefulShutdownSequence`,
+   5 of 40 runs failing on 1.27.4 vs 0 of 40 on 1.26.11). The test's polling
+   client left an unused keep-alive connection, which `http.Server.Shutdown`
+   waits for. Fixed in the test (non-reusing client): 0 of 60 failures on both
+   versions. Production code was not changed.
+
+**Not verified:** the latest versions of `actions/checkout`, `setup-go` and
+`upload-artifact`. This session's GitHub access is limited to this repository.
+They stay at v7, the versions Dependabot proposed. Go 1.27.5+ could not be
+downloaded here (the egress proxy refused it), so 1.27.4 is what was tested.

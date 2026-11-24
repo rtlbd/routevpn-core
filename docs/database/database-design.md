@@ -1,6 +1,6 @@
 # Database Design
 
-PostgreSQL 18 (compose: `postgres:18.6-alpine`) is the **single source of
+PostgreSQL 19 (compose: `postgres:19.0-alpine3.24`) is the **single source of
 truth** for all business-critical data. Valkey only holds values that can be
 lost. 3x-ui's node-local database is never used as business data.
 

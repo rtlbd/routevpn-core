@@ -33,11 +33,12 @@ Kept current at the end of each phase. As of **Phase 1**:
   Production requires the explicit `DATABASE_ALLOW_INSECURE=true` waiver
   for this topology. The Valkey password is passed on the command line
   (visible via `docker inspect`). Use an ACL file in hardened deployments.
-- Upgrading an existing PostgreSQL 17 volume to the PostgreSQL 18 image needs a dump and restore (the new container refuses to start on old data). See [deployment.md](../operations/deployment.md#postgresql-major-version-upgrades).
+- Upgrading an existing PostgreSQL volume to a newer major image (17 → 18 → 19) needs a dump and restore (the new container refuses to start on old data). See [deployment.md](../operations/deployment.md#postgresql-major-version-upgrades).
 - One database role is used for both migrations and the application (least-privilege split planned for Phase 7).
 - No deployment workflow yet. CI only verifies.
 - The CI workflows have not run on GitHub yet. Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
-- GitHub Actions are pinned to version tags, not commit SHAs.
+- GitHub Actions are pinned to version tags (v7), not commit SHAs. Their latest versions could not be verified from this environment (GitHub access is limited to this repository). They are the versions Dependabot proposed.
+- `github.com/sethvargo/go-retry` is held at v0.6.0: v0.7.0 removed `retry.BackoffFunc`, which goose v3.30.1 needs (Dependabot is told to ignore it).
 
 ## Job queue
 
@@ -56,7 +57,7 @@ Kept current at the end of each phase. As of **Phase 1**:
 - The Docker image was built locally from a variant of the Dockerfile that
   only adds the sandbox's TLS-inspection CA. The unmodified Dockerfile is
   exercised by the CI `docker` job.
-- Trivy (0.65.0) was run locally against the built image: 0 HIGH/CRITICAL
+- Trivy (0.76.2) was run locally against the built image: 0 HIGH/CRITICAL
   findings. The GitHub Actions workflow itself has not run on GitHub yet.
   It was validated with `actionlint` only, and each step's commands were run
   locally.

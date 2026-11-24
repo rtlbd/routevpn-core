@@ -62,6 +62,10 @@ All jobs run on self-hosted runners labelled `docker-runner` by default
 Set the repository variable `RUNS_ON` (a JSON array) to use other runners.
 Runners need Docker, make, bash, openssl and curl.
 
+Service containers in `test.yml` and `migrations.yml` use
+`postgres:19.0-alpine3.24` and `valkey/valkey:9.2.0-alpine3.24`, the same
+versions as `compose.yaml` (keep them in sync).
+
 Parallel jobs on one Docker host do not collide: service containers in
 `test.yml` and `migrations.yml` get random host ports
 (`job.services.<name>.ports[...]`), and `e2e.yml` uses a unique Compose

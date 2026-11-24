@@ -8,12 +8,12 @@
 | Docker Engine | 24+ (tested with 29.x) |
 | Docker Compose plugin | v2.24+ (needs `!reset`/`!override` merge tags; tested with v5.x) |
 | openssl | for `scripts/gen-dev-env.sh` |
-| Go | 1.26.11 (only for building and testing outside Docker) |
+| Go | 1.27.4 (only for building and testing outside Docker) |
 
-Pinned images: `postgres:18.6-alpine`, `valkey/valkey:9.2.0-alpine`,
-`nginx:1.31.9-alpine3.24` (run as UID 101), `prom/prometheus:v3.16.0`,
-`grafana/grafana:13.3.1`, build `golang:1.26.11-alpine`, runtime
-`gcr.io/distroless/static-debian12:nonroot`.
+Pinned images: `postgres:19.0-alpine3.24`, `valkey/valkey:9.2.0-alpine3.24`,
+`nginx:1.31.10-alpine3.24` (run as UID 101), `prom/prometheus:v3.16.0`,
+`grafana/grafana:13.3.1`, build `golang:1.27.4-alpine`, runtime
+`gcr.io/distroless/static-debian13:nonroot`.
 
 ## Local / evaluation install
 

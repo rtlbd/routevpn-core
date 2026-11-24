@@ -40,7 +40,7 @@ x-app-env: &app-env
 
 services:
   postgres:
-    image: postgres:18.6-alpine
+    image: postgres:19.0-alpine3.24
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-routevpn}
@@ -48,7 +48,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-routevpn}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
     volumes:
-      # PostgreSQL 18+ images keep data in /var/lib/postgresql/18/docker and
+      # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker and
       # declare /var/lib/postgresql as the volume. Mounting the old .../data
       # path would leave the database outside this named volume.
       - pgdata:/var/lib/postgresql
@@ -69,7 +69,7 @@ services:
       start_period: 10s
 
   valkey:
-    image: valkey/valkey:9.2.0-alpine
+    image: valkey/valkey:9.2.0-alpine3.24
     restart: unless-stopped
     # Cache/coordination only: no persistence, and writes fail instead of
     # silently evicting keys when memory is exhausted.
@@ -162,7 +162,7 @@ services:
         condition: service_completed_successfully
 
   nginx:
-    image: nginx:1.31.9-alpine3.24
+    image: nginx:1.31.10-alpine3.24
     # The official image starts as root. Run it as its unprivileged "nginx"
     # user (UID 101): nginx.conf listens on 8080 and keeps pid/temp files in /tmp.
     user: "101:101"
