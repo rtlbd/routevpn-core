@@ -1,0 +1,104 @@
+package httpx
+
+import (
+	"fmt"
+	"net/http"
+)
+
+// ErrorCode is a stable, machine-readable error identifier. Codes are part of
+// the public API contract: never rename or repurpose one. Add new codes to
+// docs/api/error-codes.md and api/openapi/openapi.yaml at the same time.
+type ErrorCode string
+
+// Error codes defined in Phase 1. Domain modules add their own codes in later
+// phases following the same rules.
+const (
+	CodeInvalidRequest       ErrorCode = "invalid_request"
+	CodeValidationFailed     ErrorCode = "validation_failed"
+	CodeUnauthenticated      ErrorCode = "unauthenticated"
+	CodeForbidden            ErrorCode = "forbidden"
+	CodeNotFound             ErrorCode = "not_found"
+	CodeMethodNotAllowed     ErrorCode = "method_not_allowed"
+	CodeConflict             ErrorCode = "conflict"
+	CodePayloadTooLarge      ErrorCode = "payload_too_large"
+	CodeUnsupportedMediaType ErrorCode = "unsupported_media_type"
+	CodeRateLimited          ErrorCode = "rate_limited"
+	CodeInternal             ErrorCode = "internal_error"
+	CodeServiceUnavailable   ErrorCode = "service_unavailable"
+	CodeTimeout              ErrorCode = "timeout"
+)
+
+// Error is an API error with an HTTP status and a client-safe message. The
+// optional cause is logged server-side and never serialised.
+type Error struct {
+	Status     int
+	Code       ErrorCode
+	Message    string
+	Details    []FieldError
+	RetryAfter string
+	cause      error
+}
+
+func (e *Error) Error() string {
+	if e.cause != nil {
+		return fmt.Sprintf("%s: %s: %v", e.Code, e.Message, e.cause)
+	}
+	return fmt.Sprintf("%s: %s", e.Code, e.Message)
+}
+
+// Unwrap exposes the internal cause to errors.Is/As.
+func (e *Error) Unwrap() error { return e.cause }
+
+// WithCause attaches an internal cause (logged, never returned to clients).
+func (e *Error) WithCause(err error) *Error {
+	c := *e
+	c.cause = err
+	return &c
+}
+
+// NewError constructs an API error.
+func NewError(status int, code ErrorCode, message string) *Error {
+	return &Error{Status: status, Code: code, Message: message}
+}
+
+// ErrInvalidRequest reports a malformed request (bad JSON, bad parameter).
+func ErrInvalidRequest(message string) *Error {
+	return NewError(http.StatusBadRequest, CodeInvalidRequest, message)
+}
+
+// ErrValidation reports semantically invalid input with per-field details.
+func ErrValidation(details ...FieldError) *Error {
+	e := NewError(http.StatusUnprocessableEntity, CodeValidationFailed, "request validation failed")
+	e.Details = details
+	return e
+}
+
+// ErrNotFound reports a missing resource or route.
+func ErrNotFound() *Error {
+	return NewError(http.StatusNotFound, CodeNotFound, "resource not found")
+}
+
+// ErrMethodNotAllowed reports an unsupported method on an existing route.
+func ErrMethodNotAllowed() *Error {
+	return NewError(http.StatusMethodNotAllowed, CodeMethodNotAllowed, "method not allowed")
+}
+
+// ErrPayloadTooLarge reports a request body above the configured limit.
+func ErrPayloadTooLarge() *Error {
+	return NewError(http.StatusRequestEntityTooLarge, CodePayloadTooLarge, "request body too large")
+}
+
+// ErrForbidden reports an authenticated caller without permission.
+func ErrForbidden() *Error {
+	return NewError(http.StatusForbidden, CodeForbidden, "forbidden")
+}
+
+// ErrInternal reports an unexpected server-side failure.
+func ErrInternal() *Error {
+	return NewError(http.StatusInternalServerError, CodeInternal, "internal server error")
+}
+
+// ErrTimeout reports that the server did not finish within its deadline.
+func ErrTimeout() *Error {
+	return NewError(http.StatusServiceUnavailable, CodeTimeout, "request timed out")
+}

@@ -1,0 +1,61 @@
+# Migration Policy
+
+Tooling: goose v3 Provider API, with SQL files embedded in every binary
+([ADR-0004](../architecture/architecture-decisions/0004-migrations-with-goose-and-separate-migrate-binary.md)).
+
+## Writing a migration
+
+1. Create `migrations/NNNNN_short_description.sql`, where `NNNNN` is the
+   next zero-padded number. CI rejects names that do not match
+   `^[0-9]{5}_[a-z0-9_]+\.sql$`.
+2. Include both `-- +goose Up` and `-- +goose Down`. Wrap plpgsql bodies in
+   `-- +goose StatementBegin` / `-- +goose StatementEnd`.
+3. Each migration runs in a transaction (goose default). For
+   `CREATE INDEX CONCURRENTLY`, use `-- +goose NO TRANSACTION` in a
+   migration that contains only that statement.
+4. Name every constraint, and comment important tables and columns.
+5. Add a section to [schema-reference.md](schema-reference.md), and update
+   [er-diagram.md](er-diagram.md) if relationships change.
+6. Never edit a migration that has been merged to `main`. Write a new one.
+
+## Expand / contract (zero-downtime)
+
+Instances of the previous release keep running while the new schema is
+applied, and the readiness `schema` check accepts a schema *newer* than the
+binary. So every migration must be backward compatible with the release
+before it:
+
+| Change | Do | Do not |
+|---|---|---|
+| Add column | nullable, or with a constant default | `NOT NULL` without a default on a populated table |
+| Rename column/table | add new → dual-write → backfill → switch reads → drop old (across releases) | `ALTER … RENAME` in one step |
+| Drop column | stop using it in release N, drop in N+1 | drop in the same release that stops using it |
+| Add constraint | `NOT VALID` first, then `VALIDATE CONSTRAINT` in a later migration | long exclusive locks on big tables |
+| Add index on a large table | `CREATE INDEX CONCURRENTLY` (NO TRANSACTION) | plain `CREATE INDEX` |
+| Change enum-like CHECK | add values first, remove later | remove values still written by the old release |
+
+## Applying
+
+- Compose: the `migrate` service runs `migrate up` before `api` and `worker`.
+- Manually: `docker compose run --rm migrate /app/migrate up|status|version`.
+- Concurrent `migrate up` runs are serialised by a PostgreSQL advisory lock.
+- **Rollback** (`down`, `down-to N`) is refused in production without
+  `--confirm`. Take a backup first ([backup-restore.md](../operations/backup-restore.md)).
+  Prefer roll-forward fixes.
+
+## Validation
+
+- `make migrate-validate` and the CI `migrations` job: up → `version` shows
+  no pending → `down-to 0` → up again → `status`.
+- `TestMigrationsUpDownUpAndSchemaChecker` asserts that every migration is
+  reversible (no tables remain after `down-to 0`), that re-running `up` is a
+  no-op, and that the schema checker reports correctly before and after.
+- `TestDatabaseConstraintsRejectInvalidState` asserts the job table's CHECK
+  constraints.
+
+## Migration log
+
+| Version | Name | Phase | Summary |
+|---|---|---|---|
+| 00001 | foundation | 1 | `set_updated_at()` trigger function |
+| 00002 | background_jobs | 1 | `jobs`, `job_attempts` |

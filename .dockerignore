@@ -1,0 +1,17 @@
+# Keep the build context minimal and free of secrets.
+.git
+.github
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+secrets/
+bin/
+coverage.*
+docs/
+tests/
+deployments/
+configs/
+**/*_test.go

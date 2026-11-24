@@ -1,0 +1,151 @@
+# RouteVPN Core — developer and CI entry points. Run `make help`.
+# All targets are non-interactive and safe to run on self-hosted CI runners.
+
+SHELL := /usr/bin/env bash
+.SHELLFLAGS := -euo pipefail -c
+.DEFAULT_GOAL := help
+
+GO          ?= go
+PKGS        := ./...
+CMDS        := api worker migrate
+VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_TIME  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+IMAGE       ?= routevpn-core:dev
+BUILDINFO   := github.com/routetechnologies/routevpn-core/internal/platform/buildinfo
+LDFLAGS     := -s -w -X $(BUILDINFO).version=$(VERSION) -X $(BUILDINFO).commit=$(COMMIT) -X $(BUILDINFO).buildTime=$(BUILD_TIME)
+
+# Pinned tool versions (update deliberately; see docs/development/development-setup.md).
+GOVULNCHECK_VERSION ?= v1.10.0
+STATICCHECK_VERSION ?= v0.8.2
+
+# Integration test dependencies (started by `make deps-up`, matching compose.yaml).
+TEST_DB_URL     ?= postgres://$${POSTGRES_USER:-routevpn}:$${POSTGRES_PASSWORD}@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/$${POSTGRES_DB:-routevpn}?sslmode=disable
+TEST_VALKEY     ?= 127.0.0.1:$${VALKEY_HOST_PORT:-6379}
+E2E_BASE_URL    ?= http://127.0.0.1:8080
+
+.PHONY: help
+help: ## Show this help
+	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-20s %s\n", $$1, $$2}'
+
+## --- Quality ---------------------------------------------------------------
+
+.PHONY: fmt
+fmt: ## Format all Go code
+	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+
+.PHONY: fmt-check
+fmt-check: ## Fail if any Go file is not gofmt-formatted
+	@out=$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*')); \
+	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+
+.PHONY: vet
+vet: ## Run go vet (including the e2e build tag)
+	$(GO) vet $(PKGS)
+	$(GO) vet -tags e2e ./tests/...
+
+.PHONY: staticcheck
+staticcheck: ## Run staticcheck (pinned version)
+	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) $(PKGS)
+
+.PHONY: tidy-check
+tidy-check: ## Fail if go.mod/go.sum are not tidy
+	$(GO) mod tidy
+	git diff --exit-code -- go.mod go.sum
+
+.PHONY: vuln
+vuln: ## Scan dependencies and stdlib for known vulnerabilities (govulncheck)
+	$(GO) run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) $(PKGS)
+
+.PHONY: lint
+lint: fmt-check vet ## Formatting and vet checks
+
+## --- Tests -----------------------------------------------------------------
+
+.PHONY: test
+test: ## Unit tests (integration tests skip without ROUTEVPN_TEST_* variables)
+	$(GO) test -count=1 $(PKGS)
+
+.PHONY: test-race
+test-race: ## Unit tests with the race detector
+	$(GO) test -race -count=1 $(PKGS)
+
+.PHONY: test-integration
+test-integration: deps-up ## Unit + integration tests against compose PostgreSQL and Valkey (race detector on)
+	set -a; source .env; set +a; \
+	ROUTEVPN_TEST_DATABASE_URL="$(TEST_DB_URL)" \
+	ROUTEVPN_TEST_VALKEY_ADDR="$(TEST_VALKEY)" \
+	ROUTEVPN_TEST_VALKEY_PASSWORD="$${VALKEY_PASSWORD}" \
+	$(GO) test -race -count=1 -coverprofile=coverage.out $(PKGS)
+
+.PHONY: e2e
+e2e: ## Black-box tests against a running stack (E2E_BASE_URL)
+	ROUTEVPN_E2E_BASE_URL="$(E2E_BASE_URL)" $(GO) test -tags e2e -count=1 -v ./tests/e2e/...
+
+.PHONY: cover
+cover: ## Show the coverage summary from the last test-integration run
+	$(GO) tool cover -func=coverage.out | tail -n 1
+
+## --- Build -----------------------------------------------------------------
+
+.PHONY: build
+build: ## Build api, worker and migrate binaries into ./bin
+	@mkdir -p bin
+	for c in $(CMDS); do CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/$$c ./cmd/$$c; done
+
+.PHONY: docker-build
+docker-build: ## Build the container image ($(IMAGE))
+	docker build --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_TIME=$(BUILD_TIME) -t $(IMAGE) .
+
+## --- Local stack -----------------------------------------------------------
+
+.env:
+	./scripts/gen-dev-env.sh
+
+.PHONY: compose-config
+compose-config: ## Validate compose files (base, observability, production)
+	docker compose --env-file .env.example config --quiet
+	docker compose --env-file .env.example --profile observability config --quiet
+	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
+	@echo "compose configuration valid"
+
+.PHONY: deps-up
+deps-up: .env ## Start PostgreSQL and Valkey only
+	docker compose up -d --wait postgres valkey
+
+.PHONY: up
+up: .env ## Build and start the full stack
+	docker compose up -d --build --wait
+
+.PHONY: down
+down: ## Stop the stack (keeps volumes)
+	docker compose down
+
+.PHONY: logs
+logs: ## Follow api and worker logs
+	docker compose logs -f api worker
+
+## --- Database --------------------------------------------------------------
+
+.PHONY: migrate-up
+migrate-up: ## Apply migrations via the compose migrate service
+	docker compose run --rm migrate /app/migrate up
+
+.PHONY: migrate-status
+migrate-status: ## Show migration status
+	docker compose run --rm migrate /app/migrate status
+
+.PHONY: migrate-validate
+migrate-validate: deps-up ## Apply, fully roll back and re-apply all migrations on a scratch database
+	set -a; source .env; set +a; \
+	ROUTEVPN_TEST_DATABASE_URL="$(TEST_DB_URL)" $(GO) test -count=1 -v -run 'TestMigrations|TestCommandsAgainstDatabase' ./internal/platform/database/ ./cmd/migrate/
+
+## --- Docs ------------------------------------------------------------------
+
+.PHONY: openapi-sync
+openapi-sync: ## Copy the canonical OpenAPI spec into docs/api/
+	cp api/openapi/openapi.yaml docs/api/openapi.yaml
+
+.PHONY: clean
+clean: ## Remove build output
+	rm -f bin/api bin/worker bin/migrate coverage.out

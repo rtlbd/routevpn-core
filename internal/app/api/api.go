@@ -1,0 +1,166 @@
+// Package api is the composition root of the RouteVPN Core REST API process:
+// it wires configuration, infrastructure clients, middleware and domain
+// modules together and manages the process lifecycle. Business logic never
+// lives here.
+package api
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
+	"github.com/routetechnologies/routevpn-core/internal/platform/cache"
+	"github.com/routetechnologies/routevpn-core/internal/platform/config"
+	"github.com/routetechnologies/routevpn-core/internal/platform/database"
+	"github.com/routetechnologies/routevpn-core/internal/platform/health"
+	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
+	"github.com/routetechnologies/routevpn-core/internal/platform/httpx/middleware"
+	"github.com/routetechnologies/routevpn-core/internal/platform/ops"
+	"github.com/routetechnologies/routevpn-core/internal/platform/server"
+	"github.com/routetechnologies/routevpn-core/internal/telemetry"
+	"github.com/routetechnologies/routevpn-core/migrations"
+)
+
+// ServiceName identifies this process in logs, metrics and PostgreSQL.
+const ServiceName = "routevpn-api"
+
+// RouterDeps are the dependencies of the public router.
+type RouterDeps struct {
+	Log       *slog.Logger
+	HTTP      config.HTTPConfig
+	Metrics   *telemetry.HTTPMetrics
+	Readiness *health.Readiness
+}
+
+// NewRouter builds the public HTTP handler. Every route registered here must
+// be documented in api/openapi/openapi.yaml (enforced by TestOpenAPICoversRoutes).
+func NewRouter(d RouterDeps) http.Handler {
+	r := chi.NewRouter()
+	r.Use(
+		middleware.RequestID,
+		middleware.ClientIP(d.HTTP.TrustedProxies),
+		middleware.Observe(d.Log, d.Metrics),
+		middleware.Recover(d.Log),
+		middleware.SecurityHeaders(d.HTTP.HSTS),
+		middleware.CORS(d.HTTP.CORSAllowedOrigin, d.Log),
+		middleware.BodyLimit(d.HTTP.MaxBodyBytes, d.Log),
+		middleware.Timeout(d.HTTP.RequestTimeout),
+	)
+	r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+		httpx.WriteError(w, req, d.Log, httpx.ErrNotFound())
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, req *http.Request) {
+		httpx.WriteError(w, req, d.Log, httpx.ErrMethodNotAllowed())
+	})
+
+	r.Method(http.MethodGet, "/healthz", health.LivenessHandler())
+	r.Method(http.MethodGet, "/readyz", d.Readiness.Handler())
+
+	// Versioned business API. Domain modules mount their routes under
+	// /api/v1 from Phase 2 onwards (see docs/roadmap/implementation-plan.md).
+	return r
+}
+
+// Run starts the API and blocks until ctx is cancelled and shutdown completes.
+func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	info := buildinfo.Get()
+	reg := telemetry.NewRegistry("api", info)
+
+	pool, err := database.Connect(ctx, cfg, ServiceName, log)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	telemetry.RegisterPoolCollector(reg, pool)
+
+	schema, err := database.NewSchemaChecker(pool, migrations.FS)
+	if err != nil {
+		return err
+	}
+
+	vk, err := cache.Connect(ctx, cfg, ServiceName, log)
+	if err != nil {
+		return err
+	}
+	defer vk.Close()
+
+	ready := health.NewReadiness(cfg.Readiness.CheckTimeout, log, reg)
+	ready.Add("database", func(ctx context.Context) error { return database.Ping(ctx, pool) })
+	ready.Add("schema", schema.Check)
+	ready.Add("valkey", func(ctx context.Context) error { return cache.Ping(ctx, vk) })
+
+	public, err := server.Listen(server.Options{
+		Name:              "public",
+		Addr:              cfg.HTTP.Addr,
+		Handler:           NewRouter(RouterDeps{Log: log, HTTP: cfg.HTTP, Metrics: telemetry.NewHTTPMetrics(reg, "public"), Readiness: ready}),
+		ReadTimeout:       cfg.HTTP.ReadTimeout,
+		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
+		WriteTimeout:      cfg.HTTP.WriteTimeout,
+		IdleTimeout:       cfg.HTTP.IdleTimeout,
+		MaxHeaderBytes:    cfg.HTTP.MaxHeaderBytes,
+		ShutdownTimeout:   cfg.HTTP.ShutdownTimeout,
+	}, log)
+	if err != nil {
+		return err
+	}
+	opsSrv, err := ops.Listen(cfg.Ops.Addr, log, reg, ready)
+	if err != nil {
+		return err
+	}
+
+	log.Info("routevpn api started",
+		slog.String("env", string(cfg.Env)), slog.String("commit", info.Commit),
+		slog.Int64("schema_version_required", schema.Expected()))
+
+	return runServers(ctx, log, ready, cfg.HTTP.DrainDelay, public, opsSrv)
+}
+
+// runServers serves public and ops until ctx is cancelled or one fails, then
+// shuts down in order: mark not-ready, wait the drain delay so load balancers
+// observe it, stop the public server (finishing in-flight requests), and
+// finally stop the ops server so probes stay answerable throughout.
+func runServers(ctx context.Context, log *slog.Logger, ready *health.Readiness, drain time.Duration, public, ops *server.Server) error {
+	publicCtx, stopPublic := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopPublic()
+	opsCtx, stopOps := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopOps()
+
+	publicErr := make(chan error, 1)
+	opsErr := make(chan error, 1)
+	go func() { publicErr <- public.Serve(publicCtx) }()
+	go func() { opsErr <- ops.Serve(opsCtx) }()
+
+	var runErr error
+	publicDone, opsDone := false, false
+	select {
+	case <-ctx.Done():
+		log.Info("shutdown signal received")
+	case runErr = <-publicErr:
+		publicDone = true
+	case runErr = <-opsErr:
+		opsDone = true
+	}
+
+	ready.SetDraining()
+	if drain > 0 && runErr == nil {
+		log.Info("draining before shutdown", slog.Duration("delay", drain))
+		time.Sleep(drain)
+	}
+	stopPublic()
+	if !publicDone {
+		runErr = errors.Join(runErr, <-publicErr)
+	}
+	stopOps()
+	if !opsDone {
+		runErr = errors.Join(runErr, <-opsErr)
+	}
+	if runErr == nil {
+		log.Info("routevpn api stopped cleanly")
+	}
+	return runErr
+}

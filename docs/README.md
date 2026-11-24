@@ -1,0 +1,122 @@
+# RouteVPN Core — Documentation Index
+
+This directory holds all of the project's documentation. The repository root
+`README.md` is only a pointer to this page.
+
+**Current phase:** Phase 1 (Project Foundation) is implemented.
+See [roadmap/implementation-plan.md](roadmap/implementation-plan.md).
+
+Status legend used throughout: **Implemented** (code and tests exist),
+**Planned (Phase N)** (design only, no code yet).
+
+## Start here
+
+| Document | Purpose |
+|---|---|
+| [project-overview.md](project-overview.md) | What RouteVPN Core is, scope, and current status |
+| [requirements.md](requirements.md) | Functional and non-functional requirements |
+| [development/development-setup.md](development/development-setup.md) | Run the stack and tests locally |
+| [roadmap/implementation-plan.md](roadmap/implementation-plan.md) | Phased plan and Phase 1 report |
+| [roadmap/known-limitations.md](roadmap/known-limitations.md) | What does not exist yet, and known risks |
+
+## Architecture
+
+- [architecture/system-architecture.md](architecture/system-architecture.md): components, boundaries, code layout
+- [architecture/control-plane.md](architecture/control-plane.md): Core ↔ Agent ↔ 3x-ui ↔ AmneziaWG control model
+- [architecture/data-flow.md](architecture/data-flow.md): request, job and provisioning flows (sequence diagrams)
+- [architecture/security-architecture.md](architecture/security-architecture.md): trust zones and controls
+- [architecture/deployment-architecture.md](architecture/deployment-architecture.md): containers, networks, topology
+- [architecture/architecture-decisions/](architecture/architecture-decisions/README.md): ADR log
+
+## Modules
+
+| Module | Status |
+|---|---|
+| [auth.md](modules/auth.md) | Planned (Phase 2) |
+| [users.md](modules/users.md) | Planned (Phase 2) |
+| [admin-rbac.md](modules/admin-rbac.md) | Planned (Phase 2) |
+| [audit-logs.md](modules/audit-logs.md) | Planned (Phase 2) |
+| [plans.md](modules/plans.md) | Planned (Phase 3) |
+| [subscriptions.md](modules/subscriptions.md) | Planned (Phase 3) |
+| [devices.md](modules/devices.md) | Planned (Phase 3) |
+| [nodes.md](modules/nodes.md) | Planned (Phase 4) |
+| [scheduler.md](modules/scheduler.md) | Planned (Phase 5) |
+| [ipam.md](modules/ipam.md) | Planned (Phase 5) |
+| [vpn-provisioning.md](modules/vpn-provisioning.md) | Planned (Phase 5) |
+| [sessions.md](modules/sessions.md) | Planned (Phase 5) |
+| [usage.md](modules/usage.md) | Planned (Phase 6) |
+| [billing.md](modules/billing.md) | Planned (Phase 6) |
+| [payments.md](modules/payments.md) | Planned (Phase 6) |
+| [reseller.md](modules/reseller.md) | Planned (Phase 6) |
+| [vouchers.md](modules/vouchers.md) | Planned (Phase 6) |
+| [notifications.md](modules/notifications.md) | Planned (Phase 6) |
+| [monitoring.md](modules/monitoring.md) | **Implemented** (foundation: health, metrics, logging, job queue) |
+
+## Database
+
+- [database/database-design.md](database/database-design.md): principles and conventions
+- [database/er-diagram.md](database/er-diagram.md): current and planned ER diagrams
+- [database/schema-reference.md](database/schema-reference.md): every table, column and constraint, by migration
+- [database/migration-policy.md](database/migration-policy.md): how migrations are written, reviewed and applied
+
+## API
+
+- [api/openapi.yaml](api/openapi.yaml): OpenAPI 3.1 spec (copy of `api/openapi/openapi.yaml`; kept in sync by test)
+- [api/api-conventions.md](api/api-conventions.md): envelopes, pagination, idempotency, versioning
+- [api/authentication.md](api/authentication.md): token model (Phase 2 design)
+- [api/error-codes.md](api/error-codes.md): error code catalogue
+- [api/endpoint-reference.md](api/endpoint-reference.md): all endpoints with examples
+
+## Agent gRPC protocol
+
+- [grpc/agent-protocol.md](grpc/agent-protocol.md): service contract (design)
+- [grpc/node-registration.md](grpc/node-registration.md): node enrolment and identity
+- [grpc/command-reference.md](grpc/command-reference.md): command semantics and idempotency
+
+## Security
+
+- [security/threat-model.md](security/threat-model.md)
+- [security/secrets-management.md](security/secrets-management.md)
+- [security/token-security.md](security/token-security.md)
+- [security/certificate-management.md](security/certificate-management.md)
+- [security/security-checklist.md](security/security-checklist.md)
+
+## Operations
+
+- [operations/installation.md](operations/installation.md)
+- [operations/configuration.md](operations/configuration.md): every environment variable
+- [operations/deployment.md](operations/deployment.md)
+- [operations/backup-restore.md](operations/backup-restore.md)
+- [operations/disaster-recovery.md](operations/disaster-recovery.md)
+- [operations/monitoring.md](operations/monitoring.md)
+- [operations/troubleshooting.md](operations/troubleshooting.md)
+
+## Development and testing
+
+- [development/development-setup.md](development/development-setup.md)
+- [development/coding-standards.md](development/coding-standards.md)
+- [development/testing-strategy.md](development/testing-strategy.md)
+- [development/git-workflow.md](development/git-workflow.md)
+- [development/contribution-guide.md](development/contribution-guide.md)
+- [testing/unit-testing.md](testing/unit-testing.md)
+- [testing/integration-testing.md](testing/integration-testing.md)
+- [testing/load-testing.md](testing/load-testing.md)
+- [testing/security-testing.md](testing/security-testing.md)
+
+## Roadmap
+
+- [roadmap/implementation-plan.md](roadmap/implementation-plan.md)
+- [roadmap/milestones.md](roadmap/milestones.md)
+- [roadmap/known-limitations.md](roadmap/known-limitations.md)
+
+## Documentation rules
+
+1. All detailed documentation lives in `docs/`. Nowhere else.
+2. Update the relevant document in the same change that alters behaviour,
+   configuration, schema or API. Stale documentation counts as a defect.
+3. Every schema change gets an entry in `database/schema-reference.md`.
+4. Every significant architectural decision gets an ADR.
+5. `api/openapi/openapi.yaml` is the canonical spec. Run `make openapi-sync`
+   to refresh `docs/api/openapi.yaml`. A test fails if the two differ, or if
+   the spec and the router disagree.
+6. Use Mermaid for diagrams.

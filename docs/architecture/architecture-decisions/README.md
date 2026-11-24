@@ -1,0 +1,21 @@
+# Architecture Decision Records
+
+ADRs record significant decisions, the context behind them, and what they
+cost us. They are immutable once accepted. A changed decision gets a new
+ADR that supersedes the old one, and the old one is marked *Superseded by
+ADR-NNNN*.
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-modular-monolith-with-separate-worker.md) | Modular monolith with a separate worker process | Accepted |
+| [0002](0002-go-toolchain-and-core-dependencies.md) | Go 1.26 toolchain and core dependencies | Accepted |
+| [0003](0003-postgresql-job-queue.md) | PostgreSQL-backed durable job queue | Accepted |
+| [0004](0004-migrations-with-goose-and-separate-migrate-binary.md) | Migrations with goose and a separate migrate binary | Accepted |
+| [0005](0005-configuration-via-environment-and-secret-files.md) | Configuration via environment variables and secret files | Accepted |
+| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (verification pending) |
+| [0007](0007-client-generated-keys.md) | Client-generated WireGuard/AWG keys | Accepted |
+| [0008](0008-health-readiness-and-ops-listener.md) | Health, readiness and a separate ops listener | Accepted |
+| [0009](0009-repository-structure.md) | Repository structure deviations | Accepted |
+| [0010](0010-api-envelope-and-error-model.md) | REST response envelope and error model | Accepted |
+
+New ADRs: copy [template.md](template.md) and take the next number.

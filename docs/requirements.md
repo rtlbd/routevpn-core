@@ -1,0 +1,48 @@
+# Requirements
+
+Each requirement has an ID so that designs, tests and ADRs can refer to it.
+Status reflects the current implementation.
+
+## Functional requirements
+
+| ID | Requirement | Phase | Status |
+|---|---|---|---|
+| FR-AUTH-1 | Registration, login and logout with email and password | 2 | Planned |
+| FR-AUTH-2 | JWT access tokens and rotating refresh tokens, with revocation and reuse detection | 2 | Planned |
+| FR-AUTH-3 | Password reset, email verification, optional TOTP 2FA | 2 | Planned |
+| FR-AUTH-4 | Session management, login attempt limits, IP rate limiting, account suspension | 2 | Planned |
+| FR-USR-1 | User profiles, account lifecycle, admin search and filtering | 2 | Planned |
+| FR-RBAC-1 | Roles, permissions, resource-level authorization, admin activity tracking | 2 | Planned |
+| FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | Planned |
+| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | Planned |
+| FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | Planned |
+| FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | Planned |
+| FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | Planned |
+| FR-IPAM-1 | Per-node IPv4 pools (IPv6-ready) with duplicate-free allocation | 5 | Planned |
+| FR-PROV-1 | Asynchronous, idempotent peer provisioning with reconciliation | 5 | Planned |
+| FR-SESS-1 | Session state derived from engine handshake telemetry | 5 | Planned |
+| FR-USE-1 | Usage ledger that tolerates counter resets and node restarts | 6 | Planned |
+| FR-PAY-1 | Payment provider adapter with server-side verification | 6 | Planned |
+| FR-RES-1 | Reseller accounts, wallets, transactions, commissions | 6 | Planned |
+| FR-VOU-1 | Voucher batches, single redemption under concurrency | 6 | Planned |
+| FR-NOTI-1 | Email notifications and a push-provider interface, with history | 6 | Planned |
+| FR-AUD-1 | Attributable, tamper-evident audit log | 2 | Planned |
+| FR-JOB-1 | Durable background jobs: retry with exponential backoff, max attempts, dead state, idempotency, locking, recovery after restart, timeouts, history | 1 | **Implemented** |
+| FR-OPS-1 | `/healthz`, `/readyz`, `/metrics` | 1 | **Implemented** |
+
+## Non-functional requirements
+
+| ID | Requirement | Status |
+|---|---|---|
+| NFR-SEC-1 | TLS on every external API. mTLS between Core and Agent. | TLS edge config implemented (Phase 1). mTLS in Phase 4. |
+| NFR-SEC-2 | No passwords, tokens or private keys ever logged or stored in plaintext | Implemented for logging (key-based redaction, `Secret` type, no query strings logged). Storage rules apply from Phase 2. |
+| NFR-SEC-3 | Containers run as non-root on read-only filesystems with dropped capabilities | **Implemented** |
+| NFR-SEC-4 | Dependency and image vulnerability scanning in CI | **Implemented** (govulncheck, Trivy) |
+| NFR-REL-1 | Graceful shutdown that never drops in-flight requests or jobs | **Implemented** |
+| NFR-REL-2 | No business-critical state held only in Valkey | **Implemented** (design rule, documented) |
+| NFR-OBS-1 | Structured JSON logs with request and correlation IDs | **Implemented** |
+| NFR-OBS-2 | Prometheus metrics for HTTP, DB pool, jobs and dependencies | **Implemented** |
+| NFR-MNT-1 | Versioned, reversible SQL migrations validated in CI | **Implemented** |
+| NFR-MNT-2 | OpenAPI 3.1 contract kept in sync with the router | **Implemented** (enforced by test) |
+| NFR-PERF-1 | Load-tested capacity targets | Planned (Phase 7) |
+| NFR-HA-1 | High availability and documented disaster recovery | Procedures documented. HA design in Phase 7. |

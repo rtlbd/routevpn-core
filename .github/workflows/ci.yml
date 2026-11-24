@@ -1,0 +1,233 @@
+# Continuous integration for RouteVPN Core.
+#
+# Runner selection: set the repository variable CI_RUNS_ON to a JSON value to
+# use self-hosted runners, e.g. '["self-hosted","linux","x64"]'. Default:
+# GitHub-hosted ubuntu-latest. Self-hosted runners need Docker (service
+# containers, image build, Trivy) and outbound access to the Go module proxy,
+# vuln.go.dev and the container registries used below.
+#
+# This workflow never deploys and uses no secrets. Deployment is a separate,
+# manually approved workflow (docs/operations/deployment.md).
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # GOTOOLCHAIN is left at its default ("auto") so the `toolchain` directive in
+  # go.mod (the pinned, patched Go release) is always used.
+  GOFLAGS: -mod=readonly
+
+jobs:
+  lint:
+    name: Format, vet, staticcheck, tidy
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: make fmt-check
+      - name: go vet
+        run: make vet
+      - name: staticcheck
+        run: make staticcheck
+      - name: go mod tidy / verify
+        run: |
+          go mod verify
+          make tidy-check
+
+  test:
+    name: Tests (unit + integration, race detector)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: routevpn
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: routevpn
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U routevpn -d routevpn"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      valkey:
+        image: valkey/valkey:8.1.12-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    env:
+      ROUTEVPN_TEST_DATABASE_URL: postgres://routevpn:ci-only-password@127.0.0.1:5432/routevpn?sslmode=disable
+      ROUTEVPN_TEST_VALKEY_ADDR: 127.0.0.1:6379
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Tests with race detector and coverage
+        run: go test -race -count=1 -coverprofile=coverage.out ./...
+      - name: Coverage summary
+        run: go tool cover -func=coverage.out | tail -n 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 14
+
+  migrations:
+    name: Migration validation
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: routevpn
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: routevpn
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U routevpn -d routevpn"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://routevpn:ci-only-password@127.0.0.1:5432/routevpn?sslmode=disable
+      APP_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build migrate
+        run: go build -o bin/migrate ./cmd/migrate
+      - name: Up, full rollback, up again (reversibility)
+        run: |
+          bin/migrate up
+          bin/migrate version | tee /dev/stderr | grep -q 'pending=false'
+          bin/migrate down-to 0
+          bin/migrate version | tee /dev/stderr | grep -q 'current=0'
+          bin/migrate up
+          bin/migrate status
+      - name: Migration file naming
+        run: |
+          bad=$(find migrations -name '*.sql' | grep -vE '^migrations/[0-9]{5}_[a-z0-9_]+\.sql$' || true)
+          if [ -n "$bad" ]; then echo "Invalid migration file names:"; echo "$bad"; exit 1; fi
+
+  vulncheck:
+    name: Dependency vulnerability scan
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: govulncheck
+        run: make vuln
+
+  build:
+    name: Build binaries
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build api, worker, migrate
+        run: make build
+      - name: Smoke-check binaries
+        run: |
+          for b in api worker migrate; do test -x "bin/$b"; done
+          bin/api version
+          bin/worker version
+
+  docker:
+    name: Image build, scan and compose validation
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    needs: [lint, test]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate compose files
+        run: make compose-config
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg VERSION="${GITHUB_SHA::12}" \
+            --build-arg COMMIT="${GITHUB_SHA}" \
+            --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            -t routevpn-core:ci .
+      - name: Verify image runs as non-root
+        run: |
+          user=$(docker image inspect routevpn-core:ci --format '{{.Config.User}}')
+          echo "image user: $user"
+          [ "$user" = "nonroot:nonroot" ]
+          docker run --rm routevpn-core:ci /app/api version
+      - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
+        run: |
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.65.0 image \
+            --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            --scanners vuln --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            routevpn-core:ci
+
+  e2e:
+    name: End-to-end (compose stack)
+    runs-on: ${{ fromJSON(vars.CI_RUNS_ON || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    needs: [docker]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Generate throwaway secrets
+        run: ./scripts/gen-dev-env.sh
+      - name: Start stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Run e2e tests
+        run: make e2e
+      - name: Check logs for leaked query strings
+        run: |
+          curl -fsS -o /dev/null "http://127.0.0.1:8080/healthz?token=ci-leak-probe"
+          sleep 1
+          if docker compose logs 2>&1 | grep -q 'ci-leak-probe'; then
+            echo "query string leaked into logs"; exit 1
+          fi
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

@@ -1,0 +1,291 @@
+openapi: 3.1.0
+info:
+  title: RouteVPN Core API
+  version: 0.1.0
+  summary: Control-plane REST API for RouteVPN clients and administrators.
+  description: |
+    RouteVPN Core is the control plane that manages users, subscriptions,
+    devices and AmneziaWG peers across VPN nodes.
+
+    **Status: Phase 1 (foundation).** Only operational endpoints are
+    implemented. Business endpoints under `/api/v1/` are added phase by phase;
+    see `docs/roadmap/implementation-plan.md`. This file is the single source of
+    truth for the public contract and is verified against the router by
+    `TestOpenAPICoversRoutes`.
+
+    Conventions (envelopes, pagination, idempotency, errors) are described in
+    `docs/api/api-conventions.md` and `docs/api/error-codes.md`.
+  license:
+    name: Proprietary
+    identifier: LicenseRef-RouteTechnologies-Proprietary
+servers:
+  - url: https://api.routevpn.example
+    description: Production (placeholder hostname)
+  - url: http://localhost:8080
+    description: Local development via Docker Compose (Nginx)
+tags:
+  - name: Operations
+    description: Liveness and readiness probes.
+
+paths:
+  /healthz:
+    get:
+      tags: [Operations]
+      operationId: getLiveness
+      summary: Liveness probe
+      description: |
+        Returns 200 while the process can serve HTTP. Does not check
+        dependencies, so a database outage never causes mass restarts.
+      security: []
+      responses:
+        "200":
+          description: Process is alive.
+          headers:
+            X-Request-ID:
+              $ref: "#/components/headers/X-Request-ID"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeResult"
+              example:
+                status: ok
+  /readyz:
+    get:
+      tags: [Operations]
+      operationId: getReadiness
+      summary: Readiness probe
+      description: |
+        Returns 200 when every dependency check passes (PostgreSQL
+        connectivity, schema version, Valkey). Only check names and `ok`/`fail`
+        are returned; failure details are logged server-side. Returns 503 with
+        status `draining` once graceful shutdown has begun. The public Nginx
+        configuration does not expose this endpoint; it is intended for
+        orchestrators and internal load balancers.
+      security: []
+      responses:
+        "200":
+          description: Instance is ready to receive traffic.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeResult"
+              example:
+                status: ready
+                checks:
+                  database: ok
+                  schema: ok
+                  valkey: ok
+        "503":
+          description: Instance must not receive traffic (dependency failure or draining).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProbeResult"
+              examples:
+                dependencyFailure:
+                  value:
+                    status: not_ready
+                    checks:
+                      database: ok
+                      schema: ok
+                      valkey: fail
+                draining:
+                  value:
+                    status: draining
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Short-lived JWT access token obtained from the authentication
+        endpoints (Phase 2). Send as `Authorization: Bearer <token>`.
+
+  headers:
+    X-Request-ID:
+      description: Request identifier; echoed on every response and included in error bodies.
+      schema:
+        type: string
+        maxLength: 128
+        pattern: "^[A-Za-z0-9._:-]+$"
+    X-Correlation-ID:
+      description: Correlation identifier propagated to background jobs and node commands.
+      schema:
+        type: string
+        maxLength: 128
+        pattern: "^[A-Za-z0-9._:-]+$"
+    Retry-After:
+      description: Seconds to wait before retrying (on 429 and some 503 responses).
+      schema:
+        type: integer
+        minimum: 0
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Client-generated unique key (UUID recommended) making a POST safe to
+        retry. Reusing a key with a different body returns 409 `conflict`.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 200
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque pagination cursor returned as `meta.pagination.next_cursor`.
+      schema:
+        type: string
+        maxLength: 512
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  schemas:
+    ProbeResult:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, ready, not_ready, draining]
+        checks:
+          type: object
+          description: Per-dependency result. Keys are stable check names.
+          additionalProperties:
+            type: string
+            enum: [ok, fail]
+
+    Meta:
+      type: object
+      additionalProperties: false
+      properties:
+        request_id:
+          type: string
+        pagination:
+          $ref: "#/components/schemas/Pagination"
+
+    Pagination:
+      type: object
+      additionalProperties: false
+      required: [limit]
+      properties:
+        next_cursor:
+          type: string
+          description: Absent on the last page.
+        limit:
+          type: integer
+
+    ErrorCode:
+      type: string
+      description: Stable machine-readable error code. See docs/api/error-codes.md.
+      enum:
+        - invalid_request
+        - validation_failed
+        - unauthenticated
+        - forbidden
+        - not_found
+        - method_not_allowed
+        - conflict
+        - payload_too_large
+        - unsupported_media_type
+        - rate_limited
+        - internal_error
+        - service_unavailable
+        - timeout
+
+    FieldError:
+      type: object
+      additionalProperties: false
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+          examples: [email]
+        reason:
+          type: string
+          examples: [is required]
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message]
+          properties:
+            code:
+              $ref: "#/components/schemas/ErrorCode"
+            message:
+              type: string
+              description: Human-readable, client-safe message. Do not parse.
+            request_id:
+              type: string
+            details:
+              type: array
+              items:
+                $ref: "#/components/schemas/FieldError"
+      example:
+        error:
+          code: not_found
+          message: resource not found
+          request_id: 0193a4c2-6f1e-7c2b-9d55-3f0a8b7e1c42
+
+  responses:
+    BadRequest:
+      description: Malformed request.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthenticated:
+      description: Missing, expired or invalid access token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Authenticated but not permitted.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Resource or route not found.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ValidationFailed:
+      description: Request validation failed; see `details`.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    PayloadTooLarge:
+      description: Request body exceeds the configured limit.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    RateLimited:
+      description: Too many requests.
+      headers:
+        Retry-After: { $ref: "#/components/headers/Retry-After" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InternalError:
+      description: Unexpected server error. Details are never exposed.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

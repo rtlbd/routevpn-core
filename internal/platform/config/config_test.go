@@ -1,0 +1,273 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testDBURL = "postgres://app:s3cr3t-pw@db.internal:5432/routevpn?sslmode=disable"
+
+func baseEnv() map[string]string {
+	return map[string]string{"DATABASE_URL": testDBURL}
+}
+
+func TestLoadDefaultsAPI(t *testing.T) {
+	c, err := Load(FromMap(baseEnv(), nil), ComponentAPI)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Env != EnvDevelopment {
+		t.Errorf("Env = %q, want development", c.Env)
+	}
+	if c.Log.Level != slog.LevelInfo {
+		t.Errorf("Log.Level = %v", c.Log.Level)
+	}
+	if c.HTTP.Addr != ":8080" || c.Ops.Addr != ":9091" {
+		t.Errorf("addrs = %q / %q", c.HTTP.Addr, c.Ops.Addr)
+	}
+	if c.HTTP.MaxBodyBytes != 1<<20 {
+		t.Errorf("MaxBodyBytes = %d", c.HTTP.MaxBodyBytes)
+	}
+	if got := c.Valkey.Addrs; len(got) != 1 || got[0] != "localhost:6379" {
+		t.Errorf("Valkey.Addrs = %v", got)
+	}
+	if c.Database.URL.Reveal() != testDBURL {
+		t.Errorf("Database.URL not loaded")
+	}
+	if c.Database.MaxConns != 20 || c.Database.StatementTimeout != 30*time.Second {
+		t.Errorf("database defaults wrong: %+v", c.Database)
+	}
+}
+
+func TestLoadDefaultsWorker(t *testing.T) {
+	c, err := Load(FromMap(baseEnv(), nil), ComponentWorker)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Worker.Concurrency != 8 || c.Worker.ID == "" {
+		t.Errorf("worker defaults wrong: %+v", c.Worker)
+	}
+	if len(c.Worker.Queues) != 1 || c.Worker.Queues[0] != "default" {
+		t.Errorf("Queues = %v", c.Worker.Queues)
+	}
+	if c.HTTP.Addr != "" {
+		t.Errorf("worker must not load HTTP section")
+	}
+}
+
+func TestMigrateDoesNotRequireValkey(t *testing.T) {
+	env := baseEnv()
+	env["APP_ENV"] = "production"
+	env["DATABASE_URL"] = "postgres://app:pw@db:5432/routevpn?sslmode=require"
+	if _, err := Load(FromMap(env, nil), ComponentMigrate); err != nil {
+		t.Fatalf("migrate config must not require Valkey settings: %v", err)
+	}
+}
+
+func TestDatabaseURLRequired(t *testing.T) {
+	_, err := Load(FromMap(map[string]string{}, nil), ComponentMigrate)
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatalf("expected DATABASE_URL error, got %v", err)
+	}
+}
+
+func TestSecretFromFile(t *testing.T) {
+	env := map[string]string{
+		"DATABASE_URL_FILE":    "/run/secrets/db",
+		"VALKEY_PASSWORD_FILE": "/run/secrets/valkey",
+	}
+	files := map[string]string{
+		"/run/secrets/db":     testDBURL + "\n",
+		"/run/secrets/valkey": "valkey-pw\n",
+	}
+	c, err := Load(FromMap(env, files), ComponentAPI)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Database.URL.Reveal() != testDBURL {
+		t.Errorf("trailing newline must be trimmed from secret files")
+	}
+	if c.Valkey.Password.Reveal() != "valkey-pw" {
+		t.Errorf("Valkey password = %q", c.Valkey.Password.Reveal())
+	}
+}
+
+func TestSecretAndFileBothSetIsError(t *testing.T) {
+	env := baseEnv()
+	env["DATABASE_URL_FILE"] = "/x"
+	_, err := Load(FromMap(env, map[string]string{"/x": testDBURL}), ComponentMigrate)
+	if err == nil || !strings.Contains(err.Error(), "both set") {
+		t.Fatalf("expected ambiguity error, got %v", err)
+	}
+}
+
+func TestMissingSecretFile(t *testing.T) {
+	_, err := Load(FromMap(map[string]string{"DATABASE_URL_FILE": "/missing"}, nil), ComponentMigrate)
+	if err == nil || !strings.Contains(err.Error(), "cannot read secret file") {
+		t.Fatalf("expected file error, got %v", err)
+	}
+}
+
+func TestErrorsAreAggregatedAndNeverEchoSecrets(t *testing.T) {
+	env := map[string]string{
+		"DATABASE_URL":         "mysql://root:topsecret@x/y",
+		"APP_ENV":              "prod",
+		"HTTP_MAX_BODY_BYTES":  "abc",
+		"HTTP_READ_TIMEOUT":    "forever",
+		"WORKER_CONCURRENCY":   "0",
+		"HTTP_TRUSTED_PROXIES": "10.0.0.0/8,not-an-ip",
+	}
+	_, err := Load(FromMap(env, nil), ComponentAPI)
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"APP_ENV", "DATABASE_URL", "HTTP_MAX_BODY_BYTES", "HTTP_READ_TIMEOUT", "HTTP_TRUSTED_PROXIES"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error should mention %s; got:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "topsecret") {
+		t.Errorf("error message leaked the database password:\n%s", msg)
+	}
+}
+
+func TestProductionRules(t *testing.T) {
+	tests := []struct {
+		name    string
+		env     map[string]string
+		wantErr string
+	}{
+		{
+			name:    "valkey password required",
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=require"},
+			wantErr: "VALKEY_PASSWORD",
+		},
+		{
+			name:    "sslmode disable rejected",
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=disable", "VALKEY_PASSWORD": "x"},
+			wantErr: "sslmode=disable",
+		},
+		{
+			name: "sslmode disable allowed explicitly",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=disable", "VALKEY_PASSWORD": "x",
+				"DATABASE_ALLOW_INSECURE": "true",
+			},
+		},
+		{
+			name: "http cors origin rejected",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=require", "VALKEY_PASSWORD": "x",
+				"HTTP_CORS_ALLOWED_ORIGINS": "http://admin.example.com",
+			},
+			wantErr: "https",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.env["APP_ENV"] = "production"
+			_, err := Load(FromMap(tt.env, nil), ComponentAPI)
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("want error containing %q, got %v", tt.wantErr, err)
+			}
+		})
+	}
+}
+
+func TestCORSOriginValidation(t *testing.T) {
+	for _, origin := range []string{"*", "https://a.example.com/path", "ftp://a.example.com", "a.example.com"} {
+		env := baseEnv()
+		env["HTTP_CORS_ALLOWED_ORIGINS"] = origin
+		if _, err := Load(FromMap(env, nil), ComponentAPI); err == nil {
+			t.Errorf("origin %q should be rejected", origin)
+		}
+	}
+	env := baseEnv()
+	env["HTTP_CORS_ALLOWED_ORIGINS"] = "https://admin.example.com, http://localhost:3000"
+	c, err := Load(FromMap(env, nil), ComponentAPI)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(c.HTTP.CORSAllowedOrigin) != 2 {
+		t.Errorf("origins = %v", c.HTTP.CORSAllowedOrigin)
+	}
+}
+
+func TestTrustedProxiesParsing(t *testing.T) {
+	env := baseEnv()
+	env["HTTP_TRUSTED_PROXIES"] = "172.16.0.0/12, 10.1.2.3, fd00::/8"
+	c, err := Load(FromMap(env, nil), ComponentAPI)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := []netip.Prefix{
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("10.1.2.3/32"),
+		netip.MustParsePrefix("fd00::/8"),
+	}
+	if fmt.Sprint(c.HTTP.TrustedProxies) != fmt.Sprint(want) {
+		t.Errorf("TrustedProxies = %v, want %v", c.HTTP.TrustedProxies, want)
+	}
+}
+
+func TestCrossFieldValidation(t *testing.T) {
+	cases := map[string]map[string]string{
+		"min > max conns":          {"DATABASE_MIN_CONNS": "10", "DATABASE_MAX_CONNS": "5"},
+		"request >= write timeout": {"HTTP_REQUEST_TIMEOUT": "40s", "HTTP_WRITE_TIMEOUT": "30s"},
+		"same listen address":      {"HTTP_ADDR": ":9000", "OPS_ADDR": ":9000"},
+		"bad listen address":       {"HTTP_ADDR": "8080"},
+	}
+	for name, extra := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := baseEnv()
+			for k, v := range extra {
+				env[k] = v
+			}
+			if _, err := Load(FromMap(env, nil), ComponentAPI); err == nil {
+				t.Fatal("expected validation error")
+			}
+		})
+	}
+}
+
+func TestSecretNeverPrints(t *testing.T) {
+	s := Secret("hunter2")
+	for _, out := range []string{
+		s.String(),
+		fmt.Sprintf("%v", s),
+		//lint:ignore S1025 deliberately exercising the %s verb, which must not reveal the secret
+		fmt.Sprintf("%s", s),
+		fmt.Sprintf("%#v", s),
+		fmt.Sprintf("%+v", struct{ P Secret }{s}),
+		s.LogValue().String(),
+	} {
+		if strings.Contains(out, "hunter2") {
+			t.Errorf("secret leaked in %q", out)
+		}
+	}
+	b, err := json.Marshal(struct{ P Secret }{s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "hunter2") {
+		t.Errorf("secret leaked in JSON: %s", b)
+	}
+	if s.Reveal() != "hunter2" || !s.IsSet() {
+		t.Error("Reveal must return the raw value")
+	}
+	if Secret("").String() != "" {
+		t.Error("empty secret should print empty")
+	}
+}
