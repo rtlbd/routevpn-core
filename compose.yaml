@@ -159,7 +159,7 @@ services:
         condition: service_completed_successfully
 
   nginx:
-    image: nginxinc/nginx-unprivileged:1.28-alpine
+    image: nginxinc/nginx-unprivileged:1.31-alpine
     restart: unless-stopped
     ports:
       - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
