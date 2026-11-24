@@ -40,7 +40,7 @@ x-app-env: &app-env
 
 services:
   postgres:
-    image: postgres:17.12-alpine
+    image: postgres:18.6-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-routevpn}
@@ -48,7 +48,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-routevpn}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      # PostgreSQL 18+ images keep data in /var/lib/postgresql/18/docker and
+      # declare /var/lib/postgresql as the volume. Mounting the old .../data
+      # path would leave the database outside this named volume.
+      - pgdata:/var/lib/postgresql
     networks: [backend]
     ports:
       # Bound to loopback for local tooling and `make test-integration`.
@@ -66,7 +69,7 @@ services:
       start_period: 10s
 
   valkey:
-    image: valkey/valkey:8.1.12-alpine
+    image: valkey/valkey:9.2.0-alpine
     restart: unless-stopped
     # Cache/coordination only: no persistence, and writes fail instead of
     # silently evicting keys when memory is exhausted.
@@ -159,7 +162,10 @@ services:
         condition: service_completed_successfully
 
   nginx:
-    image: nginxinc/nginx-unprivileged:1.28-alpine
+    image: nginx:1.31.9-alpine3.24
+    # The official image starts as root. Run it as its unprivileged "nginx"
+    # user (UID 101): nginx.conf listens on 8080 and keeps pid/temp files in /tmp.
+    user: "101:101"
     restart: unless-stopped
     ports:
       - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
@@ -184,7 +190,7 @@ services:
 
   prometheus:
     profiles: [observability]
-    image: prom/prometheus:v3.5.0
+    image: prom/prometheus:v3.16.0
     restart: unless-stopped
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -202,7 +208,7 @@ services:
 
   grafana:
     profiles: [observability]
-    image: grafana/grafana:12.1.1
+    image: grafana/grafana:13.3.1
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}

@@ -17,8 +17,8 @@ flowchart TB
     MIG[migrate<br/>one-shot]
   end
   subgraph Data
-    PG[(PostgreSQL 17<br/>source of truth)]
-    VK[(Valkey 8.1<br/>cache, coordination)]
+    PG[(PostgreSQL 18<br/>source of truth)]
+    VK[(Valkey 9.2<br/>cache, coordination)]
   end
   subgraph Node["Each VPN node"]
     AGT[RouteVPN Agent]

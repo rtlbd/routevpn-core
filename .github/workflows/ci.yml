@@ -38,10 +38,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: gofmt
@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17.12-alpine
+        image: postgres:18.6-alpine
         env:
           POSTGRES_USER: routevpn
           POSTGRES_PASSWORD: ci-only-password
@@ -71,7 +71,7 @@ jobs:
           --health-cmd "pg_isready -U routevpn -d routevpn"
           --health-interval 5s --health-timeout 5s --health-retries 20
       valkey:
-        image: valkey/valkey:8.1.12-alpine
+        image: valkey/valkey:9.2.0-alpine
         ports: ["6379:6379"]
         options: >-
           --health-cmd "valkey-cli ping"
@@ -80,17 +80,17 @@ jobs:
       ROUTEVPN_TEST_DATABASE_URL: postgres://routevpn:ci-only-password@127.0.0.1:5432/routevpn?sslmode=disable
       ROUTEVPN_TEST_VALKEY_ADDR: 127.0.0.1:6379
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Tests with race detector and coverage
         run: go test -race -count=1 -coverprofile=coverage.out ./...
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -n 1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: coverage
           path: coverage.out
@@ -102,7 +102,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17.12-alpine
+        image: postgres:18.6-alpine
         env:
           POSTGRES_USER: routevpn
           POSTGRES_PASSWORD: ci-only-password
@@ -115,10 +115,10 @@ jobs:
       DATABASE_URL: postgres://routevpn:ci-only-password@127.0.0.1:5432/routevpn?sslmode=disable
       APP_ENV: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build migrate
@@ -141,10 +141,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: govulncheck
@@ -155,10 +155,10 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build api, worker, migrate
@@ -175,7 +175,7 @@ jobs:
     timeout-minutes: 30
     needs: [lint, test]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Validate compose files
@@ -209,10 +209,10 @@ jobs:
     timeout-minutes: 30
     needs: [docker]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Generate throwaway secrets

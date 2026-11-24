@@ -96,3 +96,42 @@ readiness claim.
 Review Phase 1. Once it is accepted, start Phase 2 (Identity) with a
 detailed design update of `modules/auth.md`, `users.md`, `admin-rbac.md` and
 `audit-logs.md`.
+
+## Post-Phase-1 updates
+
+### 2026-11-24: Dependabot updates applied
+
+All pending Dependabot version bumps were applied together, because the pins
+are duplicated across `compose.yaml`, `.github/workflows/ci.yml` and the docs.
+
+| Component | From | To |
+|---|---|---|
+| PostgreSQL image (compose and CI) | 17.12-alpine | **18.6-alpine** (major) |
+| Valkey image (compose and CI) | 8.1.12-alpine | **9.2.0-alpine** (major) |
+| nginx | 1.28-alpine (unprivileged) | 1.31.9-alpine3.24 (official image, `user: "101:101"`) |
+| Prometheus | v3.5.0 | v3.16.0 |
+| Grafana | 12.1.1 | 13.3.1 |
+| actions/checkout, actions/setup-go, actions/upload-artifact | v4 / v5 / v4 | v7 |
+
+Required change beyond the version numbers: the `pgdata` volume is now mounted
+at `/var/lib/postgresql` (PostgreSQL 18 image layout).
+
+Verification (all executed):
+
+- Full test suite with `-race` against PostgreSQL 18.6 and Valkey 9.2.0:
+  **134 passed, 0 failed, 0 skipped**.
+- Fresh stack with the observability profile from empty volumes: every service
+  healthy, `migrate` exited 0, migrations at version 2. Data survives a
+  Postgres restart (volume mount verified).
+- `make e2e`: 5/5 pass. Query-string leak probe: 0 occurrences in all logs.
+- Prometheus (v3.16): both targets up, 7 rules loaded, `promtool check config` passes.
+- Grafana 13.3.1: healthy, the provisioned Prometheus datasource reports OK.
+- nginx 1.31: `nginx -t` passes for the HTTP and TLS sites.
+- `make compose-config` and `actionlint`: pass.
+- PostgreSQL 18 on a PostgreSQL 17 data volume: refuses to start (exit 1,
+  explicit message), with no data change.
+
+**Not verified:** the `actions/*@v7` bumps. They can only run on GitHub.
+`setup-go` and `checkout` v7 use a newer Node runtime in the action, so
+self-hosted runners must be recent enough for it (see the action's release
+notes). The `docker-runner` version should be checked before relying on CI.
