@@ -51,7 +51,7 @@ jobs:
         run: |
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock:ro \
-            aquasec/trivy:0.65.0 image \
+            aquasec/trivy:0.76.2 image \
             --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
             --scanners vuln --no-progress \
             --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \

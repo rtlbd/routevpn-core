@@ -152,8 +152,12 @@ func TestRunServersGracefulShutdownSequence(t *testing.T) {
 	}
 }
 
+// get performs one request on a connection that is never reused. A shared,
+// keep-alive transport can leave a dialled-but-unused connection open, which
+// http.Server.Shutdown treats as active for up to 5 seconds and which made
+// the graceful-shutdown test flaky on Go 1.27.
 func get(addr string) int {
-	c := http.Client{Timeout: time.Second}
+	c := http.Client{Timeout: time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 	resp, err := c.Get("http://" + addr + "/")
 	if err != nil {
 		return 0
