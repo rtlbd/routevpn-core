@@ -1,0 +1,36 @@
+# Secret scanning over the full git history (config: .gitleaks.toml).
+# Findings are redacted in the logs. Runs gitleaks from its official image,
+# which needs Docker on the runner.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# No secrets are used.
+
+name: gitleaks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitleaks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: gitleaks
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Full history: a secret removed in a later commit is still leaked.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks
+        run: make gitleaks

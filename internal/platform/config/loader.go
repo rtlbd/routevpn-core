@@ -84,6 +84,12 @@ func (l *loader) intRange(key string, def, minV, maxV int) int {
 	return n
 }
 
+// int32Range is intRange for int32 fields. The result is always within
+// [minV, maxV] (or the default), so the conversion cannot overflow.
+func (l *loader) int32Range(key string, def, minV, maxV int32) int32 {
+	return int32(l.intRange(key, int(def), int(minV), int(maxV))) //nolint:gosec // bounded by minV and maxV, which are int32
+}
+
 func (l *loader) duration(key string, def, minV, maxV time.Duration) time.Duration {
 	v, ok := l.raw(key)
 	if !ok {

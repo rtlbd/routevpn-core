@@ -6,7 +6,8 @@
 |---|---|
 | Dependency CVEs (Go modules + stdlib, reachability-aware) | `make vuln` / CI `vulncheck` (govulncheck) |
 | Image CVEs (fixable HIGH/CRITICAL fail the build) | CI `docker` job (Trivy) |
-| Static analysis | `go vet`, staticcheck |
+| Static analysis | `go vet`, staticcheck, golangci-lint (gosec, errorlint, bodyclose, noctx, SQL close checks) |
+| Secret scanning (full git history, redacted output) | `make gitleaks` / CI `gitleaks` |
 | Non-root image | CI asserts `Config.User == nonroot:nonroot` |
 | Secret redaction in logs | `logger` tests, `middleware` access-log test, e2e query-string leak probe in CI |
 | No internal details in errors and probes | `httpx`, `health`, `api` tests, e2e |

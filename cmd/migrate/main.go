@@ -52,7 +52,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprint(stderr, usage)
+		_, _ = fmt.Fprint(stderr, usage)
 		return 2
 	}
 	confirm := slices.Contains(args, "--confirm")
@@ -74,7 +74,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		log.Error("cannot initialise migrator", slog.String("error", err.Error()))
 		return 1
 	}
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	// The database may still be starting (e.g. first compose up).
 	if err := startup.WaitFor(ctx, cfg.Startup.DependencyTimeout, log, "postgresql", func(ctx context.Context) error {
@@ -88,7 +88,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err := execute(ctx, m, args, confirm, cfg.Env, stdout, log); err != nil {
 		log.Error("migration command failed", slog.String("command", args[0]), slog.String("error", err.Error()))
 		if errors.Is(err, errUsage) {
-			fmt.Fprint(stderr, usage)
+			_, _ = fmt.Fprint(stderr, usage)
 			return 2
 		}
 		return 1
@@ -138,7 +138,7 @@ func execute(ctx context.Context, m *database.Migrator, args []string, confirm b
 			if !s.AppliedAt.IsZero() {
 				applied = s.AppliedAt.UTC().Format(time.RFC3339)
 			}
-			fmt.Fprintf(out, "%-8d %-10s %-25s %s\n", s.Source.Version, s.State, applied, s.Source.Path)
+			_, _ = fmt.Fprintf(out, "%-8d %-10s %-25s %s\n", s.Source.Version, s.State, applied, s.Source.Path)
 		}
 		return nil
 	case "version":
@@ -149,7 +149,7 @@ func execute(ctx context.Context, m *database.Migrator, args []string, confirm b
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(out, "current=%d latest=%d pending=%t\n", cur, latest, cur < latest)
+		_, _ = fmt.Fprintf(out, "current=%d latest=%d pending=%t\n", cur, latest, cur < latest)
 		return nil
 	case "down":
 		if len(args) != 1 {

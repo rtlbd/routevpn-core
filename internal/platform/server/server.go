@@ -42,7 +42,7 @@ func Listen(opts Options, log *slog.Logger) (*Server, error) {
 	if opts.ShutdownTimeout == 0 {
 		opts.ShutdownTimeout = 15 * time.Second
 	}
-	ln, err := net.Listen("tcp", opts.Addr)
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", opts.Addr)
 	if err != nil {
 		return nil, fmt.Errorf("%s server: listen on %s: %w", opts.Name, opts.Addr, err)
 	}
@@ -81,7 +81,7 @@ func (s *Server) Serve(ctx context.Context) error {
 	}
 
 	s.log.Info("http server shutting down", slog.Duration("timeout", s.opts.ShutdownTimeout))
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), s.opts.ShutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.opts.ShutdownTimeout)
 	defer cancel()
 	if err := s.srv.Shutdown(shutdownCtx); err != nil {
 		_ = s.srv.Close()

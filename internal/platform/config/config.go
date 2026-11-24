@@ -174,8 +174,8 @@ func Load(src Source, component Component) (Config, error) {
 
 	c.Database = DatabaseConfig{
 		URL:               l.secret("DATABASE_URL", true),
-		MaxConns:          int32(l.intRange("DATABASE_MAX_CONNS", 20, 1, 1000)),
-		MinConns:          int32(l.intRange("DATABASE_MIN_CONNS", 2, 0, 1000)),
+		MaxConns:          l.int32Range("DATABASE_MAX_CONNS", 20, 1, 1000),
+		MinConns:          l.int32Range("DATABASE_MIN_CONNS", 2, 0, 1000),
 		MaxConnLifetime:   l.duration("DATABASE_MAX_CONN_LIFETIME", time.Hour, time.Minute, 24*time.Hour),
 		MaxConnIdleTime:   l.duration("DATABASE_MAX_CONN_IDLE_TIME", 15*time.Minute, time.Second, 24*time.Hour),
 		HealthCheckPeriod: l.duration("DATABASE_HEALTH_CHECK_PERIOD", 30*time.Second, time.Second, time.Hour),

@@ -47,7 +47,7 @@ func NewDatabase(t testing.TB) string {
 	if err != nil {
 		t.Fatalf("dbtest: connect admin: %v", err)
 	}
-	defer conn.Close(context.Background())
+	defer func() { _ = conn.Close(context.Background()) }()
 
 	b := make([]byte, 6)
 	if _, err := rand.Read(b); err != nil {
@@ -65,7 +65,7 @@ func NewDatabase(t testing.TB) string {
 			t.Errorf("dbtest: cleanup connect: %v", err)
 			return
 		}
-		defer c.Close(context.Background())
+		defer func() { _ = c.Close(context.Background()) }()
 		if _, err := c.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)"); err != nil {
 			t.Errorf("dbtest: drop database %s: %v", name, err)
 		}
@@ -88,7 +88,7 @@ func NewMigratedPool(t testing.TB) (*pgxpool.Pool, string) {
 	if err != nil {
 		t.Fatalf("dbtest: migrator: %v", err)
 	}
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := m.Up(ctx); err != nil {

@@ -61,7 +61,7 @@ func TestMigrationsUpDownUpAndSchemaChecker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer m.Close()
+	defer func() { _ = m.Close() }()
 
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {

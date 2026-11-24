@@ -46,6 +46,8 @@ Each check is its own workflow file in `.github/workflows/`:
 | `lint.yml` | gofmt, go vet, staticcheck, `go mod verify`, tidy | `Format, vet, staticcheck, tidy` |
 | `test.yml` | unit and integration tests, `-race`, coverage (PostgreSQL + Valkey service containers) | `Tests (unit + integration, race detector)` |
 | `migrations.yml` | up, full rollback, up again, file naming | `Migration validation` |
+| `golangci-lint.yml` | golangci-lint (`.golangci.yml`) and its formatter check | `golangci-lint` |
+| `gitleaks.yml` | secret scan over the full git history (`.gitleaks.toml`) | `gitleaks` |
 | `vulncheck.yml` | govulncheck | `Dependency vulnerability scan` |
 | `build.yml` | build api, worker, migrate | `Build binaries` |
 | `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |

@@ -30,6 +30,7 @@ Use this for every pull request, and fully before each release. Items marked
 - ✅ Readiness and errors do not disclose internals
 - ✅ Production config validation (Valkey password, DB TLS unless waived, https CORS only)
 - ✅ Migrations: rollback guarded in production
+- ✅ gosec (via golangci-lint) and secret scanning of the full git history (gitleaks) in CI
 - ✅ CI uses least-privilege `permissions: contents: read`, no secrets, `persist-credentials: false`
 
 ## Before production (Phase 7 gate)

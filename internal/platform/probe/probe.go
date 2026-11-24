@@ -38,7 +38,7 @@ func Check(ctx context.Context, url string, timeout time.Duration) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("%s returned HTTP %d", url, resp.StatusCode)
@@ -51,11 +51,11 @@ func Check(ctx context.Context, url string, timeout time.Duration) error {
 func Main(listenAddr, path string, stderr io.Writer) int {
 	url, err := URLFor(listenAddr, path)
 	if err != nil {
-		fmt.Fprintln(stderr, "healthcheck:", err)
+		_, _ = fmt.Fprintln(stderr, "healthcheck:", err)
 		return 1
 	}
 	if err := Check(context.Background(), url, 3*time.Second); err != nil {
-		fmt.Fprintln(stderr, "healthcheck:", err)
+		_, _ = fmt.Fprintln(stderr, "healthcheck:", err)
 		return 1
 	}
 	return 0

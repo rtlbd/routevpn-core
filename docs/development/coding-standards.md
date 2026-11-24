@@ -13,7 +13,9 @@
 
 ## Go
 
-- `gofmt`, `go vet` and `staticcheck` must be clean (CI enforces all three).
+- `gofmt`, `go vet`, `staticcheck` and `golangci-lint` (`.golangci.yml`) must be clean; CI enforces all of them.
+  Linters enabled: errcheck, errorlint, gosec, bodyclose, noctx, sqlclosecheck, rowserrcheck, misspell, nolintlint, copyloopvar, exhaustive, plus gofmt and goimports (local prefix). `//nolint` needs a specific linter name and an explanation.
+  `contextcheck` is disabled on purpose (false positives in middleware closures).
 - `context.Context` is the first parameter of anything that does I/O. Never
   store contexts in structs.
 - Errors: wrap with `%w` and context (`fmt.Errorf("queue: claim: %w", err)`).
