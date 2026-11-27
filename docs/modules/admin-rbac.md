@@ -139,5 +139,6 @@ issue enrolment tokens or revoke certificates),
 - Reseller scoping (resellers acting on their own customers) arrived with
   the reseller module in Phase 6. It is authorised by the caller's reseller
   record and requires 2FA; the `reseller` role still grants nothing.
-- Database-level GRANT separation (application role without UPDATE/DELETE on
-  `audit_logs`) is part of Phase 7 hardening; until then a trigger enforces it.
+- Database-level GRANT separation arrived in Phase 7: the application role
+  has no UPDATE or DELETE on `audit_logs` and the other append-only tables
+  ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).

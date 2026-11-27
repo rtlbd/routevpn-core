@@ -9,19 +9,32 @@ storage ([pki.md](pki.md)). Losing the root key means a new hierarchy and
 re-enrolling every node; losing the issuing key means a new intermediate
 (existing node certificates keep working until renewal).
 
-## Logical backups (baseline)
+## Logical backups: `scripts/backup.sh`
 
 ```bash
-# Daily, from the host. Output is compressed custom format.
-docker compose exec -T postgres sh -c \
-  'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --compress=9' \
-  > /var/backups/routevpn/routevpn-$(date -u +%Y%m%dT%H%M%SZ).dump
+# Daily from the host, encrypted for an offline age key:
+BACKUP_AGE_RECIPIENT=age1… scripts/backup.sh /var/backups/routevpn
 ```
 
-- Encrypt before off-host transfer (for example `age` or `gpg` with an
-  offline key) and store in a different failure domain (object storage with
-  versioning and object lock).
-- Retention: 7 daily, 4 weekly, 12 monthly (adjust to legal requirements).
+The script writes, for one point in time:
+- `routevpn-<UTC>.dump`, a pg_dump custom-format archive (compressed), or
+  `.dump.age` when encrypted. **The plaintext never reaches the disk when
+  `BACKUP_AGE_RECIPIENT` is set.**
+- `routevpn-<UTC>.json`, holding the schema version, the SHA-256 of the
+  file, its size, and the row counts of the key tables (users,
+  subscriptions, devices, peers, audit log, transactions, usage ledger,
+  jobs).
+
+**Consistent on a live system.** The counts and the dump come from **one
+snapshot**: a session exports a REPEATABLE READ snapshot, and `pg_dump
+--snapshot` dumps exactly it. The counts therefore describe the dump, with
+no downtime. An unencrypted archive is also checked with `pg_restore --list`.
+
+What else to do with the files:
+- Copy them to a different failure domain, such as object storage with
+  versioning and object lock.
+- Retention: 7 daily, 4 weekly and 12 monthly (adjust to legal
+  requirements).
 
 ## Point-in-time recovery (recommended for production)
 
@@ -29,17 +42,28 @@ Use WAL archiving with a tool such as pgBackRest or WAL-G against object
 storage, or a managed PostgreSQL service with PITR. Targets: **RPO ≤ 5 min,
 RTO ≤ 1 h** (to be validated in Phase 7).
 
-## Restore procedure
+## Restore: `scripts/restore.sh`
 
 ```bash
-docker compose stop api worker nginx
-docker compose exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" --if-exists routevpn_restore && createdb -U "$POSTGRES_USER" routevpn_restore'
-docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d routevpn_restore --no-owner --exit-on-error' < backup.dump
-# verify: row counts, migrate version against the restored DB
-# then swap: rename databases (or point DATABASE_URL at routevpn_restore)
-docker compose run --rm migrate /app/migrate version
-docker compose up -d --wait
+AGE_IDENTITY_FILE=/secure/age.key scripts/restore.sh /var/backups/routevpn/routevpn-<UTC>.dump.age
 ```
+
+The script:
+1. **Checks the file** against the metadata's SHA-256. A modified file is
+   refused before anything is touched.
+2. **Asks for confirmation**: type the database name, or pass `--yes`.
+3. **Stops the services.** It stops api, worker, nodegw and nginx, and
+   starts PostgreSQL if needed.
+4. **Restores into a scratch database.** It creates the `routevpn_app`
+   group role if the cluster lacks it (a fresh cluster), restores into
+   `routevpn_restore`, and compares the row counts with the metadata.
+5. **Swaps the databases.** The current database becomes
+   `routevpn_pre_restore_<utc>`, which is kept for inspection: drop it by
+   hand later. The restored one takes its name, and database-level CONNECT
+   is limited to `routevpn_app` again, because pg_dump does not dump it.
+6. **Starts everything again.** It runs `migrate`, which re-provisions the
+   application role and applies newer migrations, starts the stack, and
+   runs `admin audit-verify`.
 
 After restoring to an earlier point in time, node state may be ahead of the
 database. Reconciliation converges nodes back to the database state:
@@ -56,6 +80,22 @@ would put their peers back on the nodes. Before re-enabling nodes:
 
 ## Testing
 
-Restore the latest backup into a scratch environment at least monthly, and
-record the duration (RTO evidence) and the result. **Not yet performed.**
-It is a Phase 7 exit criterion.
+Restore the latest backup into a scratch environment at least monthly.
+Record the duration (RTO evidence) and the result.
+
+**Drilled on 2026-11-27** (Phase 7), on the single-host compose stack, with
+data from the e2e and load tests: 409 users, 403 devices, 201 peers, 2 863
+audit records and 2 880 usage-ledger rows. The backups were taken live
+while the worker was running.
+
+| Step | Result |
+|---|---|
+| Backups | Plain and age-encrypted, 1.27 MB each, 0–1 s; snapshot row counts recorded |
+| Host loss: the whole stack and **all volumes deleted**, then `compose up postgres valkey` and `restore.sh` of the encrypted backup | **28.6 s** until every service was healthy. Audit chain intact (2 863 records); row counts matched. A fingerprint matched exactly: last audit hash, a hash over all users, total usage bytes. A load-test customer could sign in through Nginx. The services connected as the application role, and PUBLIC had no CONNECT. |
+| Same-cluster restore over a running stack (plain backup) | 23 s; checksum, counts and audit chain verified; databases swapped |
+| Tampered backup (one byte appended) | Refused at the checksum step; the running stack was untouched |
+
+These times are for a small database on one host. Larger databases scale
+roughly with the dump size; repeat the drill with production-sized data.
+**PITR (WAL archiving) has not been set up or drilled**, so the 5-minute
+RPO is not demonstrated: with daily dumps, the RPO is up to a day.

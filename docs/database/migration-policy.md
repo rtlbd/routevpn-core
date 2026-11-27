@@ -76,3 +76,5 @@ before it:
 | 00017 | usage | 6 | `usage_counters`, `usage_ledger` (append-only), `usage_daily`, `usage_terms`; revoke reason `bandwidth_exceeded` |
 | 00018 | notifications | 6 | `notifications` |
 | 00019 | business_permissions | 6 | seeds eight `payments:*`, `vouchers:*`, `resellers:*` and `usage:read` permissions; all to `superadmin` and `admin`, the four `:read` to `support` |
+| 00020 | app_role | 7 | `routevpn_app` group role and its privileges: append-only tables INSERT/SELECT only, no DDL; default privileges; PUBLIC CONNECT revoked |
+| 00021 | retention | 7 | indexes for pruning; `usage_ledger_guard()` and the SECURITY DEFINER `prune_usage_ledger()` |

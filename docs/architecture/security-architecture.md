@@ -56,8 +56,10 @@ flowchart LR
 ## Audit
 
 Audit records are written in the same transaction as the change, are
-append-only (triggers reject UPDATE, DELETE and TRUNCATE; separate database
-grants follow in Phase 7) and hash-chained (`hash = SHA-256(prev_hash ||
+append-only (triggers reject UPDATE, DELETE and TRUNCATE, and since Phase 7
+the services' database role has only INSERT and SELECT on them,
+[ADR-0022](architecture-decisions/0022-least-privilege-database-roles.md);
+the chain is verified daily) and hash-chained (`hash = SHA-256(prev_hash ||
 canonical_record)`), so tampering is detectable with `admin audit-verify`.
 See [modules/audit-logs.md](../modules/audit-logs.md) and
 [ADR-0013](architecture-decisions/0013-hash-chained-append-only-audit-log.md).

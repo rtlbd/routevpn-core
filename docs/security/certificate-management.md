@@ -11,7 +11,9 @@
 - Renewal: ACME (for example certbot or lego on the host, DNS-01 or
   HTTP-01) every 60 days for 90-day certificates. Reload with
   `docker compose exec nginx nginx -s reload`. Alert when expiry is under
-  14 days (blackbox exporter, Phase 7).
+  14 days. That needs an external probe (for example a blackbox exporter):
+  it is **not included** in the compose stack. The node gateway's own
+  certificates are alerted on (`RouteVPNNodeGatewayCertificateExpiring`).
 
 ## Internal PKI for Core ↔ Agent mTLS (implemented, Phase 4)
 

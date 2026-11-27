@@ -12,12 +12,24 @@
 - Publish images to a registry and deploy **by digest**
   (`ROUTEVPN_IMAGE=registry.example.com/routevpn-core@sha256:…`). Never
   build on production hosts.
+- **Releases (Phase 7).** Pushing a `vX.Y.Z` tag on `main` runs
+  `.github/workflows/release.yml`
+  ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).
+  - It builds the image, runs the non-root check and the Trivy gate,
+    generates an SPDX SBOM, and pushes to `ghcr.io/<owner>/<repo>:<tag>`.
+  - It attaches signed build-provenance and SBOM attestations.
+  - The run's summary shows the digest to deploy.
+  - Before deploying, verify the image:
+    `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`.
+  - The workflow has not run yet: it needs a tag push on GitHub.
 
 ## CI vs. deployment
 
-The workflows in `.github/workflows/` (one file per check) run only checks. It has no secrets and no
-deploy step. A deployment workflow, added when the target environment exists,
-must:
+The workflows in `.github/workflows/` (one file per check) run checks.
+`release.yml` builds, scans, pushes and attests images using only the
+workflow's `GITHUB_TOKEN`, and `dast.yml` runs a weekly OWASP ZAP baseline.
+None of them deploys. A deployment workflow, added when the target
+environment exists, must:
 
 - run on `workflow_dispatch` or a release tag, using a GitHub Environment
   with required reviewers
@@ -35,6 +47,11 @@ must:
    by the override), `PUBLIC_BIND=0.0.0.0`, `TLS_CERT_DIR=/etc/routevpn/tls`,
    `ROUTEVPN_IMAGE=<digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
    because PostgreSQL is co-located on the internal Docker network).
+   Set `POSTGRES_APP_PASSWORD` (`openssl rand -hex 24`): the services
+   connect as the least-privileged `POSTGRES_APP_USER`, which `migrate up`
+   provisions ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).
+   With a remote PostgreSQL, use `DATABASE_SSLMODE=verify-full` and mount the
+   CA (`sslrootcert=`).
    Identity settings: `SECRETS_DIR=/etc/routevpn/secrets` holding
    `jwt_private_key.pem` and `totp_encryption_key` (created as described in
    [secrets-management.md](../security/secrets-management.md)), and for the
@@ -185,6 +202,25 @@ the root is described in [pki.md](pki.md).
    heartbeat for 45 s, the worker marks their nodes unhealthy, and each needs
    3 good heartbeats to recover, so keep gateway restarts short.
 5. Smoke test, then watch error-rate and queue alerts.
+
+### Upgrading to Phase 7
+
+- **Add the application role's password.** Add `POSTGRES_APP_PASSWORD`
+  (and optionally `POSTGRES_APP_USER`) to `.env` before pulling the new
+  image. Compose refuses to start without it.
+  - The next `migrate up` (00020) creates the `routevpn_app` group role and
+    the login role, and moves the services onto it.
+  - The owner (`POSTGRES_USER`) needs CREATEROLE. The compose PostgreSQL's
+    owner is a superuser, so this already holds there.
+- **Production TLS rule.** A production `DATABASE_URL` without
+  `sslmode=verify-full` or `verify-ca` is now refused, unless
+  `DATABASE_ALLOW_INSECURE=true`, which the co-located compose database
+  already needs.
+- **Valkey ACL.** Valkey reads its password into an ACL file at start. It
+  is no longer on the command line, so nothing in `.env` changes.
+- **Retention.** The worker starts pruning old detail rows hourly; see the
+  `RETENTION_*_DAYS` settings. Check that the defaults match your legal
+  retention requirements **before** upgrading.
 
 ## Rollback
 

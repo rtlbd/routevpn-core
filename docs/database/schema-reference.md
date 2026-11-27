@@ -1319,8 +1319,9 @@ Down: drops the five new tables, removes the stream columns, and restores
 
 - `agent_commands`: pruned after 24 h by the worker task
   `agent_command_prune`.
-- `vpn_peers`, `vpn_peer_events` and `vpn_sessions`: kept. They are history
-  for support and later usage accounting; retention is a Phase 7 decision.
+- `vpn_peers`: kept (usage and session rows refer to them).
+  `vpn_peer_events` and ended `vpn_sessions`: pruned after 180 days by the
+  `data_retention` task since Phase 7 ([00021](#00021_retention)).
 
 ---
 
@@ -1653,3 +1654,59 @@ Seeded permissions (8, 30 in total):
 `:read` permissions.
 
 Down: deletes the grants, then the permissions.
+
+## 00020_app_role
+
+File: `migrations/00020_app_role.sql`. No tables change. Design:
+[ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md).
+
+- **The group role.** It creates the cluster-wide NOLOGIN role
+  `routevpn_app` if it is missing; this needs CREATEROLE. The login role
+  the services use is created by `migrate up` (`DATABASE_APP_USER`).
+- **Database access.** CONNECT and TEMPORARY on the database are revoked
+  from PUBLIC and granted to `routevpn_app`, when the migrating role owns
+  the database (otherwise a notice, and no change). PUBLIC has no CREATE on
+  the `public` schema; `routevpn_app` gets USAGE.
+
+| Objects | `routevpn_app` privileges |
+|---|---|
+| Every table, and those created later (default privileges) | SELECT, INSERT, UPDATE, DELETE |
+| `audit_logs`, `subscription_history`, `transactions`, `invoice_lines`, `reseller_transactions`, `usage_ledger` | **SELECT, INSERT** only |
+| `goose_db_version` | SELECT only |
+| Every sequence, and those created later | USAGE, SELECT |
+
+There are no TRUNCATE, REFERENCES or TRIGGER privileges, and no DDL. A new
+append-only table must revoke UPDATE and DELETE in its migration;
+`TestAppRolePrivileges` fails otherwise.
+
+**Down** revokes these privileges and restores PUBLIC's CONNECT. The
+cluster-wide role is left in place, because other databases may use it.
+
+## 00021_retention
+
+File: `migrations/00021_retention.sql`. Design:
+[ADR-0023](../architecture/architecture-decisions/0023-data-retention.md).
+
+**Indexes** for the `data_retention` task:
+- `usage_ledger (recorded_at)`;
+- `notifications (created_at) WHERE status <> 'pending'`;
+- `payment_events (processed_at) WHERE processed_at IS NOT NULL`;
+- `vpn_sessions (ended_at) WHERE ended_at IS NOT NULL`;
+- `vpn_peer_events (created_at)`.
+
+**Functions:**
+- `usage_ledger_guard()` replaces `ledger_reject_change()` as the row
+  trigger of `usage_ledger` (`usage_ledger_no_update_delete`). It allows a
+  DELETE only when the transaction-local setting
+  `routevpn.usage_ledger_prune` is `on` **and** the row is older than
+  90 days. Everything else raises `insufficient_privilege`, as before.
+  TRUNCATE stays rejected by `ledger_reject_change()`.
+- `prune_usage_ledger(cutoff timestamptz, max_rows integer) RETURNS bigint`
+  is SECURITY DEFINER, with `search_path = pg_catalog, public`.
+  - It refuses a cutoff less than 90 days ago, and `max_rows` outside
+    1–100 000 (`invalid_parameter_value`).
+  - It deletes the oldest rows first, with the setting on.
+  - EXECUTE is revoked from PUBLIC and granted to `routevpn_app`.
+
+**Down** drops the function, restores the original trigger and drops the
+indexes.

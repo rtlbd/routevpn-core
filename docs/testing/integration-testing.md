@@ -9,7 +9,7 @@ with `-race` and coverage, with:
 
 | Variable | Value |
 |---|---|
-| `ROUTEVPN_TEST_DATABASE_URL` | admin URL to the compose PostgreSQL (needs `CREATE DATABASE`) |
+| `ROUTEVPN_TEST_DATABASE_URL` | admin URL to the compose PostgreSQL (needs `CREATE DATABASE` and `CREATEROLE`) |
 | `ROUTEVPN_TEST_VALKEY_ADDR` / `_PASSWORD` | compose Valkey |
 
 ## Isolation
@@ -17,7 +17,14 @@ with `-race` and coverage, with:
 `internal/platform/database/dbtest`:
 
 - `NewDatabase(t)` creates `routevpn_test_<random>` and drops it (`WITH (FORCE)`) in `t.Cleanup`.
-- `NewMigratedPool(t)` also applies all migrations and returns a pool.
+- `NewMigratedPool(t)` also applies all migrations **as the owner** and
+  returns a pool connected as **`routevpn_test_app`**. That is a
+  least-privileged member of `routevpn_app`, created once per cluster
+  (Phase 7), so the whole integration suite runs with the production
+  privileges
+  ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).
+- Tests that tamper with append-only tables on purpose use
+  `NewMigratedOwnerPool(t)` or `OwnerPool(t, url)`.
 
 Each test therefore gets a pristine schema, so tests are independent and
 parallel-safe.

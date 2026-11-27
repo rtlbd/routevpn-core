@@ -30,8 +30,9 @@ built for.
 
 ## Consequences
 
-- API instances never need DDL privileges (enables a least-privilege DB role
-  in Phase 7).
+- API instances never need DDL privileges. This enabled the least-privilege
+  database role of Phase 7
+  ([ADR-0022](0022-least-privilege-database-roles.md)).
 - CI validates up → down-to 0 → up on every change, and a test asserts that
   rolling back leaves no tables behind.
 

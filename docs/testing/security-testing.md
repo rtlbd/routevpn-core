@@ -106,6 +106,22 @@
 | Bandwidth limit bypass | `TestBandwidthLimitEnforced`; `TestUsageEdgeCases` (a report waits for Connect's subscription lock) |
 | Voucher codes stored or replayed | Batch creation excluded from Idempotency-Key storage (`routes.go`); HTTP checks that batch reads never contain codes |
 
-## Per phase (planned)
-- Phase 7: external penetration test, DAST (OWASP ZAP baseline) against
-  staging, container benchmark (CIS Docker).
+## Phase 7 hardening
+
+| Threat | Test |
+|---|---|
+| A compromised service changes the schema, truncates tables, or rewrites the audit log or ledgers | `migrations` `TestAppRolePrivileges`: every table's privileges are pinned; DDL, TRUNCATE, disabling triggers, UPDATE/DELETE on append-only tables, CREATE FUNCTION/ROLE and GRANT are all refused to the application role. The **whole integration suite runs as that role**. |
+| A service run as a privileged role | `database` `TestConnectRefusesPrivilegedRoleInProduction` |
+| Provisioning abuse: making a superuser, or the migrating role itself, the application role; SQL in role names; plaintext passwords stored | `database` `TestEnsureAppLogin`; `migrate` `TestUpProvisionsTheApplicationRole` |
+| Usage-ledger detail deleted early or by the application | `vpn` `TestDataRetention`: no DELETE privilege; the prune function refuses less than 90 days; the trigger checks each row's age even with the flag set; the owner cannot delete without the function |
+| Audit tampering found late | `audit` `TestVerifyInBatchesAndTask`: tampering in a later batch is found, and the daily task's gauge drops to 0 |
+| Database traffic intercepted | Production refuses an `sslmode` that does not verify the server (config tests); `verify-full` was checked by hand against a TLS-only PostgreSQL |
+| Valkey password on a command line, or dangerous Valkey commands | Verified by hand: the password is not in `ps`; `FLUSHALL` returns `NOPERM`; unauthenticated clients are refused. The application works, as the e2e suite with the rate limiter passed. |
+| Backups altered or inconsistent | Drill: a tampered backup was refused; counts come from the dump's own snapshot ([backup-restore.md](../operations/backup-restore.md#testing)) |
+| Supply chain | Actions pinned to commit SHAs; the release image is Trivy-gated with signed provenance and SBOM (`release.yml`, not run yet) |
+| Web vulnerabilities through the edge | `dast.yml`: OWASP ZAP API scan seeded with the OpenAPI document, weekly; high-risk alerts fail the run. **Not run yet** (ZAP's image cannot be pulled in the development environment). |
+
+## Not done
+
+- **External penetration test.** It needs a third party.
+- **Container benchmark** (CIS Docker).
