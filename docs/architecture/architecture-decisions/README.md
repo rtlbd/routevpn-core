@@ -17,5 +17,9 @@ ADR-NNNN*.
 | [0008](0008-health-readiness-and-ops-listener.md) | Health, readiness and a separate ops listener | Accepted |
 | [0009](0009-repository-structure.md) | Repository structure deviations | Accepted |
 | [0010](0010-api-envelope-and-error-model.md) | REST response envelope and error model | Accepted |
+| [0011](0011-per-request-session-validation.md) | Validate the session on every request | Accepted |
+| [0012](0012-enumeration-safe-flows-and-worker-generated-tokens.md) | Enumeration-safe account flows and worker-generated e-mail tokens | Accepted |
+| [0013](0013-hash-chained-append-only-audit-log.md) | Hash-chained, append-only audit log in PostgreSQL | Accepted |
+| [0014](0014-identity-dependencies.md) | Identity dependencies | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

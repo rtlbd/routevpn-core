@@ -23,6 +23,10 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 | `RouteVPNJobBacklog` | too few workers, slow handlers, stuck dependency | `routevpn_jobs_in_flight` vs. `WORKER_CONCURRENCY`. Scale workers. |
 | `RouteVPNJobLeaseExpiries` | worker OOM-killed or crashed, timeouts too short | `docker compose logs worker`, container restarts, memory limits |
 | `RouteVPNDBPoolSaturated` | slow queries, pool too small | `pg_stat_activity` (filter `application_name`), raise `DATABASE_MAX_CONNS` carefully |
+| `RouteVPNRefreshTokenReuse` | stolen refresh tokens, or a client refreshing concurrently | audit log `action=auth.refresh_token_reused` (metadata `user_id`); look for one client version or one user |
+| `RouteVPNLoginRateLimited` | credential stuffing, a misbehaving client | audit `auth.login_failed` grouped by `client_ip`; edge blocks if one source |
+| `RouteVPNRateLimiterErrors` | Valkey down or unreachable from the API | Valkey container and `routevpn_dependency_up{dependency="valkey"}`. Sign-ins return 503 until it recovers (fail closed by design). |
+| `RouteVPNPeriodicTaskFailing` | DB errors in `auth_cleanup` | worker logs `msg="periodic task failed"` |
 
 ## Useful log queries (jq)
 

@@ -16,7 +16,11 @@ const (
 	requestIDKey ctxKey = iota
 	correlationIDKey
 	clientIPKey
+	userAgentKey
 )
+
+// MaxUserAgentLength bounds the stored User-Agent (audit, sessions).
+const MaxUserAgentLength = 512
 
 // MaxIDLength is the maximum accepted length of an externally supplied ID.
 const MaxIDLength = 128
@@ -82,4 +86,23 @@ func WithClientIP(ctx context.Context, ip netip.Addr) context.Context {
 func ClientIP(ctx context.Context) (netip.Addr, bool) {
 	v, ok := ctx.Value(clientIPKey).(netip.Addr)
 	return v, ok && v.IsValid()
+}
+
+// WithUserAgent returns a copy of ctx carrying the request's User-Agent,
+// truncated to MaxUserAgentLength bytes on a UTF-8 boundary.
+func WithUserAgent(ctx context.Context, ua string) context.Context {
+	if len(ua) > MaxUserAgentLength {
+		cut := MaxUserAgentLength
+		for cut > 0 && (ua[cut]&0xC0) == 0x80 {
+			cut--
+		}
+		ua = ua[:cut]
+	}
+	return context.WithValue(ctx, userAgentKey, ua)
+}
+
+// UserAgent returns the User-Agent stored in ctx, or "".
+func UserAgent(ctx context.Context) string {
+	v, _ := ctx.Value(userAgentKey).(string)
+	return v
 }

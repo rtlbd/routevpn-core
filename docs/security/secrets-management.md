@@ -7,10 +7,11 @@
 | PostgreSQL password (in `DATABASE_URL`) | api, worker, migrate | `DATABASE_URL` or `DATABASE_URL_FILE` | Rotate the DB role password, update the secret, rolling restart |
 | `VALKEY_PASSWORD` | api, valkey | env or `VALKEY_PASSWORD_FILE` | Update Valkey ACL, then the clients |
 | `GRAFANA_ADMIN_PASSWORD` | grafana | env | On staff change |
-| JWT signing keys (Phase 2) | api | `_FILE` (PEM), several keys with `kid` | Every 90 days, overlapping ([token-security.md](token-security.md)) |
+| JWT signing key (Ed25519, PKCS#8 PEM) | api | `AUTH_JWT_PRIVATE_KEY_FILE`; compose secret `jwt_private_key` | Every 90 days, overlapping via `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` ([token-security.md](token-security.md#rotation)) |
+| TOTP encryption key (32 bytes, base64) | api | `AUTH_TOTP_ENCRYPTION_KEY_FILE`; compose secret `totp_encryption_key` | No online rotation yet (re-encryption needed); back it up with the DB credentials |
 | Internal CA key + Core certs (Phase 4) | api/worker | files | [certificate-management.md](certificate-management.md) |
 | Payment provider keys and webhook secrets (Phase 6) | api, worker | `_FILE` | Per provider policy |
-| SMTP credentials (Phase 6) | worker | `_FILE` | Annually or on compromise |
+| SMTP credentials | worker | `SMTP_PASSWORD` or `SMTP_PASSWORD_FILE` | Annually or on compromise |
 | TLS edge certificate | nginx | `TLS_CERT_DIR` mount | ACME or 90-day renewal |
 | 3x-ui credentials | Agent (node-local only) | node config | Per node, never sent to Core |
 
@@ -68,5 +69,22 @@ secrets:
     file: /etc/routevpn/secrets/valkey_password
 ```
 
-Secret files are owned by root with mode `0400` on the host and are mounted
-read-only into containers.
+Docker Compose (without Swarm) bind-mounts secret files **with their host
+ownership and permissions**, and the application containers run as UID
+65532. Make each file readable by that user only, inside a directory only
+root can list:
+
+```bash
+install -d -m 0700 -o root -g root /etc/routevpn/secrets
+openssl genpkey -algorithm ed25519 -out /etc/routevpn/secrets/jwt_private_key.pem
+openssl rand -base64 32 > /etc/routevpn/secrets/totp_encryption_key
+chown 65532:65532 /etc/routevpn/secrets/*
+chmod 0400 /etc/routevpn/secrets/*
+```
+
+(A file owned by root with mode `0400` would not be readable inside the
+container.) `compose.yaml` mounts `jwt_private_key.pem` and
+`totp_encryption_key` from `${SECRETS_DIR:-./secrets}`; set
+`SECRETS_DIR=/etc/routevpn/secrets` in production. The development script
+`scripts/gen-dev-env.sh` uses mode `0644` files in a `0700` directory instead,
+because it runs as an unprivileged developer who cannot `chown`.

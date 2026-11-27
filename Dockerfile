@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
 #
-# RouteVPN Core image: one image, three binaries (/app/api, /app/worker,
-# /app/migrate). The runtime stage is distroless/static (no shell, no package
-# manager) and runs as the unprivileged "nonroot" user (UID 65532).
+# RouteVPN Core image: one image, four binaries (/app/api, /app/worker,
+# /app/migrate, /app/admin). The runtime stage is distroless/static (no
+# shell, no package manager) and runs as the unprivileged "nonroot" user (UID 65532).
 # See docs/operations/deployment.md.
 
 ARG GO_VERSION=1.27.4
@@ -27,13 +27,13 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     set -eu; \
     pkg=github.com/routetechnologies/routevpn-core/internal/platform/buildinfo; \
     ldflags="-s -w -X ${pkg}.version=${VERSION} -X ${pkg}.commit=${COMMIT} -X ${pkg}.buildTime=${BUILD_TIME}"; \
-    for cmd in api worker migrate; do \
+    for cmd in api worker migrate admin; do \
       go build -ldflags "${ldflags}" -o "/out/${cmd}" "./cmd/${cmd}"; \
     done
 
 FROM gcr.io/distroless/static-debian13:nonroot AS runtime
 LABEL org.opencontainers.image.title="routevpn-core" \
-      org.opencontainers.image.description="RouteVPN Core control plane (API, worker, migrate)" \
+      org.opencontainers.image.description="RouteVPN Core control plane (API, worker, migrate, admin CLI)" \
       org.opencontainers.image.source="https://github.com/routetechnologies/routevpn-core"
 COPY --from=build /out/ /app/
 USER nonroot:nonroot

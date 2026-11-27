@@ -7,7 +7,7 @@ SHELL := /usr/bin/env bash
 
 GO          ?= go
 PKGS        := ./...
-CMDS        := api worker migrate
+CMDS        := api worker migrate admin
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -25,6 +25,9 @@ GITLEAKS_VERSION ?= v8.30.1
 TEST_DB_URL     ?= postgres://$${POSTGRES_USER:-routevpn}:$${POSTGRES_PASSWORD}@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/$${POSTGRES_DB:-routevpn}?sslmode=disable
 TEST_VALKEY     ?= 127.0.0.1:$${VALKEY_HOST_PORT:-6379}
 E2E_BASE_URL    ?= http://127.0.0.1:8080
+E2E_MAILPIT_URL ?= http://127.0.0.1:8025
+E2E_ADMIN_EMAIL ?=
+E2E_ADMIN_PASSWORD ?=
 
 .PHONY: help
 help: ## Show this help
@@ -90,8 +93,10 @@ test-integration: deps-up ## Unit + integration tests against compose PostgreSQL
 	$(GO) test -race -count=1 -coverprofile=coverage.out $(PKGS)
 
 .PHONY: e2e
-e2e: ## Black-box tests against a running stack (E2E_BASE_URL)
-	ROUTEVPN_E2E_BASE_URL="$(E2E_BASE_URL)" $(GO) test -tags e2e -count=1 -v ./tests/e2e/...
+e2e: ## Black-box tests against a running stack (E2E_BASE_URL, E2E_MAILPIT_URL, E2E_ADMIN_EMAIL/PASSWORD)
+	ROUTEVPN_E2E_BASE_URL="$(E2E_BASE_URL)" ROUTEVPN_E2E_MAILPIT_URL="$(E2E_MAILPIT_URL)" \
+	ROUTEVPN_E2E_ADMIN_EMAIL="$(E2E_ADMIN_EMAIL)" ROUTEVPN_E2E_ADMIN_PASSWORD="$(E2E_ADMIN_PASSWORD)" \
+	$(GO) test -tags e2e -count=1 -v ./tests/e2e/...
 
 .PHONY: cover
 cover: ## Show the coverage summary from the last test-integration run
@@ -100,7 +105,7 @@ cover: ## Show the coverage summary from the last test-integration run
 ## --- Build -----------------------------------------------------------------
 
 .PHONY: build
-build: ## Build api, worker and migrate binaries into ./bin
+build: ## Build api, worker, migrate and admin binaries into ./bin
 	@mkdir -p bin
 	for c in $(CMDS); do CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/$$c ./cmd/$$c; done
 
@@ -110,7 +115,9 @@ docker-build: ## Build the container image ($(IMAGE))
 
 ## --- Local stack -----------------------------------------------------------
 
-.env:
+DEV_SECRETS := .env secrets/jwt_private_key.pem secrets/totp_encryption_key
+
+$(DEV_SECRETS):
 	./scripts/gen-dev-env.sh
 
 .PHONY: compose-config
@@ -121,11 +128,11 @@ compose-config: ## Validate compose files (base, observability, production)
 	@echo "compose configuration valid"
 
 .PHONY: deps-up
-deps-up: .env ## Start PostgreSQL and Valkey only
+deps-up: $(DEV_SECRETS) ## Start PostgreSQL and Valkey only
 	docker compose up -d --wait postgres valkey
 
 .PHONY: up
-up: .env ## Build and start the full stack
+up: $(DEV_SECRETS) ## Build and start the full stack
 	docker compose up -d --build --wait
 
 .PHONY: down
@@ -159,4 +166,4 @@ openapi-sync: ## Copy the canonical OpenAPI spec into docs/api/
 
 .PHONY: clean
 clean: ## Remove build output
-	rm -f bin/api bin/worker bin/migrate coverage.out
+	rm -f bin/api bin/worker bin/migrate bin/admin coverage.out

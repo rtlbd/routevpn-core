@@ -19,8 +19,8 @@
 | Phase | Deliverables | Depends on |
 |---|---|---|
 | 1. Foundation | config, logging, PostgreSQL, Valkey, migrations, **durable job queue**, API and worker processes with graceful shutdown, health/readiness/metrics, Docker, Compose, Nginx, Prometheus, Makefile, CI, docs | — |
-| 2. Identity | auth (Argon2id, JWT, rotating refresh), users, RBAC, audit, app-level rate limiting, idempotency-key store | 1 |
-| 3. Subscription & device | plans, subscriptions + history, devices + public keys, limits, revocation | 2 |
+| 2. Identity | auth (Argon2id, JWT, rotating refresh), users, RBAC, audit, app-level rate limiting (the idempotency-key store moved to Phase 3, see the Phase 2 report) | 1 |
+| 3. Subscription & device | idempotency-key store, plans, subscriptions + history, devices + public keys, limits, revocation | 2 |
 | 4. Node infrastructure | proto + gRPC server, mTLS PKI, enrolment, heartbeat, health, capacity | 1, 2 |
 | 5. VPN provisioning | 3x-ui/AWG verification gate, IPAM, scheduler, Agent adapter, provisioning state machine, reconciliation, sessions | 3, 4 |
 | 6. Business features | payments, billing, usage ledger, reseller, vouchers, notifications | 3, 5 |
@@ -184,3 +184,89 @@ Findings during the update:
 `upload-artifact`. This session's GitHub access is limited to this repository.
 They stay at v7, the versions Dependabot proposed. Go 1.27.5+ could not be
 downloaded here (the egress proxy refused it), so 1.27.4 is what was tested.
+
+## Phase 2 report
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | Migrations 00003 (identity), 00004 (RBAC + seeded catalogue and system roles), 00005 (append-only audit log); reversible | `migrations/`, [schema-reference.md](../database/schema-reference.md) |
+| 2 | Authentication: registration, e-mail verification, login, logout, EdDSA access tokens, rotating refresh tokens with reuse detection, password reset and change, optional TOTP 2FA with recovery codes, session listing and revocation, invitations, self-deletion | `internal/auth`, [modules/auth.md](../modules/auth.md) |
+| 3 | Login limits, IP rate limiting (Valkey, fail closed), suspension, brute-force protection | `internal/auth/limits.go`, `internal/platform/ratelimit` |
+| 4 | User management: profiles, lifecycle, admin search, update, suspend, reactivate, delete (anonymise) | `internal/users`, [modules/users.md](../modules/users.md) |
+| 5 | RBAC: permission catalogue, system and custom roles, assignment, route-permission table with coverage test, hierarchy and anti-escalation checks, staff 2FA requirement | `internal/admin`, `internal/app/api/v1`, [modules/admin-rbac.md](../modules/admin-rbac.md) |
+| 6 | Audit logging: same-transaction writes, redaction, hash chain, verification, admin search API | `internal/audit`, [modules/audit-logs.md](../modules/audit-logs.md) |
+| 7 | 38 REST operations on 29 paths under `/api/v1/{auth,profile,admin}`, with the OpenAPI 3.1 contract | `internal/app/api/v1`, `api/openapi/openapi.yaml` |
+| 8 | Worker: e-mail jobs (SMTP, worker-generated tokens), hourly cleanup task with advisory lock | `internal/auth/jobs.go`, `internal/platform/mail`, `internal/platform/periodic` |
+| 9 | Admin CLI: `create-superadmin` (password on stdin), `audit-verify` | `cmd/admin` |
+| 10 | Compose: key secrets, Mailpit (dev only), egress network for SMTP, `admin` tools service; production override requires real SMTP | `compose.yaml`, `deployments/compose.production.yaml` |
+| 11 | CI: e2e bootstraps a superadmin, runs identity flows through Mailpit, verifies the audit chain and scans logs for passwords | `.github/workflows/e2e.yml` |
+| 12 | Alerts for refresh-token reuse, login rate limiting, limiter errors, failing periodic tasks | `configs/prometheus/alerts.yml` |
+| 13 | Docs: modules, API guide and reference, error codes, configuration, schema, ER diagram, threat model, token security, secrets, 4 ADRs (0011–0014) | `docs/` |
+
+### Verification results (executed 2026-11-27, all observed)
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `gofmt -l` over all Go files | **pass**, none |
+| Vet | `go vet ./...` and `-tags e2e ./tests/...` | **pass** |
+| Static analysis | `make staticcheck` (v0.8.2) | **pass**, 0 findings |
+| Lint | `make golangci-lint` (v2.15.0) | **pass**, 0 issues (three gosec G101 false positives on identifier names were resolved by renaming, not suppressed) |
+| Dependency CVEs | `make vuln` (govulncheck v1.10.0) | **pass**, "No vulnerabilities found." |
+| Tests | `go test -race -count=1 ./...` against PostgreSQL 19.0 + Valkey 9.2.0 | **pass**: 198 top-level tests (plus 45 subtests) passed, 0 failed, **0 skipped**. Total statement coverage 68.5% (per-package accounting; `internal/app/api/v1` shows 9.1% in its own package but 79.8% when measured with the HTTP integration tests via `-coverpkg`). |
+| Flakiness | auth, app, users, admin, audit, ratelimit, periodic, admin CLI with `-race -count=3` | **pass** in all repetitions |
+| Concurrency | 10 concurrent refreshes of one token; 20 concurrent audit writers | **pass**: exactly one refresh wins; the audit chain stays linear |
+| OpenAPI | `openapi-spec-validator`; `TestOpenAPICoversRoutes`; error-code enum test | **pass**: valid 3.1; all 40 operations (31 paths) match the router; 18 error codes match the catalogue |
+| Route permissions | `TestAdminRoutesDeclarePermissions` | **pass**: all 18 admin routes in the permission table, all permissions known |
+| Image | `docker build` (CA-injection variant, see limitations) | **pass**: four binaries, user `nonroot:nonroot`, about 84 MB |
+| Image CVEs | Trivy 0.76.2, HIGH/CRITICAL, ignore-unfixed | **pass**: 0 findings (debian 13.8 base, api, worker, migrate, admin) |
+| Compose | `make compose-config` (base, observability, production) | **pass** |
+| Nginx | `nginx -t` with the new auth zone | **pass** |
+| Prometheus | `promtool check config` | **pass**, 11 rules |
+| Workflows | `actionlint` v1.7.12 | **pass** |
+| Stack startup | `docker compose up -d --wait` from empty volumes with an existing Phase 1 `.env` | **pass**: postgres, valkey, mailpit, api, worker, nginx healthy; migrate exited 0 |
+| E2E | `make e2e` with Mailpit and a CLI-created superadmin | **pass**, 7/7: the 5 Phase 1 probes plus registration → Mailpit → verification → login → refresh rotation → reuse revokes the session → password reset revokes sessions → logout → customer refused by admin API; superadmin → 2FA enrolment → admin API → recovery-code sign-in |
+| Audit chain | `admin audit-verify` after e2e | **pass**: "audit log intact: 18 entries verified" |
+| Log hygiene | all container logs scanned for the test passwords, tokens and a query-string probe | **pass**: 0 occurrences; no 5xx responses logged |
+| Secret files | root-owned `0400` vs. UID-65532-owned `0400` bind mounts | verified: only the latter is readable in the container (docs corrected accordingly) |
+
+### Defects found and fixed during verification
+
+- `GET /admin/users/{id}/roles` also required `users:read` (found while
+  reviewing the generated endpoint docs; regression test added).
+- Audit metadata redaction did not descend into arrays (found by review;
+  metadata is now normalised through JSON before redaction; test added).
+- Missing indexes on several foreign keys (`mfa_challenges.user_id`,
+  `user_roles.granted_by`, full indexes on token `user_id`/`session_id`).
+- Role validation errors named the wrong field and exposed internal text.
+- The cleanup task's log counts were redacted because their keys contained
+  "token".
+- OpenAPI omitted `invalid_mfa_code` on two operations and 400/415 on JSON
+  operations; one description linked a non-existent file.
+- The Phase 1 secrets guide recommended root-owned `0400` secret files, which
+  the non-root containers cannot read.
+
+### Deviations from the plan
+
+- **Idempotency-Key store moved to Phase 3.** No Phase 2 endpoint creates
+  billable state; it will be built with the first one that does.
+- Lockout uses a Valkey failure counter per address rather than progressive
+  delays recorded in PostgreSQL ([auth.md](../modules/auth.md#differences-from-the-original-baseline)).
+- Permissions are read per request instead of being embedded in the token
+  ([ADR-0011](../architecture/architecture-decisions/0011-per-request-session-validation.md)).
+- Audit verification is a CLI command, not a scheduled task.
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#identity-phase-2). In short:
+no load tests (Argon2id cost under concurrency is unmeasured), delivery
+tested only against Mailpit, no external security review, and no production
+readiness claim. The CI workflows for this change have not run yet at the
+time of writing.
+
+### Next step
+
+Review Phase 2. Once accepted, Phase 3 (subscription and device) starts
+with the idempotency-key store and the detailed designs of `plans.md`,
+`subscriptions.md` and `devices.md`.

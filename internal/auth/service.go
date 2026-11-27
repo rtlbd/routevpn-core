@@ -1,0 +1,917 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/routetechnologies/routevpn-core/internal/audit"
+	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
+	"github.com/routetechnologies/routevpn-core/internal/platform/database"
+	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
+	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/routetechnologies/routevpn-core/internal/users"
+)
+
+// Errors returned to the HTTP layer. Messages never reveal which check
+// failed beyond what the caller is entitled to know.
+var (
+	ErrInvalidCredentials  = errors.New("auth: invalid e-mail or password")
+	ErrAccountSuspended    = errors.New("auth: account suspended")
+	ErrInvalidToken        = errors.New("auth: invalid or expired token")
+	ErrInvalidRefreshToken = errors.New("auth: invalid refresh token")
+	ErrInvalidMFAToken     = errors.New("auth: invalid or expired MFA challenge")
+	ErrInvalidMFACode      = errors.New("auth: invalid authentication code")
+	ErrMFAAlreadyEnabled   = errors.New("auth: two-factor authentication is already enabled")
+	ErrMFANotEnabled       = errors.New("auth: two-factor authentication is not enabled")
+	ErrMFANotPending       = errors.New("auth: start two-factor setup first")
+	ErrSessionNotFound     = errors.New("auth: session not found")
+	ErrForbidden           = errors.New("auth: forbidden")
+	ErrSelfAction          = errors.New("auth: use the profile endpoints for your own account")
+	ErrSamePassword        = errors.New("auth: new password must differ from the current one")
+)
+
+// Lifetimes of single-use tokens.
+const (
+	verificationTTL = 24 * time.Hour
+	resetTTL        = 30 * time.Minute
+	inviteTTL       = 72 * time.Hour
+	challengeTTL    = 5 * time.Minute
+)
+
+// Permissions used by this module (members of the admin catalogue).
+const (
+	permUsersCreate    authctx.Permission = "users:create"
+	permSessionsRead   authctx.Permission = "sessions:read"
+	permSessionsRevoke authctx.Permission = "sessions:revoke"
+)
+
+// PermissionSource returns a user's effective permissions (internal/admin).
+type PermissionSource interface {
+	UserPermissions(ctx context.Context, db database.DBTX, userID uuid.UUID) ([]authctx.Permission, error)
+}
+
+// RoleGranter grants a role by name (internal/admin).
+type RoleGranter interface {
+	GrantRole(ctx context.Context, db database.DBTX, userID uuid.UUID, role string, grantedBy *uuid.UUID) error
+}
+
+// AccountDeleter anonymises an account inside a transaction (internal/users).
+type AccountDeleter interface {
+	DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, event audit.Event) error
+}
+
+// Config wires the service.
+type Config struct {
+	Pool          *pgxpool.Pool
+	Hasher        *Hasher
+	Tokens        *TokenIssuer
+	SecretBox     *SecretBox
+	Limiter       Limiter
+	Permissions   PermissionSource
+	Roles         RoleGranter
+	Accounts      AccountDeleter
+	RefreshTTL    time.Duration
+	SessionMaxAge time.Duration
+	TOTPIssuer    string
+	Log           *slog.Logger
+	Registerer    prometheus.Registerer
+	// DefaultRole is granted at registration ("customer").
+	DefaultRole string
+}
+
+// Service implements authentication use cases.
+type Service struct {
+	pool          *pgxpool.Pool
+	hasher        *Hasher
+	tokens        *TokenIssuer
+	box           *SecretBox
+	limiter       Limiter
+	perms         PermissionSource
+	roles         RoleGranter
+	accounts      AccountDeleter
+	repo          Repository
+	refreshTTL    time.Duration
+	sessionMaxAge time.Duration
+	totpIssuer    string
+	defaultRole   string
+	log           *slog.Logger
+	now           func() time.Time
+	ops           *prometheus.CounterVec
+}
+
+// NewService validates cfg and returns the service.
+func NewService(c Config) (*Service, error) {
+	if c.Pool == nil || c.Hasher == nil || c.Tokens == nil || c.SecretBox == nil || c.Limiter == nil ||
+		c.Permissions == nil || c.Roles == nil || c.Accounts == nil || c.Log == nil ||
+		c.RefreshTTL <= 0 || c.SessionMaxAge < c.RefreshTTL || c.TOTPIssuer == "" || c.DefaultRole == "" {
+		return nil, errors.New("auth: incomplete service configuration")
+	}
+	s := &Service{pool: c.Pool, hasher: c.Hasher, tokens: c.Tokens, box: c.SecretBox, limiter: c.Limiter,
+		perms: c.Permissions, roles: c.Roles, accounts: c.Accounts, refreshTTL: c.RefreshTTL,
+		sessionMaxAge: c.SessionMaxAge, totpIssuer: c.TOTPIssuer, defaultRole: c.DefaultRole, log: c.Log, now: time.Now}
+	s.ops = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "routevpn", Subsystem: "auth", Name: "operations_total",
+		Help: "Authentication operations by operation and result.",
+	}, []string{"operation", "result"})
+	if c.Registerer != nil {
+		c.Registerer.MustRegister(s.ops)
+	}
+	return s, nil
+}
+
+// Repo exposes the repository (implements users.AccountRevoker).
+func (s *Service) Repo() Repository { return s.repo }
+
+func (s *Service) observe(op, result string) { s.ops.WithLabelValues(op, result).Inc() }
+
+// TokenPair is the result of a successful login or refresh.
+type TokenPair struct {
+	AccessToken      string
+	AccessExpiresAt  time.Time
+	RefreshToken     string
+	RefreshExpiresAt time.Time
+	SessionID        uuid.UUID
+}
+
+// LoginResult is either a token pair or a second-factor challenge.
+type LoginResult struct {
+	Tokens       *TokenPair
+	MFARequired  bool
+	MFAToken     string
+	MFAExpiresAt time.Time
+}
+
+func enqueueEmail(ctx context.Context, tx pgx.Tx, kind string, payload any, idemKey string) error {
+	_, err := queue.Enqueue(ctx, tx, queue.EnqueueParams{
+		Kind: kind, Payload: payload, MaxAttempts: 8, Timeout: time.Minute, IdempotencyKey: idemKey,
+	})
+	return err
+}
+
+// Register creates an account and sends a verification e-mail. It reports
+// success even when the address is already registered (the existing owner
+// is notified instead), so registration cannot be used to discover accounts.
+func (s *Service) Register(ctx context.Context, email, password string) error {
+	if err := s.hit(ctx, ruleRegisterIP, ipKey(ctx)); err != nil {
+		return err
+	}
+	norm, err := users.NormalizeEmail(email)
+	if err != nil {
+		return &users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "must be a valid e-mail address"}}}
+	}
+	if err := ValidatePassword(password, norm); err != nil {
+		return err
+	}
+	hash, err := s.hasher.Hash(ctx, password)
+	if err != nil {
+		return err
+	}
+	errTaken := errors.New("taken")
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		u, err := users.Create(ctx, tx, norm, hash)
+		if errors.Is(err, users.ErrEmailTaken) {
+			return errTaken
+		}
+		if err != nil {
+			return err
+		}
+		if err := s.roles.GrantRole(ctx, tx, u.ID, s.defaultRole, nil); err != nil {
+			return err
+		}
+		if err := enqueueEmail(ctx, tx, KindSendVerificationEmail, userPayload{UserID: u.ID}, ""); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(u.ID, "auth.registered").Target("user", u.ID.String()))
+	})
+	if errors.Is(err, errTaken) {
+		s.observe("register", "existing_account")
+		return s.notifyExistingAccount(ctx, norm)
+	}
+	if err != nil {
+		return err
+	}
+	s.observe("register", "created")
+	return nil
+}
+
+func (s *Service) notifyExistingAccount(ctx context.Context, email string) error {
+	u, err := users.GetByEmail(ctx, s.pool, email)
+	if err != nil {
+		if errors.Is(err, users.ErrNotFound) {
+			return nil
+		}
+		return err
+	}
+	if u.Status != users.StatusActive && u.Status != users.StatusPendingVerification {
+		return nil
+	}
+	// At most one notice per account per hour, whatever the request rate.
+	key := fmt.Sprintf("%s:%d", u.ID, s.now().Unix()/3600)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := enqueueEmail(ctx, tx, KindSendAccountExistsNotice, userPayload{UserID: u.ID}, key); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.registration_existing_email"}.
+			Target("user", u.ID.String()))
+	})
+}
+
+// Login verifies a password. Accounts with two-factor authentication get a
+// challenge to complete with VerifyMFA.
+func (s *Service) Login(ctx context.Context, email, password string) (*LoginResult, error) {
+	if err := s.hit(ctx, ruleLoginIP, ipKey(ctx)); err != nil {
+		s.observe("login", "rate_limited")
+		return nil, err
+	}
+	norm, normErr := users.NormalizeEmail(email)
+	key := emailKey(norm, email)
+	d, err := s.limiter.Exceeded(ctx, ruleLoginFailures, key)
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if !d.Allowed {
+		s.observe("login", "rate_limited")
+		return nil, &RateLimitError{RetryAfter: d.RetryAfter}
+	}
+
+	var u *users.User
+	if normErr == nil {
+		u, err = users.GetByEmail(ctx, s.pool, norm)
+		if err != nil && !errors.Is(err, users.ErrNotFound) {
+			return nil, err
+		}
+	}
+	if u == nil || u.Status == users.StatusDeleted {
+		s.hasher.DummyVerify(ctx, password)
+		s.loginFailed(ctx, key, norm, nil, "unknown_account")
+		return nil, ErrInvalidCredentials
+	}
+	ok, rehash, verr := s.hasher.Verify(ctx, u.PasswordHash, password)
+	if verr != nil {
+		s.log.ErrorContext(ctx, "stored password hash is unusable", slog.String("user_id", u.ID.String()), slog.String("error", verr.Error()))
+	}
+	if !ok {
+		s.loginFailed(ctx, key, norm, u, "wrong_password")
+		return nil, ErrInvalidCredentials
+	}
+	if u.Status == users.StatusSuspended {
+		s.observe("login", "suspended")
+		_ = s.recordStandalone(ctx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.login_blocked"}.
+			Target("user", u.ID.String()).With("reason", "account_suspended"))
+		return nil, ErrAccountSuspended
+	}
+	if err := s.limiter.Reset(ctx, ruleLoginFailures, key); err != nil {
+		s.log.WarnContext(ctx, "could not reset login failure counter", slog.String("error", err.Error()))
+	}
+	if rehash {
+		if h, err := s.hasher.Hash(ctx, password); err == nil {
+			if err := users.SetPasswordHash(ctx, s.pool, u.ID, h); err != nil {
+				s.log.WarnContext(ctx, "password rehash failed", slog.String("error", err.Error()))
+			}
+		}
+	}
+
+	mfa, err := s.mfaEnabled(ctx, s.pool, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if mfa {
+		plain, hash, err := NewOpaqueToken()
+		if err != nil {
+			return nil, err
+		}
+		ip, _ := reqctx.ClientIP(ctx)
+		if err := s.repo.createChallenge(ctx, s.pool, u.ID, hash, challengeTTL, reqctx.UserAgent(ctx), ip); err != nil {
+			return nil, err
+		}
+		s.observe("login", "mfa_required")
+		return &LoginResult{MFARequired: true, MFAToken: plain, MFAExpiresAt: s.now().Add(challengeTTL)}, nil
+	}
+	var pair *TokenPair
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		pair, err = s.startSession(ctx, tx, u.ID, "password")
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.issueAccess(pair, u.ID); err != nil {
+		return nil, err
+	}
+	s.observe("login", "succeeded")
+	return &LoginResult{Tokens: pair}, nil
+}
+
+func (s *Service) loginFailed(ctx context.Context, key, norm string, u *users.User, reason string) {
+	s.observe("login", "failed")
+	if _, err := s.limiter.Hit(ctx, ruleLoginFailures, key); err != nil {
+		s.log.WarnContext(ctx, "could not record login failure", slog.String("error", err.Error()))
+	}
+	e := audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.login_failed"}.With("reason", reason)
+	if u != nil {
+		e = e.Target("user", u.ID.String())
+	}
+	// Only a syntactically valid address is stored: users sometimes type
+	// their password into the e-mail field.
+	if norm != "" {
+		e = e.With("email", norm)
+	}
+	if err := s.recordStandalone(ctx, e); err != nil {
+		s.log.ErrorContext(ctx, "audit of failed login failed", slog.String("error", err.Error()))
+	}
+}
+
+func (s *Service) recordStandalone(ctx context.Context, e audit.Event) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error { return audit.Record(ctx, tx, e) })
+}
+
+func (s *Service) mfaEnabled(ctx context.Context, db database.DBTX, userID uuid.UUID) (bool, error) {
+	var enabled bool
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_totp WHERE user_id = $1 AND enabled_at IS NOT NULL)`, userID).Scan(&enabled)
+	return enabled, err
+}
+
+// startSession creates a session and its first refresh token inside tx.
+func (s *Service) startSession(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string) (*TokenPair, error) {
+	ip, _ := reqctx.ClientIP(ctx)
+	sess, err := s.repo.CreateSession(ctx, tx, userID, reqctx.UserAgent(ctx), ip, s.sessionMaxAge)
+	if err != nil {
+		return nil, err
+	}
+	plain, hash, err := NewOpaqueToken()
+	if err != nil {
+		return nil, err
+	}
+	exp, err := s.repo.InsertRefreshToken(ctx, tx, sess.ID, hash, s.refreshTTL)
+	if err != nil {
+		return nil, err
+	}
+	if err := users.TouchLogin(ctx, tx, userID); err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(userID, "auth.login_succeeded").
+		Target("session", sess.ID.String()).With("method", method)); err != nil {
+		return nil, err
+	}
+	return &TokenPair{RefreshToken: plain, RefreshExpiresAt: exp, SessionID: sess.ID}, nil
+}
+
+func (s *Service) issueAccess(pair *TokenPair, userID uuid.UUID) error {
+	tok, exp, err := s.tokens.Issue(userID, pair.SessionID)
+	if err != nil {
+		return err
+	}
+	pair.AccessToken, pair.AccessExpiresAt = tok, exp
+	return nil
+}
+
+// VerifyMFA completes a login with a TOTP code or a recovery code.
+func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string) (*TokenPair, error) {
+	if err := s.hit(ctx, ruleMFAVerifyIP, ipKey(ctx)); err != nil {
+		return nil, err
+	}
+	hash, err := HashOpaqueToken(mfaToken)
+	if err != nil {
+		return nil, ErrInvalidMFAToken
+	}
+	var pair *TokenPair
+	var userID uuid.UUID
+	var outcome error
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		c, err := s.repo.lockChallenge(ctx, tx, hash)
+		if err != nil {
+			return err
+		}
+		if c == nil || !c.Valid {
+			outcome = ErrInvalidMFAToken
+			return nil
+		}
+		u, err := users.GetByIDForUpdate(ctx, tx, c.UserID)
+		if err != nil {
+			return err
+		}
+		if u.Status == users.StatusSuspended || u.Status == users.StatusDeleted {
+			outcome = ErrInvalidMFAToken
+			return s.repo.completeChallenge(ctx, tx, c.ID)
+		}
+		t, err := s.repo.lockTOTP(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if t == nil || !t.Enabled {
+			outcome = ErrInvalidMFAToken
+			return s.repo.completeChallenge(ctx, tx, c.ID)
+		}
+		method, ok, err := s.checkSecondFactor(ctx, tx, u.ID, t, code)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			attempts, err := s.repo.failChallenge(ctx, tx, c.ID)
+			if err != nil {
+				return err
+			}
+			outcome = ErrInvalidMFACode
+			// The failed attempt is committed (attempt counter, audit).
+			return audit.Record(ctx, tx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.mfa_failed"}.
+				Target("user", u.ID.String()).With("attempts", attempts))
+		}
+		if err := s.repo.completeChallenge(ctx, tx, c.ID); err != nil {
+			return err
+		}
+		userID = u.ID
+		pair, err = s.startSession(ctx, tx, u.ID, "password+"+method)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if outcome != nil {
+		s.observe("mfa_verify", "failed")
+		return nil, outcome
+	}
+	if err := s.issueAccess(pair, userID); err != nil {
+		return nil, err
+	}
+	s.observe("mfa_verify", "succeeded")
+	return pair, nil
+}
+
+// checkSecondFactor validates a TOTP code (consuming its time step) or a
+// recovery code (consuming the code) inside tx.
+func (s *Service) checkSecondFactor(ctx context.Context, tx pgx.Tx, userID uuid.UUID, t *totpRow, code string) (string, bool, error) {
+	if n := NormalizeRecoveryCode(code); n != "" {
+		ok, err := s.repo.useRecoveryCode(ctx, tx, userID, HashRecoveryCode(n))
+		return "recovery_code", ok, err
+	}
+	secret, err := s.box.Open(userID, t.Sealed)
+	if err != nil {
+		return "", false, err
+	}
+	step, ok := ValidateTOTP(secret, code, s.now(), t.LastUsedStep)
+	if !ok {
+		return "totp", false, nil
+	}
+	if err := s.repo.useTOTPStep(ctx, tx, userID, step, false); err != nil {
+		return "totp", false, err
+	}
+	return "totp", true, nil
+}
+
+// Refresh rotates a refresh token. Presenting an already used token (other
+// than an immediate retry) revokes the whole session: either the client or
+// an attacker holds a stolen copy, and we cannot tell which.
+func (s *Service) Refresh(ctx context.Context, token string) (*TokenPair, error) {
+	if err := s.hit(ctx, ruleRefreshIP, ipKey(ctx)); err != nil {
+		return nil, err
+	}
+	hash, err := HashOpaqueToken(token)
+	if err != nil {
+		return nil, ErrInvalidRefreshToken
+	}
+	var pair *TokenPair
+	var userID uuid.UUID
+	var result string
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		st, err := s.repo.lockRefreshToken(ctx, tx, hash)
+		if err != nil {
+			return err
+		}
+		switch {
+		case st == nil || !st.SessionActive:
+			result = "invalid"
+			return nil
+		case st.Used && st.UsedWithinRace:
+			result = "race"
+			return nil
+		case st.Used:
+			result = "reused"
+			if _, err := s.repo.RevokeSession(ctx, tx, st.SessionID, ReasonRefreshTokenReuse); err != nil {
+				return err
+			}
+			return audit.Record(ctx, tx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.refresh_token_reused"}.
+				Target("session", st.SessionID.String()).With("user_id", st.UserID.String()))
+		case st.Expired:
+			result = "expired"
+			return nil
+		}
+		u, err := users.GetByID(ctx, tx, st.UserID)
+		if err != nil {
+			return err
+		}
+		if u.Status == users.StatusSuspended || u.Status == users.StatusDeleted {
+			result = "inactive_account"
+			_, err := s.repo.RevokeSession(ctx, tx, st.SessionID, ReasonAccountSuspended)
+			return err
+		}
+		if err := s.repo.markRefreshTokenUsed(ctx, tx, st.TokenID); err != nil {
+			return err
+		}
+		plain, newHash, err := NewOpaqueToken()
+		if err != nil {
+			return err
+		}
+		exp, err := s.repo.InsertRefreshToken(ctx, tx, st.SessionID, newHash, s.refreshTTL)
+		if err != nil {
+			return err
+		}
+		if err := s.repo.touchSession(ctx, tx, st.SessionID); err != nil {
+			return err
+		}
+		result, userID = "succeeded", u.ID
+		pair = &TokenPair{RefreshToken: plain, RefreshExpiresAt: exp, SessionID: st.SessionID}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.observe("refresh", result)
+	if result != "succeeded" {
+		return nil, ErrInvalidRefreshToken
+	}
+	if err := s.issueAccess(pair, userID); err != nil {
+		return nil, err
+	}
+	return pair, nil
+}
+
+// Authenticate verifies an access token and loads the principal. The
+// session and account are checked on every request, so logout, revocation
+// and suspension take effect immediately rather than when the token expires.
+func (s *Service) Authenticate(ctx context.Context, accessToken string) (*authctx.Principal, error) {
+	uid, sid, err := s.tokens.Parse(accessToken)
+	if err != nil {
+		return nil, ErrInvalidAccessToken
+	}
+	row, err := s.repo.loadPrincipal(ctx, s.pool, uid, sid)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil || !row.Active ||
+		(row.Status != string(users.StatusActive) && row.Status != string(users.StatusPendingVerification)) {
+		return nil, ErrInvalidAccessToken
+	}
+	perms, err := s.perms.UserPermissions(ctx, s.pool, uid)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.repo.touchSession(ctx, s.pool, sid); err != nil {
+		s.log.WarnContext(ctx, "could not update session activity", slog.String("error", err.Error()))
+	}
+	return &authctx.Principal{UserID: uid, SessionID: sid, Email: row.Email, Status: row.Status,
+		MFAEnabled: row.MFAEnabled, Permissions: perms}, nil
+}
+
+// Logout revokes the caller's current session.
+func (s *Service) Logout(ctx context.Context, p *authctx.Principal) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := s.repo.RevokeSession(ctx, tx, p.SessionID, ReasonLogout); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.logout").Target("session", p.SessionID.String()))
+	})
+}
+
+// VerifyEmail consumes an e-mail verification token.
+func (s *Service) VerifyEmail(ctx context.Context, token string) error {
+	if err := s.hit(ctx, ruleTokenIP, ipKey(ctx)); err != nil {
+		return err
+	}
+	hash, err := HashOpaqueToken(token)
+	if err != nil {
+		return ErrInvalidToken
+	}
+	var outcome error
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		uid, ok, err := s.repo.consumeVerificationToken(ctx, tx, hash)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			outcome = ErrInvalidToken
+			return nil
+		}
+		if err := users.MarkEmailVerified(ctx, tx, uid); err != nil {
+			if errors.Is(err, users.ErrInvalidState) {
+				outcome = ErrInvalidToken
+				return nil
+			}
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(uid, "auth.email_verified").Target("user", uid.String()))
+	})
+	if err != nil {
+		return err
+	}
+	return outcome
+}
+
+// ResendVerification sends a new verification e-mail to an unverified caller.
+func (s *Service) ResendVerification(ctx context.Context, p *authctx.Principal) error {
+	if err := s.hit(ctx, ruleResendUser, "user:"+p.UserID.String()); err != nil {
+		return err
+	}
+	u, err := users.GetByID(ctx, s.pool, p.UserID)
+	if err != nil {
+		return err
+	}
+	if u.EmailVerified() {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return enqueueEmail(ctx, tx, KindSendVerificationEmail, userPayload{UserID: u.ID}, "")
+	})
+}
+
+// ForgotPassword sends a reset link if the address belongs to an account
+// that may sign in. It reports success in every case.
+func (s *Service) ForgotPassword(ctx context.Context, email string) error {
+	if err := s.hit(ctx, ruleForgotIP, ipKey(ctx)); err != nil {
+		return err
+	}
+	norm, err := users.NormalizeEmail(email)
+	if err != nil {
+		return nil
+	}
+	if err := s.hit(ctx, ruleForgotEmail, "email:"+norm); err != nil {
+		return err
+	}
+	u, err := users.GetByEmail(ctx, s.pool, norm)
+	if errors.Is(err, users.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if u.Status != users.StatusActive && u.Status != users.StatusPendingVerification {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := enqueueEmail(ctx, tx, KindSendResetEmail, resetPayload{UserID: u.ID, Purpose: PurposeReset}, ""); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.password_reset_requested"}.
+			Target("user", u.ID.String()))
+	})
+}
+
+// ResetPassword sets a new password with a reset or invitation token. It
+// also confirms the e-mail address (the token proves inbox control) and
+// signs out every session.
+func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) error {
+	if err := s.hit(ctx, ruleTokenIP, ipKey(ctx)); err != nil {
+		return err
+	}
+	hash, err := HashOpaqueToken(token)
+	if err != nil {
+		return ErrInvalidToken
+	}
+	uid, ok, err := s.repo.peekResetToken(ctx, s.pool, hash)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInvalidToken
+	}
+	u, err := users.GetByID(ctx, s.pool, uid)
+	if err != nil {
+		return err
+	}
+	if u.Status != users.StatusActive && u.Status != users.StatusPendingVerification {
+		return ErrInvalidToken
+	}
+	if err := validateNewPassword(newPassword, u.Email, "new_password"); err != nil {
+		return err
+	}
+	newHash, err := s.hasher.Hash(ctx, newPassword)
+	if err != nil {
+		return err
+	}
+	var outcome error
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		got, purpose, ok, err := s.repo.consumeResetToken(ctx, tx, hash)
+		if err != nil {
+			return err
+		}
+		if !ok || got != uid {
+			outcome = ErrInvalidToken
+			return nil
+		}
+		locked, err := users.GetByIDForUpdate(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
+		if locked.Status != users.StatusActive && locked.Status != users.StatusPendingVerification {
+			outcome = ErrInvalidToken
+			return nil
+		}
+		if err := users.SetPasswordHash(ctx, tx, uid, newHash); err != nil {
+			return err
+		}
+		if err := users.MarkEmailVerified(ctx, tx, uid); err != nil {
+			return err
+		}
+		n, err := s.repo.RevokeAllSessions(ctx, tx, uid, ReasonPasswordReset)
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
+			With("purpose", purpose).With("sessions_revoked", n))
+	})
+	if err != nil {
+		return err
+	}
+	if outcome != nil {
+		return outcome
+	}
+	if err := s.limiter.Reset(ctx, ruleLoginFailures, emailKey(u.Email, u.Email)); err != nil {
+		s.log.WarnContext(ctx, "could not reset login failure counter", slog.String("error", err.Error()))
+	}
+	return nil
+}
+
+// ChangePassword replaces the caller's password and signs out every other
+// session.
+func (s *Service) ChangePassword(ctx context.Context, p *authctx.Principal, current, next string) error {
+	if err := s.hit(ctx, rulePasswordUser, "user:"+p.UserID.String()); err != nil {
+		return err
+	}
+	if err := s.checkPassword(ctx, p, current); err != nil {
+		if errors.Is(err, ErrInvalidCredentials) {
+			if aerr := s.recordStandalone(ctx, audit.User(p.UserID, "auth.password_change_failed").Target("user", p.UserID.String())); aerr != nil {
+				s.log.ErrorContext(ctx, "audit of failed password change failed", slog.String("error", aerr.Error()))
+			}
+		}
+		return err
+	}
+	if current == next {
+		return ErrSamePassword
+	}
+	if err := validateNewPassword(next, p.Email, "new_password"); err != nil {
+		return err
+	}
+	hash, err := s.hasher.Hash(ctx, next)
+	if err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		if err := users.SetPasswordHash(ctx, tx, p.UserID, hash); err != nil {
+			return err
+		}
+		n, err := s.repo.RevokeOtherSessions(ctx, tx, p.UserID, p.SessionID, ReasonPasswordChanged)
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.password_changed").Target("user", p.UserID.String()).
+			With("sessions_revoked", n))
+	})
+}
+
+// ListOwnSessions returns the caller's active sessions.
+func (s *Service) ListOwnSessions(ctx context.Context, p *authctx.Principal) ([]Session, error) {
+	return s.repo.ListActiveSessions(ctx, s.pool, p.UserID)
+}
+
+// RevokeOwnSession signs out one of the caller's sessions.
+func (s *Service) RevokeOwnSession(ctx context.Context, p *authctx.Principal, sessionID uuid.UUID) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var owner uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT user_id FROM user_sessions WHERE id = $1 AND revoked_at IS NULL`, sessionID).Scan(&owner)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != p.UserID) {
+			return ErrSessionNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := s.repo.RevokeSession(ctx, tx, sessionID, ReasonUserRevoked); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.session_revoked").Target("session", sessionID.String()))
+	})
+}
+
+// checkTarget applies the admin privilege hierarchy for session management.
+func (s *Service) checkTarget(ctx context.Context, db database.DBTX, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) error {
+	if !actor.Has(perm) {
+		return ErrForbidden
+	}
+	if target == actor.UserID {
+		return ErrSelfAction
+	}
+	if _, err := users.GetByID(ctx, db, target); err != nil {
+		return err
+	}
+	perms, err := s.perms.UserPermissions(ctx, db, target)
+	if err != nil {
+		return err
+	}
+	if !actor.HasAll(perms) {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// AdminListSessions lists another user's active sessions.
+func (s *Service) AdminListSessions(ctx context.Context, actor *authctx.Principal, target uuid.UUID) ([]Session, error) {
+	if err := s.checkTarget(ctx, s.pool, actor, target, permSessionsRead); err != nil {
+		return nil, err
+	}
+	return s.repo.ListActiveSessions(ctx, s.pool, target)
+}
+
+// AdminRevokeSessions signs another user out everywhere.
+func (s *Service) AdminRevokeSessions(ctx context.Context, actor *authctx.Principal, target uuid.UUID) (int64, error) {
+	var n int64
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.checkTarget(ctx, tx, actor, target, permSessionsRevoke); err != nil {
+			return err
+		}
+		var err error
+		n, err = s.repo.RevokeAllSessions(ctx, tx, target, ReasonAdminRevoked)
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.sessions_revoked").
+			Target("user", target.String()).With("sessions_revoked", n))
+	})
+	return n, err
+}
+
+// InviteUser creates an account without a password and e-mails an
+// invitation to choose one.
+func (s *Service) InviteUser(ctx context.Context, actor *authctx.Principal, email string) (*users.User, error) {
+	if !actor.Has(permUsersCreate) {
+		return nil, ErrForbidden
+	}
+	norm, err := users.NormalizeEmail(email)
+	if err != nil {
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "must be a valid e-mail address"}}}
+	}
+	var out *users.User
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		u, err := users.Create(ctx, tx, norm, users.NoPassword)
+		if err != nil {
+			return err
+		}
+		if err := s.roles.GrantRole(ctx, tx, u.ID, s.defaultRole, &actor.UserID); err != nil {
+			return err
+		}
+		if err := enqueueEmail(ctx, tx, KindSendResetEmail, resetPayload{UserID: u.ID, Purpose: PurposeInvite}, ""); err != nil {
+			return err
+		}
+		out = u
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.user_created").Target("user", u.ID.String()))
+	})
+	return out, err
+}
+
+// DeleteOwnAccount anonymises the caller's account after confirming the
+// password and, when two-factor is enabled, a current second factor.
+func (s *Service) DeleteOwnAccount(ctx context.Context, p *authctx.Principal, password, code string) error {
+	if err := s.hit(ctx, ruleAccountDeleteUsr, "user:"+p.UserID.String()); err != nil {
+		return err
+	}
+	if err := s.checkPassword(ctx, p, password); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
+		if err != nil {
+			return err
+		}
+		if t != nil && t.Enabled {
+			_, ok, err := s.checkSecondFactor(ctx, tx, p.UserID, t, code)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return ErrInvalidMFACode
+			}
+		}
+		return s.accounts.DeleteAccount(ctx, tx, p.UserID, audit.User(p.UserID, "users.self_deleted").Target("user", p.UserID.String()))
+	})
+}
+
+// validateNewPassword applies the policy and reports violations under the
+// request field name.
+func validateNewPassword(password, email, field string) error {
+	err := ValidatePassword(password, email)
+	var ve *users.ValidationError
+	if errors.As(err, &ve) {
+		for i := range ve.Fields {
+			ve.Fields[i].Field = field
+		}
+	}
+	return err
+}

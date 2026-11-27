@@ -1,0 +1,459 @@
+// Package audit records an attributable, append-only, hash-chained audit
+// trail of security-relevant actions. Design: docs/modules/audit-logs.md.
+//
+// Each record's hash is SHA-256(prev_hash || canonical record). Records are
+// written inside the caller's transaction, after a transaction-scoped
+// advisory lock that serialises audit writes so the chain is linear. Write
+// the audit record as the last statement before commit to keep the lock short.
+package audit
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
+	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+)
+
+// ActorType identifies who performed an action.
+type ActorType string
+
+// Actor types.
+const (
+	ActorUser      ActorType = "user"
+	ActorSystem    ActorType = "system"
+	ActorAnonymous ActorType = "anonymous"
+)
+
+// Event is an audit record to write.
+type Event struct {
+	ActorType ActorType
+	// ActorID is required for ActorUser and must be empty otherwise.
+	ActorID    uuid.UUID
+	Action     string // e.g. "auth.login_succeeded"
+	TargetType string // e.g. "user"
+	TargetID   string
+	// Metadata is stored as a JSON object. Keys that look sensitive
+	// (password, token, secret, ...) are redacted before storage.
+	Metadata map[string]any
+}
+
+// User returns an event attributed to the given user.
+func User(id uuid.UUID, action string) Event {
+	return Event{ActorType: ActorUser, ActorID: id, Action: action}
+}
+
+// Target sets the event target.
+func (e Event) Target(typ, id string) Event {
+	e.TargetType, e.TargetID = typ, id
+	return e
+}
+
+// With adds metadata.
+func (e Event) With(key string, value any) Event {
+	m := make(map[string]any, len(e.Metadata)+1)
+	for k, v := range e.Metadata {
+		m[k] = v
+	}
+	m[key] = value
+	e.Metadata = m
+	return e
+}
+
+// lockKey serialises audit writes (pg_advisory_xact_lock).
+const lockKey int64 = 0x524f555445415544 // "ROUTEAUD"
+
+var (
+	actionPattern     = regexp.MustCompile(`^[a-z]+(\.[a-z_]+)+$`)
+	targetTypePattern = regexp.MustCompile(`^[a-z_]{1,50}$`)
+	genesis           = make([]byte, sha256.Size)
+)
+
+// ErrInvalidEvent reports an event that violates the audit schema.
+var ErrInvalidEvent = errors.New("audit: invalid event")
+
+// Record writes e inside tx. Request metadata (request and correlation IDs,
+// client IP, user agent) is taken from ctx.
+func Record(ctx context.Context, tx pgx.Tx, e Event) error {
+	if err := validate(e); err != nil {
+		return err
+	}
+	meta, err := sanitizeMetadata(e.Metadata)
+	if err != nil {
+		return fmt.Errorf("audit: metadata: %w", err)
+	}
+	r := row{
+		OccurredAt:    time.Now().UTC().Truncate(time.Microsecond),
+		ActorType:     string(e.ActorType),
+		Action:        e.Action,
+		TargetType:    e.TargetType,
+		TargetID:      e.TargetID,
+		RequestID:     reqctx.RequestID(ctx),
+		CorrelationID: reqctx.CorrelationID(ctx),
+		UserAgent:     reqctx.UserAgent(ctx),
+		Metadata:      meta,
+	}
+	if e.ActorType == ActorUser {
+		r.ActorID = e.ActorID.String()
+	}
+	if ip, ok := reqctx.ClientIP(ctx); ok {
+		// Use PostgreSQL's own text form so the hash can be recomputed from
+		// the stored inet value regardless of address-formatting rules.
+		if err := tx.QueryRow(ctx, `SELECT host($1::inet)`, ip.String()).Scan(&r.ClientIP); err != nil {
+			return fmt.Errorf("audit: normalise client ip: %w", err)
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockKey); err != nil {
+		return fmt.Errorf("audit: lock: %w", err)
+	}
+	prev := genesis
+	err = tx.QueryRow(ctx, `SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1`).Scan(&prev)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("audit: read chain head: %w", err)
+	}
+	hash, err := r.hash(prev)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO audit_logs (occurred_at, actor_type, actor_id, action, target_type, target_id,
+		                        request_id, correlation_id, client_ip, user_agent, metadata, prev_hash, hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12, $13)`,
+		r.OccurredAt, r.ActorType, nullStr(r.ActorID), r.Action, nullStr(r.TargetType), nullStr(r.TargetID),
+		nullStr(r.RequestID), nullStr(r.CorrelationID), nullStr(r.ClientIP), nullStr(r.UserAgent),
+		string(r.Metadata), prev, hash)
+	if err != nil {
+		return fmt.Errorf("audit: insert: %w", err)
+	}
+	return nil
+}
+
+func validate(e Event) error {
+	switch e.ActorType {
+	case ActorUser:
+		if e.ActorID == uuid.Nil {
+			return fmt.Errorf("%w: user actor requires an ID", ErrInvalidEvent)
+		}
+	case ActorSystem, ActorAnonymous:
+		if e.ActorID != uuid.Nil {
+			return fmt.Errorf("%w: %s actor must not have an ID", ErrInvalidEvent, e.ActorType)
+		}
+	default:
+		return fmt.Errorf("%w: unknown actor type %q", ErrInvalidEvent, e.ActorType)
+	}
+	if len(e.Action) > 100 || !actionPattern.MatchString(e.Action) {
+		return fmt.Errorf("%w: action %q", ErrInvalidEvent, e.Action)
+	}
+	if e.TargetType != "" && !targetTypePattern.MatchString(e.TargetType) {
+		return fmt.Errorf("%w: target type %q", ErrInvalidEvent, e.TargetType)
+	}
+	if len(e.TargetID) > 200 || (e.TargetID != "" && e.TargetType == "") {
+		return fmt.Errorf("%w: target id requires a target type and at most 200 bytes", ErrInvalidEvent)
+	}
+	return nil
+}
+
+// row is the canonical content covered by the hash.
+type row struct {
+	OccurredAt    time.Time
+	ActorType     string
+	ActorID       string
+	Action        string
+	TargetType    string
+	TargetID      string
+	RequestID     string
+	CorrelationID string
+	ClientIP      string
+	UserAgent     string
+	Metadata      json.RawMessage
+}
+
+func (r row) hash(prev []byte) ([]byte, error) {
+	// Field order is fixed by the struct; encoding/json emits it as declared.
+	c := struct {
+		V             int             `json:"v"`
+		OccurredAt    string          `json:"occurred_at"`
+		ActorType     string          `json:"actor_type"`
+		ActorID       string          `json:"actor_id"`
+		Action        string          `json:"action"`
+		TargetType    string          `json:"target_type"`
+		TargetID      string          `json:"target_id"`
+		RequestID     string          `json:"request_id"`
+		CorrelationID string          `json:"correlation_id"`
+		ClientIP      string          `json:"client_ip"`
+		UserAgent     string          `json:"user_agent"`
+		Metadata      json.RawMessage `json:"metadata"`
+	}{1, r.OccurredAt.UTC().Format("2006-01-02T15:04:05.000000Z"), r.ActorType, r.ActorID, r.Action,
+		r.TargetType, r.TargetID, r.RequestID, r.CorrelationID, r.ClientIP, r.UserAgent, r.Metadata}
+	b, err := json.Marshal(c)
+	if err != nil {
+		return nil, fmt.Errorf("audit: canonicalise: %w", err)
+	}
+	h := sha256.New()
+	h.Write(prev)
+	h.Write(b)
+	return h.Sum(nil), nil
+}
+
+// sanitizeMetadata converts m to plain JSON values (so structs, typed slices
+// and maps are all visible to redaction), redacts sensitive keys at any depth
+// and returns the canonical encoding.
+func sanitizeMetadata(m map[string]any) (json.RawMessage, error) {
+	if m == nil {
+		m = map[string]any{}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var plain map[string]any
+	if err := dec.Decode(&plain); err != nil {
+		return nil, err
+	}
+	return canonicalMetadata(redact(plain))
+}
+
+// canonicalMetadata produces a deterministic JSON encoding that can be
+// reproduced from the stored jsonb value: decode with UseNumber (keeps
+// numbers exact) and re-encode (encoding/json sorts map keys).
+func canonicalMetadata(m map[string]any) (json.RawMessage, error) {
+	if m == nil {
+		m = map[string]any{}
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return nil, err
+	}
+	return canonicalJSON(b)
+}
+
+func canonicalJSON(b []byte) (json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	if _, ok := v.(map[string]any); !ok {
+		return nil, errors.New("metadata must be a JSON object")
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > 16384 {
+		return nil, errors.New("metadata exceeds 16 KiB")
+	}
+	return out, nil
+}
+
+// redact replaces values of sensitive keys at any depth.
+func redact(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		if logger.IsSensitiveKey(k) {
+			out[k] = logger.RedactedValue
+			continue
+		}
+		out[k] = redactValue(v)
+	}
+	return out
+}
+
+// redactValue descends into objects and arrays (arrays of objects would
+// otherwise hide sensitive keys from redaction).
+func redactValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return redact(t)
+	case []any:
+		out := make([]any, len(t))
+		for i, e := range t {
+			out[i] = redactValue(e)
+		}
+		return out
+	default:
+		return v
+	}
+}
+
+func nullStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+// Entry is a stored audit record.
+type Entry struct {
+	ID            int64
+	OccurredAt    time.Time
+	ActorType     ActorType
+	ActorID       *uuid.UUID
+	Action        string
+	TargetType    string
+	TargetID      string
+	RequestID     string
+	CorrelationID string
+	ClientIP      string
+	UserAgent     string
+	Metadata      json.RawMessage
+}
+
+// Filter selects audit entries, newest first.
+type Filter struct {
+	ActorID    *uuid.UUID
+	Action     string
+	TargetType string
+	TargetID   string
+	From, To   *time.Time
+	// BeforeID is the pagination cursor: only entries with id < BeforeID.
+	BeforeID int64
+	Limit    int
+}
+
+// Querier is satisfied by pools, connections and transactions.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// List returns entries matching f, newest first, and the cursor for the
+// next page (0 when there is none).
+func List(ctx context.Context, db Querier, f Filter) ([]Entry, int64, error) {
+	if f.Limit < 1 || f.Limit > 100 {
+		return nil, 0, fmt.Errorf("%w: limit must be 1-100", ErrInvalidEvent)
+	}
+	var where []string
+	var args []any
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where = append(where, fmt.Sprintf(cond, len(args)))
+	}
+	if f.ActorID != nil {
+		add("actor_id = $%d", *f.ActorID)
+	}
+	if f.Action != "" {
+		add("action = $%d", f.Action)
+	}
+	if f.TargetType != "" {
+		add("target_type = $%d", f.TargetType)
+	}
+	if f.TargetID != "" {
+		add("target_id = $%d", f.TargetID)
+	}
+	if f.From != nil {
+		add("occurred_at >= $%d", *f.From)
+	}
+	if f.To != nil {
+		add("occurred_at < $%d", *f.To)
+	}
+	if f.BeforeID > 0 {
+		add("id < $%d", f.BeforeID)
+	}
+	q := `SELECT id, occurred_at, actor_type, actor_id, action, COALESCE(target_type, ''), COALESCE(target_id, ''),
+	             COALESCE(request_id, ''), COALESCE(correlation_id, ''), COALESCE(host(client_ip), ''),
+	             COALESCE(user_agent, ''), metadata::text
+	      FROM audit_logs`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ")
+	}
+	args = append(args, f.Limit+1)
+	q += fmt.Sprintf(" ORDER BY id DESC LIMIT $%d", len(args))
+	rows, err := db.Query(ctx, q, args...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("audit: list: %w", err)
+	}
+	entries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Entry, error) {
+		var e Entry
+		var meta string
+		err := row.Scan(&e.ID, &e.OccurredAt, &e.ActorType, &e.ActorID, &e.Action, &e.TargetType, &e.TargetID,
+			&e.RequestID, &e.CorrelationID, &e.ClientIP, &e.UserAgent, &meta)
+		e.Metadata = json.RawMessage(meta)
+		return e, err
+	})
+	if err != nil {
+		return nil, 0, fmt.Errorf("audit: list scan: %w", err)
+	}
+	var next int64
+	if len(entries) > f.Limit {
+		entries = entries[:f.Limit]
+		next = entries[len(entries)-1].ID
+	}
+	return entries, next, nil
+}
+
+// VerifyResult reports the outcome of a chain verification.
+type VerifyResult struct {
+	Checked int64
+	// BrokenAt is the id of the first record whose link or hash is wrong.
+	BrokenAt int64
+	Reason   string
+}
+
+// OK reports whether the whole chain verified.
+func (v VerifyResult) OK() bool { return v.BrokenAt == 0 }
+
+// Verify recomputes every hash in id order and checks every link.
+func Verify(ctx context.Context, db Querier) (VerifyResult, error) {
+	rows, err := db.Query(ctx, `
+		SELECT id, occurred_at, actor_type, COALESCE(actor_id::text, ''), action, COALESCE(target_type, ''),
+		       COALESCE(target_id, ''), COALESCE(request_id, ''), COALESCE(correlation_id, ''),
+		       COALESCE(host(client_ip), ''), COALESCE(user_agent, ''), metadata::text, prev_hash, hash
+		FROM audit_logs ORDER BY id`)
+	if err != nil {
+		return VerifyResult{}, fmt.Errorf("audit: verify: %w", err)
+	}
+	defer rows.Close()
+	var res VerifyResult
+	prev := genesis
+	for rows.Next() {
+		var r row
+		var id int64
+		var meta string
+		var storedPrev, storedHash []byte
+		if err := rows.Scan(&id, &r.OccurredAt, &r.ActorType, &r.ActorID, &r.Action, &r.TargetType, &r.TargetID,
+			&r.RequestID, &r.CorrelationID, &r.ClientIP, &r.UserAgent, &meta, &storedPrev, &storedHash); err != nil {
+			return res, fmt.Errorf("audit: verify scan: %w", err)
+		}
+		res.Checked++
+		if !bytes.Equal(storedPrev, prev) {
+			res.BrokenAt, res.Reason = id, "prev_hash does not match the preceding record (record removed or reordered)"
+			return res, nil
+		}
+		canon, err := canonicalJSON([]byte(meta))
+		if err != nil {
+			res.BrokenAt, res.Reason = id, "metadata is not canonicalisable"
+			return res, nil
+		}
+		r.Metadata = canon
+		want, err := r.hash(prev)
+		if err != nil {
+			return res, err
+		}
+		if !bytes.Equal(want, storedHash) {
+			res.BrokenAt, res.Reason = id, "hash does not match the record content (record modified)"
+			return res, nil
+		}
+		prev = storedHash
+	}
+	if err := rows.Err(); err != nil {
+		return res, fmt.Errorf("audit: verify rows: %w", err)
+	}
+	return res, nil
+}

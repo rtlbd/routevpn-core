@@ -1,42 +1,82 @@
 # Audit Logging
 
-- **Status:** Planned (Phase 2). No code yet. The package boundary is reserved at `internal/audit`.
-- **Purpose:** Keep an attributable, tamper-evident record of security-relevant actions.
+- **Status:** Implemented (Phase 2). Code: `internal/audit`.
+- **Purpose:** Keep an attributable, tamper-evident record of
+  security-relevant actions.
 
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
+## What is recorded
 
-## Scope
+Each entry: `occurred_at` (µs), actor (`user` with ID, `system`, or
+`anonymous`), `action` (`module.verb_object`, e.g. `admin.user_suspended`),
+target (`type`, `id`), request ID, correlation ID, client IP, user agent and a
+JSON `metadata` object (at most 16 KiB). Request fields come from the request
+context automatically.
 
-- Events: authentication (login, failures, logout, refresh reuse), admin actions, subscription changes, device revocations, node changes, provisioning events, payment events, security events
-- Fields: actor (user, staff, system, node), action, target type and ID, request and correlation IDs, client IP, user agent, before/after (redacted), timestamp
-- Hash chain: `hash = SHA-256(prev_hash || canonical_json(record))`. A verification job reports breaks.
+Phase 2 events are listed in [auth](auth.md#audit-events),
+[users](users.md#audit-events) and [admin-rbac](admin-rbac.md#admin-activity-tracking).
+Later phases add subscription, device, node, provisioning and payment events.
 
-## Data model
+## Rules
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+- **Same transaction as the change.** `audit.Record(ctx, tx, event)` takes
+  the caller's transaction: if the change rolls back, so does its audit entry,
+  and a committed change always has one. Outcomes that must be recorded even
+  though the request fails (a wrong MFA code, refresh token reuse) commit the
+  audit entry before the error is returned.
+- **Redaction.** Metadata keys that look sensitive (`password`, `token`,
+  `secret`, `otp`, `authorization`, … — the logger's list) are replaced with
+  `[REDACTED]` at any depth before storage. Callers still never pass secrets.
+- **Append-only.** Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on
+  `audit_logs` with SQLSTATE 42501, for every role including the owner unless
+  it disables triggers. (Separate database roles with INSERT/SELECT only follow
+  in Phase 7 hardening.)
+- **Hash chain.** Each row stores `prev_hash` (the previous row's `hash`, or
+  32 zero bytes for the first row) and
+  `hash = SHA-256(prev_hash || canonical_json(row))`, where the canonical JSON
+  is a fixed-order object (`v`, `occurred_at`, `actor_type`, `actor_id`,
+  `action`, `target_type`, `target_id`, `request_id`, `correlation_id`,
+  `client_ip`, `user_agent`, `metadata`) and the metadata is re-encoded with
+  sorted keys and exact numbers so it can be reproduced from the stored
+  `jsonb`. Writers serialise on a transaction-scoped advisory lock, so the
+  chain is linear even with many API instances.
 
-- `audit_logs`
+The chain makes modification, deletion and insertion detectable by anyone
+who can read the table; it does not prevent a database superuser from
+rewriting the whole chain. Ship verification results (and periodically the
+latest hash) to a separate system if that threat matters to you.
 
-## Invariants and security rules
+## Verification
 
-- Written in the same transaction as the change it records.
-- The application DB role gets INSERT and SELECT only on `audit_logs` (no UPDATE or DELETE), enforced with GRANTs in Phase 7 hardening plus a trigger that rejects UPDATE and DELETE.
-- Sensitive fields are redacted before persistence.
+```sh
+docker compose run --rm -T admin audit-verify
+# audit log intact: 1234 entries verified
+```
 
-## API surface (planned)
+`audit.Verify` recomputes every hash in id order and reports the first broken
+id and the reason (hash mismatch, or a `prev_hash` that does not match the
+previous row). The CLI exits 1 on a broken chain. The e2e CI job runs it after
+the test suite. Run it after restores and on a schedule.
 
-- `GET /api/v1/admin/audit-logs (filter by actor, target, action, time)`
+Cost: one write lock per audit entry, so audit writes are serialised. At
+Phase 2 volumes (authentication events) this is negligible; revisit if the
+rate exceeds a few hundred writes per second.
 
-## Background jobs
+## API
 
-- (periodic) audit chain verification
+`GET /api/v1/admin/audit-logs` (permission `audit:read`): filters `actor_id`,
+`action`, `target_type`, `target_id`, `from`, `to`; newest first, cursor on
+`id`, page size up to 100.
 
-All jobs use the durable queue ([ADR-0003](../architecture/architecture-decisions/0003-postgresql-job-queue.md)) and must be idempotent.
+## Tests
 
-## Required tests
+`internal/audit/audit_test.go`: chain continuity across transactions,
+rollback leaves no entry, concurrent writers produce a valid chain,
+redaction, verification detects modified and deleted rows (with triggers
+disabled by the test), validation of events. `migrations/schema_test.go`
+checks that UPDATE, DELETE and TRUNCATE are rejected.
 
-- chain verification detects modification
-- UPDATE/DELETE rejected
-- events emitted for each audited action
+## Not in Phase 2
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+- A scheduled verification task inside the worker (run the CLI from cron or
+  your scheduler until then).
+- Retention and archival: entries are kept indefinitely.

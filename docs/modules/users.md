@@ -1,41 +1,105 @@
 # User Management
 
-- **Status:** Planned (Phase 2). No code yet. The package boundary is reserved at `internal/users`.
-- **Purpose:** Own user profile data and the account lifecycle.
-
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
-
-## Scope
-
-- Profile (display name, locale, timezone) separate from credentials
-- Account status: `pending_verification → active → suspended → deleted` (deletion = anonymisation plus a retention window)
-- Arbitrary admin-visible metadata (JSONB, schema-validated keys)
-- Admin search and filtering (email prefix, status, created range, reseller) with cursor pagination
+- **Status:** Implemented (Phase 2). Code: `internal/users`.
+- **Purpose:** Own accounts and profiles: the account lifecycle, profile
+  editing and administrative user management. Credentials belong to
+  [auth](auth.md), roles to [admin-rbac](admin-rbac.md).
 
 ## Data model
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+`users` (credentials columns included) and `user_profiles` (1:1); see
+[schema-reference.md](../database/schema-reference.md#00003_identity).
 
-- `users`
-- `user_profiles`
+- E-mail addresses are trimmed and lower-cased (local part included, a
+  deliberate product decision against look-alike duplicates), must be a single
+  bare address with a dotted domain, and are unique (`users_email_uq`). The
+  database also rejects any address that is not lower case.
+- `metadata` is a free-form JSON object for administrators (at most 16 KiB,
+  keys 1–64 characters).
+- Profile: `display_name` (≤ 100 characters, no control characters), `locale`
+  (BCP 47 tag, default `en`), `timezone` (IANA name, default `UTC`; the time
+  zone database is embedded in the binary because the runtime image has none).
 
-## Invariants and security rules
+## Account lifecycle
 
-- Email is unique case-insensitively (`citext` or a lower() unique index).
-- Status transitions are validated in the domain service and audited.
-- Soft deletion only for users (legal and audit retention). PII is scrubbed on deletion.
+```mermaid
+stateDiagram-v2
+  [*] --> pending_verification: register / invite / CLI
+  pending_verification --> active: e-mail verified (or password reset)
+  pending_verification --> suspended: admin
+  active --> suspended: admin
+  suspended --> pending_verification: reactivate (never verified)
+  suspended --> active: reactivate (verified)
+  pending_verification --> deleted
+  active --> deleted
+  suspended --> deleted
+  deleted --> [*]
+```
 
-## API surface (planned)
+Database CHECK constraints keep the columns consistent with the status
+(`active` requires a verified address, `pending_verification` requires an
+unverified one, `suspended` if and only if `suspended_at` is set, `deleted` if
+and only if `deleted_at` is set), so an inconsistent row cannot be written
+even by a buggy caller. The service additionally requires a suspension reason
+(1–500 characters).
 
-- `GET/PATCH /api/v1/profile`
-- `GET /api/v1/admin/users`
-- `GET/PATCH /api/v1/admin/users/{id}`
-- `POST /api/v1/admin/users/{id}/suspend|reactivate`
+**Deletion is anonymisation.** In one transaction: every session is revoked,
+2FA material and pending single-use tokens are deleted, roles are removed, the
+e-mail becomes `deleted-<id>@deleted.invalid` (freeing the address), the
+password hash becomes unusable, metadata and profile fields are cleared, and
+the event is audited. The row stays so that audit records and future foreign
+keys (subscriptions, payments) remain meaningful.
 
-## Required tests
+## Authorization rules
 
-- status transition matrix
-- search pagination stability
-- authorization: users see only themselves
+Implemented in the service (not only in HTTP middleware):
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+- A user reads and edits only their own profile (`/api/v1/profile`). There is
+  no endpoint that takes another user's ID without an admin permission.
+- Administrative operations require the permission (`users:read`,
+  `users:write`, `users:suspend`, `users:delete`).
+- **No self-administration:** an administrator cannot update, suspend,
+  reactivate or delete their own account through the admin API.
+- **Privilege hierarchy:** an administrator can modify only accounts whose
+  permissions are a subset of their own (a `support` agent cannot suspend an
+  `admin`; an `admin` cannot delete a `superadmin`). Checked inside the
+  transaction with the target row locked.
+- Suspended and deleted accounts cannot edit their profile.
+
+## API
+
+| Endpoint | Permission |
+|---|---|
+| `GET /api/v1/profile`, `PATCH /api/v1/profile` | authenticated |
+| `GET /api/v1/admin/users` (search: `email_prefix`, `status`, `created_after`, `created_before`, cursor) | `users:read` |
+| `GET /api/v1/admin/users/{id}` | `users:read` |
+| `PATCH /api/v1/admin/users/{id}` (profile fields, `metadata`) | `users:write` |
+| `POST /api/v1/admin/users/{id}/suspend` (`reason`, 1–500 characters) | `users:suspend` |
+| `POST /api/v1/admin/users/{id}/reactivate` | `users:suspend` |
+| `DELETE /api/v1/admin/users/{id}` | `users:delete` |
+
+Search is newest first with a keyset cursor on `(created_at, id)`, so pages
+stay stable while new accounts are created. `email_prefix` is matched with
+`LIKE` after escaping `%`, `_` and `\`, and uses a `text_pattern_ops` index.
+Invitations (`POST /api/v1/admin/users`) are implemented by [auth](auth.md).
+
+## Audit events
+
+`users.profile_updated` (changed field names only), `users.self_deleted`,
+`admin.user_updated`, `admin.user_suspended` (with reason and number of
+revoked sessions), `admin.user_reactivated`, `admin.user_deleted`.
+
+## Tests
+
+`internal/users/users_test.go`: normalisation, profile validation, status
+transitions and anonymisation, search pagination and filters (including LIKE
+escaping), and authorization (permission, self-action,
+hierarchy) for every administrative operation. HTTP coverage in
+`internal/app/api/identity_integration_test.go`.
+
+## Not in Phase 2
+
+- Changing the e-mail address (needs re-verification of the new address).
+- Reseller scoping of user management (Phase 3 with the reseller module).
+- A retention job that purges anonymised rows (not needed while rows hold no
+  personal data).

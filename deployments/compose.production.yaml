@@ -36,9 +36,24 @@ services:
   worker:
     environment:
       APP_ENV: production
+      # A real SMTP relay is required; TLS mode "none" is refused in production.
+      SMTP_HOST: ${SMTP_HOST:?set SMTP_HOST to your SMTP relay}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-starttls}
+      SMTP_FROM: ${SMTP_FROM:?set SMTP_FROM, e.g. "RouteVPN <no-reply@example.com>"}
+      AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:?set AUTH_EMAIL_LINK_BASE_URL to the https URL of the client app}
     deploy:
       resources:
         limits: { cpus: "2", memory: 1g }
+
+  admin:
+    environment:
+      APP_ENV: production
+
+  mailpit:
+    # Development only: never started in production (no profile enables it).
+    profiles: [development-mail]
+    ports: !reset []
 
   nginx:
     ports: !override
@@ -64,6 +79,7 @@ services:
 
 networks:
   # No direct egress for the data tier. The API reaches the outside only via
-  # the edge network. (Phase 4 adds a dedicated network for Agent gRPC.)
+  # the edge network and the worker via the egress network (SMTP).
+  # (Phase 4 adds a dedicated network for Agent gRPC.)
   backend:
     internal: true

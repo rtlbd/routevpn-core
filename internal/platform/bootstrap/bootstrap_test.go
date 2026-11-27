@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/routetechnologies/routevpn-core/internal/platform/config"
+	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
 )
 
 func noRun(context.Context, config.Config, *slog.Logger) error { return nil }
@@ -46,7 +47,8 @@ func TestConfigErrorIsJSONAndExit2(t *testing.T) {
 }
 
 func TestRunSuccessAndFailure(t *testing.T) {
-	env := map[string]string{"DATABASE_URL": "postgres://u:p@db/x", "LOG_LEVEL": "debug"}
+	env := configtest.APIEnv(t, "postgres://u:p@db/x")
+	env["LOG_LEVEL"] = "debug"
 	var gotCfg config.Config
 	code := main(nil, "svc", config.ComponentAPI, func(_ context.Context, cfg config.Config, _ *slog.Logger) error {
 		gotCfg = cfg

@@ -1,0 +1,122 @@
+package v1
+
+import (
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/routetechnologies/routevpn-core/internal/admin"
+	"github.com/routetechnologies/routevpn-core/internal/audit"
+	"github.com/routetechnologies/routevpn-core/internal/auth"
+	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
+	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
+	"github.com/routetechnologies/routevpn-core/internal/users"
+)
+
+// Deps are the services behind the v1 endpoints.
+type Deps struct {
+	Log   *slog.Logger
+	Auth  *auth.Service
+	Users *users.Service
+	Admin *admin.Service
+	// Audit reads the audit log (the database pool).
+	Audit audit.Querier
+	// Now defaults to time.Now.
+	Now func() time.Time
+}
+
+type handlers struct{ Deps }
+
+// wrap adapts a handler that returns an error.
+func (h *handlers) wrap(fn func(w http.ResponseWriter, r *http.Request) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := fn(w, r); err != nil {
+			httpx.WriteError(w, r, h.Log, apiError(err))
+		}
+	}
+}
+
+// AdminRoute is one administrative endpoint and the permission it requires.
+type AdminRoute struct {
+	Method     string
+	Pattern    string // relative to /api/v1/admin
+	Permission authctx.Permission
+	handler    func(w http.ResponseWriter, r *http.Request) error
+}
+
+// adminRoutes is the single table of administrative endpoints: an admin
+// route cannot be mounted without declaring its permission.
+func (h *handlers) adminRoutes() []AdminRoute {
+	return []AdminRoute{
+		{http.MethodGet, "/users", admin.PermUsersRead, h.adminSearchUsers},
+		{http.MethodPost, "/users", admin.PermUsersCreate, h.adminInviteUser},
+		{http.MethodGet, "/users/{userID}", admin.PermUsersRead, h.adminGetUser},
+		{http.MethodPatch, "/users/{userID}", admin.PermUsersWrite, h.adminUpdateUser},
+		{http.MethodDelete, "/users/{userID}", admin.PermUsersDelete, h.adminDeleteUser},
+		{http.MethodPost, "/users/{userID}/suspend", admin.PermUsersSuspend, h.adminSuspendUser},
+		{http.MethodPost, "/users/{userID}/reactivate", admin.PermUsersSuspend, h.adminReactivateUser},
+		{http.MethodGet, "/users/{userID}/roles", admin.PermRolesRead, h.adminGetUserRoles},
+		{http.MethodPut, "/users/{userID}/roles", admin.PermRolesAssign, h.adminSetUserRoles},
+		{http.MethodGet, "/users/{userID}/sessions", admin.PermSessionsRead, h.adminListSessions},
+		{http.MethodDelete, "/users/{userID}/sessions", admin.PermSessionsRevoke, h.adminRevokeSessions},
+		{http.MethodGet, "/roles", admin.PermRolesRead, h.adminListRoles},
+		{http.MethodPost, "/roles", admin.PermRolesWrite, h.adminCreateRole},
+		{http.MethodGet, "/roles/{roleID}", admin.PermRolesRead, h.adminGetRole},
+		{http.MethodPatch, "/roles/{roleID}", admin.PermRolesWrite, h.adminUpdateRole},
+		{http.MethodDelete, "/roles/{roleID}", admin.PermRolesWrite, h.adminDeleteRole},
+		{http.MethodGet, "/permissions", admin.PermRolesRead, h.adminListPermissions},
+		{http.MethodGet, "/audit-logs", admin.PermAuditRead, h.adminListAudit},
+	}
+}
+
+// AdminRoutes lists the administrative endpoints (for tests and docs).
+func AdminRoutes() []AdminRoute {
+	return (&handlers{}).adminRoutes()
+}
+
+// Mount registers every /api/v1 endpoint on r.
+func Mount(r chi.Router, d Deps) {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	h := &handlers{d}
+	requireAuth := RequireAuth(d.Auth, d.Log)
+
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Route("/auth", func(r chi.Router) {
+			r.Post("/register", h.wrap(h.register))
+			r.Post("/login", h.wrap(h.login))
+			r.Post("/mfa/verify", h.wrap(h.verifyMFA))
+			r.Post("/refresh", h.wrap(h.refresh))
+			r.Post("/verify-email", h.wrap(h.verifyEmail))
+			r.Post("/forgot-password", h.wrap(h.forgotPassword))
+			r.Post("/reset-password", h.wrap(h.resetPassword))
+			r.With(requireAuth).Post("/logout", h.wrap(h.logout))
+			r.With(requireAuth).Post("/resend-verification", h.wrap(h.resendVerification))
+		})
+
+		r.Group(func(r chi.Router) {
+			r.Use(requireAuth)
+			r.Get("/profile", h.wrap(h.getProfile))
+			r.Patch("/profile", h.wrap(h.updateProfile))
+			r.Post("/profile/password", h.wrap(h.changePassword))
+			r.Post("/profile/delete", h.wrap(h.deleteAccount))
+			r.Get("/profile/sessions", h.wrap(h.listSessions))
+			r.Delete("/profile/sessions/{sessionID}", h.wrap(h.revokeSession))
+			r.Get("/profile/2fa", h.wrap(h.mfaStatus))
+			r.Post("/profile/2fa/setup", h.wrap(h.mfaSetup))
+			r.Post("/profile/2fa/enable", h.wrap(h.mfaEnable))
+			r.Post("/profile/2fa/disable", h.wrap(h.mfaDisable))
+			r.Post("/profile/2fa/recovery-codes", h.wrap(h.mfaRegenerate))
+		})
+
+		r.Route("/admin", func(r chi.Router) {
+			r.Use(requireAuth, RequireMFA(d.Log))
+			for _, ar := range h.adminRoutes() {
+				r.With(RequirePermission(ar.Permission, d.Log)).Method(ar.Method, ar.Pattern, h.wrap(ar.handler))
+			}
+		})
+	})
+}

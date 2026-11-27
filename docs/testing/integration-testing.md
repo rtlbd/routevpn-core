@@ -35,7 +35,21 @@ parallel-safe.
   constraints.
 - Process lifecycle: `api.Run` and `worker.Run` start against real
   dependencies and shut down cleanly. The worker refuses an unmigrated schema.
-- Valkey: connect, ping, wrong password rejected.
+- Valkey: connect, ping, wrong password rejected; the rate limiter (windows,
+  peek versus hit, reset, fail-closed and fail-open rules, hashed keys).
+- Identity (Phase 2): every auth flow against PostgreSQL in `internal/auth`
+  (see [security-testing.md](security-testing.md#identity-phase-2-implemented));
+  users, RBAC and audit services; append-only and CHECK constraints in
+  `migrations/schema_test.go`; the admin CLI (`cmd/admin`).
+- HTTP end to end inside the test process
+  (`internal/app/api/identity_integration_test.go`): the real router with the
+  real services, the Valkey rate limiter and a real queue runner delivering
+  e-mails to a capturing sender. A random client IP and e-mail suffix per run
+  keep the shared Valkey's counters independent between runs. These tests skip
+  without `ROUTEVPN_TEST_VALKEY_ADDR`.
+- Black box (`tests/e2e`, build tag `e2e`): the compose stack through Nginx,
+  reading e-mails from Mailpit's API (`ROUTEVPN_E2E_MAILPIT_URL`), plus the
+  CLI-bootstrapped superadmin flow (`ROUTEVPN_E2E_ADMIN_EMAIL/_PASSWORD`).
 
 ## CI
 

@@ -28,12 +28,24 @@ Other modules go through the owning module's service interface. Cross-module
 consistency uses transactions orchestrated by a service, never ad-hoc joins
 into another module's tables from a handler.
 
-## Current schema (Phase 1)
+## Current schema (Phases 1–2)
 
-| Migration | Objects |
-|---|---|
-| 00001_foundation | `set_updated_at()` trigger function |
-| 00002_background_jobs | `jobs`, `job_attempts` |
+| Migration | Phase | Objects |
+|---|---|---|
+| [00001_foundation](schema-reference.md#00001_foundation) | 1 | `set_updated_at()` trigger function |
+| [00002_background_jobs](schema-reference.md#00002_background_jobs) | 1 | `jobs`, `job_attempts` |
+| [00003_identity](schema-reference.md#00003_identity) | 2 | `users`, `user_profiles`, `user_sessions`, `refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`, `mfa_challenges`, `user_totp`, `user_recovery_codes` |
+| [00004_rbac](schema-reference.md#00004_rbac) | 2 | `permissions`, `roles`, `role_permissions`, `user_roles`; seeded permission catalogue and system roles |
+| [00005_audit_logs](schema-reference.md#00005_audit_logs) | 2 | `audit_logs` (append-only, hash-chained), `audit_logs_reject_change()` trigger function |
+
+Phase 2 notes:
+
+- Token secrets (refresh, e-mail verification, password reset, MFA challenge,
+  recovery codes) are stored only as 32-byte SHA-256 hashes; TOTP secrets as
+  AES-256-GCM ciphertext; passwords as Argon2id PHC strings.
+- `audit_logs` is the one deliberate exception to "foreign keys are always
+  declared": `actor_id` has no FK so audit rows outlive the users they refer to.
+  UPDATE, DELETE and TRUNCATE on it are rejected by triggers.
 
 Details: [schema-reference.md](schema-reference.md). Diagram: [er-diagram.md](er-diagram.md).
 The list of planned entities and their phases is in [er-diagram.md](er-diagram.md#planned-domain-model).

@@ -1,0 +1,134 @@
+package v1
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/routetechnologies/routevpn-core/internal/admin"
+	"github.com/routetechnologies/routevpn-core/internal/auth"
+	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
+	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
+	"github.com/routetechnologies/routevpn-core/internal/users"
+)
+
+func TestAPIErrorMapping(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+		code   httpx.ErrorCode
+	}{
+		{auth.ErrInvalidCredentials, 401, httpx.CodeInvalidLogin},
+		{auth.ErrInvalidAccessToken, 401, httpx.CodeUnauthenticated},
+		{auth.ErrAccountSuspended, 403, httpx.CodeAccountSuspended},
+		{auth.ErrInvalidToken, 400, httpx.CodeInvalidToken},
+		{auth.ErrInvalidRefreshToken, 400, httpx.CodeInvalidToken},
+		{auth.ErrInvalidMFAToken, 400, httpx.CodeInvalidToken},
+		{auth.ErrInvalidMFACode, 401, httpx.CodeInvalidMFACode},
+		{auth.ErrMFAAlreadyEnabled, 409, httpx.CodeConflict},
+		{auth.ErrMFANotEnabled, 409, httpx.CodeConflict},
+		{auth.ErrMFANotPending, 409, httpx.CodeConflict},
+		{auth.ErrSamePassword, 422, httpx.CodeValidationFailed},
+		{auth.ErrSessionNotFound, 404, httpx.CodeNotFound},
+		{auth.ErrUnavailable, 503, httpx.CodeServiceUnavailable},
+		{&auth.RateLimitError{RetryAfter: 1500 * time.Millisecond}, 429, httpx.CodeRateLimited},
+		{auth.ErrForbidden, 403, httpx.CodeForbidden},
+		{auth.ErrSelfAction, 403, httpx.CodeForbidden},
+		{users.ErrForbidden, 403, httpx.CodeForbidden},
+		{users.ErrSelfAction, 403, httpx.CodeForbidden},
+		{admin.ErrForbidden, 403, httpx.CodeForbidden},
+		{admin.ErrEscalation, 403, httpx.CodeForbidden},
+		{admin.ErrSelfAction, 403, httpx.CodeForbidden},
+		{users.ErrNotFound, 404, httpx.CodeNotFound},
+		{admin.ErrRoleNotFound, 404, httpx.CodeNotFound},
+		{users.ErrEmailTaken, 409, httpx.CodeConflict},
+		{users.ErrInvalidState, 409, httpx.CodeConflict},
+		{users.ErrInvalidEmail, 422, httpx.CodeValidationFailed},
+		{admin.ErrRoleExists, 409, httpx.CodeConflict},
+		{admin.ErrSystemRole, 409, httpx.CodeConflict},
+		{admin.ErrRoleInUse, 409, httpx.CodeConflict},
+		{fmt.Errorf("%w: %q", admin.ErrUnknownPermission, "x:y"), 422, httpx.CodeValidationFailed},
+		{admin.ErrUnknownRole, 422, httpx.CodeValidationFailed},
+		{admin.ErrInvalidRole, 422, httpx.CodeValidationFailed},
+		{&users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "bad"}}}, 422, httpx.CodeValidationFailed},
+		{fmt.Errorf("wrapped: %w", users.ErrNotFound), 404, httpx.CodeNotFound},
+	}
+	for _, tc := range cases {
+		var he *httpx.Error
+		if !errors.As(apiError(tc.err), &he) || he.Status != tc.status || he.Code != tc.code {
+			t.Errorf("%v → %+v, want %d %s", tc.err, he, tc.status, tc.code)
+		}
+	}
+	var he *httpx.Error
+	errors.As(apiError(&auth.RateLimitError{RetryAfter: 1500 * time.Millisecond}), &he)
+	if he.RetryAfter != "2" {
+		t.Errorf("Retry-After must round up: %q", he.RetryAfter)
+	}
+	errors.As(apiError(&auth.RateLimitError{}), &he)
+	if he.RetryAfter != "1" {
+		t.Errorf("Retry-After must be at least 1: %q", he.RetryAfter)
+	}
+	// Role validation names the offending field without internal detail.
+	errors.As(apiError(admin.ValidateRole("Bad Name", "", nil)), &he)
+	if he.Status != 422 || len(he.Details) != 1 || he.Details[0].Field != "name" || strings.Contains(he.Details[0].Reason, "admin:") {
+		t.Errorf("role name error: %+v", he)
+	}
+	if !errors.Is(admin.ValidateRole("Bad Name", "", nil), admin.ErrInvalidRole) {
+		t.Error("role validation errors must still match ErrInvalidRole")
+	}
+	// Unknown errors are left for WriteError to turn into internal_error.
+	plain := errors.New("db exploded")
+	if got := apiError(plain); !errors.Is(got, plain) || got.Error() != plain.Error() {
+		t.Error("unknown errors must pass through unchanged")
+	}
+}
+
+func TestBearerToken(t *testing.T) {
+	for h, want := range map[string]string{"Bearer abc": "abc", "bearer abc": "abc", "BEARER  abc ": "abc"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", h)
+		if got, ok := bearerToken(r); !ok || got != want {
+			t.Errorf("%q → %q %v", h, got, ok)
+		}
+	}
+	for _, h := range []string{"", "Bearer", "Bearer ", "Basic abc", "abc"} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Authorization", h)
+		if _, ok := bearerToken(r); ok {
+			t.Errorf("%q accepted", h)
+		}
+	}
+}
+
+func TestOptString(t *testing.T) {
+	var v struct {
+		A optString `json:"a"`
+		B optString `json:"b"`
+		C optString `json:"c"`
+	}
+	if err := json.Unmarshal([]byte(`{"a":null,"b":"x"}`), &v); err != nil {
+		t.Fatal(err)
+	}
+	if !v.A.Set || !v.A.Null || !v.B.Set || v.B.Null || v.B.Value != "x" || v.C.Set {
+		t.Fatalf("%+v", v)
+	}
+	if err := json.Unmarshal([]byte(`{"a":1}`), &v); err == nil {
+		t.Fatal("number accepted as string")
+	}
+}
+
+func TestRequireMFAAndPermissionWithoutPrincipal(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	for _, h := range []http.Handler{RequireMFA(logger.Discard())(ok), RequirePermission(admin.PermUsersRead, logger.Discard())(ok)} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+		if rec.Code != 401 {
+			t.Fatalf("no principal: %d", rec.Code)
+		}
+	}
+}

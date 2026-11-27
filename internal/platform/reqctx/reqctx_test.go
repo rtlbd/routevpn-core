@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestNewIDIsValidAndUnique(t *testing.T) {
@@ -52,5 +53,19 @@ func TestContextRoundTrip(t *testing.T) {
 	}
 	if ip, ok := ClientIP(ctx); !ok || ip.String() != "203.0.113.7" {
 		t.Fatalf("ClientIP = %v %v", ip, ok)
+	}
+}
+
+func TestUserAgent(t *testing.T) {
+	if UserAgent(context.Background()) != "" {
+		t.Fatal("empty context must have no user agent")
+	}
+	if got := UserAgent(WithUserAgent(context.Background(), "RouteVPN-Android/1.0")); got != "RouteVPN-Android/1.0" {
+		t.Fatalf("got %q", got)
+	}
+	long := strings.Repeat("é", MaxUserAgentLength) // 2 bytes per rune
+	got := UserAgent(WithUserAgent(context.Background(), long))
+	if len(got) > MaxUserAgentLength || strings.ContainsRune(got, '\uFFFD') || !utf8.ValidString(got) {
+		t.Fatalf("truncation broke UTF-8 or the limit: len=%d", len(got))
 	}
 }

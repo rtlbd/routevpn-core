@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
 )
 
 const testDBURL = "postgres://app:s3cr3t-pw@db.internal:5432/routevpn?sslmode=disable"
@@ -16,8 +18,30 @@ func baseEnv() map[string]string {
 	return map[string]string{"DATABASE_URL": testDBURL}
 }
 
+// testSource adds valid identity settings (JWT key, TOTP key, SMTP, link
+// base URL) that a test did not set itself, so each test exercises only the
+// behaviour it is about.
+func testSource(t *testing.T, env map[string]string, files map[string]string) Source {
+	t.Helper()
+	merged := map[string]string{}
+	for k, v := range configtest.APIEnv(t, "") {
+		if k != "DATABASE_URL" && !strings.HasPrefix(k, "AUTH_ARGON2") {
+			merged[k] = v
+		}
+	}
+	for k, v := range configtest.WorkerEnv(t, "") {
+		if k != "DATABASE_URL" {
+			merged[k] = v
+		}
+	}
+	for k, v := range env {
+		merged[k] = v
+	}
+	return FromMap(merged, files)
+}
+
 func TestLoadDefaultsAPI(t *testing.T) {
-	c, err := Load(FromMap(baseEnv(), nil), ComponentAPI)
+	c, err := Load(testSource(t, baseEnv(), nil), ComponentAPI)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -45,7 +69,7 @@ func TestLoadDefaultsAPI(t *testing.T) {
 }
 
 func TestLoadDefaultsWorker(t *testing.T) {
-	c, err := Load(FromMap(baseEnv(), nil), ComponentWorker)
+	c, err := Load(testSource(t, baseEnv(), nil), ComponentWorker)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -64,13 +88,13 @@ func TestMigrateDoesNotRequireValkey(t *testing.T) {
 	env := baseEnv()
 	env["APP_ENV"] = "production"
 	env["DATABASE_URL"] = "postgres://app:pw@db:5432/routevpn?sslmode=require"
-	if _, err := Load(FromMap(env, nil), ComponentMigrate); err != nil {
+	if _, err := Load(testSource(t, env, nil), ComponentMigrate); err != nil {
 		t.Fatalf("migrate config must not require Valkey settings: %v", err)
 	}
 }
 
 func TestDatabaseURLRequired(t *testing.T) {
-	_, err := Load(FromMap(map[string]string{}, nil), ComponentMigrate)
+	_, err := Load(testSource(t, map[string]string{}, nil), ComponentMigrate)
 	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
 		t.Fatalf("expected DATABASE_URL error, got %v", err)
 	}
@@ -85,7 +109,7 @@ func TestSecretFromFile(t *testing.T) {
 		"/run/secrets/db":     testDBURL + "\n",
 		"/run/secrets/valkey": "valkey-pw\n",
 	}
-	c, err := Load(FromMap(env, files), ComponentAPI)
+	c, err := Load(testSource(t, env, files), ComponentAPI)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -100,14 +124,14 @@ func TestSecretFromFile(t *testing.T) {
 func TestSecretAndFileBothSetIsError(t *testing.T) {
 	env := baseEnv()
 	env["DATABASE_URL_FILE"] = "/x"
-	_, err := Load(FromMap(env, map[string]string{"/x": testDBURL}), ComponentMigrate)
+	_, err := Load(testSource(t, env, map[string]string{"/x": testDBURL}), ComponentMigrate)
 	if err == nil || !strings.Contains(err.Error(), "both set") {
 		t.Fatalf("expected ambiguity error, got %v", err)
 	}
 }
 
 func TestMissingSecretFile(t *testing.T) {
-	_, err := Load(FromMap(map[string]string{"DATABASE_URL_FILE": "/missing"}, nil), ComponentMigrate)
+	_, err := Load(testSource(t, map[string]string{"DATABASE_URL_FILE": "/missing"}, nil), ComponentMigrate)
 	if err == nil || !strings.Contains(err.Error(), "cannot read secret file") {
 		t.Fatalf("expected file error, got %v", err)
 	}
@@ -122,7 +146,7 @@ func TestErrorsAreAggregatedAndNeverEchoSecrets(t *testing.T) {
 		"WORKER_CONCURRENCY":   "0",
 		"HTTP_TRUSTED_PROXIES": "10.0.0.0/8,not-an-ip",
 	}
-	_, err := Load(FromMap(env, nil), ComponentAPI)
+	_, err := Load(testSource(t, env, nil), ComponentAPI)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -172,7 +196,7 @@ func TestProductionRules(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.env["APP_ENV"] = "production"
-			_, err := Load(FromMap(tt.env, nil), ComponentAPI)
+			_, err := Load(testSource(t, tt.env, nil), ComponentAPI)
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -190,13 +214,13 @@ func TestCORSOriginValidation(t *testing.T) {
 	for _, origin := range []string{"*", "https://a.example.com/path", "ftp://a.example.com", "a.example.com"} {
 		env := baseEnv()
 		env["HTTP_CORS_ALLOWED_ORIGINS"] = origin
-		if _, err := Load(FromMap(env, nil), ComponentAPI); err == nil {
+		if _, err := Load(testSource(t, env, nil), ComponentAPI); err == nil {
 			t.Errorf("origin %q should be rejected", origin)
 		}
 	}
 	env := baseEnv()
 	env["HTTP_CORS_ALLOWED_ORIGINS"] = "https://admin.example.com, http://localhost:3000"
-	c, err := Load(FromMap(env, nil), ComponentAPI)
+	c, err := Load(testSource(t, env, nil), ComponentAPI)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -208,7 +232,7 @@ func TestCORSOriginValidation(t *testing.T) {
 func TestTrustedProxiesParsing(t *testing.T) {
 	env := baseEnv()
 	env["HTTP_TRUSTED_PROXIES"] = "172.16.0.0/12, 10.1.2.3, fd00::/8"
-	c, err := Load(FromMap(env, nil), ComponentAPI)
+	c, err := Load(testSource(t, env, nil), ComponentAPI)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -235,7 +259,7 @@ func TestCrossFieldValidation(t *testing.T) {
 			for k, v := range extra {
 				env[k] = v
 			}
-			if _, err := Load(FromMap(env, nil), ComponentAPI); err == nil {
+			if _, err := Load(testSource(t, env, nil), ComponentAPI); err == nil {
 				t.Fatal("expected validation error")
 			}
 		})
