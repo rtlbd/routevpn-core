@@ -13,8 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
@@ -261,5 +263,70 @@ func TestListFiltersAndPaginates(t *testing.T) {
 	}
 	if _, _, err := List(ctx, pool, Filter{Limit: 0}); err == nil {
 		t.Fatal("limit 0 must be rejected")
+	}
+}
+
+func TestVerifyInBatchesAndTask(t *testing.T) {
+	old := verifyBatch
+	verifyBatch = 3
+	t.Cleanup(func() { verifyBatch = old })
+	pool, dsn := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	for i := 0; i < 10; i++ { // 3 full batches and a partial one
+		record(t, pool, ctx, Event{ActorType: ActorSystem, Action: "test.event", Metadata: map[string]any{"i": i}})
+	}
+	if res := mustVerify(t, pool); !res.OK() || res.Checked != 10 {
+		t.Fatalf("batched verify: %+v", res)
+	}
+	// Exactly a multiple of the batch size: the loop ends on an empty batch.
+	for i := 10; i < 12; i++ {
+		record(t, pool, ctx, Event{ActorType: ActorSystem, Action: "test.event", Metadata: map[string]any{"i": i}})
+	}
+	if res := mustVerify(t, pool); !res.OK() || res.Checked != 12 {
+		t.Fatalf("verify of 12 records: %+v", res)
+	}
+
+	reg := prometheus.NewRegistry()
+	task, err := VerifyTask(pool, logger.Discard(), reg)
+	if err != nil || task.Name != "audit_chain_verify" {
+		t.Fatalf("task: %+v %v", task, err)
+	}
+	gauge := func(name string) float64 {
+		t.Helper()
+		mfs, err := reg.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, mf := range mfs {
+			if mf.GetName() == name {
+				return mf.GetMetric()[0].GetGauge().GetValue()
+			}
+		}
+		t.Fatalf("metric %s missing", name)
+		return 0
+	}
+	if err := task.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if gauge("routevpn_audit_chain_intact") != 1 || gauge("routevpn_audit_chain_records") != 12 ||
+		gauge("routevpn_audit_chain_verified_timestamp_seconds") == 0 {
+		t.Fatal("gauges after an intact chain")
+	}
+	// A modification in a later batch is found, and the gauge drops to 0.
+	owner := dbtest.OwnerPool(t, dsn)
+	if _, err := owner.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `UPDATE audit_logs SET action = 'test.tampered' WHERE id = 8`); err != nil {
+		t.Fatal(err)
+	}
+	if res := mustVerify(t, pool); res.OK() || res.BrokenAt != 8 || res.Checked != 8 {
+		t.Fatalf("tampering in batch 3: %+v", res)
+	}
+	if err := task.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if gauge("routevpn_audit_chain_intact") != 0 {
+		t.Fatal("broken chain not reported")
 	}
 }

@@ -364,11 +364,21 @@ func validateDatabaseURL(l *loader, raw string, env Environment) {
 		l.errorf("DATABASE_URL: must be a postgres:// or postgresql:// URL with a host")
 		return
 	}
-	if env.IsProduction() && u.Query().Get("sslmode") == "disable" {
-		// Allowed, but only when the operator explicitly accepts plaintext on a
-		// private network.
-		if !l.boolean("DATABASE_ALLOW_INSECURE", false) {
-			l.errorf("DATABASE_URL: sslmode=disable is rejected in production unless DATABASE_ALLOW_INSECURE=true")
+	// In production the server's certificate must be verified: anything else
+	// (disable, allow, prefer, require, or no sslmode, which means prefer) can
+	// be intercepted. A database on the same host or private network may be
+	// accepted explicitly with DATABASE_ALLOW_INSECURE=true.
+	if env.IsProduction() {
+		switch mode := u.Query().Get("sslmode"); mode {
+		case "verify-ca", "verify-full":
+		default:
+			if !l.boolean("DATABASE_ALLOW_INSECURE", false) {
+				if mode == "" {
+					mode = "unset (prefer)"
+				}
+				l.errorf("DATABASE_URL: sslmode %s does not verify the server in production; use verify-full "+
+					"(with sslrootcert) or set DATABASE_ALLOW_INSECURE=true for a co-located database", mode)
+			}
 		}
 	}
 }

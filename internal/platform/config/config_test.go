@@ -87,7 +87,7 @@ func TestLoadDefaultsWorker(t *testing.T) {
 func TestMigrateDoesNotRequireValkey(t *testing.T) {
 	env := baseEnv()
 	env["APP_ENV"] = "production"
-	env["DATABASE_URL"] = "postgres://app:pw@db:5432/routevpn?sslmode=require"
+	env["DATABASE_URL"] = "postgres://app:pw@db:5432/routevpn?sslmode=verify-full"
 	if _, err := Load(testSource(t, env, nil), ComponentMigrate); err != nil {
 		t.Fatalf("migrate config must not require Valkey settings: %v", err)
 	}
@@ -169,13 +169,27 @@ func TestProductionRules(t *testing.T) {
 	}{
 		{
 			name:    "valkey password required",
-			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=require"},
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full"},
 			wantErr: "VALKEY_PASSWORD",
 		},
 		{
 			name:    "sslmode disable rejected",
 			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=disable", "VALKEY_PASSWORD": "x"},
-			wantErr: "sslmode=disable",
+			wantErr: "sslmode disable does not verify",
+		},
+		{
+			name:    "sslmode require rejected (no server verification)",
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=require", "VALKEY_PASSWORD": "x"},
+			wantErr: "sslmode require does not verify",
+		},
+		{
+			name:    "sslmode unset rejected (prefer)",
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x", "VALKEY_PASSWORD": "x"},
+			wantErr: "unset (prefer)",
+		},
+		{
+			name: "sslmode verify-ca accepted",
+			env:  map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-ca", "VALKEY_PASSWORD": "x"},
 		},
 		{
 			name: "sslmode disable allowed explicitly",
@@ -187,7 +201,7 @@ func TestProductionRules(t *testing.T) {
 		{
 			name: "http cors origin rejected",
 			env: map[string]string{
-				"DATABASE_URL": "postgres://a:b@db/x?sslmode=require", "VALKEY_PASSWORD": "x",
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full", "VALKEY_PASSWORD": "x",
 				"HTTP_CORS_ALLOWED_ORIGINS": "http://admin.example.com",
 			},
 			wantErr: "https",

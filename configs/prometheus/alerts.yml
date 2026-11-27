@@ -1,4 +1,4 @@
-# Baseline alerts for the Phase 1-6 components. Thresholds are starting points and
+# Baseline alerts for the Phase 1-7 components. Thresholds are starting points and
 # must be tuned with production data (docs/operations/monitoring.md).
 groups:
   - name: routevpn-foundation
@@ -185,3 +185,22 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Agents report usage for unknown or foreign peers ({{ $labels.reason }}): a buggy or misbehaving Agent"
+
+  - name: routevpn-hardening
+    rules:
+      - alert: RouteVPNAuditChainBroken
+        # The daily verification found a modified, removed or reordered
+        # audit record. Treat as a security incident (docs/operations/incident-response.md).
+        expr: min(routevpn_audit_chain_intact) == 0
+        labels: { severity: critical }
+        annotations:
+          summary: "The audit log hash chain is broken; run `admin audit-verify` and start incident response"
+
+      - alert: RouteVPNAuditChainNotVerified
+        # The audit_chain_verify task runs daily; more than two days without a
+        # successful run means it is failing (see routevpn_periodic_runs_total).
+        expr: time() - max(routevpn_audit_chain_verified_timestamp_seconds) > 2 * 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "The audit log chain has not been verified for over two days"
