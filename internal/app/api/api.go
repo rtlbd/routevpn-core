@@ -21,6 +21,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/cache"
@@ -33,10 +34,13 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/server"
+	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vouchers"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
@@ -194,8 +198,30 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	vpnSvc := vpn.NewService(pool, scheduler.New(), limiter, usersSvc, vpn.ClientSettings{
 		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
 	})
+	// No payment provider is integrated yet (ADR-0020): customer checkout
+	// answers payment_provider_unavailable; administrators record payments.
+	providers, err := payments.NewRegistry()
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	paymentsSvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, limiter, log, reg)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	vouchersSvc, err := vouchers.NewService(pool, subsSvc, limiter, log, reg)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	resellerSvc := reseller.NewService(pool, subsSvc, usersSvc, authSvc, rbac, limiter, log)
+	usersSvc.AddLifecycleHook(resellerSvc)
+	// The API only reads usage; the node gateway records it.
+	usageSvc, err := usage.NewService(pool, log, nil)
+	if err != nil {
+		return v1.Deps{}, err
+	}
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
+		Payments: paymentsSvc, Vouchers: vouchersSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idempotency.NewStore(pool)}, nil
 }
 

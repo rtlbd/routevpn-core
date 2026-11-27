@@ -22,6 +22,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 )
 
 // Stream timing.
@@ -39,6 +40,11 @@ const (
 // HandshakeRecorder records handshake telemetry (*sessions.Service).
 type HandshakeRecorder interface {
 	Observe(ctx context.Context, nodeID uuid.UUID, hs []sessions.Handshake) (int, error)
+}
+
+// UsageRecorder records traffic counters (*usage.Service).
+type UsageRecorder interface {
+	Record(ctx context.Context, nodeID uuid.UUID, samples []usage.Sample) (int, error)
 }
 
 // streamSession is one node's open Connect stream.
@@ -59,6 +65,7 @@ type hub struct {
 	pool     *pgxpool.Pool
 	nodes    NodeService
 	sessions HandshakeRecorder
+	usage    UsageRecorder
 	log      *slog.Logger
 	metrics  *metrics
 	// refreshEvery defaults to refreshInterval (tests shorten it).
@@ -68,8 +75,8 @@ type hub struct {
 	streams map[uuid.UUID]*streamSession
 }
 
-func newHub(id string, pool *pgxpool.Pool, n NodeService, rec HandshakeRecorder, log *slog.Logger, m *metrics) *hub {
-	return &hub{id: id, pool: pool, nodes: n, sessions: rec, log: log, metrics: m, refreshEvery: refreshInterval,
+func newHub(id string, pool *pgxpool.Pool, n NodeService, rec HandshakeRecorder, u UsageRecorder, log *slog.Logger, m *metrics) *hub {
+	return &hub{id: id, pool: pool, nodes: n, sessions: rec, usage: u, log: log, metrics: m, refreshEvery: refreshInterval,
 		streams: map[uuid.UUID]*streamSession{}}
 }
 
@@ -337,6 +344,23 @@ func (s *server) handleMessage(ctx context.Context, nodeID uuid.UUID, msg *agent
 				hs = append(hs, sessions.Handshake{PeerID: id, At: h.GetLatestHandshake().AsTime()})
 			}
 			_, err := s.hub.sessions.Observe(ctx, nodeID, hs)
+			return err
+		case *agentv1.Event_PeerUsage:
+			s.metrics.streamMessages.WithLabelValues("peer_usage").Inc()
+			list := e.PeerUsage.GetSamples()
+			if len(list) > usage.MaxBatch {
+				return usage.ErrBatchTooLarge
+			}
+			samples := make([]usage.Sample, 0, len(list))
+			for _, u := range list {
+				id, err := uuid.Parse(u.GetPeerId())
+				if err != nil {
+					continue
+				}
+				samples = append(samples, usage.Sample{PeerID: id, RxBytes: u.GetRxBytes(), TxBytes: u.GetTxBytes(),
+					Epoch: u.GetEpoch(), Sequence: u.GetSequence()})
+			}
+			_, err := s.hub.usage.Record(ctx, nodeID, samples)
 			return err
 		case *agentv1.Event_EngineRestarted:
 			s.metrics.streamMessages.WithLabelValues("engine_restarted").Inc()

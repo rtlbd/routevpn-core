@@ -60,6 +60,23 @@ tags:
       Connecting devices to VPN servers: the server list, connections with
       their client configuration (never a private key), and sessions from
       server telemetry.
+  - name: Payments
+    description: |
+      Invoices, payments and the money ledger. No payment provider is
+      integrated yet (ADR-0020): checkout answers payment_provider_unavailable
+      until one is configured; administrators record payments received by
+      other means.
+  - name: Vouchers
+    description: Redeeming prepaid voucher codes.
+  - name: Usage
+    description: Traffic accounting and the plan's data limit.
+  - name: Notifications
+    description: Messages the service sent the user.
+  - name: Reseller
+    description: |
+      A reseller's own account: its prepaid wallet, plans, customers and
+      voucher batches. Requires a reseller account and two-factor
+      authentication.
   - name: Admin
     description: |
       Administrative management of users, roles, sessions, the audit log,
@@ -2317,6 +2334,1554 @@ paths:
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/payments:
+    post:
+      tags: [Payments]
+      operationId: createCheckout
+      summary: Start a payment for a plan
+      description: |
+        Creates an invoice for one term of a public plan at its price in
+                `currency` and starts a checkout with a payment provider. Pay at
+                `checkout_url`; the payment stays `pending` until the provider
+                confirms it to the server (webhook plus a server-side lookup), then
+                the subscription is activated or extended by one term. The client
+                can never mark a payment paid. **No payment provider is integrated
+                yet**: until one is configured this answers `503
+                payment_provider_unavailable`. Buying another plan while subscribed
+                is `409` (plan changes are not supported). Accepts
+                `Idempotency-Key`. Rate limit: 20 per hour per account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id, currency]
+              properties:
+                plan_id: { type: string, format: uuid }
+                currency: { type: string, pattern: "^[A-Z]{3}$" }
+                provider: { type: string, maxLength: 32, description: Optional when exactly one provider is configured. }
+      responses:
+        "201":
+          description: The payment, pending, with its checkout URL.
+          headers:
+            Location: { description: URL of the created resource., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Payment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/PaymentProviderUnavailable" }
+    get:
+      tags: [Payments]
+      operationId: listPayments
+      summary: The caller's payments
+      description: |
+        Newest first. Page with `before` (the last ID of the previous page).
+      parameters:
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Payments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Payment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/payments/{paymentID}:
+    parameters:
+      - { $ref: "#/components/parameters/PaymentID" }
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: One of the caller's payments
+      description: |
+        Another account's payment is `404`.
+      responses:
+        "200":
+          description: The payment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Payment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/payments/webhooks/{provider}:
+    parameters:
+      - { name: provider, in: path, required: true, schema: { type: string, pattern: "^[a-z][a-z0-9_]{1,31}$" } }
+    post:
+      tags: [Payments]
+      operationId: paymentWebhook
+      summary: Payment provider webhook
+      description: |
+        Unauthenticated: the provider adapter verifies the request's
+                signature; anything not authentic is `400` and leaves no record.
+                Events are deduplicated by the provider's event ID and processed
+                asynchronously; processing asks the provider's API for the payment's
+                state and never acts on the webhook body alone. Unknown provider:
+                `404` (none is configured yet). Body limit 64 KiB.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: The provider's own payload.
+      responses:
+        "200":
+          description: Accepted; `accepted` counts new events (redeliveries are accepted and ignored).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [accepted]
+                    properties:
+                      accepted: { type: integer, minimum: 0 }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
+
+  /api/v1/invoices:
+    get:
+      tags: [Payments]
+      operationId: listInvoices
+      summary: The caller's invoices
+      description: |
+        Newest first, with their lines.
+      parameters:
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Invoices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Invoice" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/invoices/{invoiceID}:
+    parameters:
+      - { $ref: "#/components/parameters/InvoiceID" }
+    get:
+      tags: [Payments]
+      operationId: getInvoice
+      summary: One of the caller's invoices
+      description: |
+        Another account's invoice is `404`.
+      responses:
+        "200":
+          description: The invoice.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Invoice" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/transactions:
+    get:
+      tags: [Payments]
+      operationId: listTransactions
+      summary: The caller's ledger
+      description: |
+        Payments (positive) and refunds (negative), newest first. Page with `before` (the last ID of the previous page).
+      parameters:
+        - { $ref: "#/components/parameters/BeforeSeq" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ledger rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Transaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/vouchers/redeem:
+    post:
+      tags: [Vouchers]
+      operationId: redeemVoucher
+      summary: Redeem a voucher
+      description: |
+        Applies a voucher code to the caller's account: a new subscription,
+                or one more term of the current subscription to the same plan (a
+                voucher for another plan is `409`, and the voucher stays usable).
+                Codes are case-insensitive; hyphens and spaces are ignored. Every
+                code that cannot be redeemed (malformed, unknown, already used,
+                revoked or expired) is the same `422 invalid_voucher`. Rate limits:
+                10 per hour per account and 30 per hour per address. Accepts
+                `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, maxLength: 64, example: 0A1B2-C3D4E-F5G6H-7J8K9-MNPQR-S5 }
+      responses:
+        "200":
+          description: Redeemed.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [voucher_id, created, subscription]
+                    properties:
+                      voucher_id: { type: string, format: uuid }
+                      created: { type: boolean, description: True for a new subscription. }
+                      subscription: { $ref: "#/components/schemas/Subscription" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: "`invalid_voucher`, or `validation_failed` for a missing code."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/usage:
+    get:
+      tags: [Usage]
+      operationId: getUsage
+      summary: The caller's traffic
+      description: |
+        The current subscription term's traffic against the plan's limit
+                (`current_term`, null without a current subscription) and the daily
+                traffic per device. `from`/`to` are UTC dates, the last 30 days by
+                default, at most 366 days.
+      parameters:
+        - { $ref: "#/components/parameters/UsageFrom" }
+        - { $ref: "#/components/parameters/UsageTo" }
+      responses:
+        "200":
+          description: Usage.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Usage" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      operationId: listNotifications
+      summary: The caller's notifications
+      description: |
+        Newest first. Unread ones have `read_at: null`.
+      parameters:
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Notifications.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Notification" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/notifications/{notificationID}:
+    parameters:
+      - { $ref: "#/components/parameters/NotificationID" }
+    patch:
+      tags: [Notifications]
+      operationId: markNotification
+      summary: Mark a notification read
+      description: |
+        Idempotent: the first read time is kept.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [read]
+              properties:
+                read: { type: boolean, const: true }
+      responses:
+        "200":
+          description: The notification.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Notification" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/reseller/account:
+    get:
+      tags: [Reseller]
+      operationId: resellerAccount
+      summary: The caller's reseller account
+      description: |
+        Name, status and wallet balance. Requires an active reseller account and two-factor authentication.
+      responses:
+        "200":
+          description: The reseller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+
+  /api/v1/reseller/transactions:
+    get:
+      tags: [Reseller]
+      operationId: resellerTransactions
+      summary: The wallet ledger
+      description: |
+        Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { $ref: "#/components/parameters/BeforeSeq" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ledger rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/WalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/reseller/plans:
+    get:
+      tags: [Reseller]
+      operationId: resellerPlans
+      summary: Plans the reseller may sell
+      description: |
+        With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account and two-factor authentication.
+      responses:
+        "200":
+          description: Plans.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ResellerPlan" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+
+  /api/v1/reseller/customers:
+    get:
+      tags: [Reseller]
+      operationId: resellerCustomers
+      summary: The reseller's customers
+      description: |
+        Newest first. Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Customers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Customer" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Reseller]
+      operationId: resellerInviteCustomer
+      summary: Invite a customer
+      description: |
+        Creates a new account and e-mails an invitation to set a password;
+                the account becomes the reseller's customer. Existing accounts can
+                never be claimed (`409`). Rate limit: 50 per hour per reseller.
+                Accepts `Idempotency-Key`.
+                 Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+      responses:
+        "201":
+          description: The customer (pending until the invitation is accepted).
+          headers:
+            Location: { description: URL of the created resource., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Customer" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/v1/reseller/customers/{userID}:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Reseller]
+      operationId: resellerGetCustomer
+      summary: One customer with their subscription
+      description: |
+        Another reseller's customer, or any other account, is `404`. Requires an active reseller account and two-factor authentication.
+      responses:
+        "200":
+          description: The customer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [customer, subscription]
+                    properties:
+                      customer: { $ref: "#/components/schemas/Customer" }
+                      subscription:
+                        oneOf:
+                          - { $ref: "#/components/schemas/Subscription" }
+                          - { type: "null" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/reseller/customers/{userID}/subscriptions:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    post:
+      tags: [Reseller]
+      operationId: resellerSellTerm
+      summary: Sell a customer one term
+      description: |
+        Gives the customer one term of an offered plan (a new subscription,
+                or an extension of the current one to the same plan; another plan is
+                `409`) and debits the wholesale price from the wallet in the same
+                transaction. Not enough balance: `409 insufficient_balance`, nothing
+                changes. The customer's account must be active. Accepts
+                `Idempotency-Key`.
+                 Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id]
+              properties:
+                plan_id: { type: string, format: uuid }
+      responses:
+        "201":
+          description: Sold.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [subscription, created, transaction]
+                    properties:
+                      subscription: { $ref: "#/components/schemas/Subscription" }
+                      created: { type: boolean }
+                      transaction: { $ref: "#/components/schemas/WalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "200":
+          description: Sold (an extension).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResellerSaleEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/reseller/voucher-batches:
+    get:
+      tags: [Reseller]
+      operationId: resellerBatches
+      summary: The reseller's voucher batches
+      description: |
+        Newest first, with counts by status (never codes). Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Batches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/VoucherBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Reseller]
+      operationId: resellerBuyVouchers
+      summary: Buy a voucher batch
+      description: |
+        Creates `count` vouchers for an offered plan and debits `count` x
+                the wholesale price. **The codes are in this response only**: they
+                are not stored and cannot be shown again, so this endpoint does not
+                accept `Idempotency-Key` (a stored response would store them).
+                 Requires an active reseller account and two-factor authentication.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id, count, expires_at]
+              properties:
+                plan_id: { type: string, format: uuid }
+                count: { type: integer, minimum: 1, maximum: 1000 }
+                expires_at: { type: string, format: date-time, description: Between 1 hour and 5 years from now. }
+                note: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: The batch with its codes.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [batch, transaction]
+                    properties:
+                      batch: { $ref: "#/components/schemas/VoucherBatch" }
+                      transaction: { $ref: "#/components/schemas/WalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/payments:
+    get:
+      tags: [Admin]
+      operationId: adminListPayments
+      summary: List payments
+      description: |
+        Permission: `payments:read`. Newest first.
+      parameters:
+        - { $ref: "#/components/parameters/FilterUserID" }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/PaymentStatus" } }
+        - { name: provider, in: query, schema: { type: string, maxLength: 32 } }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Payments.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminPayment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminRecordPayment
+      summary: Record a payment received by other means
+      description: |
+        Permission: `payments:write`. 
+                Records money received outside a provider (bank transfer, cash) for
+                one term of an active plan at its price in `currency`, and applies it
+                at once: invoice, payment (`manual`), ledger row, subscription term,
+                receipt. `reference` must be unique (for example the bank transfer
+                ID; reuse is `409`). Not for your own account. Accepts
+                `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, plan_id, currency, reference]
+              properties:
+                user_id: { type: string, format: uuid }
+                plan_id: { type: string, format: uuid }
+                currency: { type: string, pattern: "^[A-Z]{3}$" }
+                reference: { type: string, minLength: 1, maxLength: 200 }
+                note: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: The payment, succeeded.
+          headers:
+            Location: { description: URL of the created resource., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminPayment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/payments/{paymentID}:
+    parameters:
+      - { $ref: "#/components/parameters/PaymentID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetPayment
+      summary: A payment with its webhook events
+      description: |
+        Permission: `payments:read`.
+      responses:
+        "200":
+          description: The payment.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminPayment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/payments/{paymentID}/approve:
+    parameters:
+      - { $ref: "#/components/parameters/PaymentID" }
+    post:
+      tags: [Admin]
+      operationId: adminApprovePayment
+      summary: Apply a payment held for review
+      description: |
+        Permission: `payments:write`. 
+                For a payment in `review` (the provider confirmed money that could
+                not be applied automatically: an amount or currency mismatch, the
+                invoice already settled, the fulfilment refused). Applies it with
+                the amount actually received. Not possible when the invoice was
+                settled by another payment or the currency differs (`409`; refund
+                it instead).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Recorded in the audit log. }
+      responses:
+        "200":
+          description: The payment, succeeded.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminPayment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/payments/{paymentID}/refund:
+    parameters:
+      - { $ref: "#/components/parameters/PaymentID" }
+    post:
+      tags: [Admin]
+      operationId: adminRefundPayment
+      summary: Refund a payment
+      description: |
+        Permission: `payments:refund`. 
+                Refunds part or all of a succeeded payment through its provider; for
+                a manual payment the money was returned by other means and is only
+                recorded. A full refund makes the payment and invoice `refunded`.
+                The subscription is not changed (cancel it separately).
+
+                A payment held for `review` is **returned** instead: `amount_minor`
+                must equal the amount received, the payment becomes `returned`, and
+                the ledger and invoice are unchanged (the money was never applied).
+                Accepts `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount_minor, reason]
+              properties:
+                amount_minor: { type: integer, minimum: 1 }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200":
+          description: The payment.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminPayment" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "503": { $ref: "#/components/responses/PaymentProviderUnavailable" }
+
+  /api/v1/admin/invoices:
+    get:
+      tags: [Admin]
+      operationId: adminListInvoices
+      summary: List invoices
+      description: |
+        Permission: `payments:read`. Newest first.
+      parameters:
+        - { $ref: "#/components/parameters/FilterUserID" }
+        - { name: status, in: query, schema: { type: string, enum: [open, paid, void, refunded] } }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Invoices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Invoice" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/invoices/{invoiceID}:
+    parameters:
+      - { $ref: "#/components/parameters/InvoiceID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetInvoice
+      summary: One invoice
+      description: |
+        Permission: `payments:read`.
+      responses:
+        "200":
+          description: The invoice.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Invoice" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/transactions:
+    get:
+      tags: [Admin]
+      operationId: adminListTransactions
+      summary: The money ledger
+      description: |
+        Permission: `payments:read`. Newest first.
+      parameters:
+        - { $ref: "#/components/parameters/FilterUserID" }
+        - { $ref: "#/components/parameters/BeforeSeq" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ledger rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Transaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/voucher-batches:
+    get:
+      tags: [Admin]
+      operationId: adminListVoucherBatches
+      summary: List voucher batches
+      description: |
+        Permission: `vouchers:read`. Newest first, with counts by status.
+      parameters:
+        - { name: reseller_id, in: query, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Batches.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/VoucherBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminCreateVoucherBatch
+      summary: Create a voucher batch
+      description: |
+        Permission: `vouchers:write`. 
+                Creates `count` single-use vouchers for an active plan. **The codes
+                are in this response only** (only their hashes are stored), so this
+                endpoint does not accept `Idempotency-Key`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id, count, expires_at]
+              properties:
+                plan_id: { type: string, format: uuid }
+                count: { type: integer, minimum: 1, maximum: 1000 }
+                expires_at: { type: string, format: date-time, description: Between 1 hour and 5 years from now. }
+                note: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: The batch with its codes.
+          headers:
+            Location: { description: URL of the created resource., schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/VoucherBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/voucher-batches/{batchID}:
+    parameters:
+      - { $ref: "#/components/parameters/BatchID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetVoucherBatch
+      summary: A voucher batch with its vouchers
+      description: |
+        Permission: `vouchers:read`. Statuses and hints only, never codes.
+      responses:
+        "200":
+          description: The batch.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [batch, vouchers]
+                    properties:
+                      batch: { $ref: "#/components/schemas/VoucherBatch" }
+                      vouchers:
+                        type: array
+                        items: { $ref: "#/components/schemas/Voucher" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/voucher-batches/{batchID}/revoke:
+    parameters:
+      - { $ref: "#/components/parameters/BatchID" }
+    post:
+      tags: [Admin]
+      operationId: adminRevokeVoucherBatch
+      summary: Revoke a batch's unused vouchers
+      description: |
+        Permission: `vouchers:write`. Redeemed vouchers keep their effect. A reseller's batch is not refunded (adjust the wallet if needed).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Recorded in the audit log. }
+      responses:
+        "200":
+          description: The batch.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/VoucherBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers:
+    get:
+      tags: [Admin]
+      operationId: adminListResellers
+      summary: List resellers
+      description: |
+        Permission: `resellers:read`. By name.
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Resellers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminCreateReseller
+      summary: Make an account a reseller
+      description: |
+        Permission: `resellers:write`. 
+                The account must be active and not a reseller's customer; it gets the
+                `reseller` role and an empty wallet in `currency`. Not for your own
+                account. Accepts `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, name, currency]
+              properties:
+                user_id: { type: string, format: uuid }
+                name: { type: string, minLength: 1, maxLength: 100 }
+                currency: { type: string, pattern: "^[A-Z]{3}$" }
+      responses:
+        "201":
+          description: The reseller.
+          headers:
+            Location: { description: URL of the created resource., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetReseller
+      summary: One reseller
+      description: |
+        Permission: `resellers:read`.
+      responses:
+        "200":
+          description: The reseller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateReseller
+      summary: Rename a reseller
+      description: |
+        Permission: `resellers:write`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
+      responses:
+        "200":
+          description: The reseller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}/suspend:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    post:
+      tags: [Admin]
+      operationId: adminSuspendReseller
+      summary: Suspend a reseller
+      description: |
+        Permission: `resellers:write`. A suspended reseller cannot invite, sell or buy; its customers keep their service.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500, description: Recorded in the audit log. }
+      responses:
+        "200":
+          description: The reseller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}/reactivate:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    post:
+      tags: [Admin]
+      operationId: adminReactivateReseller
+      summary: Reactivate a reseller
+      description: |
+        Permission: `resellers:write`.
+      responses:
+        "200":
+          description: The reseller.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Reseller" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/resellers/{resellerID}/credit:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    post:
+      tags: [Admin]
+      operationId: adminCreditReseller
+      summary: Credit a reseller's wallet
+      description: |
+        Permission: `resellers:write`. Adds money the reseller paid (`amount_minor` > 0). Not for your own wallet. Accepts `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount_minor, reason]
+              properties:
+                amount_minor: { type: integer }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "201":
+          description: The ledger row.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}/adjust:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    post:
+      tags: [Admin]
+      operationId: adminAdjustReseller
+      summary: Correct a reseller's wallet
+      description: |
+        Permission: `resellers:write`. Signed correction (not 0). The balance never goes negative (`409 insufficient_balance`). Accepts `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount_minor, reason]
+              properties:
+                amount_minor: { type: integer }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "201":
+          description: The ledger row.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}/transactions:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    get:
+      tags: [Admin]
+      operationId: adminResellerTransactions
+      summary: A reseller's wallet ledger
+      description: |
+        Permission: `resellers:read`.
+      parameters:
+        - { $ref: "#/components/parameters/BeforeSeq" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ledger rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/WalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}/plans:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    get:
+      tags: [Admin]
+      operationId: adminResellerPlans
+      summary: A reseller's plans
+      description: |
+        Permission: `resellers:read`.
+      responses:
+        "200":
+          description: Plans.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ResellerPlan" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/resellers/{resellerID}/plans/{planID}:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+      - { name: planID, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Admin]
+      operationId: adminSetResellerPlan
+      summary: Offer a plan to a reseller
+      description: |
+        Permission: `resellers:write`. Sets the wholesale price (in the wallet's currency) and an optional suggested retail price (at least the wholesale price). The plan must be active.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [wholesale_minor]
+              properties:
+                wholesale_minor: { type: integer, minimum: 0 }
+                retail_minor: { type: [integer, "null"], minimum: 0 }
+      responses:
+        "200":
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerPlan" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Admin]
+      operationId: adminRemoveResellerPlan
+      summary: Stop offering a plan
+      description: |
+        Permission: `resellers:write`.
+      responses:
+        "204":
+          description: Removed.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/{resellerID}/customers:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    get:
+      tags: [Admin]
+      operationId: adminResellerCustomers
+      summary: A reseller's customers
+      description: |
+        Permission: `resellers:read`.
+      parameters:
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Customers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Customer" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/usage:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminUserUsage
+      summary: A user's traffic
+      description: |
+        Permission: `usage:read`. As `GET /api/v1/usage` for the user.
+      parameters:
+        - { $ref: "#/components/parameters/UsageFrom" }
+        - { $ref: "#/components/parameters/UsageTo" }
+      responses:
+        "200":
+          description: Usage.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Usage" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2353,6 +3918,55 @@ components:
         minimum: 0
 
   parameters:
+    PaymentID:
+      name: paymentID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    InvoiceID:
+      name: invoiceID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    BatchID:
+      name: batchID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ResellerID:
+      name: resellerID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    NotificationID:
+      name: notificationID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FilterUserID:
+      name: user_id
+      in: query
+      schema: { type: string, format: uuid }
+    BeforeID:
+      name: before
+      in: query
+      description: Keyset cursor, the last ID of the previous page.
+      schema: { type: string, format: uuid }
+    BeforeSeq:
+      name: before
+      in: query
+      description: Keyset cursor, the last ID of the previous page.
+      schema: { type: integer, minimum: 1 }
+    UsageFrom:
+      name: from
+      in: query
+      description: First UTC day (default 29 days before `to`).
+      schema: { type: string, format: date }
+    UsageTo:
+      name: to
+      in: query
+      description: Last UTC day (default today).
+      schema: { type: string, format: date }
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -2433,6 +4047,253 @@ components:
       schema: { type: string, format: uuid }
 
   schemas:
+    PaymentStatus:
+      type: string
+      enum: [pending, succeeded, failed, review, refunded, returned]
+      description: "`review`: money received but not applied automatically. `returned`: money held for review was refunded in full without ever being applied."
+    InvoiceLine:
+      type: object
+      additionalProperties: false
+      required: [kind, plan_id, description, quantity, unit_minor, amount_minor, duration_days]
+      properties:
+        kind: { type: string, enum: [plan] }
+        plan_id: { type: [string, "null"], format: uuid }
+        description: { type: string }
+        quantity: { type: integer }
+        unit_minor: { type: integer }
+        amount_minor: { type: integer }
+        duration_days: { type: [integer, "null"] }
+    Invoice:
+      type: object
+      additionalProperties: false
+      required: [id, number, user_id, status, currency, total_minor, lines, created_at, paid_at, voided_at, refunded_at]
+      properties:
+        id: { type: string, format: uuid }
+        number: { type: integer, description: Sequential number shown on receipts. }
+        user_id: { type: string, format: uuid }
+        status: { type: string, enum: [open, paid, void, refunded] }
+        currency: { type: string }
+        total_minor: { type: integer, description: Integer minor units (cents, paisa). }
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/InvoiceLine" }
+        created_at: { type: string, format: date-time }
+        paid_at: { type: [string, "null"], format: date-time }
+        voided_at: { type: [string, "null"], format: date-time }
+        refunded_at: { type: [string, "null"], format: date-time }
+    Payment:
+      type: object
+      additionalProperties: false
+      required: [id, invoice_id, provider, amount_minor, currency, status, checkout_url, failure_reason, refunded_minor, created_at, succeeded_at, failed_at]
+      properties:
+        id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        provider: { type: string, description: The provider, or manual. }
+        amount_minor: { type: integer }
+        currency: { type: string }
+        status: { $ref: "#/components/schemas/PaymentStatus" }
+        checkout_url: { type: [string, "null"], format: uri, description: Where to pay (only while pending). }
+        failure_reason: { type: [string, "null"] }
+        refunded_minor: { type: integer }
+        created_at: { type: string, format: date-time }
+        succeeded_at: { type: [string, "null"], format: date-time }
+        failed_at: { type: [string, "null"], format: date-time }
+    PaymentEvent:
+      type: object
+      additionalProperties: false
+      required: [id, provider_event_id, type, received_at, processed_at, outcome]
+      properties:
+        id: { type: integer }
+        provider_event_id: { type: string }
+        type: { type: string, enum: [payment.succeeded, payment.failed] }
+        received_at: { type: string, format: date-time }
+        processed_at: { type: [string, "null"], format: date-time }
+        outcome: { type: [string, "null"], enum: [succeeded, failed, review, already_processed, unknown_payment, still_pending, ignored, null] }
+    Transaction:
+      type: object
+      additionalProperties: false
+      required: [id, user_id, invoice_id, payment_id, kind, amount_minor, currency, description, actor_id, created_at]
+      properties:
+        id: { type: integer }
+        user_id: { type: string, format: uuid }
+        invoice_id: { type: string, format: uuid }
+        payment_id: { type: string, format: uuid }
+        kind: { type: string, enum: [payment, refund] }
+        amount_minor: { type: integer, description: Positive for money received, negative for refunds. }
+        currency: { type: string }
+        description: { type: string }
+        actor_id: { type: [string, "null"], format: uuid, description: "The administrator (admin listing only; null for customers)." }
+        created_at: { type: string, format: date-time }
+    VoucherBatch:
+      type: object
+      additionalProperties: false
+      required: [id, plan_id, reseller_id, count, available, redeemed, revoked, expires_at, note, created_by, created_at, revoked_at]
+      properties:
+        id: { type: string, format: uuid }
+        plan_id: { type: string, format: uuid }
+        reseller_id: { type: [string, "null"], format: uuid }
+        count: { type: integer }
+        available: { type: integer }
+        redeemed: { type: integer }
+        revoked: { type: integer }
+        expires_at: { type: string, format: date-time }
+        note: { type: [string, "null"] }
+        created_by: { type: [string, "null"], format: uuid }
+        created_at: { type: string, format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+        codes:
+          type: array
+          description: Only when the batch is created. Never stored, never shown again.
+          items: { type: string }
+    Voucher:
+      type: object
+      additionalProperties: false
+      required: [id, hint, status, redeemed_at, redeemed_by, subscription_id, revoked_at]
+      properties:
+        id: { type: string, format: uuid }
+        hint: { type: string, description: The last four characters of the code. }
+        status: { type: string, enum: [available, redeemed, revoked] }
+        redeemed_at: { type: [string, "null"], format: date-time }
+        redeemed_by: { type: [string, "null"], format: uuid }
+        subscription_id: { type: [string, "null"], format: uuid }
+        revoked_at: { type: [string, "null"], format: date-time }
+    Reseller:
+      type: object
+      additionalProperties: false
+      required: [id, user_id, name, status, currency, balance_minor, suspended_at, suspend_reason, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        name: { type: string }
+        status: { type: string, enum: [active, suspended] }
+        currency: { type: string }
+        balance_minor: { type: integer, minimum: 0 }
+        suspended_at: { type: [string, "null"], format: date-time }
+        suspend_reason: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ResellerPlan:
+      type: object
+      additionalProperties: false
+      required: [plan_id, plan_code, plan_name, duration_days, plan_status, wholesale_minor, retail_minor]
+      properties:
+        plan_id: { type: string, format: uuid }
+        plan_code: { type: string }
+        plan_name: { type: string }
+        duration_days: { type: integer }
+        plan_status: { type: string, enum: [active, archived] }
+        wholesale_minor: { type: integer }
+        retail_minor: { type: [integer, "null"] }
+    WalletTransaction:
+      type: object
+      additionalProperties: false
+      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, voucher_batch_id, description, created_at]
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [credit, adjustment, subscription, voucher_batch] }
+        amount_minor: { type: integer, description: Credits positive, purchases negative. }
+        balance_after: { type: integer, minimum: 0 }
+        currency: { type: string }
+        plan_id: { type: [string, "null"], format: uuid }
+        quantity: { type: [integer, "null"] }
+        unit_wholesale_minor: { type: [integer, "null"] }
+        retail_minor: { type: [integer, "null"], description: Suggested retail value of the purchase. }
+        margin_minor: { type: [integer, "null"], description: Retail value minus the wholesale cost. }
+        subscription_id: { type: [string, "null"], format: uuid }
+        customer_id: { type: [string, "null"], format: uuid }
+        voucher_batch_id: { type: [string, "null"], format: uuid }
+        description: { type: string }
+        created_at: { type: string, format: date-time }
+    ResellerSaleEnvelope:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [subscription, created, transaction]
+          properties:
+            subscription: { $ref: "#/components/schemas/Subscription" }
+            created: { type: boolean }
+            transaction: { $ref: "#/components/schemas/WalletTransaction" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    Customer:
+      type: object
+      additionalProperties: false
+      required: [user_id, email, status, created_at]
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string }
+        status: { $ref: "#/components/schemas/UserStatus" }
+        created_at: { type: string, format: date-time }
+    UsageTerm:
+      type: object
+      additionalProperties: false
+      required: [subscription_id, term, starts_at, ends_at, bytes, limit_bytes, limit_reached, exceeded_at]
+      properties:
+        subscription_id: { type: string, format: uuid }
+        term: { type: integer, minimum: 0, description: The term number since the subscription started. }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        bytes: { type: integer, minimum: 0 }
+        limit_bytes: { type: [integer, "null"], description: Null means unlimited. }
+        limit_reached: { type: boolean }
+        exceeded_at: { type: [string, "null"], format: date-time }
+    UsageDay:
+      type: object
+      additionalProperties: false
+      required: [day, device_id, rx_bytes, tx_bytes]
+      properties:
+        day: { type: string, format: date }
+        device_id: { type: string, format: uuid }
+        rx_bytes: { type: integer, description: Bytes from the device. }
+        tx_bytes: { type: integer, description: Bytes to the device. }
+    Usage:
+      type: object
+      additionalProperties: false
+      required: [current_term, daily]
+      properties:
+        current_term:
+          oneOf:
+            - { $ref: "#/components/schemas/UsageTerm" }
+            - { type: "null" }
+        daily:
+          type: array
+          items: { $ref: "#/components/schemas/UsageDay" }
+    Notification:
+      type: object
+      additionalProperties: false
+      required: [id, template, channel, data, status, created_at, sent_at, read_at]
+      properties:
+        id: { type: string, format: uuid }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, voucher_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled] }
+        channel: { type: string, enum: [email, push] }
+        data:
+          type: object
+          description: The template's parameters (never secrets).
+          additionalProperties: { type: string }
+        status: { type: string, enum: [pending, sent, failed, skipped] }
+        created_at: { type: string, format: date-time }
+        sent_at: { type: [string, "null"], format: date-time }
+        read_at: { type: [string, "null"], format: date-time }
+    AdminPayment:
+      allOf:
+        - { $ref: "#/components/schemas/Payment" }
+        - type: object
+          required: [user_id, provider_ref, review_reason, received_minor, received_currency, recorded_by, updated_at]
+          properties:
+            user_id: { type: string, format: uuid }
+            provider_ref: { type: [string, "null"] }
+            review_reason: { type: [string, "null"] }
+            received_minor: { type: [integer, "null"] }
+            received_currency: { type: [string, "null"] }
+            recorded_by: { type: [string, "null"], format: uuid }
+            updated_at: { type: string, format: date-time }
+            events:
+              type: array
+              description: Webhook events (single-payment view only).
+              items: { $ref: "#/components/schemas/PaymentEvent" }
     ProbeResult:
       type: object
       additionalProperties: false
@@ -2493,6 +4354,10 @@ components:
         - subscription_required
         - device_limit_reached
         - no_server_available
+        - payment_provider_unavailable
+        - invalid_voucher
+        - insufficient_balance
+        - bandwidth_limit_reached
 
     FieldError:
       type: object
@@ -3392,6 +5257,18 @@ components:
         updated_at: { type: string, format: date-time }
 
   responses:
+    PaymentProviderUnavailable:
+      description: "`payment_provider_unavailable`: no payment provider is configured, or the provider failed. Has `Retry-After`."
+      headers:
+        Retry-After: { $ref: "#/components/headers/Retry-After" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ResellerForbidden:
+      description: "`mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
     BadRequest:
       description: Malformed request.
       content:

@@ -41,13 +41,30 @@
 | `nodes:enrol` | Issue node enrolment tokens and revoke node certificates (Phase 4) |
 | `peers:read` | View VPN peers (connections), their history and VPN sessions (Phase 5) |
 | `peers:revoke` | Revoke a user's VPN peer (Phase 5; also needs the right to manage the owner) |
+| `payments:read` | View invoices, payments and the transaction ledger (Phase 6) |
+| `payments:write` | Record manual payments and approve payments held for review (Phase 6) |
+| `payments:refund` | Refund payments, or return payments held for review (Phase 6) |
+| `vouchers:read` | View voucher batches and voucher status, never codes (Phase 6) |
+| `vouchers:write` | Create and revoke voucher batches (Phase 6) |
+| `resellers:read` | View resellers, their wallets, plans and customers (Phase 6) |
+| `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans (Phase 6) |
+| `usage:read` | View users' traffic usage (Phase 6) |
 
 | System role | Permissions |
 |---|---|
 | `superadmin` | all |
 | `admin` | all except `roles:write` |
-| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read`, `peers:read`, `peers:revoke` |
-| `reseller` | none yet (Phase 6 adds reseller-scoped permissions) |
+| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read`, `peers:read`, `peers:revoke`, `payments:read`, `vouchers:read`, `resellers:read`, `usage:read` |
+| `reseller` | none. Reseller access comes from a `resellers` record, not from a permission ([reseller.md](reseller.md)). |
+
+**Rules for money operations.**
+- Money-moving actions follow the same hierarchy rules as other
+  administrative actions. These are recording or approving payments,
+  refunds, and wallet credits and adjustments.
+- Nobody acts on their own account, and nobody acts on a more privileged
+  one. That includes paying for, refunding or crediting their own account
+  or reseller wallet.
+- An administrator also cannot redeem a voucher from a batch they created.
 | `customer` | none (customer features are authorised by ownership, not permissions) |
 
 New accounts get `customer`. The first `superadmin` is created with the admin
@@ -119,7 +136,8 @@ issue enrolment tokens or revoke certificates),
 
 ## Not in Phase 2
 
-- Reseller scoping (resellers acting on their own customers) arrives with the
-  reseller module in Phase 6; the `reseller` role exists but grants nothing.
+- Reseller scoping (resellers acting on their own customers) arrived with
+  the reseller module in Phase 6. It is authorised by the caller's reseller
+  record and requires 2FA; the `reseller` role still grants nothing.
 - Database-level GRANT separation (application role without UPDATE/DELETE on
   `audit_logs`) is part of Phase 7 hardening; until then a trigger enforces it.

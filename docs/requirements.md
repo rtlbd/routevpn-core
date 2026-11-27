@@ -12,20 +12,20 @@ Status reflects the current implementation.
 | FR-AUTH-3 | Password reset, email verification, optional TOTP 2FA | 2 | **Implemented** |
 | FR-AUTH-4 | Session management, login attempt limits, IP rate limiting, account suspension | 2 | **Implemented** |
 | FR-USR-1 | User profiles, account lifecycle, admin search and filtering | 2 | **Implemented** |
-| FR-RBAC-1 | Roles, permissions, resource-level authorization, admin activity tracking | 2 | **Implemented** (reseller scoping in Phase 6) |
-| FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | **Implemented** (bandwidth enforcement with the usage ledger, Phase 6) |
-| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** for admin grants (payment and voucher activation in Phase 6) |
+| FR-RBAC-1 | Roles, permissions, resource-level authorization, admin activity tracking | 2 | **Implemented** (reseller scoping since Phase 6) |
+| FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | **Implemented** (bandwidth enforced per term since Phase 6, given Agent usage reports) |
+| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** (activation by admins, payments, vouchers and reseller sales since Phase 6; no plan changes) |
 | FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | **Implemented** (last-seen tracking from session telemetry, Phase 5) |
 | FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | **Implemented** (states enforced by the scheduler since Phase 5) |
 | FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | **Implemented** (property-tested) |
 | FR-IPAM-1 | Per-node IPv4 pools (IPv6-ready) with duplicate-free allocation | 5 | **Implemented** (IPv4; IPv6 pools not yet) |
 | FR-PROV-1 | Asynchronous, idempotent peer provisioning with reconciliation | 5 | **Implemented** in the Core, tested against test Agents; the real Agent and 3x-ui adapter are a separate repository |
 | FR-SESS-1 | Session state derived from engine handshake telemetry | 5 | **Implemented** |
-| FR-USE-1 | Usage ledger that tolerates counter resets and node restarts | 6 | Planned |
-| FR-PAY-1 | Payment provider adapter with server-side verification | 6 | Planned |
-| FR-RES-1 | Reseller accounts, wallets, transactions, commissions | 6 | Planned |
-| FR-VOU-1 | Voucher batches, single redemption under concurrency | 6 | Planned |
-| FR-NOTI-1 | Email notifications and a push-provider interface, with history | 6 | Planned |
+| FR-USE-1 | Usage ledger that tolerates counter resets and node restarts | 6 | **Implemented** in the Core (the Agent must send `PeerUsage`) |
+| FR-PAY-1 | Payment provider adapter with server-side verification | 6 | **Partly**: the provider interface, server-side confirmation, webhook verification and manual payments are implemented and tested against a test double. **No real provider adapter** (none contracted). |
+| FR-RES-1 | Reseller accounts, wallets, transactions, commissions | 6 | **Implemented**: prepaid wallets; the margin is recorded per purchase |
+| FR-VOU-1 | Voucher batches, single redemption under concurrency | 6 | **Implemented** |
+| FR-NOTI-1 | Email notifications and a push-provider interface, with history | 6 | **Implemented** (e-mail; push is an interface without a provider) |
 | FR-AUD-1 | Attributable, tamper-evident audit log | 2 | **Implemented** |
 | FR-JOB-1 | Durable background jobs: retry with exponential backoff, max attempts, dead state, idempotency, locking, recovery after restart, timeouts, history | 1 | **Implemented** |
 | FR-OPS-1 | `/healthz`, `/readyz`, `/metrics` | 1 | **Implemented** |

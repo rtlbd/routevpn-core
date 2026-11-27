@@ -20,7 +20,7 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 |---|---|---|
 | `RouteVPNTargetDown` | container down or crash-looping, ops port unreachable | `docker compose ps`, `docker compose logs --tail=200 <svc>`. For `routevpn-nodegw`: a gateway that refuses to start logs `process failed` with the reason ([configuration.md](configuration.md#startup-checks)); while it is down every node will turn unhealthy. |
 | `RouteVPNDependencyDown` | DB or Valkey down, schema behind (`dependency="schema"`) | check the dependency container. For schema: run `migrate up`. |
-| `RouteVPNHighServerErrorRate` | dependency errors, bugs | filter logs `level=ERROR`, group by `route`. Use `request_id` to trace. |
+| `RouteVPNHighServerErrorRate` | dependency errors, bugs; also deliberate 503s (`no_server_available`, `payment_provider_unavailable`), which count as 5xx in the metrics | filter logs `level=ERROR`, group by `route`. Use `request_id` to trace. Deliberate 503s are logged as warnings (`msg="service unavailable"` with the `code`): if those dominate, the fleet has no free capacity, or clients offer online payment that is not configured. |
 | `RouteVPNDeadJobsIncreasing` | handler bug, permanent upstream failure | `SELECT kind, last_error … WHERE status='dead'` ([schema-reference.md](../database/schema-reference.md#useful-operator-queries)) |
 | `RouteVPNJobBacklog` | too few workers, slow handlers, stuck dependency | `routevpn_jobs_in_flight` vs. `WORKER_CONCURRENCY`. Scale workers. For `queue="provisioning"`: check that some worker has `provisioning` in `WORKER_QUEUES`. |
 | `RouteVPNJobLeaseExpiries` | worker OOM-killed or crashed, timeouts too short | `docker compose logs worker`, container restarts, memory limits |
@@ -39,6 +39,18 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 | `RouteVPNAgentCommandsRejected` | An Agent answered `INVALID_ARGUMENT`: a Core/Agent contract mismatch (versions), or the 3x-ui adapter refusing input | Worker logs for the job, the Agent's logs for the `command_id`; compare the Agent version with the protocol docs. |
 | `RouteVPNAgentCommandTimeouts` | Commands get no result within 20 s: the gateway cannot deliver (stream dropped, send queue full: `msg="agent stream send queue full"`), or the Agent or 3x-ui is stalled | Gateway logs for the node, `routevpn_nodegw_streams`, the Agent's logs. Jobs retry on their own. |
 | `RouteVPNNoAgentStreams` | No gateway holds any Agent stream while nodes are enabled: gateway restart loop, firewall, or every Agent down | `nodegw` target and logs (`agent stream opened`); one Agent's logs. Nothing can be provisioned or revoked meanwhile; revocations wait and complete when the Agents reconnect. |
+
+| `RouteVPNPaymentsHeldForReview` | A provider reported an amount or currency that differs from the invoice, a second payment for a settled invoice, or a refused fulfilment (another current plan, inactive account) | `GET /api/v1/admin/payments?status=review`; read `review_reason`. Approve with the received amount (`…/approve`), or return the money (`…/refund` with the full received amount). |
+| `RouteVPNWebhookInvalidSignatures` | Forged requests, or the provider's signing secret was rotated without updating the Core | Compare the provider dashboard's secret with the `_FILE` secret. If unchanged, treat it as probing: the edge rate limit applies, and nothing is stored. |
+| `RouteVPNWebhookErrors` | Database trouble, or an adapter returning invalid events | API logs for `payments` with the request ID; `payment_events` keeps verified events only. The provider retries delivery. |
+| `RouteVPNNotificationDeliveryFailing` | SMTP down, credentials rejected, recipients bouncing | Worker logs (`notifications.send`); `SELECT template, last_error FROM notifications WHERE status = 'failed' ORDER BY created_at DESC LIMIT 20`. Delivery failures never undo the business change. |
+| `RouteVPNVoucherGuessing` | Someone is trying random codes, or a printed batch has a typo | Per-user and per-IP limits are in force (10 and 30 per hour). Look for the source IPs in the edge logs. If a whole batch fails, check the printout's codes against the batch hints. |
+| `RouteVPNUsageSamplesRejected` | An Agent reports peers that are not on its node, or invalid counters: an Agent bug, or a misbehaving node | Gateway logs for the node; compare the Agent's version. Samples are dropped, and accounting for valid peers continues. |
+
+Dead `payments.process` jobs whose error says *invalid amount or currency*
+mean the provider adapter returned unusable data. Nothing was recorded, and
+the event is still unprocessed (`payment_events.processed_at IS NULL`).
+Fix the adapter, then re-run the job.
 
 ## Useful log queries (jq)
 

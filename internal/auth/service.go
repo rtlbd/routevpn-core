@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
@@ -723,6 +724,12 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 		if err != nil {
 			return err
 		}
+		// An invitation sets the first password; a reset replaces one.
+		if purpose == PurposeReset {
+			if err := securityNotice(ctx, tx, uid, notifications.PasswordChanged); err != nil {
+				return err
+			}
+		}
 		return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
 			With("purpose", purpose).With("sessions_revoked", n))
 	})
@@ -771,6 +778,9 @@ func (s *Service) ChangePassword(ctx context.Context, p *authctx.Principal, curr
 		}
 		n, err := s.repo.RevokeOtherSessions(ctx, tx, p.UserID, p.SessionID, ReasonPasswordChanged)
 		if err != nil {
+			return err
+		}
+		if err := securityNotice(ctx, tx, p.UserID, notifications.PasswordChanged); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.password_changed").Target("user", p.UserID.String()).
@@ -860,20 +870,33 @@ func (s *Service) InviteUser(ctx context.Context, actor *authctx.Principal, emai
 	}
 	var out *users.User
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		u, err := users.Create(ctx, tx, norm, users.NoPassword)
+		u, err := s.Invite(ctx, tx, norm, actor.UserID)
 		if err != nil {
-			return err
-		}
-		if err := s.roles.GrantRole(ctx, tx, u.ID, s.defaultRole, &actor.UserID); err != nil {
-			return err
-		}
-		if err := enqueueEmail(ctx, tx, KindSendResetEmail, resetPayload{UserID: u.ID, Purpose: PurposeInvite}, ""); err != nil {
 			return err
 		}
 		out = u
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.user_created").Target("user", u.ID.String()))
 	})
 	return out, err
+}
+
+// Invite creates an account without a password, with the default role, and
+// queues the invitation to choose one, in tx. email must be normalised
+// (users.NormalizeEmail). The caller authorises and audits (administrators,
+// resellers inviting their customers). An existing address is
+// users.ErrEmailTaken: existing accounts are never taken over.
+func (s *Service) Invite(ctx context.Context, tx pgx.Tx, email string, invitedBy uuid.UUID) (*users.User, error) {
+	u, err := users.Create(ctx, tx, email, users.NoPassword)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.roles.GrantRole(ctx, tx, u.ID, s.defaultRole, &invitedBy); err != nil {
+		return nil, err
+	}
+	if err := enqueueEmail(ctx, tx, KindSendResetEmail, resetPayload{UserID: u.ID, Purpose: PurposeInvite}, ""); err != nil {
+		return nil, err
+	}
+	return u, nil
 }
 
 // DeleteOwnAccount anonymises the caller's account after confirming the
@@ -913,5 +936,14 @@ func validateNewPassword(password, email, field string) error {
 			ve.Fields[i].Field = field
 		}
 	}
+	return err
+}
+
+// securityNotice tells the user about a change to their credentials, in the
+// transaction of the change (delivery happens later, by a job).
+func securityNotice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, t notifications.Template) error {
+	_, err := notifications.Notify(ctx, tx, userID, t, uuid.NewString(), map[string]string{
+		"occurred_at": time.Now().UTC().Format(time.RFC3339),
+	})
 	return err
 }

@@ -278,3 +278,38 @@ func TestTimeoutSetsDeadline(t *testing.T) {
 		t.Fatalf("deadline=%v ok=%v", deadline, ok)
 	}
 }
+
+// Expected refusals (no capacity, payment not configured) are 503s logged
+// as warnings; any other 5xx stays an error.
+func TestObserveLogsExpectedRefusalsAsWarnings(t *testing.T) {
+	for _, tc := range []struct {
+		err   *httpx.Error
+		level string
+	}{
+		{httpx.NewError(http.StatusServiceUnavailable, httpx.CodePaymentProviderUnavailable, "x"), "WARN"},
+		{httpx.NewError(http.StatusServiceUnavailable, httpx.CodeNoServerAvailable, "x"), "WARN"},
+		{httpx.NewError(http.StatusServiceUnavailable, httpx.CodeServiceUnavailable, "x"), "ERROR"},
+		{httpx.ErrInternal(), "ERROR"},
+	} {
+		var logs bytes.Buffer
+		log := logger.New(&logs, logger.Options{})
+		r := chi.NewRouter()
+		r.Use(RequestID, Observe(log, telemetry.NewHTTPMetrics(prometheus.NewRegistry(), "test")))
+		r.Get("/x", func(w http.ResponseWriter, req *http.Request) { httpx.WriteError(w, req, log, tc.err) })
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/x", nil))
+		if rec.Code != tc.err.Status {
+			t.Fatalf("%s: status %d", tc.err.Code, rec.Code)
+		}
+		lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("%s: log lines %q", tc.err.Code, lines)
+		}
+		for _, l := range lines {
+			var e map[string]any
+			if err := json.Unmarshal([]byte(l), &e); err != nil || e["level"] != tc.level {
+				t.Fatalf("%s: want %s, got %s", tc.err.Code, tc.level, l)
+			}
+		}
+	}
+}

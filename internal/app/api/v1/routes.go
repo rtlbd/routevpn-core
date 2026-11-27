@@ -12,12 +12,17 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
+	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vouchers"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
@@ -34,6 +39,12 @@ type Deps struct {
 	Devices       *devices.Service
 	Nodes         *nodes.Service
 	VPN           *vpn.Service
+	Payments      *payments.Service
+	Vouchers      *vouchers.Service
+	Reseller      *reseller.Service
+	Usage         *usage.Service
+	// Pool serves the notification inbox.
+	Pool database.DBTX
 	// Idempotency stores Idempotency-Key records for the POST endpoints
 	// listed in idempotentRoutes.
 	Idempotency *idempotency.Store
@@ -122,6 +133,36 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/peers/{peerID}", admin.PermPeersRead, h.adminGetPeer},
 		{http.MethodPost, "/peers/{peerID}/revoke", admin.PermPeersRevoke, h.adminRevokePeer},
 		{http.MethodGet, "/vpn-sessions", admin.PermPeersRead, h.adminListVPNSessions},
+
+		{http.MethodGet, "/payments", admin.PermPaymentsRead, h.adminListPayments},
+		{http.MethodPost, "/payments", admin.PermPaymentsWrite, h.adminRecordPayment},
+		{http.MethodGet, "/payments/{paymentID}", admin.PermPaymentsRead, h.adminGetPayment},
+		{http.MethodPost, "/payments/{paymentID}/approve", admin.PermPaymentsWrite, h.adminApprovePayment},
+		{http.MethodPost, "/payments/{paymentID}/refund", admin.PermPaymentsRefund, h.adminRefundPayment},
+		{http.MethodGet, "/invoices", admin.PermPaymentsRead, h.adminListInvoices},
+		{http.MethodGet, "/invoices/{invoiceID}", admin.PermPaymentsRead, h.adminGetInvoice},
+		{http.MethodGet, "/transactions", admin.PermPaymentsRead, h.adminListTransactions},
+
+		{http.MethodGet, "/voucher-batches", admin.PermVouchersRead, h.adminListVoucherBatches},
+		{http.MethodPost, "/voucher-batches", admin.PermVouchersWrite, h.adminCreateVoucherBatch},
+		{http.MethodGet, "/voucher-batches/{batchID}", admin.PermVouchersRead, h.adminGetVoucherBatch},
+		{http.MethodPost, "/voucher-batches/{batchID}/revoke", admin.PermVouchersWrite, h.adminRevokeVoucherBatch},
+
+		{http.MethodGet, "/resellers", admin.PermResellersRead, h.adminListResellers},
+		{http.MethodPost, "/resellers", admin.PermResellersWrite, h.adminCreateReseller},
+		{http.MethodGet, "/resellers/{resellerID}", admin.PermResellersRead, h.adminGetReseller},
+		{http.MethodPatch, "/resellers/{resellerID}", admin.PermResellersWrite, h.adminUpdateReseller},
+		{http.MethodPost, "/resellers/{resellerID}/suspend", admin.PermResellersWrite, h.adminResellerStatus(true)},
+		{http.MethodPost, "/resellers/{resellerID}/reactivate", admin.PermResellersWrite, h.adminResellerStatus(false)},
+		{http.MethodPost, "/resellers/{resellerID}/credit", admin.PermResellersWrite, h.adminResellerWallet(false)},
+		{http.MethodPost, "/resellers/{resellerID}/adjust", admin.PermResellersWrite, h.adminResellerWallet(true)},
+		{http.MethodGet, "/resellers/{resellerID}/transactions", admin.PermResellersRead, h.adminResellerTransactions},
+		{http.MethodGet, "/resellers/{resellerID}/plans", admin.PermResellersRead, h.adminResellerPlans},
+		{http.MethodPut, "/resellers/{resellerID}/plans/{planID}", admin.PermResellersWrite, h.adminSetResellerPlan},
+		{http.MethodDelete, "/resellers/{resellerID}/plans/{planID}", admin.PermResellersWrite, h.adminRemoveResellerPlan},
+		{http.MethodGet, "/resellers/{resellerID}/customers", admin.PermResellersRead, h.adminResellerCustomers},
+
+		{http.MethodGet, "/users/{userID}/usage", admin.PermUsageRead, h.adminUserUsage},
 	}
 }
 
@@ -136,8 +177,18 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/subscriptions/{subscriptionID}/extend": true,
 	"POST /api/v1/admin/nodes":                                 true,
 	"POST /api/v1/vpn/connect":                                 true,
-	// Not POST .../enrolment-token: its response holds a secret that must
-	// never be stored.
+	"POST /api/v1/payments":                                    true,
+	"POST /api/v1/vouchers/redeem":                             true,
+	"POST /api/v1/reseller/customers":                          true,
+	"POST /api/v1/reseller/customers/{userID}/subscriptions":   true,
+	"POST /api/v1/admin/payments":                              true,
+	"POST /api/v1/admin/payments/{paymentID}/refund":           true,
+	"POST /api/v1/admin/resellers":                             true,
+	"POST /api/v1/admin/resellers/{resellerID}/credit":         true,
+	"POST /api/v1/admin/resellers/{resellerID}/adjust":         true,
+	// Not POST .../enrolment-token, POST /admin/voucher-batches or POST
+	// /reseller/voucher-batches: their responses hold secrets (an enrolment
+	// token, voucher codes) that must never be stored.
 }
 
 // IdempotentRoutes lists the endpoints that honour Idempotency-Key (for
@@ -214,6 +265,38 @@ func Mount(r chi.Router, d Deps) {
 			r.Get("/vpn/connections", h.wrap(h.vpnListConnections))
 			r.Get("/vpn/connections/{connectionID}", h.wrap(h.vpnGetConnection))
 			r.Get("/vpn/sessions", h.wrap(h.vpnSessions))
+
+			r.Method(http.MethodPost, "/payments", idem(http.MethodPost, "/api/v1/payments", h.wrap(h.checkout)))
+			r.Get("/payments", h.wrap(h.listPayments))
+			r.Get("/payments/{paymentID}", h.wrap(h.getPayment))
+			r.Get("/invoices", h.wrap(h.listInvoices))
+			r.Get("/invoices/{invoiceID}", h.wrap(h.getInvoice))
+			r.Get("/transactions", h.wrap(h.listTransactions))
+			r.Method(http.MethodPost, "/vouchers/redeem", idem(http.MethodPost, "/api/v1/vouchers/redeem", h.wrap(h.redeemVoucher)))
+			r.Get("/usage", h.wrap(h.ownUsage))
+			r.Get("/notifications", h.wrap(h.listNotifications))
+			r.Patch("/notifications/{notificationID}", h.wrap(h.markNotification))
+		})
+
+		// Payment provider webhooks: unauthenticated, verified by the
+		// provider adapter's signature check.
+		r.Post("/payments/webhooks/{provider}", h.wrap(h.paymentWebhook))
+
+		// The reseller's own endpoints: authorised by the caller's
+		// reseller record; resellers handle money, so two-factor
+		// authentication is required as for staff.
+		r.Route("/reseller", func(r chi.Router) {
+			r.Use(requireAuth, RequireMFA(d.Log))
+			r.Get("/account", h.wrap(h.resellerMe))
+			r.Get("/transactions", h.wrap(h.resellerTransactions))
+			r.Get("/plans", h.wrap(h.resellerPlans))
+			r.Get("/customers", h.wrap(h.resellerCustomers))
+			r.Method(http.MethodPost, "/customers", idem(http.MethodPost, "/api/v1/reseller/customers", h.wrap(h.resellerInviteCustomer)))
+			r.Get("/customers/{userID}", h.wrap(h.resellerGetCustomer))
+			r.Method(http.MethodPost, "/customers/{userID}/subscriptions",
+				idem(http.MethodPost, "/api/v1/reseller/customers/{userID}/subscriptions", h.wrap(h.resellerSellTerm)))
+			r.Get("/voucher-batches", h.wrap(h.resellerBatches))
+			r.Post("/voucher-batches", h.wrap(h.resellerBuyVouchers))
 		})
 
 		// Public catalogue.

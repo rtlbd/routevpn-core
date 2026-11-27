@@ -101,13 +101,26 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/admin/subscriptions/{subscriptionID}/extend` | extend a subscription |
 | `POST /api/v1/admin/nodes` | add a VPN node (Phase 4) |
 | `POST /api/v1/vpn/connect` | connect a device (Phase 5). A replay returns the stored response; a new key returns the device's current connection (`200`) unless it must move. |
+| `POST /api/v1/payments` | start a checkout (Phase 6) |
+| `POST /api/v1/vouchers/redeem` | redeem a voucher (Phase 6) |
+| `POST /api/v1/reseller/customers` | invite a customer (Phase 6) |
+| `POST /api/v1/reseller/customers/{userID}/subscriptions` | sell a term (Phase 6) |
+| `POST /api/v1/admin/payments` | record a manual payment (Phase 6) |
+| `POST /api/v1/admin/payments/{paymentID}/refund` | refund or return a payment (Phase 6) |
+| `POST /api/v1/admin/resellers` | create a reseller (Phase 6) |
+| `POST /api/v1/admin/resellers/{resellerID}/credit` | credit a wallet (Phase 6) |
+| `POST /api/v1/admin/resellers/{resellerID}/adjust` | adjust a wallet (Phase 6) |
 
 `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` is deliberately **not**
 in this list: its response holds the plaintext enrolment token, a secret
 that must never be stored, and storing the response for replay would store
 it. The header is ignored there; every call issues a new token and
 invalidates the node's previous unused one, so a client whose response was
-lost simply calls again.
+lost simply calls again. The same applies to `POST
+/api/v1/admin/voucher-batches` and `POST /api/v1/reseller/voucher-batches`:
+their responses hold the plaintext voucher codes. A retry creates (and, for
+a reseller, pays for) a **new** batch, so clients must not retry them
+blindly. Check the batch list first.
 
 Every other endpoint ignores the header. Requests without the header are
 processed normally, with no idempotency protection. Future endpoints with

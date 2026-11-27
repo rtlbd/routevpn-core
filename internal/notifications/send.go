@@ -1,0 +1,209 @@
+package notifications
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/rtlbd/routevpn-core/internal/platform/mail"
+	"github.com/rtlbd/routevpn-core/internal/platform/money"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// PushSender delivers push notifications. No implementation exists yet: a
+// provider (for example FCM) is integrated later. Notify never creates push
+// notifications today.
+type PushSender interface {
+	Push(ctx context.Context, userID uuid.UUID, title, body string) error
+}
+
+// Sender delivers notifications (worker side).
+type Sender struct {
+	pool     *pgxpool.Pool
+	mail     mail.Sender
+	push     PushSender
+	linkBase string
+	log      *slog.Logger
+	outcomes *prometheus.CounterVec
+}
+
+// NewSender returns a Sender. push may be nil; linkBase is the public URL of
+// the web application (used for links to the account pages); reg may be nil.
+func NewSender(pool *pgxpool.Pool, m mail.Sender, push PushSender, linkBase string, log *slog.Logger, reg prometheus.Registerer) (*Sender, error) {
+	if pool == nil || m == nil || log == nil {
+		return nil, errors.New("notifications: incomplete sender configuration")
+	}
+	s := &Sender{pool: pool, mail: m, push: push, linkBase: strings.TrimRight(linkBase, "/"), log: log,
+		outcomes: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "notifications", Name: "deliveries_total",
+			Help: "Notification delivery attempts by template and outcome (sent, retry, failed, skipped)."}, []string{"template", "outcome"})}
+	if reg != nil {
+		if err := reg.Register(s.outcomes); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+// Register adds the delivery handler to reg.
+func (s *Sender) Register(reg *queue.Registry) error {
+	return reg.Register(KindSend, queue.HandlerFunc(s.handle))
+}
+
+func (s *Sender) finish(ctx context.Context, id uuid.UUID, status, errMsg string) error {
+	var e *string
+	if errMsg != "" {
+		m := truncate(errMsg)
+		e = &m
+	}
+	_, err := s.pool.Exec(ctx, `UPDATE notifications SET status = $2, attempts = attempts + 1, last_error = $3,
+		sent_at = CASE WHEN $2 = 'sent' THEN now() ELSE sent_at END WHERE id = $1 AND status = 'pending'`, id, status, e)
+	return err
+}
+
+func (s *Sender) handle(ctx context.Context, job *queue.Job) error {
+	var p sendPayload
+	if err := job.DecodePayload(&p); err != nil {
+		return err
+	}
+	n, err := scan(s.pool.QueryRow(ctx, `SELECT `+columns+` FROM notifications WHERE id = $1`, p.NotificationID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if n.Status != "pending" {
+		return nil // already delivered or given up
+	}
+	u, err := users.GetByID(ctx, s.pool, n.UserID)
+	if err != nil && !errors.Is(err, users.ErrNotFound) {
+		return err
+	}
+	if u == nil || (u.Status != users.StatusActive && u.Status != users.StatusPendingVerification) {
+		s.outcomes.WithLabelValues(string(n.Template), "skipped").Inc()
+		return s.finish(ctx, n.ID, "skipped", "")
+	}
+	msg, err := s.Render(n)
+	if err != nil {
+		s.outcomes.WithLabelValues(string(n.Template), "failed").Inc()
+		if ferr := s.finish(ctx, n.ID, "failed", err.Error()); ferr != nil {
+			return ferr
+		}
+		return queue.Permanent(err)
+	}
+	msg.To = u.Email
+	var sendErr error
+	switch n.Channel {
+	case "email":
+		sendErr = s.mail.Send(ctx, msg)
+	default:
+		if s.push == nil {
+			s.outcomes.WithLabelValues(string(n.Template), "skipped").Inc()
+			return s.finish(ctx, n.ID, "skipped", "no push provider configured")
+		}
+		sendErr = s.push.Push(ctx, n.UserID, msg.Subject, msg.Text)
+	}
+	if sendErr == nil {
+		s.outcomes.WithLabelValues(string(n.Template), "sent").Inc()
+		return s.finish(ctx, n.ID, "sent", "")
+	}
+	permanent := mail.IsPermanent(sendErr) || errors.Is(sendErr, mail.ErrInvalidMessage)
+	if permanent || job.Attempt >= job.MaxAttempts {
+		s.outcomes.WithLabelValues(string(n.Template), "failed").Inc()
+		if err := s.finish(ctx, n.ID, "failed", sendErr.Error()); err != nil {
+			return err
+		}
+		return queue.Permanent(sendErr)
+	}
+	s.outcomes.WithLabelValues(string(n.Template), "retry").Inc()
+	if _, err := s.pool.Exec(ctx, `UPDATE notifications SET attempts = attempts + 1, last_error = $2 WHERE id = $1 AND status = 'pending'`,
+		n.ID, truncate(sendErr.Error())); err != nil {
+		return err
+	}
+	return sendErr
+}
+
+func truncate(s string) string {
+	if len(s) <= 500 {
+		return s
+	}
+	cut := 500
+	for cut > 0 && !utf8RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
+// when renders an RFC 3339 timestamp for people (UTC).
+func when(v string) string {
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		return v
+	}
+	return t.UTC().Format("2 January 2006, 15:04 UTC")
+}
+
+func amount(d map[string]string) string {
+	minor, err := strconv.ParseInt(d["amount_minor"], 10, 64)
+	if err != nil {
+		return d["amount_minor"] + " " + d["currency"]
+	}
+	return money.Format(minor, d["currency"])
+}
+
+const signature = "\n-- \nRouteVPN\n"
+
+// Render builds the message (without the recipient). Parameters were
+// sanitised when the notification was recorded.
+func (s *Sender) Render(n *Notification) (mail.Message, error) {
+	d := n.Data
+	security := "\nIf this was not you, reset your password now at " + s.linkBase + "/forgot-password and review the sessions of your account.\n"
+	switch n.Template {
+	case SubscriptionExpiring:
+		return mail.Message{Subject: "Your RouteVPN subscription ends soon",
+			Text: fmt.Sprintf("Your %s subscription ends on %s.\n\nRenew it before then to stay connected.\n", d["plan_name"], when(d["ends_at"])) + signature}, nil
+	case PaymentReceipt:
+		return mail.Message{Subject: "Your RouteVPN receipt",
+			Text: fmt.Sprintf("Thank you for your payment.\n\nInvoice: %s\nAmount: %s\nPlan: %s\nYour subscription now ends on %s.\n",
+				d["invoice_number"], amount(d), d["plan_name"], when(d["ends_at"])) + signature}, nil
+	case PaymentRefunded:
+		return mail.Message{Subject: "Your RouteVPN refund",
+			Text: fmt.Sprintf("A refund of %s was issued for invoice %s.\n\nIt can take a few days to reach your account.\n", amount(d), d["invoice_number"]) + signature}, nil
+	case VoucherRedeemed:
+		return mail.Message{Subject: "Your RouteVPN voucher was redeemed",
+			Text: fmt.Sprintf("A voucher for %s was redeemed on your account.\nYour subscription now ends on %s.\n", d["plan_name"], when(d["ends_at"])) + signature}, nil
+	case BandwidthLimitReached:
+		return mail.Message{Subject: "You reached your RouteVPN data limit",
+			Text: fmt.Sprintf("You have used all the data included in your %s plan for the current period.\n"+
+				"Your devices are disconnected until the next period starts on %s.\n", d["plan_name"], when(d["term_ends_at"])) + signature}, nil
+	case PasswordChanged:
+		return mail.Message{Subject: "Your RouteVPN password was changed",
+			Text: fmt.Sprintf("The password of your RouteVPN account was changed on %s.\n", when(d["occurred_at"])) + security + signature}, nil
+	case MFAEnabled:
+		return mail.Message{Subject: "Two-factor authentication was turned on",
+			Text: fmt.Sprintf("Two-factor authentication was turned on for your RouteVPN account on %s.\n", when(d["occurred_at"])) + security + signature}, nil
+	case MFADisabled:
+		return mail.Message{Subject: "Two-factor authentication was turned off",
+			Text: fmt.Sprintf("Two-factor authentication was turned off for your RouteVPN account on %s.\n", when(d["occurred_at"])) + security + signature}, nil
+	}
+	return mail.Message{}, fmt.Errorf("%w: unknown template %q", ErrInvalid, n.Template)
+}
+
+// Handle delivers one notification job (tests and tools; the worker uses
+// Register).
+func (s *Sender) Handle(ctx context.Context, job *queue.Job) error {
+	if job.Kind != KindSend {
+		return fmt.Errorf("notifications: no handler for %q", job.Kind)
+	}
+	return s.handle(ctx, job)
+}

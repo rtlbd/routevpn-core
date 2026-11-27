@@ -29,11 +29,14 @@ const (
 	ReasonSubscriptionEnded     = "subscription_ended"
 	ReasonAccountSuspended      = "account_suspended"
 	ReasonAccountDeleted        = "account_deleted"
+	// ReasonBandwidthExceeded: the subscription term reached its limit.
+	ReasonBandwidthExceeded = "bandwidth_exceeded"
 )
 
 var validReasons = map[string]bool{
 	ReasonDeviceRevoked: true, ReasonKeyRotated: true, ReasonSubscriptionSuspended: true,
 	ReasonSubscriptionEnded: true, ReasonAccountSuspended: true, ReasonAccountDeleted: true,
+	ReasonBandwidthExceeded: true,
 }
 
 // RevokePeers is the payload of a vpn.revoke_peers job. Exactly one target

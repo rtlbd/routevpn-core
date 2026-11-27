@@ -12,14 +12,20 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
+	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vouchers"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
@@ -184,6 +190,65 @@ func apiError(err error) error {
 		return validation("cidr", strings.TrimPrefix(err.Error(), "ipam: invalid pool prefix: "))
 	case errors.Is(err, ipam.ErrPoolInUse):
 		return conflict("the pool has live connections; it cannot be changed")
+	case errors.Is(err, vpn.ErrBandwidthExceeded):
+		return httpx.NewError(http.StatusForbidden, httpx.CodeBandwidthLimitReached,
+			"the data included in your plan for the current period is used up; it renews when the next period starts")
+
+	case errors.Is(err, payments.ErrProviderUnavailable):
+		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodePaymentProviderUnavailable, "online payment is not available")
+		e.RetryAfter = "3600"
+		return e
+	case errors.Is(err, payments.ErrProviderFailed):
+		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodePaymentProviderUnavailable, "the payment provider failed; retry later")
+		e.RetryAfter = "30"
+		return e
+	case errors.Is(err, payments.ErrUnknownProvider):
+		return httpx.ErrNotFound()
+	case errors.Is(err, payments.ErrInvalidSignature), errors.Is(err, payments.ErrInvalidEvent):
+		return httpx.ErrInvalidRequest("the webhook could not be verified")
+	case errors.Is(err, payments.ErrPlanUnavailable):
+		return validation("plan_id", "cannot be bought")
+	case errors.Is(err, billing.ErrNoPrice):
+		return validation("currency", "the plan has no price in this currency")
+	case errors.Is(err, subscriptions.ErrPlanChange):
+		return conflict("the current subscription is for another plan; changing plans is not supported")
+	case errors.Is(err, payments.ErrAccountInactive), errors.Is(err, reseller.ErrAccountInactive):
+		return conflict("the account must be active (e-mail verified, not suspended)")
+	case errors.Is(err, payments.ErrInvalidState):
+		return conflict("the operation is not allowed in the payment's current state")
+	case errors.Is(err, payments.ErrInvalidAmount):
+		return validation("amount_minor", "must be at least 1 and at most the amount not yet refunded; a payment held for review is returned in full")
+	case errors.Is(err, payments.ErrDuplicateReference):
+		return conflict("a payment with this reference was already recorded")
+	case errors.Is(err, payments.ErrInvalidReference):
+		return validation("reference", "is required: at most 200 characters without control characters")
+	case errors.Is(err, payments.ErrNotFound), errors.Is(err, billing.ErrNotFound), errors.Is(err, vouchers.ErrNotFound),
+		errors.Is(err, reseller.ErrNotFound), errors.Is(err, reseller.ErrCustomerNotFound), errors.Is(err, notifications.ErrNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, payments.ErrForbidden), errors.Is(err, vouchers.ErrForbidden), errors.Is(err, reseller.ErrForbidden),
+		errors.Is(err, usage.ErrForbidden):
+		return httpx.ErrForbidden()
+
+	case errors.Is(err, vouchers.ErrInvalidCode):
+		return httpx.NewError(http.StatusUnprocessableEntity, httpx.CodeInvalidVoucher, "the voucher code is not valid")
+	case errors.Is(err, vouchers.ErrPlanArchived):
+		return conflict("the plan is archived")
+
+	case errors.Is(err, reseller.ErrNotReseller):
+		return forbidden("this account is not a reseller")
+	case errors.Is(err, reseller.ErrSuspended):
+		return forbidden("the reseller account is suspended")
+	case errors.Is(err, reseller.ErrExists):
+		return conflict("the account is already a reseller")
+	case errors.Is(err, reseller.ErrInsufficientBalance):
+		return httpx.NewError(http.StatusConflict, httpx.CodeInsufficientBalance, "the wallet balance is too low")
+	case errors.Is(err, reseller.ErrPlanNotOffered):
+		return validation("plan_id", "is not offered to this reseller")
+	case errors.Is(err, reseller.ErrInvalidAmount):
+		return validation("amount_minor", "is out of range")
+	case errors.Is(err, reseller.ErrInvalidState):
+		return conflict("the operation is not allowed in the reseller's current state")
+
 	case errors.Is(err, admin.ErrInvalidRole):
 		// Field-level role errors are *users.ValidationError and are mapped
 		// above; this is only the bare "missing name" case.
