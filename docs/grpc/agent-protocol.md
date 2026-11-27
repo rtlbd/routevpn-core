@@ -56,7 +56,7 @@ not routed through Nginx):
      every command with exactly one `CommandResult` carrying the same
      `command_id`. It applies commands in the order received.
    - **Events.** The Agent sends `Event`s on the same stream: handshakes,
-     engine restarts and drift.
+     engine restarts, drift, and usage ([PeerUsage](#peerusage)).
    - **One stream per node.** A new stream from the same node replaces the
      old one, on any gateway; the old one ends with `ABORTED`. On gateway
      shutdown, streams end with `UNAVAILABLE`.
@@ -86,6 +86,35 @@ advertises the capability `peers.v1`.
   heartbeats then make the node unhealthy, which takes it out of
   scheduling.
 - **A heartbeat without `engine`** keeps the last reported one.
+
+### PeerUsage
+
+Added in Phase 6. It is an additive field (`Event.peer_usage = 4`), so
+older Agents that never send it remain compatible.
+
+The Agent reports each peer's **cumulative** traffic counters, at most
+1 000 samples per message. Each `PeerUsageSample` has:
+
+| Field | Meaning |
+|---|---|
+| `peer_id` | The peer, which must be on the reporting node; others are ignored |
+| `rx_bytes`, `tx_bytes` | Bytes from and to the client since the epoch began, at most 2⁶²−1 |
+| `epoch` | Increases whenever the counters restart from zero (peer re-created, engine counters lost) |
+| `sequence` | Increases with every sample of the peer within an epoch |
+| `observed_at` | When the Agent read the counters |
+
+Use the engine's **persistent** per-peer totals (with 3x-ui, the client
+traffic totals), not live interface counters that reset on every peer
+change.
+
+The Core turns samples into deltas. Duplicates, stale epochs and replays
+never count twice, and a counter that goes down within an epoch counts as
+a reset ([ADR-0021](../architecture/architecture-decisions/0021-reset-safe-usage-accounting.md),
+[usage.md](../modules/usage.md)). There is no reply; a rejected message is
+logged and counted like any other.
+
+**Recommended cadence:** every 60 s for peers whose counters changed.
+Accounting and limit enforcement lag by that interval.
 
 ## Unary methods
 

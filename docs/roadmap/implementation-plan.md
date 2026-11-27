@@ -634,3 +634,162 @@ See [known-limitations.md](known-limitations.md#provisioning-phase-5).
    - batching.
 3. **Phase 6.** Usage ledger, payments, resellers, vouchers,
    notifications.
+
+## Phase 6 report
+
+Scope as agreed:
+- **Payments:** a provider **interface only**, with server-side
+  confirmation and manual payments. No real provider adapter: none is
+  contracted, so one could not be tested. A test double is used in tests
+  only.
+- **Resellers:** **prepaid wallets**.
+- **Usage:** **recorded and enforced**.
+- **Delivery:** one PR.
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | **Migrations 00015–00019.** Invoices, invoice lines, payments, verified webhook events and the money ledger; resellers, reseller plans and customers, voucher batches, vouchers and the wallet ledger; usage counters, ledger, daily and per-term totals; notifications; eight permissions. Four append-only ledgers guarded by `ledger_reject_change()`. All reversible. | `migrations/`, [schema-reference.md](../database/schema-reference.md#00015_billing_payments) |
+| 2 | **Shared fulfilment.** `subscriptions.Fulfil` grants a term, or extends the current subscription to the same plan; it refuses a plan change. It is used by payments, vouchers and reseller sales. | `internal/subscriptions/fulfil.go`, [subscriptions.md](../modules/subscriptions.md#fulfilment-purchased-terms) |
+| 3 | **Billing.** Invoices, integer minor-unit money, the append-only ledger, and two-level reconciliation (invoice and payment). | `internal/billing`, `internal/platform/money`, [billing.md](../modules/billing.md) |
+| 4 | **Payments.** The provider interface (refunds carry an idempotency key). Signature-verified, deduplicated webhooks. A `payments.process` job that re-fetches the payment from the provider. Holds for review, approval, refunds, returns of held money, manual payments, checkout expiry. Checkout answers `503 payment_provider_unavailable` while no provider is configured. | `internal/payments`, [payments.md](../modules/payments.md), [ADR-0020](../architecture/architecture-decisions/0020-payment-provider-interface-and-ledgers.md) |
+| 5 | **Vouchers.** 128-bit Crockford codes with a check symbol, only hashes stored, single redemption under row locks, one uniform error, per-user and per-IP limits. Batch creation is never stored for Idempotency-Key. | `internal/vouchers`, [vouchers.md](../modules/vouchers.md) |
+| 6 | **Resellers.** Prepaid wallets (never negative), wholesale and retail prices per plan, invited customers only, sales and voucher purchases, margin per purchase. The reseller API requires 2FA; no self-administration. | `internal/reseller`, [reseller.md](../modules/reseller.md) |
+| 7 | **Usage.** The additive `PeerUsage` event (Agent protocol v1). Reset-safe deltas from epoch and sequence, the append-only ledger, daily and per-term totals. Reaching the limit revokes peers, notifies and audits; connect refuses `bandwidth_limit_reached` until the next term. | `internal/usage`, `internal/app/nodegw`, `internal/vpn`, [usage.md](../modules/usage.md), [ADR-0021](../architecture/architecture-decisions/0021-reset-safe-usage-accounting.md) |
+| 8 | **Notifications.** Recorded in the business transaction and delivered by `notifications.send` (e-mail; push is an interface). Eight templates, including receipts, refunds, vouchers, the limit reached, expiry reminders (7 days and 1 day) and security notices (password, 2FA). | `internal/notifications`, [notifications.md](../modules/notifications.md) |
+| 9 | **46 REST operations** (90 → 136): 10 customer, 1 webhook, 9 reseller, 26 admin. OpenAPI regenerated; four new error codes. | `internal/app/api/v1`, [endpoint-reference.md](../api/endpoint-reference.md#phase-6--payments-vouchers-resellers-usage-notifications) |
+| 10 | **Worker.** `payments.process` and `notifications.send` handlers; the `payments_expire` and `subscription_reminders` tasks. | `internal/app/worker` |
+| 11 | **Alerts.** Six new: payments held for review, invalid webhook signatures, webhook errors, notification delivery failures, voucher guessing, rejected usage samples. | `configs/prometheus/alerts.yml`, [monitoring.md](../operations/monitoring.md) |
+| 12 | **Expected refusals logged as warnings.** `no_server_available` and `payment_provider_unavailable` are deliberate 503s, not faults; they still count as 5xx in the metrics. | `internal/platform/httpx` |
+| 13 | **Tests.** Package, concurrency and database tests; the HTTP flow `TestBusinessHTTPFlow`; e2e `TestPaymentsVouchersResellersAndNotifications`. | see below |
+| 14 | **Docs.** ADR-0020 and ADR-0021; six module docs written from scratch; subscriptions, devices, provisioning and RBAC updated; schema reference, ER diagram and migration log (including the missing 00013/00014 rows); API reference, conventions and error codes; protocol docs; data flow; monitoring; threat model (T38–T41, A12–A15); security testing; known limitations; requirements; milestones; READMEs. | `docs/` |
+
+### Verification results (executed 2026-11-27, all observed)
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `make fmt-check` | **pass**. Earlier unformatted files (import order) were fixed. |
+| Modules | `make tidy-check` | **pass**; no new dependencies |
+| Vet | `make vet` (incl. `-tags e2e`) | **pass** |
+| Static analysis | `make staticcheck`; staticcheck v0.8.2 `-tags e2e ./tests/...` | **pass** |
+| Lint | `make golangci-lint` | **pass**, 0 issues. Two `gosec` G115 findings (`money.Format`) and one `exhaustive` finding were fixed in the code, not suppressed. |
+| Dependency CVEs | `make vuln` | **pass**: "No vulnerabilities found." |
+| Protocol | `make proto-check` (buf lint, **breaking check against `origin/main`**, regenerate and diff) | **pass**: `PeerUsage` is additive |
+| Tests | `go test -race -count=1 -coverpkg=./... ./...` against PostgreSQL + Valkey | **pass**: 322 top-level tests (plus 92 subtests) passed, 0 failed, **0 skipped**. Total statement coverage is 77.8% with `-coverpkg=./...`. New packages: money 100%, usage 81.8%, vouchers 81.7%, notifications 79.9%, reseller 76.3%, payments 74.8%, billing 71.4%. |
+| Flakiness | payments, reseller, vouchers, notifications, billing, subscriptions, vpn, api, worker, nodegw, auth and migrations with `-race -count=3`; the usage tests (including the lock-order scenarios) and the reseller concurrency tests with `-race -count=10` | **pass** |
+| Mutation checks | Fixes and key guards reverted one at a time | **every one fails without its fix or guard, and passes with it.** Reseller deadlock: 49 deadlocks. Usage/connect lock order: deadlocks. Concurrent first reports: counted 250 instead of 150. Saturation: `bigint out of range`. Term clamp: CHECK violation. Voucher row lock and conditional update: 4 winners instead of 1. Wallet row lock: lost updates. Payment row lock and the already-processed check: double settlement caught. The three usage lock-order scenarios (`TestUsageLockOrderAgainstOtherTransactions`) each hit `deadlock detected` before the final fix. |
+| Migrations | `TestMigrationsUpDownUpAndSchemaChecker`, `TestBusinessLedgersAreAppendOnly`, `make migrate-validate` | **pass** (up, down, up; the triggers reject UPDATE, DELETE and TRUNCATE on all four ledgers) |
+| OpenAPI | `openapi-spec-validator` 0.9.0; `TestOpenAPICoversRoutes`; `TestOpenAPIErrorCodesMatchCatalogue`; `docs/api` copy identical | **pass**: 136 operations match the router |
+| Route permissions | `TestAdminRoutesDeclarePermissions` | **pass**: 79 admin routes declared (53 + 26) |
+| Prometheus, Compose, workflows | `promtool check rules` (Prometheus v3.16.0); `make compose-config`; `actionlint` v1.7.12 | **pass**: 26 rules |
+| Stack startup | `docker compose up -d --build --wait` from empty volumes, built from the unmodified Dockerfile | **pass**: postgres, valkey, mailpit, api, worker, nodegw and nginx healthy. The image is 149 MB. |
+| E2E | `make e2e` with a CLI-created superadmin | **pass**, 11/11. `TestPaymentsVouchersResellersAndNotifications` covers: checkout 503; webhook 404; manual payment with an Idempotency-Key replay; receipt and refund e-mails through Mailpit; voucher redemption (lower case) and a second redemption refused; the reseller 2FA requirement, wallet and invitation accepted through the e-mail link; a sale, then `insufficient_balance`; scope isolation; usage; notifications marked `sent`; payment audit. |
+| Audit chain | `admin audit-verify` after e2e | **pass**: "audit log intact: 73 entries verified" |
+| Jobs after e2e | `jobs` grouped by kind and status | No dead or failed jobs. Six `notifications.send` jobs succeeded; six `subscriptions.expire` jobs are pending, as expected (future ends). |
+| Log hygiene | All container logs scanned for the test password, `rvn_enrol_`, `PRIVATE KEY`, `PrivateKey`, **voucher codes**, and a query-string probe | **pass**: 0 occurrences. **0 ERROR lines** in api, worker and nodegw. One 5xx: the deliberate checkout 503, logged as a warning. |
+| Docs links | Relative links and anchors in every Markdown file (a script) | **pass** |
+| Secrets | `make gitleaks` (v8.30.1), full history | **pass**, no leaks |
+| Image CVEs | Trivy | **not run** locally (the database cannot be downloaded here). The CI `docker` workflow runs it. |
+
+### Defects found and fixed during verification
+
+Found by an independent review pass, close reading and the tests. Each has
+a regression test.
+
+- **Deadlocks**
+  - **Admin wallet actions against the reseller's own purchases.** Credit,
+    adjust, rename and suspend locked the reseller's user row, then the
+    reseller row. Purchases locked the reseller row, then the user row
+    (through foreign-key checks). Without the fix, the regression test (25
+    rounds of concurrent credits, purchases, sales and renames) hit 49
+    deadlocks. Purchases now lock the user first.
+  - **Usage reports against connect and administrative actions.** A
+    report locked the device, then the subscription (through foreign-key
+    checks), while connect locks the subscription, then the device. A
+    report now locks the user, then the subscription, before the ledger
+    insert.
+- **Money**
+  - **Payments held for review could be stuck.** They could be neither
+    approved nor refunded, for example after a second payment for a paid
+    invoice or a currency mismatch. They can now be **returned** in full
+    (`returned`), without touching the ledger.
+  - **Invalid provider data** (an amount out of range, a malformed
+    currency) failed every retry on a CHECK constraint. It is now rejected
+    permanently, with nothing recorded.
+  - **Provider refunds had no idempotency key**, so a retry after a failed
+    commit could refund twice. The key is now part of the interface.
+  - **Checkout writes used the request context.** A client disconnect
+    could prevent storing the provider reference. They are no longer
+    cancelled with the request.
+  - **`billing.Reconcile` did not compare the ledger with payments.** It
+    now does.
+- **Usage**
+  - **Overflow.** Maximum counters overflowed `bigint` and failed the
+    node's whole report. Counters are now bounded at 2⁶²−1, and totals
+    saturate.
+  - **Two concurrent first reports** for a peer could both count in full.
+    The first sample is now inserted first.
+  - **A subscription starting after the report's snapshot** gave a
+    negative term index and failed the report. The index is now clamped.
+- **Vouchers**
+  - **An administrator could redeem their own batch**, bypassing the rule
+    against self-grants. This is now refused.
+  - **An inactive account learned whether a code was valid.** The account
+    is now checked first.
+- **Notifications**
+  - **Reminders starved:** more than 1 000 subscriptions in the window hid
+    the later ones. Reminders are now paged by keyset.
+- **Logging**
+  - **Deliberate 503s were logged at ERROR** as "server error". They are
+    now warnings.
+- **Found by a second independent review of these fixes**
+  - **The usage lock order was still incomplete.** The inserts'
+    foreign-key checks locked the peer row before the user, subscription
+    and device. A report deadlocked with Disconnect (device, then peer),
+    administrative revocation (user, then peer) and Connect (subscription,
+    device, peer): all three reproduced. The report now locks user,
+    subscription, device and peer explicitly, in that order, before
+    writing.
+  - **Daily totals** were upserted in each node's peer order. They are
+    now sorted, so two nodes' reports cannot lock them in opposite orders.
+  - **Provider data was validated for every state.** A failed payment
+    reported without an amount was dead-lettered. Validation now applies
+    to successes only.
+  - **`?status=returned` was missing** from the admin payment filter.
+
+### Deviations from the plan
+
+- **No payment provider adapter** (agreed). The milestone's "provider
+  adapter" is the interface, the confirmation path and a test double.
+  ADR-0020 says what a real adapter needs.
+- **The planned tables changed.**
+  - `usage_snapshots` became `usage_counters` plus the daily and per-term
+    totals.
+  - `reseller_wallets` folded into `resellers`.
+  - `voucher_redemptions` folded into `vouchers`.
+  - `invoice_lines`, `payment_events`, `reseller_plans` and
+    `reseller_customers` were added.
+- **There is no CollectUsage job.** Agents push `PeerUsage` on the stream.
+- **One voucher error code.** The planned `voucher_already_redeemed` code
+  was dropped for `invalid_voucher`, which never reveals why a code is
+  unusable.
+- **Commission is a recorded margin** (suggested retail minus wholesale).
+  It is not a payout system.
+- **Not built:** `/api/v1/vpn/statistics` and fleet-wide usage reports.
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#business-phase-6).
+- **No real payment provider has been exercised**, only the test double.
+- **No real Agent sends `PeerUsage` yet.** Accounting was exercised through
+  the gateway stream test, the database tests and the e2e path, not with
+  real engine counters.
+- **Never tested:**
+  - load;
+  - real SMTP relays (Mailpit only);
+  - the image CVE scan (CI only).
+- **Observed during verification, not changed here.** `make
+  migrate-validate` ignores a `POSTGRES_HOST_PORT` exported in the shell,
+  because it sources `.env` afterwards. With the defaults it passes.
+- **Production readiness is not claimed.**

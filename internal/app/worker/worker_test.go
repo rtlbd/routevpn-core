@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
+	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/config/configtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
@@ -64,12 +66,27 @@ func TestRegisterHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov}); err != nil {
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov}); err == nil {
+		t.Fatal("missing payments and notifications must be rejected")
+	}
+	pay, err := payments.NewService(pool, nil, subs, nil, nil, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	smtp, err := NewSMTP(workerConfig(t, dsn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifier, err := notifications.NewSender(pool, smtp, nil, "https://app.example.test", logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov, Payments: pay, Notifications: notifier}); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(reg.Kinds(), ",")
-	want := "auth.send_account_exists_notice,auth.send_password_reset,auth.send_verification_email,subscriptions.expire," +
-		"vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers"
+	want := "auth.send_account_exists_notice,auth.send_password_reset,auth.send_verification_email,notifications.send,payments.process," +
+		"subscriptions.expire,vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers"
 	if got != want {
 		t.Fatalf("registered kinds = %s, want %s", got, want)
 	}
@@ -119,13 +136,19 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := PeriodicTasks(pool, subscriptions.NewService(pool, nil, logger.Discard(), nil), n, prov, sess, logger.Discard())
+	subs := subscriptions.NewService(pool, nil, logger.Discard(), nil)
+	pay, err := payments.NewService(pool, nil, subs, nil, nil, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, logger.Discard())
 	names := map[string]bool{}
 	for _, tk := range tasks {
 		names[tk.Name] = true
 	}
 	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep",
-		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune"} {
+		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "subscription_reminders",
+		"payments_expire"} {
 		if !names[want] {
 			t.Errorf("task %s missing", want)
 		}

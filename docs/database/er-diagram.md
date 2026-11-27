@@ -498,10 +498,115 @@ erDiagram
 
 `vpn_peers` history is kept; `agent_commands` rows are pruned after 24 h.
 
+## Implemented (Phase 6: billing, payments, vouchers, resellers, usage, notifications)
+
+Migrations `00015_billing_payments`, `00016_vouchers_resellers`,
+`00017_usage` and `00018_notifications` (`00019_business_permissions` only
+seeds permissions). Ledger tables are append-only. Columns, constraints and
+indexes: [schema-reference.md](schema-reference.md#00015_billing_payments).
+
+```mermaid
+erDiagram
+  users ||--o{ invoices : "user_id, RESTRICT"
+  invoices ||--o{ invoice_lines : "invoice_id, RESTRICT (append-only)"
+  plans ||--o{ invoice_lines : "plan_id, RESTRICT"
+  invoices ||--o{ payments : "invoice_id, RESTRICT (one settled)"
+  users ||--o{ payments : "user_id, RESTRICT"
+  payments |o--o{ payment_events : "payment_id, RESTRICT (verified webhooks)"
+  payments ||--o{ transactions : "payment_id, RESTRICT (append-only)"
+  invoices ||--o{ transactions : "invoice_id, RESTRICT"
+  users ||--o| resellers : "user_id, RESTRICT (unique)"
+  resellers ||--o{ reseller_plans : "reseller_id, CASCADE"
+  plans ||--o{ reseller_plans : "plan_id, RESTRICT"
+  resellers ||--o{ reseller_customers : "reseller_id, RESTRICT"
+  users ||--o| reseller_customers : "user_id, RESTRICT (one reseller)"
+  resellers ||--o{ reseller_transactions : "reseller_id, RESTRICT (wallet ledger)"
+  plans ||--o{ voucher_batches : "plan_id, RESTRICT"
+  resellers |o--o{ voucher_batches : "reseller_id, RESTRICT (bought)"
+  voucher_batches ||--o{ vouchers : "batch_id, RESTRICT"
+  subscriptions |o--o| vouchers : "subscription_id, RESTRICT (redeemed)"
+  vpn_peers ||--o| usage_counters : "peer_id, RESTRICT (last sample)"
+  vpn_peers ||--o{ usage_ledger : "peer_id, RESTRICT (deltas, append-only)"
+  users ||--o{ usage_daily : "user_id, RESTRICT"
+  devices ||--o{ usage_daily : "device_id, RESTRICT"
+  subscriptions ||--o{ usage_terms : "subscription_id, RESTRICT"
+  users ||--o{ notifications : "user_id, RESTRICT"
+  invoices {
+    uuid id PK
+    bigint number "identity, unique"
+    uuid user_id FK
+    text status "open|paid|void|refunded"
+    text currency
+    bigint total_minor
+  }
+  payments {
+    uuid id PK
+    uuid invoice_id FK
+    text provider "manual or adapter name"
+    text provider_ref "unique per provider"
+    bigint amount_minor
+    text status "pending|succeeded|failed|review|refunded"
+    bigint received_minor
+    bigint refunded_minor
+  }
+  transactions {
+    bigint id PK
+    uuid payment_id FK "one payment row each"
+    text kind "payment|refund"
+    bigint amount_minor "signed"
+  }
+  resellers {
+    uuid id PK
+    uuid user_id FK "unique"
+    text currency
+    bigint balance_minor "CHECK >= 0"
+    text status "active|suspended"
+  }
+  reseller_transactions {
+    bigint id PK
+    uuid reseller_id FK
+    text kind "credit|adjustment|subscription|voucher_batch"
+    bigint amount_minor
+    bigint balance_after
+    bigint margin_minor
+  }
+  vouchers {
+    uuid id PK
+    uuid batch_id FK
+    bytea code_hash "SHA-256, unique"
+    text code_hint "last 4"
+    text status "available|redeemed|revoked"
+  }
+  usage_ledger {
+    bigint id PK
+    uuid peer_id FK "unique with epoch, sequence"
+    bigint epoch
+    bigint sequence
+    bigint rx_bytes "delta"
+    bigint tx_bytes "delta"
+    bool reset
+  }
+  usage_terms {
+    uuid subscription_id PK, FK
+    int term PK
+    bigint bytes
+    bigint limit_bytes
+    timestamptz exceeded_at
+  }
+  notifications {
+    uuid id PK
+    uuid user_id FK
+    text template
+    text dedup_key "unique with user, template"
+    text status "pending|sent|failed|skipped"
+    timestamptz read_at
+  }
+```
+
 ## Planned domain model
 
 **Design only.** Columns are finalised in each phase's migration, and the
-diagram is updated in the same change. Phases 2 to 5 entities
+diagram is updated in the same change. All phases' entities (2 to 6)
 are implemented (see above); the implemented model adds token, MFA and
 recovery-code tables, `plan_prices` and `idempotency_keys`, and
 `audit_logs.actor_id` and `subscription_history.actor_id` have no foreign key.
@@ -513,7 +618,17 @@ capacity columns `max_peers` and `bandwidth_mbps` on `vpn_nodes`, and added
 `vpn_allocations`, `ip_allocations`, `provisioning_jobs` and
 `provisioning_events`: the node and address live on `vpn_peers`, the jobs
 use the durable queue, and the history is `vpn_peer_events`. It added
-`vpn_node_engines` and `agent_commands`.
+`vpn_node_engines` and `agent_commands`. Phase 6 made three changes to the
+plan:
+- `usage_counters` and `usage_daily`/`usage_terms` took the place of
+  `usage_snapshots`;
+- the wallet balance lives on `resellers` instead of a separate
+  `reseller_wallets`;
+- a voucher records its own redemption instead of using
+  `voucher_redemptions`.
+
+It also added `invoice_lines`, `payment_events`, `reseller_plans` and
+`reseller_customers`.
 
 ```mermaid
 erDiagram
@@ -558,5 +673,5 @@ erDiagram
 | users, user_profiles, user_sessions, refresh_tokens, roles, permissions, role_permissions, audit_logs (**implemented**, with email_verification_tokens, password_reset_tokens, mfa_challenges, user_totp, user_recovery_codes, user_roles) | 2 | auth, users, admin-rbac, audit-logs |
 | plans, subscriptions, subscription_history, devices, device_keys (**implemented**, with plan_prices, idempotency_keys) | 3 | plans, subscriptions, devices |
 | vpn_nodes (**implemented**, with vpn_node_status, vpn_node_enrolment_tokens, vpn_node_certificates, vpn_node_heartbeats in place of vpn_node_health and vpn_node_capacity) | 4 | nodes |
-| ip_pools, ip_allocations, vpn_allocations, vpn_peers, provisioning_jobs, provisioning_events, vpn_sessions | 5 | ipam, vpn-provisioning, sessions |
-| usage_snapshots, usage_ledger, payments, transactions, invoices, resellers, reseller_wallets, reseller_transactions, voucher_batches, vouchers, voucher_redemptions, notifications | 6 | usage, payments, billing, reseller, vouchers, notifications |
+| ip_pools, vpn_peers, vpn_sessions (**implemented**, with vpn_peer_events, vpn_node_engines, agent_commands in place of ip_allocations, vpn_allocations, provisioning_jobs, provisioning_events) | 5 | ipam, vpn-provisioning, sessions |
+| usage_ledger, payments, transactions, invoices, resellers, reseller_transactions, voucher_batches, vouchers, notifications (**implemented**, with invoice_lines, payment_events, reseller_plans, reseller_customers, usage_counters, usage_daily, usage_terms in place of usage_snapshots, reseller_wallets and voucher_redemptions) | 6 | usage, payments, billing, reseller, vouchers, notifications |

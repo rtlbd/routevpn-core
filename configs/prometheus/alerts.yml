@@ -1,4 +1,4 @@
-# Baseline alerts for the Phase 1-5 components. Thresholds are starting points and
+# Baseline alerts for the Phase 1-6 components. Thresholds are starting points and
 # must be tuned with production data (docs/operations/monitoring.md).
 groups:
   - name: routevpn-foundation
@@ -139,3 +139,49 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: "No Agent has an open Connect stream although nodes are enabled"
+
+  - name: routevpn-business
+    rules:
+      - alert: RouteVPNPaymentsHeldForReview
+        # Amount or currency mismatch, a second payment for a paid invoice,
+        # or a refused fulfilment. Each one needs an operator decision.
+        expr: sum by (provider) (increase(routevpn_payments_outcomes_total{outcome="review"}[1h])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Payments from {{ $labels.provider }} are held for review (GET /api/v1/admin/payments?status=review)"
+
+      - alert: RouteVPNWebhookInvalidSignatures
+        expr: sum by (provider) (increase(routevpn_payments_webhooks_total{result="invalid_signature"}[15m])) > 10
+        labels: { severity: warning }
+        annotations:
+          summary: "Webhooks for {{ $labels.provider }} fail signature checks (forged requests or a rotated secret)"
+
+      - alert: RouteVPNWebhookErrors
+        expr: sum by (provider) (increase(routevpn_payments_webhooks_total{result="error"}[15m])) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Webhooks for {{ $labels.provider }} are failing; the provider will retry, then give up"
+
+      - alert: RouteVPNNotificationDeliveryFailing
+        expr: |
+          sum(increase(routevpn_notifications_deliveries_total{outcome=~"failed|retry"}[30m]))
+            / clamp_min(sum(increase(routevpn_notifications_deliveries_total[30m])), 1) > 0.2
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than 20% of notification deliveries fail or retry (SMTP problem?)"
+
+      - alert: RouteVPNVoucherGuessing
+        # Every unusable code gives the same error; a burst of rejections
+        # across users means someone is guessing.
+        expr: increase(routevpn_vouchers_rejected_total[15m]) > 100
+        labels: { severity: warning }
+        annotations:
+          summary: "Many voucher redemptions are rejected (possible code guessing)"
+
+      - alert: RouteVPNUsageSamplesRejected
+        expr: sum by (reason) (increase(routevpn_usage_samples_ignored_total{reason=~"invalid|foreign_peer"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Agents report usage for unknown or foreign peers ({{ $labels.reason }}): a buggy or misbehaving Agent"

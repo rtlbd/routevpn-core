@@ -119,8 +119,25 @@ Phase 5 metrics:
   `routevpn_nodegw_stream_messages_total{type}`.
 
 Details are in [vpn-provisioning.md](vpn-provisioning.md#metrics) and
-[sessions.md](sessions.md#metrics). Planned: usage collection lag
-(Phase 6).
+[sessions.md](sessions.md#metrics).
+
+Phase 6 metrics:
+- payments: `routevpn_payments_outcomes_total{provider,outcome}` and
+  `routevpn_payments_webhooks_total{provider,result}` (api and worker);
+- vouchers: `routevpn_vouchers_redeemed_total` and
+  `routevpn_vouchers_rejected_total` (api);
+- notifications: `routevpn_notifications_deliveries_total{template,outcome}`
+  (worker);
+- usage: `routevpn_usage_bytes_total{direction}`,
+  `routevpn_usage_samples_ignored_total{reason}` and
+  `routevpn_usage_limits_reached_total` (nodegw).
+
+The periodic tasks `payments_expire` (every 10 minutes) and
+`subscription_reminders` (every 15 minutes) report through
+`routevpn_periodic_runs_total`. Labels never carry user input: an
+unregistered provider name is counted as `unknown`. Details are in
+[payments.md](payments.md#metrics), [vouchers.md](vouchers.md#metrics),
+[notifications.md](notifications.md#metrics) and [usage.md](usage.md#metrics).
 
 ## Alerting
 

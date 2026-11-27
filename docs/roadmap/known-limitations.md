@@ -1,6 +1,6 @@
 # Known Limitations
 
-Kept current at the end of each phase. As of **Phase 5**:
+Kept current at the end of each phase. As of **Phase 6**:
 
 ## Functional scope
 
@@ -10,14 +10,19 @@ Kept current at the end of each phase. As of **Phase 5**:
   - Phase 3: plans, subscriptions, devices, Idempotency-Key.
   - Phase 4: node inventory, enrolment, node PKI, heartbeats and health.
   - Phase 5: provisioning, IPAM, scheduling, sessions, client configuration.
-- **Designed but not implemented** (module docs only): usage, billing,
-  payments, resellers, vouchers and notifications.
-- **Worker jobs:** the authentication e-mail jobs, `subscriptions.expire`
-  and the `vpn.*` provisioning jobs.
+  - Phase 6: billing ledger, payments (interface and manual payments),
+    vouchers, reseller wallets, usage accounting with bandwidth
+    enforcement, notifications.
+- **Worker jobs:**
+  - the authentication e-mail jobs;
+  - `subscriptions.expire`;
+  - the `vpn.*` provisioning jobs;
+  - `payments.process` and `notifications.send`.
 - **Periodic tasks:** `auth_cleanup`, `subscription_expiry_sweep`,
   `idempotency_cleanup`, `node_health_sweep`, `node_heartbeat_prune`,
-  `vpn_reconcile_schedule`, `agent_command_prune` and `vpn_session_sweep`.
-  CollectUsage and ProcessPayment arrive with their modules.
+  `vpn_reconcile_schedule`, `agent_command_prune`, `vpn_session_sweep`,
+  `payments_expire` and `subscription_reminders`. Usage is pushed by
+  Agents, so there is no CollectUsage job.
 - **There is no RouteVPN Agent in this repository.** It is a separate
   program (`routevpn-agent`). The Core side of the protocol is exercised by
   test Agents only:
@@ -26,6 +31,54 @@ Kept current at the end of each phase. As of **Phase 5**:
 
   **No real AmneziaWG peer has been provisioned by the Core.** The
   Agent–3x-ui path was verified separately, by hand, in the ADR-0006 gate.
+
+## Business (Phase 6)
+
+- **No payment provider is integrated.**
+  - Online checkout answers `503 payment_provider_unavailable`, and every
+    webhook URL `404`.
+  - The provider interface and the full confirmation path are tested only
+    against an in-repository test double.
+  - A real adapter needs its own ADR, `_FILE` secrets, and a test against
+    the provider's sandbox.
+  - Payments today are manual (recorded by staff), vouchers and reseller
+    sales.
+- **Payments.**
+  - No plan changes (upgrade or downgrade, proration): buying a different
+    plan while one is current is refused. A provider payment in that state
+    is held for review.
+  - No recurring payments or automatic renewal.
+  - One currency per invoice; no taxes, discounts or coupons.
+  - Refunds do not end the subscription: an administrator cancels it
+    separately.
+- **Invoices** have no PDF and no legal invoice format. They are records,
+  not tax documents.
+- **Resellers.**
+  - Prepaid wallets only; credit and postpaid accounts are not supported.
+  - Wallet credits are recorded by staff; resellers have no self-service
+    top-up.
+  - Resellers cannot set their own retail prices in the system:
+    `retail_minor` is a suggestion used for margin reporting.
+  - A reseller cannot take over an existing account; customers must be
+    invited.
+- **Vouchers.** One plan term per voucher. Revoking a reseller's batch
+  does not refund the wallet; adjust it by hand.
+- **Usage.**
+  - Accounting and enforcement depend on Agents sending `PeerUsage`. The
+    separate Agent must implement it; until then, nothing is counted and no
+    limit is enforced.
+  - Enforcement lags by one report interval plus revocation time.
+  - A compromised node can misreport its own peers' traffic (A12).
+  - No retention or partitioning for `usage_ledger` yet. It grows with
+    every report: plan partitioning or roll-up before large fleets.
+  - No per-connection statistics endpoint (`/api/v1/vpn/statistics`) and
+    no fleet-wide usage reports.
+- **Notifications.**
+  - E-mail only, plain text, English only.
+  - Push is an interface without a provider, and nothing queues push
+    notifications.
+  - No user preferences or unsubscribe for non-security notices.
+  - No notice on new sign-ins or refresh-token reuse.
 
 ## Nodes (Phase 4)
 
@@ -89,12 +142,14 @@ Kept current at the end of each phase. As of **Phase 5**:
 
 - **Revocation reaches nodes from Phase 5 on.** `vpn.revoke_peers` jobs
   queued earlier find no peers and complete.
-- Subscriptions are activated only by administrators. Payments, vouchers,
-  customer self-service renewal and expiry reminders are Phase 6. No plan
-  changes (upgrade/downgrade) of a current subscription; no future start dates.
-- Bandwidth limits and tiers are stored and snapshotted but not enforced
-  (usage ledger: Phase 6). Allowed regions are enforced by the scheduler
-  (Phase 5).
+- Since Phase 6, subscriptions are activated by administrators, payments,
+  vouchers and reseller sales.
+  - There are no plan changes (upgrade or downgrade) of a current
+    subscription, and no future start dates.
+  - Expiry reminders are e-mailed 7 days and 1 day before the end.
+- Bandwidth limits are enforced per term from Phase 6, given Agent usage
+  reports. Tiers are stored but have no effect. Allowed regions are
+  enforced by the scheduler (Phase 5).
 - `devices.last_seen_at` is set from handshake telemetry (Phase 5); devices
   that never connected keep it null.
 - Device listings return at most 500 devices; subscription history at most
@@ -110,7 +165,7 @@ Kept current at the end of each phase. As of **Phase 5**:
   address).
 - Invitations create a `customer`; other roles are assigned in a second call
   (`PUT /admin/users/{id}/roles`).
-- Reseller scoping is not implemented (Phase 6); the `reseller` role grants nothing yet.
+- Reseller scoping is by the reseller record (Phase 6); the `reseller` role grants nothing.
 - Audit chain verification is a CLI command (`admin audit-verify`), not a
   scheduled worker task; schedule it externally. The chain does not protect
   against a database superuser rewriting it end to end.
@@ -118,8 +173,9 @@ Kept current at the end of each phase. As of **Phase 5**:
   CAPTCHA). Fixed windows allow up to twice a limit across a window boundary.
 - Small timing differences remain on `forgot-password` and on registration of
   an existing address (threat model A4).
-- No notification e-mail on security events (new sign-in, password changed,
-  refresh token reuse); audit entries are written. Notifications are Phase 6.
+- Since Phase 6, password changes and resets and turning 2FA on or off are
+  e-mailed. New sign-ins and refresh-token reuse are not; audit entries are
+  written.
 - No WebAuthn/passkeys; TOTP only.
 - Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every enrolled authenticator.
   There is no key-rotation command for it yet (rotation would re-encrypt
@@ -174,9 +230,11 @@ Kept current at the end of each phase. As of **Phase 5**:
 - Load testing has not been performed. **No performance or capacity claims**
   (in particular for Argon2id under concurrent logins: 64 MiB per hash, at
   most `AUTH_PASSWORD_HASH_CONCURRENCY` at a time per API instance).
-- The Phase 5 stack was built locally from the unmodified Dockerfile. The
-  image CVE scan (Trivy) could not run locally in Phase 5, because its
-  database could not be downloaded; it runs in the CI `docker` workflow.
+- The Phase 6 stack was built locally from the unmodified Dockerfile. The
+  image CVE scan (Trivy) could not run locally, because its database could
+  not be downloaded; it runs in the CI `docker` workflow.
+- Payment flows were tested only against the in-repository test double;
+  no real provider has been exercised.
 - Real SMTP relays have not been tested; delivery was verified against
   Mailpit (plain SMTP) and the STARTTLS refusal path with a fake server.
 - No external security review yet (Phase 7).

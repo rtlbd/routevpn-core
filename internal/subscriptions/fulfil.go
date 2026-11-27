@@ -1,0 +1,154 @@
+package subscriptions
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// Sources of a subscription.
+const (
+	SourceAdmin    = "admin"
+	SourcePayment  = "payment"
+	SourceVoucher  = "voucher"
+	SourceReseller = "reseller"
+)
+
+// ErrPlanChange means the user's current subscription is for another plan:
+// changing plans of a current subscription is not supported.
+var ErrPlanChange = errors.New("subscriptions: the current subscription is for another plan")
+
+// FulfilRequest is one purchased term of a plan.
+type FulfilRequest struct {
+	UserID uuid.UUID
+	PlanID uuid.UUID
+	Source string
+	// Days is the term length bought; 0 means the plan's current duration.
+	Days int
+	// Actor is the user who acted (the redeemer, the reseller); nil means
+	// the system (a payment).
+	Actor *authctx.Principal
+	// AllowArchived honours a term bought while the plan was still active
+	// (a payment or a voucher); a new sale requires an active plan.
+	AllowArchived bool
+	// Reason is recorded in the subscription history (no secrets).
+	Reason string
+}
+
+// Fulfilment is the result of Fulfil.
+type Fulfilment struct {
+	Subscription *Subscription
+	// Created is true for a new subscription, false for an extension.
+	Created bool
+}
+
+// Fulfil gives the user one term of the plan inside tx: a new subscription
+// if the user has no current one, otherwise an extension of the current
+// subscription, which must be for the same plan. A scheduled cancellation
+// is withdrawn, because the user paid to continue. The caller authorises
+// the operation and records the audit event.
+//
+// Locks, in this order: the user row (FOR UPDATE, as Grant), the plan (FOR
+// SHARE), the current subscription (FOR UPDATE).
+func (s *Service) Fulfil(ctx context.Context, tx pgx.Tx, r FulfilRequest) (*Fulfilment, error) {
+	switch r.Source {
+	case SourcePayment, SourceVoucher, SourceReseller:
+	default:
+		return nil, fmt.Errorf("subscriptions: invalid fulfilment source %q", r.Source)
+	}
+	reason, err := validReason(r.Reason, false)
+	if err != nil {
+		return nil, err
+	}
+	u, err := users.GetByIDForUpdate(ctx, tx, r.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != users.StatusActive {
+		return nil, ErrAccountNotEligible
+	}
+	p, err := plans.GetForShare(ctx, tx, r.PlanID)
+	if err != nil {
+		return nil, err
+	}
+	if p.Status != plans.StatusActive && !r.AllowArchived {
+		return nil, ErrPlanArchived
+	}
+	days := r.Days
+	if days == 0 {
+		days = p.DurationDays
+	}
+	if days < 1 || days > MaxExtendDays {
+		return nil, fmt.Errorf("subscriptions: invalid term length %d", days)
+	}
+
+	cur, err := scanSub(tx.QueryRow(ctx, `SELECT `+subColumns+` FROM subscriptions s
+		WHERE s.user_id = $1 AND s.status IN ('active', 'suspended') FOR UPDATE`, r.UserID))
+	switch {
+	case errors.Is(err, ErrNotFound):
+		id, err := uuid.NewV7()
+		if err != nil {
+			return nil, err
+		}
+		var grantedBy *uuid.UUID
+		if r.Actor != nil {
+			grantedBy = &r.Actor.UserID
+		}
+		out, err := scanSub(tx.QueryRow(ctx, `
+			INSERT INTO subscriptions AS s (id, user_id, plan_id, status, source, plan_code, plan_name, duration_days,
+			                           device_limit, bandwidth_limit_bytes, tier, allowed_regions, starts_at, ends_at, granted_by)
+			VALUES ($1, $2, $3, 'active', $4, $5, $6, $7, $8, $9, $10, $11, now(), now() + make_interval(days => $7), $12)
+			RETURNING `+subColumns,
+			id, r.UserID, r.PlanID, r.Source, p.Code, p.Name, days, p.DeviceLimit, p.BandwidthLimitBytes, p.Tier, p.AllowedRegions, grantedBy))
+		if err != nil {
+			return nil, err
+		}
+		if err := addHistory(ctx, tx, out, "activated", nil, nil, r.Actor, reason); err != nil {
+			return nil, err
+		}
+		if err := scheduleExpiry(ctx, tx, out); err != nil {
+			return nil, err
+		}
+		s.observe("activated")
+		return &Fulfilment{Subscription: out, Created: true}, nil
+	case err != nil:
+		return nil, err
+	}
+
+	if cur.PlanID != r.PlanID {
+		return nil, ErrPlanChange
+	}
+	from := cur.Status
+	if cur.CancelAtPeriodEnd {
+		withdrawn, err := scanSub(tx.QueryRow(ctx, `UPDATE subscriptions s SET cancel_at_period_end = false WHERE id = $1 RETURNING `+subColumns, cur.ID))
+		if err != nil {
+			return nil, err
+		}
+		if err := addHistory(ctx, tx, withdrawn, "cancellation_withdrawn", &from, nil, r.Actor, reason); err != nil {
+			return nil, err
+		}
+		s.observe("cancellation_withdrawn")
+	}
+	before := cur.EndsAt
+	out, err := scanSub(tx.QueryRow(ctx, `
+		UPDATE subscriptions s SET ends_at = GREATEST(ends_at, now()) + make_interval(days => $2)
+		WHERE id = $1 RETURNING `+subColumns, cur.ID, days))
+	if err != nil {
+		return nil, err
+	}
+	if err := addHistory(ctx, tx, out, "extended", &from, &before, r.Actor, reason); err != nil {
+		return nil, err
+	}
+	if err := scheduleExpiry(ctx, tx, out); err != nil {
+		return nil, err
+	}
+	s.observe("extended")
+	return &Fulfilment{Subscription: out}, nil
+}

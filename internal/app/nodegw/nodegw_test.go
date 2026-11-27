@@ -36,6 +36,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -126,8 +127,12 @@ func startGateway(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	use, err := usage.NewService(pool, logger.Discard(), reg)
+	if err != nil {
+		t.Fatal(err)
+	}
 	g, _, err := New(Options{Addr: "127.0.0.1:0", CertFile: p.certFile, KeyFile: p.keyFile, ClientCAs: roots,
-		Nodes: svc, Limiter: lim, Log: logger.Discard(), Registerer: reg, Pool: pool, Sessions: sess, ID: "gw-test"})
+		Nodes: svc, Limiter: lim, Log: logger.Discard(), Registerer: reg, Pool: pool, Sessions: sess, Usage: use, ID: "gw-test"})
 	if err != nil {
 		t.Fatal(err)
 	}

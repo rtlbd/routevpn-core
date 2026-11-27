@@ -80,14 +80,56 @@ sequenceDiagram
 Revocation follows the same path with `RevokePeer`, and reconciliation with
 `Reconcile` ([vpn-provisioning.md](../modules/vpn-provisioning.md)).
 
-## 4. Usage collection (planned, Phase 6)
+## 4. Usage collection (Phase 6)
 
-The Agent reports cumulative per-peer counters together with a counter
-epoch (which changes when the engine restarts or a peer is recreated). The
-Core stores raw snapshots in `usage_snapshots` and appends deltas to
-`usage_ledger`:
+Agents push cumulative per-peer counters on the `Connect` stream
+(`PeerUsage`), each with an `epoch` and a `sequence`
+([ADR-0021](architecture-decisions/0021-reset-safe-usage-accounting.md)).
 
-- same epoch and counter ≥ previous: delta = current − previous
-- new epoch, or counter < previous (reset): delta = current (counting from zero)
-- deltas are idempotent per `(peer_id, epoch, sequence)`, so redelivered
-  reports never double-count.
+```mermaid
+sequenceDiagram
+  participant A as Agent
+  participant G as nodegw
+  participant DB as PostgreSQL
+  A->>G: PeerUsage{samples} (mTLS: node identity)
+  G->>DB: one transaction: per peer of this node (ID order)
+  Note over DB: usage_counters: first sample INSERT … ON CONFLICT DO NOTHING,<br/>else FOR UPDATE and compare epoch/sequence → delta
+  Note over DB: KEY SHARE user, subscription → usage_ledger, usage_daily
+  DB->>DB: usage_terms (subscription order): total ≥ limit?
+  DB-->>DB: limit reached: exceeded_at, vpn.revoke_peers job,<br/>notification, audit (same transaction)
+```
+
+- **Deltas.** The delta is the difference within an epoch. It is the new
+  value for a new epoch or a counter that went down. Stale and duplicate
+  samples count nothing.
+- **Replays.** The ledger's unique `(peer_id, epoch, sequence)` is a
+  second guard against double counting.
+- **Enforcement.** `vpn.Connect` refuses `bandwidth_limit_reached` until
+  the next term. The revocation job removes the user's peers from every
+  node.
+
+## 5. Payment confirmation (Phase 6)
+
+```mermaid
+sequenceDiagram
+  participant C as Client
+  participant API as api
+  participant P as Provider
+  participant W as worker
+  participant DB as PostgreSQL
+  C->>API: POST /payments {plan, currency}
+  API->>DB: invoice + pending payment
+  API->>P: CreateCheckout
+  API-->>C: 201 checkout_url
+  C->>P: pays
+  P->>API: POST /payments/webhooks/{provider} (signed)
+  API->>API: VerifyWebhook
+  API->>DB: payment_events (dedup) + payments.process job
+  W->>DB: claim job
+  W->>P: FetchPayment (never trust the webhook body)
+  W->>DB: lock payment, invoice → settle in a savepoint<br/>(subscriptions.Fulfil, ledger, paid, receipt) or hold for review
+```
+
+Today no provider is registered. Checkout answers `503`, webhooks `404`,
+and payments are recorded by staff (`POST /admin/payments`) through the
+same settlement path.

@@ -13,6 +13,8 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
+	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
@@ -42,29 +44,37 @@ type Handlers struct {
 	Subscriptions *subscriptions.Service
 	// Provisioner runs the VPN peer jobs (queue "provisioning").
 	Provisioner *provisioning.Provisioner
+	// Payments processes verified provider webhook events.
+	Payments *payments.Service
+	// Notifications delivers notifications.
+	Notifications *notifications.Sender
 }
 
 // RegisterHandlers registers every job handler.
 func RegisterHandlers(reg *queue.Registry, h Handlers) error {
-	if h.Mailer == nil || h.Subscriptions == nil || h.Provisioner == nil {
-		return errors.New("worker: auth mailer, subscriptions service and provisioner are required")
+	if h.Mailer == nil || h.Subscriptions == nil || h.Provisioner == nil || h.Payments == nil || h.Notifications == nil {
+		return errors.New("worker: auth mailer, subscriptions, provisioner, payments and notifications are required")
 	}
-	if err := h.Mailer.Register(reg); err != nil {
-		return err
+	for _, r := range []interface{ Register(*queue.Registry) error }{h.Mailer, h.Subscriptions, h.Provisioner, h.Payments, h.Notifications} {
+		if err := r.Register(reg); err != nil {
+			return err
+		}
 	}
-	if err := h.Subscriptions.Register(reg); err != nil {
-		return err
-	}
-	return h.Provisioner.Register(reg)
+	return nil
 }
 
-// NewMailer builds the SMTP sender and the auth mailer from configuration.
-func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.Mailer, error) {
-	sender, err := mail.NewSMTP(mail.SMTPConfig{
+// NewSMTP builds the SMTP sender from configuration.
+func NewSMTP(cfg config.Config) (*mail.SMTPSender, error) {
+	return mail.NewSMTP(mail.SMTPConfig{
 		Host: cfg.Email.SMTPHost, Port: cfg.Email.SMTPPort,
 		Username: cfg.Email.SMTPUsername, Password: cfg.Email.SMTPPassword.Reveal(),
 		From: cfg.Email.From, TLSMode: cfg.Email.TLSMode, Timeout: cfg.Email.Timeout,
 	})
+}
+
+// NewMailer builds the SMTP sender and the auth mailer from configuration.
+func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.Mailer, error) {
+	sender, err := NewSMTP(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +84,7 @@ func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.M
 // PeriodicTasks are the maintenance tasks every worker runs (each guarded
 // by an advisory lock, so one run at a time across workers).
 func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Service, prov *provisioning.Provisioner,
-	sess *sessions.Service, log *slog.Logger) []periodic.Task {
+	sess *sessions.Service, pay *payments.Service, log *slog.Logger) []periodic.Task {
 	return append([]periodic.Task{
 		auth.CleanupTask(pool, log),
 		subs.SweepTask(log),
@@ -82,6 +92,8 @@ func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Ser
 		n.SweepTask(log),
 		n.PruneTask(log),
 		sess.SweepTask(),
+		notifications.ReminderTask(pool),
+		pay.ExpireTask(),
 	}, prov.Tasks()...)
 }
 
@@ -127,12 +139,33 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	registry := queue.NewRegistry()
 	rbac := admin.Repository{}
-	subsSvc := subscriptions.NewService(pool, users.NewService(pool, rbac, auth.Repository{}, rbac), log, reg)
+	usersSvc := users.NewService(pool, rbac, auth.Repository{}, rbac)
+	subsSvc := subscriptions.NewService(pool, usersSvc, log, reg)
 	prov, err := provisioning.NewProvisioner(pool, provisioning.NewMailbox(pool), log, reg)
 	if err != nil {
 		return err
 	}
-	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc, Provisioner: prov}); err != nil {
+	// No payment provider is integrated yet (ADR-0020): the registry is
+	// empty, so verified webhooks cannot arrive; the handler stays
+	// registered for when one is.
+	providers, err := payments.NewRegistry()
+	if err != nil {
+		return err
+	}
+	paySvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, nil, log, reg)
+	if err != nil {
+		return err
+	}
+	smtp, err := NewSMTP(cfg)
+	if err != nil {
+		return err
+	}
+	notifier, err := notifications.NewSender(pool, smtp, nil, cfg.Email.LinkBaseURL, log, reg)
+	if err != nil {
+		return err
+	}
+	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc, Provisioner: prov, Payments: paySvc,
+		Notifications: notifier}); err != nil {
 		return err
 	}
 	nodesSvc, err := nodes.NewService(pool, nodes.Options{Log: log, Registerer: reg})
@@ -143,7 +176,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, log), log, reg)
+	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, log), log, reg)
 	if err != nil {
 		return err
 	}

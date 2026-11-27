@@ -143,16 +143,21 @@ func TestConnectStreamCommandsAndEvents(t *testing.T) {
 		{PeerId: "not-a-uuid", LatestHandshake: timestamppb.Now()},
 	}}}})
 	send(&agentv1.Event{Event: &agentv1.Event_EngineRestarted{EngineRestarted: &agentv1.EngineRestarted{CounterEpoch: "e2"}}})
+	send(&agentv1.Event{Event: &agentv1.Event_PeerUsage{PeerUsage: &agentv1.PeerUsage{Samples: []*agentv1.PeerUsageSample{
+		{PeerId: peerID.String(), RxBytes: 1000, TxBytes: 2000, Epoch: 1, Sequence: 1, ObservedAt: timestamppb.Now()},
+		{PeerId: "not-a-uuid", RxBytes: 5},
+	}}}})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		open, _ := sessions.List(h.ctx, h.pool, sessions.Filter{PeerID: peerID, OpenOnly: true})
-		var jobs int
+		var jobs, usageBytes int
 		_ = h.pool.QueryRow(h.ctx, `SELECT count(*) FROM jobs WHERE kind = 'vpn.reconcile_node' AND payload->>'reason' = 'engine_restarted'`).Scan(&jobs)
-		if len(open) == 1 && jobs == 1 {
+		_ = h.pool.QueryRow(h.ctx, `SELECT COALESCE(sum(rx_bytes + tx_bytes), 0) FROM usage_ledger WHERE peer_id = $1`, peerID).Scan(&usageBytes)
+		if len(open) == 1 && jobs == 1 && usageBytes == 3000 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("events not applied: sessions=%d reconcile jobs=%d", len(open), jobs)
+			t.Fatalf("events not applied: sessions=%d reconcile jobs=%d usage=%d", len(open), jobs, usageBytes)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}

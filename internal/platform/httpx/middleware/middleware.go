@@ -129,6 +129,8 @@ func Observe(log *slog.Logger, metrics *telemetry.HTTPMetrics) func(http.Handler
 			start := time.Now()
 			done := metrics.Start()
 			rec := &statusRecorder{ResponseWriter: w}
+			ctx, hint := httpx.WithLogHint(r.Context())
+			r = r.WithContext(ctx)
 			defer func() {
 				elapsed := time.Since(start)
 				status := rec.Status()
@@ -137,8 +139,10 @@ func Observe(log *slog.Logger, metrics *telemetry.HTTPMetrics) func(http.Handler
 
 				level := slog.LevelInfo
 				switch {
-				case status >= 500:
+				case status >= 500 && !hint.Expected:
 					level = slog.LevelError
+				case status >= 500:
+					level = slog.LevelWarn // an expected refusal (httpx.Error.Expected)
 				case status >= 400:
 					level = slog.LevelWarn
 				}

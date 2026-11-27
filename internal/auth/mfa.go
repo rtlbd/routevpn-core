@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
@@ -119,6 +120,9 @@ func (s *Service) EnableMFA(ctx context.Context, p *authctx.Principal, code stri
 		if err != nil {
 			return err
 		}
+		if err := securityNotice(ctx, tx, p.UserID, notifications.MFAEnabled); err != nil {
+			return err
+		}
 		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.mfa_enabled").Target("user", p.UserID.String()).
 			With("sessions_revoked", n))
 	})
@@ -158,6 +162,9 @@ func (s *Service) DisableMFA(ctx context.Context, p *authctx.Principal, password
 		}
 		n, err := s.repo.RevokeOtherSessions(ctx, tx, p.UserID, p.SessionID, ReasonMFADisabled)
 		if err != nil {
+			return err
+		}
+		if err := securityNotice(ctx, tx, p.UserID, notifications.MFADisabled); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.mfa_disabled").Target("user", p.UserID.String()).

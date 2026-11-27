@@ -20,6 +20,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/mail"
@@ -175,6 +176,9 @@ func (e *env) deliver() []mail.Message {
 		KindSendAccountExistsNotice: e.mailer.sendAccountExists,
 	}
 	for _, j := range jobs {
+		if j.Kind == notifications.KindSend {
+			continue // security notices: the notifications module delivers them
+		}
 		h, ok := handlers[j.Kind]
 		if !ok {
 			e.t.Fatalf("unexpected job kind %s", j.Kind)
@@ -1021,4 +1025,53 @@ func TestCleanup(t *testing.T) {
 		t.Fatalf("cleanup: %v", n)
 	}
 	e.principal(pair)
+}
+
+func TestSecurityNotices(t *testing.T) {
+	e := newEnv(t)
+	id := e.activeUser("sam@example.com")
+	p := e.principal(e.login("sam@example.com", goodPassword))
+	ctx := ctxFrom(nextIP())
+	count := func(tmpl notifications.Template) int {
+		t.Helper()
+		var n int
+		if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM notifications WHERE user_id = $1 AND template = $2`, id, string(tmpl)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if err := e.svc.ChangePassword(ctx, p, goodPassword, goodPassword+"x"); err != nil {
+		t.Fatal(err)
+	}
+	if count(notifications.PasswordChanged) != 1 {
+		t.Fatal("no notice after a password change")
+	}
+	// A failed change sends nothing.
+	if err := e.svc.ChangePassword(ctx, p, "wrong password here", goodPassword+"y"); err == nil {
+		t.Fatal("wrong password accepted")
+	}
+	if count(notifications.PasswordChanged) != 1 {
+		t.Fatal("notice after a failed change")
+	}
+	setup, _ := e.svc.SetupMFA(ctx, p)
+	if _, err := e.svc.EnableMFA(ctx, p, totpFor(t, setup, e.now())); err != nil {
+		t.Fatal(err)
+	}
+	e.advance(30 * time.Second)
+	if err := e.svc.DisableMFA(ctx, p, goodPassword+"x", totpFor(t, setup, e.now())); err != nil {
+		t.Fatal(err)
+	}
+	if count(notifications.MFAEnabled) != 1 || count(notifications.MFADisabled) != 1 {
+		t.Fatal("2FA notices")
+	}
+	// A password reset notifies too; an invitation's first password does not.
+	if err := e.svc.ForgotPassword(ctxFrom(nextIP()), "sam@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.ResetPassword(ctxFrom(nextIP()), linkToken(t, e.deliver()[0]), goodPassword+"z"); err != nil {
+		t.Fatal(err)
+	}
+	if count(notifications.PasswordChanged) != 2 {
+		t.Fatal("no notice after a reset")
+	}
 }

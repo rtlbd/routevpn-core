@@ -75,6 +75,7 @@ the change commits), on the dedicated queue `provisioning`, priority 50:
 | subscription cancelled or expired | user | `subscription_ended` |
 | account suspended | user | `account_suspended` |
 | account deleted | user | `account_deleted` |
+| term bandwidth limit reached (Phase 6, [usage](usage.md#enforcement)) | user | `bandwidth_exceeded` |
 
 Since Phase 5 the worker consumes the `provisioning` queue. The handler
 revokes the target's live peers that were created before the request, on

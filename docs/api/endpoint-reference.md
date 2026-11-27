@@ -2047,6 +2047,246 @@ Filters: `user_id`, `device_id`, `node_id`, `connection_id`, `open`
 (`true`/`false`), `limit` (at most 200). Session objects add `user_id` and
 `node_id`. Errors: 401, 403, 422.
 
+## Phase 6 — payments, vouchers, resellers, usage, notifications
+
+Design: [payments.md](../modules/payments.md), [billing.md](../modules/billing.md),
+[vouchers.md](../modules/vouchers.md), [reseller.md](../modules/reseller.md),
+[usage.md](../modules/usage.md), [notifications.md](../modules/notifications.md),
+[ADR-0020](../architecture/architecture-decisions/0020-payment-provider-interface-and-ledgers.md).
+
+### Common rules (Phase 6)
+
+- **Money.** Amounts are integers in minor units (`amount_minor`), with an
+  upper-case ISO 4217 `currency`. `BDT 300.00` is `{"amount_minor": 30000,
+  "currency": "BDT"}`.
+- **Ownership.** Customer endpoints show the caller's own records only.
+  Another account's record is `404`.
+- **Lists.** Lists are newest first, with `limit` (at most 200;
+  notifications 100) and the `before` cursor:
+  - an ID for payments, invoices, voucher batches and notifications;
+  - a numeric row ID for ledgers.
+- **Status codes in the `Idempotency-Key` column.** "yes" means the route
+  stores responses for `Idempotency-Key`
+  ([api-conventions.md](api-conventions.md#idempotency)). The
+  voucher batch creation routes **do not**, because their responses
+  contain the codes.
+
+### Customer endpoints
+
+| Endpoint | Success | Idempotency-Key | Rate limit |
+|---|---|---|---|
+| `POST /api/v1/payments` | 201 payment with `checkout_url`; **503 `payment_provider_unavailable` while no provider is configured** (today) | yes | 20/hour/account |
+| `GET /api/v1/payments`, `GET /api/v1/payments/{paymentID}` | 200 | — | — |
+| `GET /api/v1/invoices`, `GET /api/v1/invoices/{invoiceID}` | 200 invoices with their lines | — | — |
+| `GET /api/v1/transactions` | 200 own ledger rows | — | — |
+| `POST /api/v1/vouchers/redeem` | 200 redemption | yes | 10/hour/account and 30/hour/IP |
+| `GET /api/v1/usage?from=&to=` | 200 current term and daily traffic | — | — |
+| `GET /api/v1/notifications` | 200 | — | — |
+| `PATCH /api/v1/notifications/{notificationID}` | 200 | — | — |
+| `POST /api/v1/payments/webhooks/{provider}` (**no token**) | 200 `{accepted}`; 404 for an unknown provider (today: every provider) | — | edge only |
+
+**Payment object (customer view):**
+- `id`, `invoice_id`, `provider`;
+- `amount_minor`, `currency`;
+- `status`: `pending`, `succeeded`, `failed`, `review`, `refunded` or
+  `returned`;
+- `checkout_url`, `failure_reason`, `refunded_minor`;
+- `created_at`, `succeeded_at`, `failed_at`.
+
+The administrator view adds `user_id`, `provider_ref`, `review_reason`,
+`received_minor`, `received_currency`, `recorded_by` and `updated_at`; its
+detail also has `events` (webhook events).
+
+#### `POST /api/v1/payments` — start a checkout
+
+Body:
+- `plan_id` (required);
+- `currency` (required);
+- `provider` (optional when exactly one is configured).
+
+Errors:
+- 401;
+- 409 `conflict`: the account is not active, the current subscription is
+  for another plan, or the Idempotency-Key was reused;
+- 422: an invalid field, a plan that cannot be bought, or no price in the
+  currency;
+- 429;
+- 503 `payment_provider_unavailable` with `Retry-After`.
+
+```http
+HTTP/1.1 503 Service Unavailable
+Content-Type: application/json; charset=utf-8
+Retry-After: 3600
+
+{"error":{"code":"payment_provider_unavailable","message":"online payment is not available","request_id":"01a21e92-44dd-7c5a-a275-949edeb416d3"}}
+```
+
+#### `GET /api/v1/invoices` — own invoices
+
+```json
+{"data":[{"id":"01a21e92-44e3-78e2-b2f7-3ebdeaa27b52","number":1,"user_id":"01a21e92-44a1-724d-be7e-f4d07bc6a632","status":"paid","currency":"BDT","total_minor":30000,"lines":[{"kind":"plan","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","description":"Month, 30 days","quantity":1,"unit_minor":30000,"amount_minor":30000,"duration_days":30}],"created_at":"2026-11-27T19:53:52.097009Z","paid_at":"2026-11-27T19:53:52.097009Z","voided_at":null,"refunded_at":null}],"meta":{"request_id":"01a21e92-44f9-7383-a91d-f779405ac222"}}
+```
+
+#### `GET /api/v1/transactions` — own ledger
+
+Rows are `payment` (positive) or `refund` (negative). `actor_id` is not
+shown to customers.
+
+```json
+{"data":[{"id":1,"user_id":"01a21e92-44a1-724d-be7e-f4d07bc6a632","invoice_id":"01a21e92-44e3-78e2-b2f7-3ebdeaa27b52","payment_id":"01a21e92-44e7-749f-b477-44077580f4e2","kind":"payment","amount_minor":30000,"currency":"BDT","description":"Payment, invoice 1","actor_id":null,"created_at":"2026-11-27T19:53:52.097009Z"}],"meta":{"request_id":"01a21e92-44fb-79fc-9e31-59d917fef4fe"}}
+```
+
+#### `POST /api/v1/vouchers/redeem` — redeem a voucher
+
+Body: `{"code": "…"}`. Case, hyphens and spaces do not matter. The response
+has:
+- `created`: whether a new subscription was created, as opposed to an
+  extension;
+- `subscription`: the subscription;
+- `voucher_id`.
+
+Errors:
+- 401;
+- 409 `conflict`: the current subscription is for another plan;
+- **422 `invalid_voucher` for any unusable code**: unknown, malformed,
+  redeemed, revoked or expired;
+- 429.
+
+```json
+{"data":{"created":true,"subscription":{"id":"01a21e92-4591-7980-a558-f6cbb5befabc","status":"active","plan":{"id":"01a21e92-44d8-77a2-a936-e2b8deb59706","code":"month","name":"Month"},"duration_days":30,"device_limit":2,"bandwidth_limit_bytes":107374182400,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T19:53:52.271805Z","ends_at":"2026-12-27T19:53:52.271805Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T19:53:52.271805Z"},"voucher_id":"f88a5724-5711-4f72-8575-02ede15d6cab"},"meta":{"request_id":"01a21e92-458e-73c8-a070-7997100c7e16"}}
+```
+
+```json
+{"error":{"code":"invalid_voucher","message":"the voucher code is not valid","request_id":"01a21e92-4597-727f-8e3f-382804146112"}}
+```
+
+#### `GET /api/v1/usage` — own traffic
+
+Query: `from` and `to` (`YYYY-MM-DD`, UTC). By default the range is the
+last 30 days, and at most 366 days. `current_term` is `null` without a
+current subscription. `daily` has one row per day and device: `day`,
+`device_id`, `rx_bytes` and `tx_bytes`. Errors: 401; 422 for a malformed or
+too long range.
+
+```json
+{"data":{"current_term":{"subscription_id":"01a21e92-44eb-7a71-9913-fb7b490d7e9f","term":0,"starts_at":"2026-11-27T19:53:52.097009Z","ends_at":"2026-12-27T19:53:52.097009Z","bytes":0,"limit_bytes":107374182400,"limit_reached":false,"exceeded_at":null},"daily":[]},"meta":{"request_id":"01a21e92-4611-7633-bd01-c92a67e07bba"}}
+```
+
+When `limit_reached` is true, `POST /api/v1/vpn/connect` answers `403
+bandwidth_limit_reached` until `ends_at`.
+
+#### `GET /api/v1/notifications`, `PATCH /api/v1/notifications/{id}`
+
+The notification object has:
+- `id`, `template`, `channel`, `data` (a string map);
+- `status`: `pending`, `sent`, `failed` or `skipped`;
+- `created_at`, `sent_at`, `read_at`.
+
+`PATCH` with `{"read": true}` marks a notification read; `read: false` is a
+422. Errors: 401, 404 (not the caller's), 422.
+
+```json
+{"data":[{"id":"01a21e92-44f2-79f6-887f-969ad0b788a1","template":"payment_receipt","channel":"email","data":{"amount_minor":"30000","currency":"BDT","ends_at":"2026-12-27T19:53:52Z","invoice_number":"1","plan_name":"Month"},"status":"sent","created_at":"2026-11-27T19:53:52.097009Z","sent_at":"2026-11-27T19:53:52.412113Z","read_at":null}],"meta":{"request_id":"01a21e92-4615-74a9-bb85-4a6c65901914"}}
+```
+
+#### `POST /api/v1/payments/webhooks/{provider}` — provider webhooks
+
+- **Unauthenticated.** The request is verified by the provider adapter's
+  signature check.
+- **Body.** At most 64 KiB; the content type is up to the provider.
+- **Results.**
+  - Unknown provider: 404.
+  - Signature or event invalid: 400 `invalid_request`.
+  - Accepted: 200 `{"data":{"accepted":n}}`, where `n` counts new events
+    (redeliveries count 0).
+- **Today.** No provider is configured, so every request is a 404.
+
+### Reseller endpoints
+
+- **Who.** The caller must be a reseller and must have **2FA**:
+  - not a reseller: 403 `forbidden`;
+  - no 2FA: 403 `mfa_enrollment_required`;
+  - suspended reseller: 403 `forbidden` on invites, sales and purchases.
+- **Customers.** A customer of another reseller, or any other account, is
+  `404`.
+
+| Endpoint | Success | Idempotency-Key |
+|---|---|---|
+| `GET /api/v1/reseller/account` | 200 reseller with `balance_minor` | — |
+| `GET /api/v1/reseller/transactions` | 200 wallet ledger | — |
+| `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor` | — |
+| `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — |
+| `POST /api/v1/reseller/customers` `{email}` | 201 new invited customer (409 if the address exists; 50/hour) | yes |
+| `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes |
+| `GET /api/v1/reseller/voucher-batches`, `POST …` `{plan_id, count, expires_at, note?}` | 200 / 201 batch with `codes` and `transaction` | **no** |
+
+- **409 `insufficient_balance`:** the wallet cannot pay the wholesale price.
+- **409 `conflict`:** the customer has not accepted the invitation yet,
+  or has another plan.
+- **404:** the plan is not offered to this reseller.
+
+Sale:
+
+```json
+{"data":{"created":true,"subscription":{"id":"01a21e92-4604-79e0-b048-4fae227814d0","status":"active","plan":{"id":"01a21e92-44d8-77a2-a936-e2b8deb59706","code":"month","name":"Month"},"duration_days":30,"device_limit":2,"bandwidth_limit_bytes":107374182400,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T19:53:52.386591Z","ends_at":"2026-12-27T19:53:52.386591Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T19:53:52.386591Z"},"transaction":{"id":2,"kind":"subscription","amount_minor":-20000,"balance_after":10000,"currency":"BDT","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","quantity":1,"unit_wholesale_minor":20000,"retail_minor":30000,"margin_minor":10000,"subscription_id":"01a21e92-4604-79e0-b048-4fae227814d0","customer_id":"01a21e92-45fd-72d3-8cfd-bd449491b61e","voucher_batch_id":null,"description":"Month for a customer","created_at":"2026-11-27T19:53:52.386591Z"}},"meta":{"request_id":"01a21e92-4601-77a8-86e4-d67a6fce2e78"}}
+```
+
+```json
+{"error":{"code":"insufficient_balance","message":"the wallet balance is too low","request_id":"01a21e92-4609-7840-a915-f9d7abaa7e15"}}
+```
+
+### Admin (Phase 6)
+
+| Endpoint | Permission | Success | Idempotency-Key |
+|---|---|---|---|
+| `GET /api/v1/admin/payments?status=&user_id=&provider=` | `payments:read` | 200 | — |
+| `GET /api/v1/admin/payments/{paymentID}` | `payments:read` | 200 with `events` | — |
+| `POST /api/v1/admin/payments` `{user_id, plan_id, currency, reference, note?}` | `payments:write` | 201 succeeded manual payment | yes |
+| `POST /api/v1/admin/payments/{paymentID}/approve` `{note?}` | `payments:write` | 200 | — |
+| `POST /api/v1/admin/payments/{paymentID}/refund` `{amount_minor, reason}` | `payments:refund` | 200. A `succeeded` payment is refunded in part or in full; a `review` payment is returned in full (`amount_minor` must equal the amount received) and becomes `returned`. | yes |
+| `GET /api/v1/admin/invoices?user_id=&status=`, `GET …/{invoiceID}` | `payments:read` | 200 | — |
+| `GET /api/v1/admin/transactions?user_id=` | `payments:read` | 200 | — |
+| `GET /api/v1/admin/voucher-batches?reseller_id=` | `vouchers:read` | 200 | — |
+| `GET /api/v1/admin/voucher-batches/{batchID}` | `vouchers:read` | 200 `{batch, vouchers}` (hints only, never codes) | — |
+| `POST /api/v1/admin/voucher-batches` `{plan_id, count, expires_at, note?}` | `vouchers:write` | 201 batch with `codes` (**shown once**) | **no** |
+| `POST /api/v1/admin/voucher-batches/{batchID}/revoke` `{reason}` | `vouchers:write` | 200 | — |
+| `GET /api/v1/admin/resellers`, `GET …/{resellerID}` | `resellers:read` | 200 | — |
+| `GET …/{resellerID}/transactions`, `…/plans`, `…/customers` | `resellers:read` | 200 | — |
+| `POST /api/v1/admin/resellers` `{user_id, name, currency}` | `resellers:write` | 201 | yes |
+| `PATCH /api/v1/admin/resellers/{resellerID}` `{name}` | `resellers:write` | 200 | — |
+| `POST …/suspend` `{reason}`, `POST …/reactivate` | `resellers:write` | 200 | — |
+| `POST …/credit` `{amount_minor, reason}`, `POST …/adjust` `{amount_minor, reason}` | `resellers:write` | 201 ledger row | yes |
+| `PUT …/plans/{planID}` `{wholesale_minor, retail_minor?}`, `DELETE …/plans/{planID}` | `resellers:write` | 200 / 204 | — |
+| `GET /api/v1/admin/users/{userID}/usage?from=&to=` | `usage:read` | 200 as `/usage` | — |
+
+Errors on the write endpoints:
+- 403 `forbidden`: the permission is missing, or the target is the caller
+  or a more privileged account;
+- 404;
+- 409:
+  - `conflict` for the wrong state, a duplicate manual reference, a plan
+    change or an existing reseller;
+  - `insufficient_balance` for an adjustment below zero;
+- 422: validation, including a refund above the amount not yet refunded.
+
+Manual payment (`POST /api/v1/admin/payments`):
+
+```json
+{"data":{"id":"01a21e92-44e7-749f-b477-44077580f4e2","invoice_id":"01a21e92-44e3-78e2-b2f7-3ebdeaa27b52","provider":"manual","amount_minor":30000,"currency":"BDT","status":"succeeded","checkout_url":null,"failure_reason":null,"refunded_minor":0,"created_at":"2026-11-27T19:53:52.097009Z","succeeded_at":"2026-11-27T19:53:52.097009Z","failed_at":null,"user_id":"01a21e92-44a1-724d-be7e-f4d07bc6a632","provider_ref":"BANK-2026-11-27-0042","review_reason":null,"received_minor":30000,"received_currency":"BDT","recorded_by":"01a21e92-441e-7266-b1f7-877ae7d339f8","updated_at":"2026-11-27T19:53:52.097009Z"},"meta":{"request_id":"01a21e92-44df-722d-a183-7cf21530ab09"}}
+```
+
+Voucher batch (`POST /api/v1/admin/voucher-batches`):
+
+```json
+{"data":{"id":"01a21e92-450c-78ca-b530-5e5f78ec4d3d","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","reseller_id":null,"count":2,"available":2,"redeemed":0,"revoked":0,"expires_at":"2026-11-30T19:53:52Z","note":"promo","created_by":"01a21e92-441e-7266-b1f7-877ae7d339f8","created_at":"2026-11-27T19:53:52.139987Z","revoked_at":null,"codes":["0JTG4-CFEMD-308Y8-TPEPQ-TN2H5-0J","5C17G-A1WBF-X87ZA-S6Q8W-F6D2Z-KP"]},"meta":{"request_id":"01a21e92-450a-7dff-b07c-71dfae67a8c2"}}
+```
+
+Wallet credit (`POST /api/v1/admin/resellers/{id}/credit`):
+
+```json
+{"data":{"id":1,"kind":"credit","amount_minor":30000,"balance_after":30000,"currency":"BDT","plan_id":null,"quantity":null,"unit_wholesale_minor":null,"retail_minor":null,"margin_minor":null,"subscription_id":null,"customer_id":null,"voucher_batch_id":null,"description":"Wallet credit: deposit","created_at":"2026-11-27T19:53:52.370387Z"},"meta":{"request_id":"01a21e92-45f1-72d8-937b-5e600807c1e1"}}
+```
+
 ## Planned endpoints
 
 Listed per module in `docs/modules/*.md` ("API surface"). Each gets full
@@ -2055,17 +2295,14 @@ request and response examples here when implemented. The Phase 2 prefixes
 `/api/v1/admin/`) and the Phase 3 prefixes (`/api/v1/plans`,
 `/api/v1/subscriptions`, `/api/v1/devices`, and the plan, subscription and
 device part of `/api/v1/admin/`), the Phase 4 prefix (`/api/v1/admin/nodes`)
-and the Phase 5 endpoints (`/api/v1/vpn/…`, `/api/v1/admin/peers`,
-`/api/v1/admin/vpn-sessions`, a node's `ip-pool` and `reconcile`) are
-documented above. There is no `/api/v1/users/`
+the Phase 5 endpoints (`/api/v1/vpn/…`, `/api/v1/admin/peers`,
+`/api/v1/admin/vpn-sessions`, a node's `ip-pool` and `reconcile`) and the
+Phase 6 endpoints (payments, invoices, transactions, vouchers, the reseller
+API, usage, notifications and their admin surfaces) are documented above. There is no `/api/v1/users/`
 prefix: the caller's account is `/api/v1/profile`, other accounts are
 under `/api/v1/admin/users`.
 
 | Prefix | Module | Phase |
 |---|---|---|
-| `/api/v1/admin/` (further admin surfaces) | admin surfaces of later modules | 6+ |
-| `/api/v1/vpn/statistics/`, `/api/v1/usage/` | usage | 6 |
-| `/api/v1/payments/`, `/api/v1/transactions/` | payments, billing | 6 |
-| `/api/v1/vouchers/` | vouchers | 6 |
-| `/api/v1/reseller/` | reseller | 6 |
-| `/api/v1/notifications/` | notifications | 6 |
+| `/api/v1/vpn/statistics` | usage (per-connection statistics; `/api/v1/usage` covers account traffic) | later |
+| `/api/v1/admin/usage` (fleet-wide reports) | usage | later |

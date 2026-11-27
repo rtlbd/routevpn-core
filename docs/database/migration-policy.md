@@ -69,3 +69,10 @@ before it:
 | 00010 | entitlement_permissions | 3 | seeds six `plans:*`, `subscriptions:*` and `devices:*` permissions and grants them to `superadmin`, `admin` and `support` |
 | 00011 | vpn_nodes | 4 | `vpn_nodes`, `vpn_node_status`, `vpn_node_enrolment_tokens`, `vpn_node_certificates`, `vpn_node_heartbeats` |
 | 00012 | node_permissions | 4 | seeds three `nodes:*` permissions; grants all three to `superadmin` and `admin`, and `nodes:read` to `support` |
+| 00013 | provisioning | 5 | `vpn_node_engines`, `ip_pools`, `vpn_peers`, `vpn_peer_events`, `vpn_sessions`, `agent_commands`; stream columns on `vpn_node_status`; `max_peers` ≤ 20 000 |
+| 00014 | vpn_permissions | 5 | seeds `peers:read` and `peers:revoke`; grants both to `superadmin`, `admin` and `support` |
+| 00015 | billing_payments | 6 | `invoices`, `invoice_lines`, `payments`, `payment_events`, `transactions`; `ledger_reject_change()` append-only triggers; subscription sources `payment`, `voucher`, `reseller` |
+| 00016 | vouchers_resellers | 6 | `resellers`, `reseller_plans`, `reseller_customers`, `voucher_batches`, `vouchers`, `reseller_transactions` (append-only) |
+| 00017 | usage | 6 | `usage_counters`, `usage_ledger` (append-only), `usage_daily`, `usage_terms`; revoke reason `bandwidth_exceeded` |
+| 00018 | notifications | 6 | `notifications` |
+| 00019 | business_permissions | 6 | seeds eight `payments:*`, `vouchers:*`, `resellers:*` and `usage:read` permissions; all to `superadmin` and `admin`, the four `:read` to `support` |

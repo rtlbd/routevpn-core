@@ -654,7 +654,7 @@ change appends a row to `subscription_history` in the same transaction.
 | `user_id` | uuid | no | | FK → `users(id)` **ON DELETE RESTRICT** |
 | `plan_id` | uuid | no | | FK → `plans(id)` **ON DELETE RESTRICT** (a referenced plan cannot be deleted) |
 | `status` | text | no | | `active`, `suspended`, `expired`, `cancelled` |
-| `source` | text | no | | Only `admin` for now (payments and vouchers add theirs in Phase 6) |
+| `source` | text | no | | `admin`; since 00015 also `payment`, `voucher`, `reseller` |
 | `plan_code` | text | no | | Snapshot of `plans.code` at activation |
 | `plan_name` | text | no | | Snapshot of `plans.name` |
 | `duration_days` | integer | no | | Snapshot. 1…3660. |
@@ -677,7 +677,7 @@ Constraints:
 | Name | Rule |
 |---|---|
 | `subscriptions_status_valid` | Status enum |
-| `subscriptions_source_valid` | `source IN ('admin')` |
+| `subscriptions_source_valid` | `source IN ('admin')`; 00015: `source IN ('admin', 'payment', 'voucher', 'reseller')` |
 | `subscriptions_period_valid` | `ends_at > starts_at` |
 | `subscriptions_device_limit_range` | `device_limit` 1…100 |
 | `subscriptions_duration_range` | `duration_days` 1…3660 |
@@ -1243,7 +1243,7 @@ What the Agent last reported about its VPN engine (heartbeat `EngineInfo`).
 | `status` | text | no | `'provisioning'` | `provisioning`, `active`, `revoking`, `revoked`, `failed` |
 | `generation` | bigint | no | 1 | ≥ 1; incremented by a revocation request |
 | `applied_generation` | bigint | no | 0 | 0 … `generation`; the generation the Agent confirmed |
-| `revoke_reason` | text | yes | | Set exactly for `revoking` and `revoked`. One of `disconnected`, `moved`, `admin`, `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`. |
+| `revoke_reason` | text | yes | | Set exactly for `revoking` and `revoked`. One of `disconnected`, `moved`, `admin`, `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`, `bandwidth_exceeded` (00017). |
 | `last_error` | text | yes | | Last command error, 1…500 characters |
 | `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `vpn_peers_set_updated_at` |
 | `activated_at` | timestamptz | yes | | required when `active` |
@@ -1340,3 +1340,316 @@ Seeded permissions (2, 22 in total):
 
 Down: deletes the grants, then the two permissions.
 
+
+## 00015_billing_payments
+
+File: `migrations/00015_billing_payments.sql`. Design:
+[billing](../modules/billing.md), [payments](../modules/payments.md),
+[ADR-0020](../architecture/architecture-decisions/0020-payment-provider-interface-and-ledgers.md).
+
+All money columns are `bigint` minor units with a three-letter upper-case
+ISO 4217 currency (`^[A-Z]{3}$`). Single amounts are bounded to
+0…10¹² (ledger rows ±10¹²).
+
+**Changes to existing tables:**
+- `subscriptions_source_valid` now allows `admin`, `payment`, `voucher` and
+  `reseller`.
+
+**New function:**
+- `ledger_reject_change()` raises `insufficient_privilege`. It is attached
+  as `BEFORE UPDATE OR DELETE` (row) and `BEFORE TRUNCATE` (statement)
+  triggers to the append-only tables: `transactions` and `invoice_lines`
+  here, and `reseller_transactions` and `usage_ledger` in later migrations.
+
+### `invoices`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `number` | bigint | no | identity | Unique (`invoices_number_uq`); shown on receipts |
+| `user_id` | uuid | no | | FK → `users(id)` **ON DELETE RESTRICT** |
+| `status` | text | no | `'open'` | `open`, `paid`, `void`, `refunded` |
+| `currency` | text | no | | ISO 4217 |
+| `total_minor` | bigint | no | | 0…10¹² |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `invoices_set_updated_at` |
+| `paid_at` | timestamptz | yes | | set exactly for `paid` and `refunded` |
+| `voided_at` | timestamptz | yes | | set exactly for `void` |
+| `refunded_at` | timestamptz | yes | | set exactly for `refunded` |
+
+Indexes:
+- `invoices_user_idx` on `(user_id, id DESC)`;
+- `invoices_list_idx` on `(id DESC)`;
+- `invoices_open_idx` on `(created_at) WHERE status = 'open'`.
+
+### `invoice_lines` (append-only)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | PK |
+| `invoice_id` | uuid | no | | FK → `invoices(id)` **RESTRICT** |
+| `kind` | text | no | | `plan` |
+| `plan_id` | uuid | yes | | FK → `plans(id)` **RESTRICT**; required for `plan` |
+| `description` | text | no | | 1…200 characters |
+| `quantity` | integer | no | | 1…1000 |
+| `unit_minor` / `amount_minor` | bigint | no | | `amount_minor = unit_minor × quantity` (`invoice_lines_amount_matches`) |
+| `duration_days` | integer | yes | | the term bought, 1…3660; required for `plan` |
+
+### `payments`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `invoice_id`, `user_id` | uuid | no | | FKs **RESTRICT** |
+| `provider` | text | no | | `^[a-z][a-z0-9_]{1,31}$`; `manual` for payments recorded by administrators |
+| `provider_ref` | text | yes | | 1…200 characters; the provider's payment ID, or the administrator's reference. Unique per provider (`payments_provider_ref_uq`). |
+| `amount_minor`, `currency` | | no | | what the invoice expects |
+| `status` | text | no | `'pending'` | `pending`, `succeeded`, `failed`, `review`, `refunded`, `returned` (money held for review, refunded in full without being applied) |
+| `checkout_url` | text | yes | | 1…2000 characters |
+| `failure_reason` | text | yes | | 1…500 characters; set exactly with `failed_at`, which is set exactly for `failed` |
+| `review_reason` | text | yes | | 1…500 characters; set exactly for `review` and `returned` (which keeps it) |
+| `received_minor`, `received_currency` | | yes | | Both or neither. Required for `succeeded`, `refunded`, `review` and `returned`. |
+| `refunded_minor` | bigint | no | 0 | 0…`received_minor`. Non-zero only for `succeeded`, `refunded` or `returned`; equals `received_minor` for `refunded` and `returned`. |
+| `recorded_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `payments_set_updated_at` |
+| `succeeded_at` | timestamptz | yes | | set exactly for `succeeded` and `refunded` |
+| `failed_at` | timestamptz | yes | | see `failure_reason` |
+
+Indexes:
+- **`payments_one_success_per_invoice_uq`:** UNIQUE `(invoice_id) WHERE
+  status IN ('succeeded', 'refunded')`. An invoice is settled at most once.
+- Lists: `payments_user_idx`, `payments_list_idx`, `payments_invoice_idx`.
+- Work queues: `payments_review_idx`, `payments_pending_idx`.
+- `payments_recorded_by_idx`.
+
+### `payment_events`
+
+Verified webhook events, with normalised fields only (never the raw
+payload).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | PK; the `payments.process` job payload |
+| `provider` | text | no | | as in `payments` |
+| `provider_event_id` | text | no | | 1…200 characters. UNIQUE with `provider` (`payment_events_dedup_uq`), which deduplicates redeliveries. |
+| `type` | text | no | | `payment.succeeded`, `payment.failed` |
+| `provider_ref` | text | no | | 1…200 characters |
+| `payment_id` | uuid | yes | | FK → `payments(id)` **RESTRICT**; set once the payment is found |
+| `received_at` | timestamptz | no | `now()` | |
+| `processed_at`, `outcome` | | yes | | Set together. `outcome` is one of `succeeded`, `failed`, `review`, `already_processed`, `unknown_payment`, `still_pending`, `ignored`. |
+
+### `transactions` (append-only)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | PK |
+| `user_id`, `invoice_id`, `payment_id` | uuid | no | | FKs **RESTRICT** |
+| `kind` | text | no | | `payment` (amount ≥ 0) or `refund` (amount < 0) (`transactions_sign`) |
+| `amount_minor` | bigint | no | | ±10¹² |
+| `currency` | text | no | | ISO 4217 |
+| `description` | text | no | | 1…200 characters |
+| `actor_id` | uuid | yes | | No FK, as in `audit_logs` |
+| `created_at` | timestamptz | no | `now()` | |
+
+Indexes:
+- `transactions_one_payment_uq`: UNIQUE `(payment_id) WHERE kind =
+  'payment'`;
+- `transactions_user_idx`, `transactions_invoice_idx`,
+  `transactions_payment_idx`.
+
+**Down** drops the five tables and the function, then restores
+`source IN ('admin')`. It **fails** if a subscription has another source.
+It **destroys financial records**, so use it in development only.
+
+## 00016_vouchers_resellers
+
+File: `migrations/00016_vouchers_resellers.sql`. Design:
+[vouchers](../modules/vouchers.md), [reseller](../modules/reseller.md).
+
+### `resellers`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `user_id` | uuid | no | | FK → `users(id)` **RESTRICT**; unique (`resellers_user_uq`) |
+| `name` | text | no | | 1…100 characters |
+| `status` | text | no | `'active'` | `active`, `suspended` |
+| `currency` | text | no | | wallet currency |
+| `balance_minor` | bigint | no | 0 | **0**…10¹⁵ (`resellers_balance_range`): prepaid, never negative |
+| `suspended_at`, `suspend_reason` | | yes | | Set exactly when `suspended`; the reason is 1…500 characters |
+| `created_by` | uuid | yes | | FK → `users(id)` **SET NULL** |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `resellers_set_updated_at` |
+
+### `reseller_plans`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `reseller_id` | uuid | no | | FK **ON DELETE CASCADE**; part of the PK |
+| `plan_id` | uuid | no | | FK **RESTRICT**; part of the PK |
+| `wholesale_minor` | bigint | no | | 0…10¹², in the wallet currency |
+| `retail_minor` | bigint | yes | | `wholesale_minor`…10¹² |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger |
+
+### `reseller_customers`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `user_id` | uuid | no | | PK (one reseller per customer). FK **RESTRICT**. |
+| `reseller_id` | uuid | no | | FK **RESTRICT**. Index `(reseller_id, created_at DESC, user_id)`. |
+| `created_at` | timestamptz | no | `now()` | |
+
+### `voucher_batches`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `plan_id` | uuid | no | | FK **RESTRICT** |
+| `reseller_id` | uuid | yes | | FK **RESTRICT**; `NULL` for an administrator's batch |
+| `count` | integer | no | | 1…1000 |
+| `expires_at` | timestamptz | no | | after `created_at` |
+| `note` | text | yes | | 1…500 characters |
+| `created_by` | uuid | yes | | FK **SET NULL** |
+| `created_at` | timestamptz | no | `now()` | |
+| `revoked_at` | timestamptz | yes | | |
+
+### `vouchers`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `batch_id` | uuid | no | | FK **RESTRICT** |
+| `code_hash` | bytea | no | | SHA-256 of the normalised code, 32 bytes. Unique (`vouchers_code_hash_uq`). The code itself is never stored. |
+| `code_hint` | text | no | | last 4 symbols, `^[0-9A-Z]{4}$` |
+| `status` | text | no | `'available'` | `available`, `redeemed`, `revoked` |
+| `redeemed_at`, `redeemed_by`, `subscription_id` | | yes | | Set together, exactly when `redeemed`. FKs **RESTRICT**. |
+| `revoked_at` | timestamptz | yes | | set exactly when `revoked` |
+
+### `reseller_transactions` (append-only)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | PK |
+| `reseller_id` | uuid | no | | FK **RESTRICT** |
+| `kind` | text | no | | `credit` (> 0), `adjustment` (≠ 0), `subscription` and `voucher_batch` (≤ 0) |
+| `amount_minor` | bigint | no | | signed |
+| `balance_after` | bigint | no | | 0…10¹⁵ |
+| `currency` | text | no | | |
+| `plan_id`, `quantity`, `unit_wholesale_minor` | | yes | | Set exactly for purchases; `amount_minor = −unit × quantity`; quantity is 1…1000 |
+| `retail_minor`, `margin_minor` | bigint | yes | | Informational |
+| `subscription_id`, `customer_id` | uuid | yes | | Required for `subscription` |
+| `voucher_batch_id` | uuid | yes | | Required for `voucher_batch` |
+| `description` | text | no | | 1…500 characters |
+| `actor_id` | uuid | yes | | No FK |
+| `created_at` | timestamptz | no | `now()` | |
+
+`reseller_transactions_purchase_consistency` ties the reference columns to
+the kind. Indexes cover the reseller (`id DESC`) and every reference.
+
+**Down** drops the six tables. Use it in development only.
+
+## 00017_usage
+
+File: `migrations/00017_usage.sql`. Design: [usage](../modules/usage.md),
+[ADR-0021](../architecture/architecture-decisions/0021-reset-safe-usage-accounting.md).
+
+**Changes to existing tables:**
+- `vpn_peers_revoke_reason_valid` adds `bandwidth_exceeded`.
+
+### `usage_counters`
+
+The last accepted sample per peer.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `peer_id` | uuid | no | PK. FK → `vpn_peers(id)` **RESTRICT**. |
+| `epoch`, `sequence`, `rx_bytes`, `tx_bytes` | bigint | no | all ≥ 0 |
+| `reported_at` | timestamptz | no | |
+
+### `usage_ledger` (append-only)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint | no | identity | PK |
+| `peer_id`, `user_id`, `device_id`, `node_id` | uuid | no | | FKs **RESTRICT** |
+| `subscription_id` | uuid | yes | | the subscription the traffic counted against |
+| `epoch`, `sequence` | bigint | no | | UNIQUE with `peer_id` (`usage_ledger_report_uq`) |
+| `rx_bytes`, `tx_bytes` | bigint | no | | the **delta**, ≥ 0 |
+| `reset` | boolean | no | false | a counter went down within the epoch |
+| `recorded_at` | timestamptz | no | `now()` | |
+
+Indexes:
+- `(user_id, recorded_at)`;
+- `(node_id, recorded_at)`;
+- `device_id`;
+- `subscription_id`.
+
+### `usage_daily`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `user_id`, `device_id` | uuid | no | FKs **RESTRICT** |
+| `day` | date | no | UTC day |
+| `rx_bytes`, `tx_bytes` | bigint | no | ≥ 0 |
+
+The PK is `(user_id, day, device_id)`. Indexes on `day` and `device_id`.
+
+### `usage_terms`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `subscription_id` | uuid | no | | FK **RESTRICT**; part of the PK |
+| `term` | integer | no | | ≥ 0; part of the PK |
+| `bytes` | bigint | no | | ≥ 0 |
+| `limit_bytes` | bigint | yes | | > 0; the snapshot's limit |
+| `exceeded_at` | timestamptz | yes | | only when `limit_bytes` is set and `bytes ≥ limit_bytes` |
+| `updated_at` | timestamptz | no | `now()` | |
+
+**Down** restores the revoke reasons, then drops the tables. It **fails**
+if a peer has `bandwidth_exceeded`.
+
+## 00018_notifications
+
+File: `migrations/00018_notifications.sql`. Design:
+[notifications](../modules/notifications.md).
+
+### `notifications`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `user_id` | uuid | no | | FK **RESTRICT** |
+| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled` |
+| `channel` | text | no | `'email'` | `email`, `push` |
+| `dedup_key` | text | no | | 1…200 characters. UNIQUE with `user_id` and `template` (`notifications_dedup_uq`). |
+| `data` | jsonb | no | `'{}'` | a JSON object, at most 4096 bytes as text |
+| `status` | text | no | `'pending'` | `pending`, `sent`, `failed`, `skipped` |
+| `attempts` | integer | no | 0 | ≥ 0 |
+| `last_error` | text | yes | | 1…500 characters |
+| `created_at` | timestamptz | no | `now()` | |
+| `sent_at` | timestamptz | yes | | set exactly for `sent` |
+| `read_at` | timestamptz | yes | | |
+
+Indexes:
+- `notifications_user_idx` on `(user_id, id DESC)`;
+- `notifications_unread_idx` on `(user_id) WHERE read_at IS NULL`.
+
+## 00019_business_permissions
+
+File: `migrations/00019_business_permissions.sql`. No schema change.
+
+Seeded permissions (8, 30 in total):
+
+| Permission | Description |
+|---|---|
+| `payments:read` | View invoices, payments and the transaction ledger |
+| `payments:write` | Record manual payments and approve payments held for review |
+| `payments:refund` | Refund payments |
+| `vouchers:read` | View voucher batches and voucher status |
+| `vouchers:write` | Create and revoke voucher batches |
+| `resellers:read` | View resellers, their wallets, plans and customers |
+| `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans |
+| `usage:read` | View users' traffic usage |
+
+`superadmin` and `admin` receive all eight. `support` receives the four
+`:read` permissions.
+
+Down: deletes the grants, then the permissions.

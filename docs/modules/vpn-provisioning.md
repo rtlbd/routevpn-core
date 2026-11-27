@@ -56,7 +56,10 @@ node → pool**:
 
 1. **Account and subscription.** The account must be `active` (FOR SHARE).
    The user must have an active subscription (FOR UPDATE); a requested
-   region must be in its `allowed_regions`.
+   region must be in its `allowed_regions`. If the plan has a bandwidth
+   limit and the current term has reached it, connect is refused with
+   `403 bandwidth_limit_reached` until the next term
+   ([usage.md](usage.md#enforcement)).
 2. **Device and key.** The device must be the caller's and `active`. Its
    current key is read in a separate statement after the device lock. A
    statement that waited for the lock would otherwise return the key rows

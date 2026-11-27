@@ -34,22 +34,22 @@ Status legend used throughout: **Implemented** (code and tests exist),
 |---|---|
 | [auth.md](modules/auth.md) | **Implemented** (Phase 2) |
 | [users.md](modules/users.md) | **Implemented** (Phase 2) |
-| [admin-rbac.md](modules/admin-rbac.md) | **Implemented** (Phase 2; reseller scoping in Phase 6) |
+| [admin-rbac.md](modules/admin-rbac.md) | **Implemented** (Phase 2; business permissions Phase 6) |
 | [audit-logs.md](modules/audit-logs.md) | **Implemented** (Phase 2) |
 | [plans.md](modules/plans.md) | **Implemented** (Phase 3) |
-| [subscriptions.md](modules/subscriptions.md) | **Implemented** (Phase 3; payment and voucher activation in Phase 6) |
+| [subscriptions.md](modules/subscriptions.md) | **Implemented** (Phase 3; purchased terms through `Fulfil`, Phase 6) |
 | [devices.md](modules/devices.md) | **Implemented** (Phase 3; last-seen tracking Phase 5) |
 | [nodes.md](modules/nodes.md) | **Implemented** (Phase 4; server list and engine info Phase 5) |
 | [scheduler.md](modules/scheduler.md) | **Implemented** (Phase 5) |
 | [ipam.md](modules/ipam.md) | **Implemented** (Phase 5) |
 | [vpn-provisioning.md](modules/vpn-provisioning.md) | **Implemented** (Phase 5) |
 | [sessions.md](modules/sessions.md) | **Implemented** (Phase 5) |
-| [usage.md](modules/usage.md) | Planned (Phase 6) |
-| [billing.md](modules/billing.md) | Planned (Phase 6) |
-| [payments.md](modules/payments.md) | Planned (Phase 6) |
-| [reseller.md](modules/reseller.md) | Planned (Phase 6) |
-| [vouchers.md](modules/vouchers.md) | Planned (Phase 6) |
-| [notifications.md](modules/notifications.md) | Planned (Phase 6) |
+| [usage.md](modules/usage.md) | **Implemented** (Phase 6) |
+| [billing.md](modules/billing.md) | **Implemented** (Phase 6) |
+| [payments.md](modules/payments.md) | **Implemented** (Phase 6; interface and manual payments, no real provider) |
+| [reseller.md](modules/reseller.md) | **Implemented** (Phase 6) |
+| [vouchers.md](modules/vouchers.md) | **Implemented** (Phase 6) |
+| [notifications.md](modules/notifications.md) | **Implemented** (Phase 6; e-mail only) |
 | [monitoring.md](modules/monitoring.md) | **Implemented** (foundation: health, metrics, logging, job queue) |
 
 ## Database

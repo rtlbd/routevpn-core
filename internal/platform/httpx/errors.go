@@ -44,6 +44,12 @@ const (
 	CodeSubscriptionRequired ErrorCode = "subscription_required"
 	CodeDeviceLimitReached   ErrorCode = "device_limit_reached"
 	CodeNoServerAvailable    ErrorCode = "no_server_available"
+
+	// Phase 6 (payments, vouchers, resellers, usage).
+	CodePaymentProviderUnavailable ErrorCode = "payment_provider_unavailable"
+	CodeInvalidVoucher             ErrorCode = "invalid_voucher"
+	CodeInsufficientBalance        ErrorCode = "insufficient_balance"
+	CodeBandwidthLimitReached      ErrorCode = "bandwidth_limit_reached"
 )
 
 // Error is an API error with an HTTP status and a client-safe message. The
@@ -119,4 +125,12 @@ func ErrInternal() *Error {
 // ErrTimeout reports that the server did not finish within its deadline.
 func ErrTimeout() *Error {
 	return NewError(http.StatusServiceUnavailable, CodeTimeout, "request timed out")
+}
+
+// Expected reports whether a 5xx error is a deliberate, expected refusal
+// rather than a fault: no VPN server has capacity, or online payment is
+// not configured. Such responses are logged as warnings; they still count
+// as 5xx in the HTTP metrics.
+func (e *Error) Expected() bool {
+	return e.Code == CodeNoServerAvailable || e.Code == CodePaymentProviderUnavailable
 }

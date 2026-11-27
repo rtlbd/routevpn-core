@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
@@ -123,7 +124,7 @@ func TestSystemRolesSeeded(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM permissions`).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"superadmin": total, "admin": total - 1, "support": 10, "reseller": 0, "customer": 0}
+	want := map[string]int{"superadmin": total, "admin": total - 1, "support": 14, "reseller": 0, "customer": 0}
 	for name, n := range want {
 		if got[name] != n {
 			t.Errorf("role %s has %d permissions, want %d", name, got[name], n)
@@ -293,5 +294,62 @@ func TestNodeConstraintsRejectInvalidState(t *testing.T) {
 		if _, err := pool.Exec(ctx, q); err != nil {
 			t.Fatalf("valid %s rejected: %v", name, err)
 		}
+	}
+}
+
+func TestBusinessLedgersAreAppendOnly(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	var userID, planID, invID, payID, resID uuid.UUID
+	must := func(q string, dst *uuid.UUID, args ...any) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, q, args...).Scan(dst); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	must(`INSERT INTO users (email, password_hash, status, email_verified_at) VALUES ('ledger@example.com', '!', 'active', now()) RETURNING id`, &userID)
+	must(`INSERT INTO plans (code, name, duration_days, device_limit) VALUES ('ledger', 'Ledger', 30, 1) RETURNING id`, &planID)
+	must(`INSERT INTO invoices (user_id, currency, total_minor) VALUES ($1, 'BDT', 100) RETURNING id`, &invID, userID)
+	if _, err := pool.Exec(ctx, `INSERT INTO invoice_lines (invoice_id, kind, plan_id, description, quantity, unit_minor, amount_minor, duration_days)
+		VALUES ($1, 'plan', $2, 'Ledger', 1, 100, 100, 30)`, invID, planID); err != nil {
+		t.Fatal(err)
+	}
+	must(`INSERT INTO payments (invoice_id, user_id, provider, amount_minor, currency) VALUES ($1, $2, 'manual', 100, 'BDT') RETURNING id`, &payID, invID, userID)
+	if _, err := pool.Exec(ctx, `INSERT INTO transactions (user_id, invoice_id, payment_id, kind, amount_minor, currency, description)
+		VALUES ($1, $2, $3, 'payment', 100, 'BDT', 'Payment')`, userID, invID, payID); err != nil {
+		t.Fatal(err)
+	}
+	must(`INSERT INTO resellers (user_id, name, currency, balance_minor) VALUES ($1, 'R', 'BDT', 100) RETURNING id`, &resID, userID)
+	if _, err := pool.Exec(ctx, `INSERT INTO reseller_transactions (reseller_id, kind, amount_minor, balance_after, currency, description)
+		VALUES ($1, 'credit', 100, 100, 'BDT', 'Credit')`, resID); err != nil {
+		t.Fatal(err)
+	}
+	for table, set := range map[string]string{"transactions": "description = 'x'", "invoice_lines": "description = 'x'",
+		"reseller_transactions": "description = 'x'", "usage_ledger": "reset = NOT reset"} {
+		for _, q := range []string{
+			`UPDATE ` + table + ` SET ` + set,
+			`DELETE FROM ` + table,
+			`TRUNCATE ` + table + ` CASCADE`,
+		} {
+			_, err := pool.Exec(ctx, q)
+			var pgErr *pgconn.PgError
+			if table == "usage_ledger" && !strings.HasPrefix(q, "TRUNCATE") {
+				continue // no rows to fire the row triggers; checked in the catalogue below
+			}
+			if !errors.As(err, &pgErr) || pgErr.Code != "42501" || !strings.Contains(pgErr.Message, "append-only") {
+				t.Errorf("%q: want append-only rejection, got %v", q, err)
+			}
+		}
+		// Row triggers for UPDATE and DELETE call ledger_reject_change().
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_trigger tg JOIN pg_proc p ON p.oid = tg.tgfoid
+			WHERE tg.tgrelid = $1::regclass AND p.proname = 'ledger_reject_change'
+			  AND tg.tgtype & 1 = 1 AND tg.tgtype & 8 = 8 AND tg.tgtype & 16 = 16`, table).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%s: row UPDATE/DELETE trigger count %d %v", table, n, err)
+		}
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM transactions) + (SELECT count(*) FROM invoice_lines) + (SELECT count(*) FROM reseller_transactions)`).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("ledger rows after the attempts: %d %v", n, err)
 	}
 }

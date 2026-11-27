@@ -52,6 +52,7 @@ characters and no secrets. It is stored in `vpn_peers.last_error`.
 | `PeerHandshakes` | Peers whose latest handshake advanced, at most 1000 per message, with cumulative counters and `counter_epoch` | Opens or extends sessions ([sessions.md](../modules/sessions.md)). Counters are not stored yet. |
 | `EngineRestarted` | The engine restarted: counters reset, peers may be missing | Queues a reconciliation (`engine_restarted`) |
 | `PeerDrift` | Managed peers differ from what the Agent last applied | Queues a reconciliation (`peer_drift`) |
+| `PeerUsage` | Peers' cumulative traffic counters with `epoch` and `sequence`, at most 1000 per message (Phase 6) | Usage accounting: deltas in the ledger, daily and per-term totals, and bandwidth-limit enforcement ([usage.md](../modules/usage.md)) |
 
 **Debouncing.** Event-driven reconciliations are debounced per node and
 reason: one per 10 s window, run at the end of the window.

@@ -4,6 +4,7 @@
 package httpx
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -82,7 +83,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 		if apiErr.cause != nil {
 			attrs = append(attrs, slog.String("error", apiErr.cause.Error()))
 		}
-		log.ErrorContext(r.Context(), "server error", attrs...)
+		if apiErr.Expected() {
+			// A deliberate refusal (no capacity, feature not configured),
+			// not a fault: logged as a warning, here and in the access log.
+			if h, ok := r.Context().Value(logHintKey{}).(*LogHint); ok {
+				h.Expected = true
+			}
+			log.WarnContext(r.Context(), "service unavailable", attrs...)
+		} else {
+			log.ErrorContext(r.Context(), "server error", attrs...)
+		}
 	}
 	if apiErr.Status == http.StatusServiceUnavailable || apiErr.Status == http.StatusTooManyRequests {
 		if apiErr.RetryAfter != "" {
@@ -98,4 +108,16 @@ func WriteError(w http.ResponseWriter, r *http.Request, log *slog.Logger, err er
 	if encErr := WriteJSON(w, apiErr.Status, body); encErr != nil {
 		log.WarnContext(r.Context(), "failed to write error response", slog.String("error", encErr.Error()))
 	}
+}
+
+// LogHint lets WriteError tell the access log that a 5xx response was an
+// expected refusal (see Error.Expected).
+type LogHint struct{ Expected bool }
+
+type logHintKey struct{}
+
+// WithLogHint returns a context carrying a fresh LogHint.
+func WithLogHint(ctx context.Context) (context.Context, *LogHint) {
+	h := &LogHint{}
+	return context.WithValue(ctx, logHintKey{}, h), h
 }

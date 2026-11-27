@@ -30,6 +30,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -55,6 +56,7 @@ var (
 	ErrPeerNotFound         = errors.New("vpn: connection not found")
 	ErrForbidden            = errors.New("vpn: forbidden")
 	ErrAccountInactive      = errors.New("vpn: the account is not active")
+	ErrBandwidthExceeded    = errors.New("vpn: the data limit of the current subscription period is reached")
 )
 
 // Manager authorises administrative actions on a user's resources
@@ -123,6 +125,11 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		}
 		if region != "" && len(sub.AllowedRegions) > 0 && !contains(sub.AllowedRegions, region) {
 			return ErrRegionNotAllowed
+		}
+		if reached, err := usage.LimitReached(ctx, tx, sub.ID); err != nil {
+			return err
+		} else if reached {
+			return ErrBandwidthExceeded
 		}
 		var devStatus string
 		err = tx.QueryRow(ctx, `SELECT status FROM devices WHERE id = $1 AND user_id = $2 FOR UPDATE`, deviceID, p.UserID).Scan(&devStatus)

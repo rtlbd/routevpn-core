@@ -1,39 +1,91 @@
 # Billing
 
-- **Status:** Planned (Phase 6). No code yet. The package boundary is reserved at `internal/billing`.
-- **Purpose:** Keep the financial record: invoices and transactions.
+- **Status:** Implemented (Phase 6), in `internal/billing`.
+- **Purpose:** Invoices and the append-only money ledger.
+- **Design:** [ADR-0020](../architecture/architecture-decisions/0020-payment-provider-interface-and-ledgers.md).
 
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
+## Money
 
-## Scope
+- Every amount is an integer number of **minor units** (`bigint`) with an
+  ISO 4217 currency code (`^[A-Z]{3}$`).
+- `internal/platform/money` formats amounts for people, for example
+  `BDT 300.00` or `JPY 1500`. Zero-decimal currencies are known to it.
+- CHECK constraints bound every amount to ±10¹² minor units (wallets to
+  10¹⁵), so no sum can overflow `bigint`.
 
-- Invoices with line items (plan, period, amount, tax placeholder)
-- Transactions as an append-only ledger (charge, refund, adjustment, reseller credit/debit)
-- Refund-ready: refunds are new negative transactions referencing the original
+## Invoices
 
-## Data model
+`billing.CreatePlanInvoice` creates an invoice for one term of a plan, at
+the plan's price in the requested currency:
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+- **Number.** Invoices get a sequential `number` (identity), shown on
+  receipts.
+- **Lines.** Line items (`invoice_lines`) are fixed at creation and
+  append-only. A plan line records the plan and the term length bought.
+- **Statuses.**
 
-- `invoices`
-- `invoice_lines`
-- `transactions`
+  | From | To | When |
+  |---|---|---|
+  | `open` | `paid` | a payment settled it |
+  | `open` | `void` | the checkout failed or expired |
+  | `void` | `paid` | a provider confirmed a payment after expiry: the money is real, so it is honoured |
+  | `paid` | `refunded` | the payment was refunded in full |
 
-## Invariants and security rules
+  CHECK constraints keep `paid_at`, `voided_at` and `refunded_at`
+  consistent with the status.
 
-- Ledger rows are immutable. Corrections are new rows.
-- Sum of transactions per invoice equals the invoice settlement state (enforced in the service and checked by a reconciliation query).
-- Integer minor units everywhere.
+## Ledger (`transactions`)
 
-## API surface (planned)
+- **Rows.** A row is one of two kinds:
+  - `payment`: zero or positive, money received;
+  - `refund`: negative, money returned.
 
-- `GET /api/v1/transactions`
-- `GET /api/v1/invoices/{id}`
-- `GET /api/v1/admin/transactions`
+  Each row references its invoice and payment.
+- **Append-only.** The `ledger_reject_change()` trigger rejects `UPDATE`,
+  `DELETE` and `TRUNCATE`. A correction is a new row.
+- **Once per payment.** `transactions_one_payment_uq` records each payment
+  in the ledger at most once.
+- **Actor.** `actor_id` is kept without a foreign key (as in `audit_logs`),
+  so the ledger never depends on the actor's account row.
 
-## Required tests
+## Reconciliation
 
-- ledger balance invariants
-- refund flows
+`billing.Reconcile` compares the ledger with invoices and payments.
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+**Per invoice:**
+- every row is in the invoice's currency;
+- open and void invoices have no payment row;
+- paid and refunded invoices have exactly one;
+- a refunded invoice nets to zero, and no invoice nets below zero.
+
+**Per payment:**
+- a `succeeded` or `refunded` payment has one `payment` row equal to
+  `received_minor`, and `refund` rows summing to `−refunded_minor`;
+- any other payment has no rows: `pending`, `failed`, `review`, and
+  `returned`, which was never applied.
+
+It returns every difference. The payments tests run it after every
+scenario and expect none. One test also inserts a stray row and checks
+that both levels report it.
+
+## API
+
+| Endpoint | Who |
+|---|---|
+| `GET /api/v1/invoices`, `GET /api/v1/invoices/{invoiceID}` | the customer (own invoices only; others' give `404`) |
+| `GET /api/v1/transactions` | the customer (own rows) |
+| `GET /api/v1/admin/invoices`, `GET /api/v1/admin/invoices/{invoiceID}` | `payments:read` |
+| `GET /api/v1/admin/transactions` | `payments:read` |
+
+Lists are newest first, at most 200 per page, paged with `before`. See the
+[endpoint reference](../api/endpoint-reference.md#phase-6--payments-vouchers-resellers-usage-notifications).
+
+## Tests
+
+`internal/payments/payments_test.go` covers:
+- invoices;
+- ledger rows;
+- refunds (partial and full);
+- reconciliation after each scenario.
+
+The append-only triggers are tested in `migrations/schema_test.go`.

@@ -35,6 +35,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
 
@@ -62,10 +63,12 @@ type Options struct {
 	Limiter    ratelimit.Hitter
 	Log        *slog.Logger
 	Registerer prometheus.Registerer
-	// Pool, Sessions and ID serve the Connect stream: the command mailbox,
-	// handshake telemetry, and this gateway's identity in vpn_node_status.
+	// Pool, Sessions, Usage and ID serve the Connect stream: the command
+	// mailbox, handshake telemetry, usage counters, and this gateway's
+	// identity in vpn_node_status.
 	Pool     *pgxpool.Pool
 	Sessions HandshakeRecorder
+	Usage    UsageRecorder
 	ID       string
 }
 
@@ -100,7 +103,7 @@ func New(o Options) (*Gateway, *metrics, error) {
 	if o.ID == "" {
 		o.ID = NewID()
 	}
-	h := newHub(o.ID, o.Pool, o.Nodes, o.Sessions, o.Log, m)
+	h := newHub(o.ID, o.Pool, o.Nodes, o.Sessions, o.Usage, o.Log, m)
 	s := &server{nodes: o.Nodes, limiter: o.Limiter, log: o.Log, metrics: m, hub: h}
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(serverTLS(reloader, o.ClientCAs))),
@@ -213,10 +216,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	use, err := usage.NewService(pool, log, reg)
+	if err != nil {
+		return err
+	}
 	g, m, err := New(Options{
 		Addr: gw.Addr, CertFile: gw.TLSCertFile, KeyFile: gw.TLSKeyFile, ClientCAs: roots,
 		Nodes: svc, Limiter: ratelimit.New(vk, reg), Log: log, Registerer: reg,
-		Pool: pool, Sessions: sess,
+		Pool: pool, Sessions: sess, Usage: use,
 	})
 	if err != nil {
 		return err

@@ -1,0 +1,593 @@
+package reseller_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/reseller"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vouchers"
+)
+
+// limiter allows max hits per key and rule.
+type limiter struct {
+	mu   sync.Mutex
+	max  int64
+	hits map[string]int64
+}
+
+func (l *limiter) Hit(_ context.Context, r ratelimit.Rule, key string) (ratelimit.Decision, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hits == nil {
+		l.hits = map[string]int64{}
+	}
+	l.hits[r.Name+"/"+key]++
+	n := l.hits[r.Name+"/"+key]
+	limit := l.max
+	if limit == 0 {
+		limit = r.Limit
+	}
+	return ratelimit.Decision{Allowed: n <= limit, Count: n, Limit: limit, RetryAfter: time.Minute}, nil
+}
+
+// inviter creates invited accounts like auth.Service.Invite.
+type inviter struct{}
+
+func (inviter) Invite(ctx context.Context, tx pgx.Tx, email string, by uuid.UUID) (*users.User, error) {
+	u, err := users.Create(ctx, tx, email, users.NoPassword)
+	if err != nil {
+		return nil, err
+	}
+	return u, admin.Repository{}.GrantRole(ctx, tx, u.ID, admin.RoleCustomer, &by)
+}
+
+func ptr[T any](v T) *T { return &v }
+
+type fixture struct {
+	t     *testing.T
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	svc   *reseller.Service
+	vouch *vouchers.Service
+	subs  *subscriptions.Service
+	lim   *limiter
+	boss  *authctx.Principal
+	plan  *plans.Plan
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	pool, _ := dbtest.NewMigratedPool(t)
+	f := &fixture{t: t, ctx: context.Background(), pool: pool, lim: &limiter{}}
+	rbac := admin.Repository{}
+	usersv := users.NewService(pool, rbac, auth.Repository{}, rbac)
+	f.subs = subscriptions.NewService(pool, usersv, logger.Discard(), nil)
+	f.svc = reseller.NewService(pool, f.subs, usersv, inviter{}, rbac, f.lim, logger.Discard())
+	var err error
+	if f.vouch, err = vouchers.NewService(pool, f.subs, f.lim, logger.Discard(), nil); err != nil {
+		t.Fatal(err)
+	}
+	f.boss = f.staff(admin.RoleSuperadmin)
+	if f.plan, err = plans.NewService(pool).Create(f.ctx, f.boss, "monthly", plans.Fields{Name: ptr("Monthly"), DurationDays: ptr(30),
+		DeviceLimit: ptr(3)}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fixture) user() uuid.UUID {
+	f.t.Helper()
+	u, err := users.Create(f.ctx, f.pool, uuid.NewString()+"@example.com", "!")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := users.MarkEmailVerified(f.ctx, f.pool, u.ID); err != nil {
+		f.t.Fatal(err)
+	}
+	return u.ID
+}
+
+func (f *fixture) staff(role string) *authctx.Principal {
+	f.t.Helper()
+	u := f.user()
+	if err := (admin.Repository{}).GrantRole(f.ctx, f.pool, u, role, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	perms, _ := admin.Repository{}.UserPermissions(f.ctx, f.pool, u)
+	return &authctx.Principal{UserID: u, Permissions: perms}
+}
+
+// newReseller creates a reseller with the plan at a wholesale price of 100
+// and the given balance.
+func (f *fixture) newReseller(balance int64) (*reseller.Reseller, *authctx.Principal) {
+	f.t.Helper()
+	u := f.user()
+	r, err := f.svc.Create(f.ctx, f.boss, u, "Partner "+u.String()[:4], "BDT")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.svc.SetPlan(f.ctx, f.boss, r.ID, f.plan.ID, 100, ptr(int64(150))); err != nil {
+		f.t.Fatal(err)
+	}
+	if balance > 0 {
+		if _, err := f.svc.Credit(f.ctx, f.boss, r.ID, balance, "prepaid"); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return r, &authctx.Principal{UserID: u}
+}
+
+// activeCustomer invites a customer and activates the account.
+func (f *fixture) activeCustomer(p *authctx.Principal) uuid.UUID {
+	f.t.Helper()
+	c, err := f.svc.InviteCustomer(f.ctx, p, uuid.NewString()+"@Example.com")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := users.MarkEmailVerified(f.ctx, f.pool, c.UserID); err != nil {
+		f.t.Fatal(err)
+	}
+	return c.UserID
+}
+
+func (f *fixture) reconciled() {
+	f.t.Helper()
+	bad, err := reseller.Reconcile(f.ctx, f.pool)
+	if err != nil || len(bad) != 0 {
+		f.t.Fatalf("wallets do not reconcile: %v %v", bad, err)
+	}
+}
+
+func TestAdministration(t *testing.T) {
+	f := newFixture(t)
+	support := f.staff(admin.RoleSupport)
+	u := f.user()
+	if _, err := f.svc.Create(f.ctx, support, u, "X", "BDT"); !errors.Is(err, reseller.ErrForbidden) {
+		t.Fatalf("support creates: %v", err)
+	}
+	if _, err := f.svc.Create(f.ctx, f.boss, f.boss.UserID, "Me", "BDT"); !errors.Is(err, users.ErrSelfAction) {
+		t.Fatalf("self: %v", err)
+	}
+	if _, err := f.svc.Create(f.ctx, f.boss, u, "X", "bdt"); err == nil {
+		t.Fatal("lower-case currency accepted")
+	}
+	r, err := f.svc.Create(f.ctx, f.boss, u, " Partner One ", "BDT")
+	if err != nil || r.Name != "Partner One" || r.BalanceMinor != 0 || r.Status != reseller.StatusActive {
+		t.Fatalf("create: %+v %v", r, err)
+	}
+	if _, err := f.svc.Create(f.ctx, f.boss, u, "Again", "BDT"); !errors.Is(err, reseller.ErrExists) {
+		t.Fatalf("twice: %v", err)
+	}
+	var roles int
+	_ = f.pool.QueryRow(f.ctx, `SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = $1 AND r.name = 'reseller'`, u).Scan(&roles)
+	if roles != 1 {
+		t.Fatal("reseller role not granted")
+	}
+	// Wallet changes: credit, adjustments, never negative, reason required.
+	if _, err := f.svc.Credit(f.ctx, f.boss, r.ID, 0, "zero"); !errors.Is(err, reseller.ErrInvalidAmount) {
+		t.Fatalf("zero credit: %v", err)
+	}
+	if _, err := f.svc.Credit(f.ctx, f.boss, r.ID, 500, ""); err == nil {
+		t.Fatal("credit without a reason")
+	}
+	if tx, err := f.svc.Credit(f.ctx, f.boss, r.ID, 500, "bank transfer 42"); err != nil || tx.BalanceAfter != 500 {
+		t.Fatalf("credit: %+v %v", tx, err)
+	}
+	if _, err := f.svc.Adjust(f.ctx, f.boss, r.ID, -501, "too much"); !errors.Is(err, reseller.ErrInsufficientBalance) {
+		t.Fatalf("negative balance: %v", err)
+	}
+	if tx, err := f.svc.Adjust(f.ctx, f.boss, r.ID, -200, "correction"); err != nil || tx.BalanceAfter != 300 {
+		t.Fatalf("adjust: %+v %v", tx, err)
+	}
+	// The reseller cannot change its own wallet even with admin rights.
+	rp := &authctx.Principal{UserID: u, Permissions: f.boss.Permissions}
+	if _, err := f.svc.Credit(f.ctx, rp, r.ID, 1000, "self"); !errors.Is(err, users.ErrSelfAction) {
+		t.Fatalf("self-credit: %v", err)
+	}
+	// Plans and prices.
+	if _, err := f.svc.SetPlan(f.ctx, f.boss, r.ID, f.plan.ID, 100, ptr(int64(50))); !errors.Is(err, reseller.ErrInvalidAmount) {
+		t.Fatalf("retail below wholesale: %v", err)
+	}
+	if pl, err := f.svc.SetPlan(f.ctx, f.boss, r.ID, f.plan.ID, 100, nil); err != nil || pl.WholesaleMinor != 100 {
+		t.Fatalf("set plan: %+v %v", pl, err)
+	}
+	if err := f.svc.RemovePlan(f.ctx, f.boss, r.ID, f.plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.RemovePlan(f.ctx, f.boss, r.ID, f.plan.ID); !errors.Is(err, reseller.ErrPlanNotOffered) {
+		t.Fatalf("remove twice: %v", err)
+	}
+	// Suspension.
+	if _, err := f.svc.SetStatus(f.ctx, f.boss, r.ID, true, ""); err == nil {
+		t.Fatal("suspension without a reason")
+	}
+	if got, err := f.svc.SetStatus(f.ctx, f.boss, r.ID, true, "unpaid"); err != nil || got.Status != reseller.StatusSuspended {
+		t.Fatalf("suspend: %+v %v", got, err)
+	}
+	if _, err := f.svc.InviteCustomer(f.ctx, &authctx.Principal{UserID: u}, "c@example.com"); !errors.Is(err, reseller.ErrSuspended) {
+		t.Fatalf("suspended reseller invites: %v", err)
+	}
+	if got, err := f.svc.SetStatus(f.ctx, f.boss, r.ID, false, ""); err != nil || got.Status != reseller.StatusActive {
+		t.Fatalf("reactivate: %+v %v", got, err)
+	}
+	if list, err := f.svc.AdminList(f.ctx, support, 0); err != nil || len(list) != 1 {
+		t.Fatalf("support lists: %v %v", list, err)
+	}
+	f.reconciled()
+}
+
+func TestSalesScopeAndWallet(t *testing.T) {
+	f := newFixture(t)
+	r, rp := f.newReseller(250)
+	_, other := f.newReseller(1000)
+
+	// Not a reseller.
+	if _, err := f.svc.Me(f.ctx, &authctx.Principal{UserID: f.user()}); !errors.Is(err, reseller.ErrNotReseller) {
+		t.Fatalf("not a reseller: %v", err)
+	}
+	// Invitations create new accounts only.
+	existing := f.user()
+	var email string
+	_ = f.pool.QueryRow(f.ctx, `SELECT email FROM users WHERE id = $1`, existing).Scan(&email)
+	if _, err := f.svc.InviteCustomer(f.ctx, rp, email); !errors.Is(err, users.ErrEmailTaken) {
+		t.Fatalf("existing account: %v", err)
+	}
+	if _, err := f.svc.InviteCustomer(f.ctx, rp, "not an address"); err == nil {
+		t.Fatal("bad address accepted")
+	}
+	cust := f.activeCustomer(rp)
+
+	// Scope: another reseller cannot see or sell to this customer.
+	if _, _, err := f.svc.Customer(f.ctx, other, cust); !errors.Is(err, reseller.ErrCustomerNotFound) {
+		t.Fatalf("foreign customer: %v", err)
+	}
+	if _, err := f.svc.SellTerm(f.ctx, other, cust, f.plan.ID); !errors.Is(err, reseller.ErrCustomerNotFound) {
+		t.Fatalf("selling to a foreign customer: %v", err)
+	}
+	if _, err := f.svc.SellTerm(f.ctx, rp, existing, f.plan.ID); !errors.Is(err, reseller.ErrCustomerNotFound) {
+		t.Fatalf("selling to a non-customer: %v", err)
+	}
+	// Plans not offered.
+	unoffered, _ := plans.NewService(f.pool).Create(f.ctx, f.boss, "yearly", plans.Fields{Name: ptr("Yearly"), DurationDays: ptr(365), DeviceLimit: ptr(3)})
+	if _, err := f.svc.SellTerm(f.ctx, rp, cust, unoffered.ID); !errors.Is(err, reseller.ErrPlanNotOffered) {
+		t.Fatalf("plan not offered: %v", err)
+	}
+
+	// Sell, then extend; the wallet pays the wholesale price each time.
+	sale, err := f.svc.SellTerm(f.ctx, rp, cust, f.plan.ID)
+	if err != nil || !sale.Created || sale.Subscription.Source != subscriptions.SourceReseller || sale.Transaction.BalanceAfter != 150 ||
+		*sale.Transaction.MarginMinor != 50 {
+		t.Fatalf("sale: %+v %v", sale, err)
+	}
+	sale2, err := f.svc.SellTerm(f.ctx, rp, cust, f.plan.ID)
+	if err != nil || sale2.Created || sale2.Transaction.BalanceAfter != 50 ||
+		!sale2.Subscription.EndsAt.Equal(sale.Subscription.EndsAt.Add(30*24*time.Hour)) {
+		t.Fatalf("extension: %+v %v", sale2, err)
+	}
+	// Not enough money: nothing changes.
+	if _, err := f.svc.SellTerm(f.ctx, rp, cust, f.plan.ID); !errors.Is(err, reseller.ErrInsufficientBalance) {
+		t.Fatalf("insufficient balance: %v", err)
+	}
+	if sub, _ := f.subs.Current(f.ctx, cust); !sub.EndsAt.Equal(sale2.Subscription.EndsAt) {
+		t.Fatal("subscription extended without payment")
+	}
+	if me, _ := f.svc.Me(f.ctx, rp); me.BalanceMinor != 50 || me.ID != r.ID {
+		t.Fatalf("balance: %+v", me)
+	}
+	list, err := f.svc.Customers(f.ctx, rp, 0)
+	if err != nil || len(list) != 1 || list[0].UserID != cust {
+		t.Fatalf("customers: %v %v", list, err)
+	}
+	if txs, _ := f.svc.Transactions(f.ctx, rp, 0, 0); len(txs) != 3 { // credit + two sales
+		t.Fatalf("ledger: %d rows", len(txs))
+	}
+	f.reconciled()
+}
+
+func TestConcurrentPurchasesNeverOverdraw(t *testing.T) {
+	f := newFixture(t)
+	_, rp := f.newReseller(500) // five terms at 100
+	var custs []uuid.UUID
+	for range 12 {
+		custs = append(custs, f.activeCustomer(rp))
+	}
+	var ok, poor atomic.Int64
+	var wg sync.WaitGroup
+	for _, c := range custs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.SellTerm(f.ctx, rp, c, f.plan.ID)
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, reseller.ErrInsufficientBalance):
+				poor.Add(1)
+			default:
+				t.Error(err)
+			}
+		}()
+	}
+	// Voucher purchases race the sales too.
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.BuyVouchers(f.ctx, rp, f.plan.ID, 1, time.Now().Add(48*time.Hour), "")
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, reseller.ErrInsufficientBalance):
+				poor.Add(1)
+			default:
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	me, _ := f.svc.Me(f.ctx, rp)
+	if ok.Load() != 5 || poor.Load() != 10 || me.BalanceMinor != 0 {
+		t.Fatalf("ok=%d poor=%d balance=%d", ok.Load(), poor.Load(), me.BalanceMinor)
+	}
+	f.reconciled()
+}
+
+func TestVouchers(t *testing.T) {
+	f := newFixture(t)
+	_, rp := f.newReseller(1000)
+	support := f.staff(admin.RoleSupport)
+	if _, _, err := f.vouch.CreateBatch(f.ctx, support, vouchers.NewBatch{PlanID: f.plan.ID, Count: 1, ExpiresAt: time.Now().Add(48 * time.Hour)}); !errors.Is(err, vouchers.ErrForbidden) {
+		t.Fatalf("support creates: %v", err)
+	}
+	if _, _, err := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: f.plan.ID, Count: 1001, ExpiresAt: time.Now()}); err == nil {
+		t.Fatal("invalid batch accepted")
+	}
+	batch, codes, err := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: f.plan.ID, Count: 5, ExpiresAt: time.Now().Add(48 * time.Hour), Note: "promo"})
+	if err != nil || len(codes) != 5 || batch.Available != 5 {
+		t.Fatalf("batch: %+v %v %v", batch, codes, err)
+	}
+	// Plaintext codes are stored nowhere.
+	for _, c := range codes {
+		raw := strings.ReplaceAll(c, "-", "")
+		var n int
+		_ = f.pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM vouchers WHERE code_hint = $1 OR encode(code_hash, 'escape') LIKE '%' || $2 || '%')
+			+ (SELECT count(*) FROM audit_logs WHERE metadata::text LIKE '%' || $2 || '%')
+			+ (SELECT count(*) FROM jobs WHERE payload::text LIKE '%' || $2 || '%')`, raw, raw).Scan(&n)
+		if n != 0 {
+			t.Fatalf("plaintext code stored: %s", c)
+		}
+	}
+
+	cust := &authctx.Principal{UserID: f.user()}
+	red, err := f.vouch.Redeem(f.ctx, cust, strings.ToLower(codes[0]))
+	if err != nil || !red.Created || red.Subscription.Source != subscriptions.SourceVoucher {
+		t.Fatalf("redeem: %+v %v", red, err)
+	}
+	// Every unusable code answers the same error.
+	if _, err := f.vouch.Redeem(f.ctx, cust, codes[0]); !errors.Is(err, vouchers.ErrInvalidCode) {
+		t.Fatalf("redeemed twice: %v", err)
+	}
+	if _, err := f.vouch.Redeem(f.ctx, cust, "not-a-code"); !errors.Is(err, vouchers.ErrInvalidCode) {
+		t.Fatalf("junk: %v", err)
+	}
+	typo := []byte(strings.ReplaceAll(codes[1], "-", ""))
+	if typo[3] == '0' {
+		typo[3] = '1'
+	} else {
+		typo[3] = '0'
+	}
+	if _, err := f.vouch.Redeem(f.ctx, cust, string(typo)); !errors.Is(err, vouchers.ErrInvalidCode) {
+		t.Fatalf("typo: %v", err)
+	}
+	// A second voucher of the same plan extends.
+	red2, err := f.vouch.Redeem(f.ctx, cust, codes[1])
+	if err != nil || red2.Created || !red2.Subscription.EndsAt.Equal(red.Subscription.EndsAt.Add(30*24*time.Hour)) {
+		t.Fatalf("extend: %+v %v", red2, err)
+	}
+	// Another plan while subscribed: refused, and the voucher stays usable.
+	other, _ := plans.NewService(f.pool).Create(f.ctx, f.boss, "weekly", plans.Fields{Name: ptr("Weekly"), DurationDays: ptr(7), DeviceLimit: ptr(1)})
+	_, ocodes, _ := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: other.ID, Count: 1, ExpiresAt: time.Now().Add(48 * time.Hour)})
+	if _, err := f.vouch.Redeem(f.ctx, cust, ocodes[0]); !errors.Is(err, subscriptions.ErrPlanChange) {
+		t.Fatalf("other plan: %v", err)
+	}
+	if _, err := f.vouch.Redeem(f.ctx, &authctx.Principal{UserID: f.user()}, ocodes[0]); err != nil {
+		t.Fatalf("voucher unusable after a refused redemption: %v", err)
+	}
+	// Expired and revoked batches.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE voucher_batches SET expires_at = created_at + interval '1 second', created_at = created_at WHERE id = $1`, batch.ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := f.vouch.Redeem(f.ctx, &authctx.Principal{UserID: f.user()}, codes[2]); !errors.Is(err, vouchers.ErrInvalidCode) {
+		t.Fatalf("expired: %v", err)
+	}
+	b2, c2, _ := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: f.plan.ID, Count: 2, ExpiresAt: time.Now().Add(48 * time.Hour)})
+	if got, err := f.vouch.RevokeBatch(f.ctx, f.boss, b2.ID, "leaked"); err != nil || got.Revoked != 2 || got.Available != 0 {
+		t.Fatalf("revoke: %+v %v", got, err)
+	}
+	if _, err := f.vouch.Redeem(f.ctx, &authctx.Principal{UserID: f.user()}, c2[0]); !errors.Is(err, vouchers.ErrInvalidCode) {
+		t.Fatalf("revoked: %v", err)
+	}
+	if b, vs, err := f.vouch.AdminGetBatch(f.ctx, support, batch.ID); err != nil || b.Redeemed != 2 || len(vs) != 5 {
+		t.Fatalf("batch view: %+v %v %v", b, len(vs), err)
+	}
+
+	// Reseller batches debit the wallet; the codes work.
+	bought, err := f.svc.BuyVouchers(f.ctx, rp, f.plan.ID, 3, time.Now().Add(48*time.Hour), "shop")
+	if err != nil || len(bought.Codes) != 3 || bought.Transaction.AmountMinor != -300 || bought.Transaction.BalanceAfter != 700 {
+		t.Fatalf("reseller batch: %+v %v", bought, err)
+	}
+	if _, err := f.vouch.Redeem(f.ctx, &authctx.Principal{UserID: f.user()}, bought.Codes[0]); err != nil {
+		t.Fatalf("reseller voucher: %v", err)
+	}
+	if list, _ := f.svc.Batches(f.ctx, rp, uuid.Nil, 0); len(list) != 1 || list[0].Redeemed != 1 {
+		t.Fatalf("reseller batches: %+v", list)
+	}
+	f.reconciled()
+}
+
+func TestParallelRedemptionOneWinner(t *testing.T) {
+	f := newFixture(t)
+	_, codes, err := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: f.plan.ID, Count: 1, ExpiresAt: time.Now().Add(48 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var won, lost atomic.Int64
+	var wg sync.WaitGroup
+	for range 10 {
+		u := &authctx.Principal{UserID: f.user()}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.vouch.Redeem(f.ctx, u, codes[0])
+			switch {
+			case err == nil:
+				won.Add(1)
+			case errors.Is(err, vouchers.ErrInvalidCode):
+				lost.Add(1)
+			default:
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	var subs int
+	_ = f.pool.QueryRow(f.ctx, `SELECT count(*) FROM subscriptions WHERE source = 'voucher'`).Scan(&subs)
+	if won.Load() != 1 || lost.Load() != 9 || subs != 1 {
+		t.Fatalf("won=%d lost=%d subscriptions=%d", won.Load(), lost.Load(), subs)
+	}
+}
+
+func TestRedemptionRateLimits(t *testing.T) {
+	f := newFixture(t)
+	f.lim.max = 3
+	u := &authctx.Principal{UserID: f.user()}
+	for i := range 3 {
+		if _, err := f.vouch.Redeem(f.ctx, u, "guess"); !errors.Is(err, vouchers.ErrInvalidCode) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+	}
+	var ex *ratelimit.ExceededError
+	if _, err := f.vouch.Redeem(f.ctx, u, "guess"); !errors.As(err, &ex) {
+		t.Fatalf("fourth attempt: %v", err)
+	}
+}
+
+func TestDeletedAccountSuspendsReseller(t *testing.T) {
+	f := newFixture(t)
+	r, rp := f.newReseller(1000)
+	cust := f.activeCustomer(rp)
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error { return f.svc.AccountDeleted(f.ctx, tx, r.UserID) }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.AdminGet(f.ctx, f.boss, r.ID)
+	if err != nil || got.Status != reseller.StatusSuspended || got.SuspendReason == nil {
+		t.Fatalf("after deletion: %+v %v", got, err)
+	}
+	if _, err := f.svc.SellTerm(f.ctx, rp, cust, f.plan.ID); !errors.Is(err, reseller.ErrSuspended) {
+		t.Fatalf("sale by a suspended reseller: %v", err)
+	}
+	// A second call (already suspended) changes nothing.
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error { return f.svc.AccountDeleted(f.ctx, tx, r.UserID) }); err != nil {
+		t.Fatal(err)
+	}
+	f.reconciled()
+}
+
+// Administrative wallet actions and the reseller's own purchases lock the
+// same rows in the same order: running them concurrently never deadlocks.
+func TestAdministrationAndPurchasesDoNotDeadlock(t *testing.T) {
+	f := newFixture(t)
+	r, rp := f.newReseller(100_000)
+	cust := f.activeCustomer(rp)
+	var wg sync.WaitGroup
+	errs := make(chan error, 200)
+	for i := range 25 {
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.Credit(f.ctx, f.boss, r.ID, 10, "top-up")
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.BuyVouchers(f.ctx, rp, f.plan.ID, 1, time.Now().Add(48*time.Hour), "")
+			errs <- err
+		}()
+		go func() {
+			defer wg.Done()
+			var err error
+			if i%2 == 0 {
+				_, err = f.svc.SellTerm(f.ctx, rp, cust, f.plan.ID)
+			} else {
+				_, err = f.svc.Rename(f.ctx, f.boss, r.ID, fmt.Sprintf("Partner %d", i))
+			}
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("concurrent wallet operation: %v", err)
+		}
+	}
+	f.reconciled()
+}
+
+func TestRedemptionEligibilityAndSelfGrant(t *testing.T) {
+	f := newFixture(t)
+	_, codes, err := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: f.plan.ID, Count: 2, ExpiresAt: time.Now().Add(48 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The creator of an administrator's batch cannot redeem it, and gets
+	// the uniform answer.
+	if _, err := f.vouch.Redeem(f.ctx, f.boss, codes[0]); !errors.Is(err, vouchers.ErrInvalidCode) {
+		t.Fatalf("creator redeeming: %v", err)
+	}
+	// An inactive account is refused before the code is looked up: the
+	// answer is the same for a valid and an invalid code.
+	u, err := users.Create(f.ctx, f.pool, uuid.NewString()+"@example.com", "!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := &authctx.Principal{UserID: u.ID}
+	revoked, dead, err := f.vouch.CreateBatch(f.ctx, f.boss, vouchers.NewBatch{PlanID: f.plan.ID, Count: 1, ExpiresAt: time.Now().Add(48 * time.Hour)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.vouch.RevokeBatch(f.ctx, f.boss, revoked.ID, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, code := range []string{codes[1], dead[0]} {
+		if _, err := f.vouch.Redeem(f.ctx, pending, code); !errors.Is(err, subscriptions.ErrAccountNotEligible) {
+			t.Fatalf("pending account, code %q: %v", code, err)
+		}
+	}
+	// Both codes remain usable by an eligible customer.
+	for _, code := range codes {
+		if _, err := f.vouch.Redeem(f.ctx, &authctx.Principal{UserID: f.user()}, code); err != nil {
+			t.Fatalf("redeem %q: %v", code, err)
+		}
+	}
+}

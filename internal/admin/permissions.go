@@ -10,7 +10,7 @@ import (
 )
 
 // Permissions. The catalogue below is the source of truth; migrations 00004,
-// 00010, 00012 and 00014 seed the same rows (TestCatalogueMatchesDatabase keeps them
+// 00010, 00012, 00014 and 00019 seed the same rows (TestCatalogueMatchesDatabase keeps them
 // equal). New permissions are added by a migration together with this list.
 const (
 	PermUsersRead      authctx.Permission = "users:read"
@@ -38,6 +38,15 @@ const (
 
 	PermPeersRead   authctx.Permission = "peers:read"
 	PermPeersRevoke authctx.Permission = "peers:revoke"
+
+	PermPaymentsRead   authctx.Permission = "payments:read"
+	PermPaymentsWrite  authctx.Permission = "payments:write"
+	PermPaymentsRefund authctx.Permission = "payments:refund"
+	PermVouchersRead   authctx.Permission = "vouchers:read"
+	PermVouchersWrite  authctx.Permission = "vouchers:write"
+	PermResellersRead  authctx.Permission = "resellers:read"
+	PermResellersWrite authctx.Permission = "resellers:write"
+	PermUsageRead      authctx.Permission = "usage:read"
 )
 
 // Definition describes one permission.
@@ -69,6 +78,14 @@ var catalogue = []Definition{
 	{PermNodesEnrol, "Issue node enrolment tokens and revoke node certificates"},
 	{PermPeersRead, "View VPN peers (device connections on nodes), their history and VPN sessions"},
 	{PermPeersRevoke, "Revoke VPN peers"},
+	{PermPaymentsRead, "View invoices, payments and the transaction ledger"},
+	{PermPaymentsWrite, "Record manual payments and approve payments held for review"},
+	{PermPaymentsRefund, "Refund payments"},
+	{PermVouchersRead, "View voucher batches and voucher status"},
+	{PermVouchersWrite, "Create and revoke voucher batches"},
+	{PermResellersRead, "View resellers, their wallets, plans and customers"},
+	{PermResellersWrite, "Create, suspend and edit resellers, credit or adjust their wallets and set their plans"},
+	{PermUsageRead, "View users' traffic usage"},
 }
 
 // Catalogue returns every permission definition.

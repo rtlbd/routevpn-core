@@ -159,6 +159,7 @@ message Event {
     PeerHandshakes peer_handshakes = 1;
     EngineRestarted engine_restarted = 2;
     PeerDrift peer_drift = 3;
+    PeerUsage peer_usage = 4;
   }
 }
 
@@ -187,6 +188,33 @@ message EngineRestarted {
 // last applied. The Core schedules a reconciliation.
 message PeerDrift {
   repeated string peer_ids = 1;
+}
+
+// PeerUsage reports peers' cumulative traffic counters for usage
+// accounting, at most 1000 samples per message. The counters are the
+// engine's persistent per-peer counters (with 3x-ui, the client traffic
+// totals, which survive restarts), not the live interface counters that
+// reset on every peer change.
+message PeerUsage {
+  repeated PeerUsageSample samples = 1;
+}
+
+message PeerUsageSample {
+  string peer_id = 1;
+  // Bytes received from and sent to the client since the epoch began, at
+  // most 2^62-1 (larger values are ignored as invalid).
+  uint64 rx_bytes = 2;
+  uint64 tx_bytes = 3;
+  // Increases whenever the counters restart from zero for a reason the
+  // Agent knows (for example the peer was re-created in the engine). The
+  // Core ignores samples with a lower epoch than the last it accepted.
+  uint64 epoch = 4;
+  // Increases with every sample of the peer within an epoch; the Core
+  // ignores a sample whose sequence it has already accepted, so a
+  // redelivered report never counts twice.
+  uint64 sequence = 5;
+  // When the Agent read the counters.
+  google.protobuf.Timestamp observed_at = 6;
 }
 
 message RegisterNodeRequest {

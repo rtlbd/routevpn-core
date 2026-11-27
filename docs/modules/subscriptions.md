@@ -1,7 +1,8 @@
 # Subscriptions
 
-- **Status:** Implemented (Phase 3) for administrator grants. Activation from
-  payments and vouchers arrives in Phase 6. Code: `internal/subscriptions`.
+- **Status:** Implemented. Administrator grants came in Phase 3; Phase 6
+  added activation from payments, vouchers and reseller sales
+  (`Fulfil`). Code: `internal/subscriptions`.
 - **Purpose:** Track entitlement to VPN service over time.
 
 ## Model
@@ -32,8 +33,9 @@ terminal. `end_reason` says why a subscription ended: `expired`,
 ## Rules
 
 - **Status comes only from server-side records.** No endpoint accepts a
-  status or entitlement from a client; Phase 3 activation is by an
-  administrator, Phase 6 adds verified payments and vouchers.
+  status or entitlement from a client. A subscription comes from one of
+  four sources: an administrator, a confirmed payment, a voucher, or a
+  reseller sale (`source`: `admin`, `payment`, `voucher`, `reseller`).
 - **At most one current subscription per user**, enforced by a partial unique
   index; a second grant returns `409 conflict` (extend instead). Ten
   concurrent grants produce exactly one subscription (tested).
@@ -60,6 +62,34 @@ terminal. `end_reason` says why a subscription ended: `expired`,
 - Locking order: the user row (through `CheckManage`), then the subscription
   row, audit last. The same order is used by device registration, so the
   modules cannot deadlock against each other.
+
+## Fulfilment (purchased terms)
+
+`subscriptions.Fulfil(ctx, tx, FulfilRequest)` is the single path for
+purchased terms. It is used by payments, vouchers and reseller sales, and
+runs inside the caller's transaction. The caller authorises the operation
+and writes the audit event.
+
+- **New subscription.** If the user has no current subscription, `Fulfil`
+  creates one: `active`, starting now, one term long.
+- **Extension.** If the user has a current subscription to the **same
+  plan**, it is extended by one term from `max(now, ends_at)`.
+  - A scheduled cancellation is withdrawn, because the user paid to
+    continue.
+  - A suspended subscription stays suspended, with its period extended.
+- **Plan change.** If the current subscription is for **another plan**,
+  `Fulfil` returns `ErrPlanChange`: upgrades and downgrades are not
+  supported yet. A payment is then held for review; a voucher or a sale
+  gets `409 conflict`.
+- **Eligibility.**
+  - The account must be `active`.
+  - The plan must be active. Vouchers and provider confirmations may use
+    an archived plan, because the term was already sold.
+- **Bookkeeping.** History rows (`activated`, `extended`,
+  `cancellation_withdrawn`) and the expiry job are written as for
+  administrator actions.
+- **Locks,** in order: the user row (`FOR UPDATE`), then the plan
+  (`FOR SHARE`), then the current subscription (`FOR UPDATE`).
 
 ## Expiry scheduling
 
@@ -111,9 +141,16 @@ the end, authorization (permission, self, hierarchy), pagination, account
 deletion. The worker processing a real `subscriptions.expire` job was
 verified on the compose stack.
 
-## Not in Phase 3
+Phase 6 paths are tested in the payments, reseller and vouchers packages.
+Those tests cover grant and extension, plan-change refusal, withdrawal of a
+scheduled cancellation, and archived plans.
 
-- Activation from payments and vouchers, renewal by the customer (Phase 6).
-- Expiry reminders (notifications, Phase 6).
-- Changing the plan of a current subscription (upgrade/downgrade).
+Expiry reminders are sent by [notifications](notifications.md). Traffic per
+term is accounted by [usage](usage.md).
+
+## Not implemented yet
+
+- Changing the plan of a current subscription (upgrade or downgrade, with
+  proration).
+- Automatic renewal (recurring payments).
 - Starting a subscription in the future.

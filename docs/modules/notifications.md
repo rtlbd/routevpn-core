@@ -1,44 +1,85 @@
 # Notifications
 
-- **Status:** Planned (Phase 6). No code yet. The package boundary is reserved at `internal/notifications`.
-- **Purpose:** Tell users about things that matter.
+- **Status:** Implemented (Phase 6), in `internal/notifications`.
+  E-mail delivery only. Push is an interface (`PushSender`) with no
+  provider, and nothing queues push notifications yet.
+- **Purpose:** Tell customers about payments, vouchers, limits, expiring
+  subscriptions and security changes.
 
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
+## Recording
 
-## Scope
+- **`Notify`.** `notifications.Notify(ctx, tx, userID, template, dedupKey,
+  data)` runs **in the caller's transaction**. A notification therefore
+  exists exactly when the business change commits.
+- **Deduplication.** The unique key `(user_id, template, dedup_key)`
+  makes repeats no-ops. The dedup key is the payment ID, or the
+  subscription, term end and window for reminders.
+- **Delivery job.** `Notify` also queues the `notifications.send` job.
+- **Data.** Template data is a flat string map, at most 4 KiB, and holds
+  no secrets.
 
-- Email through an SMTP or provider adapter
-- Push notification provider interface (FCM adapter later)
-- Templates: verification, password reset, expiry reminders (7d/1d), payment receipts, security alerts (new login, password changed, 2FA changes)
-- Notification history with delivery status
+| Template | Sent when |
+|---|---|
+| `payment_receipt` | a payment is settled |
+| `payment_refunded` | a refund is recorded |
+| `voucher_redeemed` | a voucher is redeemed |
+| `bandwidth_limit_reached` | a term reaches its limit |
+| `subscription_expiring` | 7 days and 1 day before the end, except with a scheduled cancellation |
+| `password_changed` | password change, or reset with a reset link (not an invitation) |
+| `mfa_enabled`, `mfa_disabled` | 2FA turned on or off |
 
-## Data model
+## Delivery
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+The `notifications.send` job:
 
-- `notifications`
+1. **Skips** the notification (`skipped`) when the account is deleted or
+   suspended, or when the channel has no provider.
+2. **Renders** a plain-text message. The only links are to the
+   application (`AUTH_EMAIL_LINK_BASE_URL`), and user input is never inserted as
+   HTML.
+3. **Sends** it by SMTP.
+   - **Success:** `sent`.
+   - **Temporary failure:** the job retries.
+   - **Permanent failure, or retries exhausted:** `failed`, with the last
+     error kept (truncated to 500 characters).
 
-## Invariants and security rules
+A delivery failure never affects the business transaction, which has
+already committed.
 
-- Delivery is asynchronous through SendNotification jobs. Delivery failures never fail the triggering business transaction.
-- Idempotency key per (user, template, subject entity), so reminders are not sent twice.
-- Message bodies never contain secrets other than the intended single-use link.
+## Reminders
 
-## API surface (planned)
+The worker task `subscription_reminders` runs every 15 minutes:
+- it visits every active subscription ending within 7 days, in keyset
+  pages of 1 000;
+- it records the 7-day or the 1-day reminder.
 
-- `GET /api/v1/notifications`
-- `PATCH /api/v1/notifications/{id} (read)`
+Extending a subscription changes its end, so the next end gets reminders
+of its own.
 
-## Background jobs
+## API
 
-- SendNotification
+| Endpoint | Effect |
+|---|---|
+| `GET /api/v1/notifications[?before=&limit=]` | own notifications, newest first, at most 100 |
+| `PATCH /api/v1/notifications/{id} {"read": true}` | marks one read; another user's gives `404`; `read: false` is invalid |
 
-All jobs use the durable queue ([ADR-0003](../architecture/architecture-decisions/0003-postgresql-job-queue.md)) and must be idempotent.
+## Metrics
 
-## Required tests
+| Metric | Labels |
+|---|---|
+| `routevpn_notifications_deliveries_total` | `template`, `outcome` (`sent`, `retry`, `failed`, `skipped`) |
 
-- dedup
-- provider failure → retry → dead
-- template rendering escapes user input
+Alert: `RouteVPNNotificationDeliveryFailing`.
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+## Tests
+
+`internal/notifications/notifications_test.go`:
+- validation and deduplication;
+- every delivery outcome: sent, temporary failure → retry, then
+  `failed` on the last attempt; permanent failure; skipped accounts;
+  push without a provider;
+- every template renders;
+- reminders: the windows, idempotency, the 1-day follow-up, and paging.
+
+`internal/auth/service_test.go` (`TestSecurityNotices`) covers the security
+notices. The e2e test checks real delivery through Mailpit.
