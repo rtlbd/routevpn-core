@@ -1,6 +1,6 @@
 # Disaster Recovery
 
-**Status:** procedures defined. Not yet exercised (Phase 7 exit criterion).
+**Status:** procedures defined. The host-loss restore was **drilled in Phase 7** ([backup-restore.md](backup-restore.md#testing)): 28.6 s, then 31 s when repeated with the final scripts, on the single-host stack. PITR and failover have not been drilled. HA design: [high-availability.md](../architecture/high-availability.md).
 
 ## Failure scenarios
 
@@ -20,12 +20,18 @@
 1. Provision the host (same OS baseline), install Docker and Compose.
 2. Restore `/etc/routevpn` (env, secrets, TLS) from the encrypted secret backup.
 3. Pull the last known-good image digest.
-4. Start `postgres` only, then restore the database.
+4. Start `postgres` and `valkey` only (`compose up -d --wait postgres valkey`),
+   then restore the database with `scripts/restore.sh <backup> --yes`. It
+   recreates the group role, verifies counts and the audit chain, and
+   starts the stack.
 5. `migrate version`: it must not be ahead of the image. If it is, deploy the
    matching newer image.
 6. `up -d --wait`, smoke tests, DNS cutover.
 7. Reconcile every node: Agents reconnecting queue it on their own (`agent_connected`); for a node that stays connected use `POST /api/v1/admin/nodes/{id}/reconcile`. Review dead jobs.
 
-## Objectives (targets, unvalidated)
+## Objectives
 
-RPO ≤ 5 minutes (with WAL archiving). RTO ≤ 1 hour for host loss.
+- **RTO ≤ 1 hour** for host loss. The restore itself took 28.6 s and 31 s in
+  the two drills; provisioning a host and restoring secrets add to that.
+- **RPO ≤ 5 minutes** needs WAL archiving, which is **not set up**. With the
+  daily `scripts/backup.sh`, the RPO is up to 24 hours.

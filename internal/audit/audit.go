@@ -14,14 +14,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
@@ -404,24 +407,47 @@ type VerifyResult struct {
 	// BrokenAt is the id of the first record whose link or hash is wrong.
 	BrokenAt int64
 	Reason   string
+	lastID   int64
 }
 
 // OK reports whether the whole chain verified.
 func (v VerifyResult) OK() bool { return v.BrokenAt == 0 }
 
-// Verify recomputes every hash in id order and checks every link.
+// verifyBatch bounds each query of Verify, so that verifying a long chain
+// never runs into the statement timeout.
+var verifyBatch = 5000
+
+// Verify recomputes every hash in id order and checks every link. It reads
+// the chain in batches; records appended meanwhile are verified too.
 func Verify(ctx context.Context, db Querier) (VerifyResult, error) {
+	var res VerifyResult
+	prev := genesis
+	var after int64
+	for {
+		n, broken, err := verifyFrom(ctx, db, after, &prev, &res)
+		if err != nil || broken {
+			return res, err
+		}
+		if n < verifyBatch {
+			return res, nil
+		}
+		after = res.lastID
+	}
+}
+
+// verifyFrom verifies up to verifyBatch records after id after, continuing
+// from prev. It returns how many it read and whether the chain broke.
+func verifyFrom(ctx context.Context, db Querier, after int64, prev *[]byte, res *VerifyResult) (int, bool, error) {
 	rows, err := db.Query(ctx, `
 		SELECT id, occurred_at, actor_type, COALESCE(actor_id::text, ''), action, COALESCE(target_type, ''),
 		       COALESCE(target_id, ''), COALESCE(request_id, ''), COALESCE(correlation_id, ''),
 		       COALESCE(host(client_ip), ''), COALESCE(user_agent, ''), metadata::text, prev_hash, hash
-		FROM audit_logs ORDER BY id`)
+		FROM audit_logs WHERE id > $1 ORDER BY id LIMIT $2`, after, verifyBatch)
 	if err != nil {
-		return VerifyResult{}, fmt.Errorf("audit: verify: %w", err)
+		return 0, false, fmt.Errorf("audit: verify: %w", err)
 	}
 	defer rows.Close()
-	var res VerifyResult
-	prev := genesis
+	n := 0
 	for rows.Next() {
 		var r row
 		var id int64
@@ -429,31 +455,71 @@ func Verify(ctx context.Context, db Querier) (VerifyResult, error) {
 		var storedPrev, storedHash []byte
 		if err := rows.Scan(&id, &r.OccurredAt, &r.ActorType, &r.ActorID, &r.Action, &r.TargetType, &r.TargetID,
 			&r.RequestID, &r.CorrelationID, &r.ClientIP, &r.UserAgent, &meta, &storedPrev, &storedHash); err != nil {
-			return res, fmt.Errorf("audit: verify scan: %w", err)
+			return n, false, fmt.Errorf("audit: verify scan: %w", err)
 		}
+		n++
 		res.Checked++
-		if !bytes.Equal(storedPrev, prev) {
+		res.lastID = id
+		if !bytes.Equal(storedPrev, *prev) {
 			res.BrokenAt, res.Reason = id, "prev_hash does not match the preceding record (record removed or reordered)"
-			return res, nil
+			return n, true, nil
 		}
 		canon, err := canonicalJSON([]byte(meta))
 		if err != nil {
 			res.BrokenAt, res.Reason = id, "metadata is not canonicalisable"
-			return res, nil
+			return n, true, nil
 		}
 		r.Metadata = canon
-		want, err := r.hash(prev)
+		want, err := r.hash(*prev)
 		if err != nil {
-			return res, err
+			return n, false, err
 		}
 		if !bytes.Equal(want, storedHash) {
 			res.BrokenAt, res.Reason = id, "hash does not match the record content (record modified)"
-			return res, nil
+			return n, true, nil
 		}
-		prev = storedHash
+		*prev = storedHash
 	}
 	if err := rows.Err(); err != nil {
-		return res, fmt.Errorf("audit: verify rows: %w", err)
+		return n, false, fmt.Errorf("audit: verify rows: %w", err)
 	}
-	return res, nil
+	return n, false, nil
+}
+
+// VerifyTask verifies the whole chain once a day in the worker and exports
+// the outcome (alert: RouteVPNAuditChainBroken). reg may be nil.
+func VerifyTask(db Querier, log *slog.Logger, reg prometheus.Registerer) (periodic.Task, error) {
+	intact := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "audit", Name: "chain_intact",
+		Help: "1 when the last verification found the audit hash chain intact, 0 when it found it broken."})
+	checked := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "audit", Name: "chain_records",
+		Help: "Audit records checked by the last verification."})
+	at := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "audit", Name: "chain_verified_timestamp_seconds",
+		Help: "When the audit chain was last verified (Unix time)."})
+	if reg != nil {
+		for _, c := range []prometheus.Collector{intact, checked, at} {
+			if err := reg.Register(c); err != nil {
+				return periodic.Task{}, err
+			}
+		}
+	}
+	// Unknown until the first run, which starts at once; the timestamp tells
+	// the two apart, and the alert keeps firing across a restart
+	// (keep_firing_for).
+	intact.Set(1)
+	return periodic.Task{Name: "audit_chain_verify", Interval: 24 * time.Hour, Run: func(ctx context.Context) error {
+		res, err := Verify(ctx, db)
+		if err != nil {
+			return err
+		}
+		checked.Set(float64(res.Checked))
+		at.SetToCurrentTime()
+		if !res.OK() {
+			intact.Set(0)
+			log.ErrorContext(ctx, "audit log chain broken", slog.Int64("broken_at", res.BrokenAt), slog.String("reason", res.Reason))
+			return nil
+		}
+		intact.Set(1)
+		log.InfoContext(ctx, "audit log chain verified", slog.Int64("records", res.Checked))
+		return nil
+	}}, nil
 }

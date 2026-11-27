@@ -28,7 +28,24 @@ Other modules go through the owning module's service interface. Cross-module
 consistency uses transactions orchestrated by a service, never ad-hoc joins
 into another module's tables from a handler.
 
+## Database roles (Phase 7)
+
+| Role | Used by | Privileges |
+|---|---|---|
+| Owner (`POSTGRES_USER`) | `migrate` only | owns the schema; DDL; creates `routevpn_app` and the login role (CREATEROLE) |
+| `routevpn_app` (NOLOGIN) | group role | row access to every table; INSERT/SELECT only on the append-only tables; SELECT on `goose_db_version`; EXECUTE on `prune_usage_ledger` |
+| Application login (`POSTGRES_APP_USER`) | api, worker, nodegw, admin CLI | member of `routevpn_app`; nothing else. Services refuse a privileged role in production. |
+
+Tests connect as a member of `routevpn_app` too (`dbtest`), so the
+integration suite runs with the production privileges
+([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).
+Retention of detail rows: [ADR-0023](../architecture/architecture-decisions/0023-data-retention.md).
+
 ## Current schema (Phases 1–4)
+
+Later migrations (00013–00021) are listed in
+[migration-policy.md](migration-policy.md#migration-log) and described in
+[schema-reference.md](schema-reference.md).
 
 | Migration | Phase | Objects |
 |---|---|---|

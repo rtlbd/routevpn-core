@@ -67,7 +67,10 @@ Start order, enforced with Compose `depends_on` conditions:
 | valkey | drops to `valkey` | read-only, tmpfs `/data` | SETUID, SETGID, CHOWN only |
 | postgres | drops to `postgres` | read-only, tmpfs `/var/run/postgresql`, `/tmp` | default (entrypoint needs chown/setuid) |
 
-## Scaling path (Phase 7)
+## Scaling path
+
+The HA design, its failure modes and its prerequisites:
+[high-availability.md](high-availability.md). It is not deployed.
 
 - **API:** stateless, so scale horizontally behind Nginx/LB. Rate-limit
   state lives in Valkey.

@@ -279,6 +279,20 @@ func TestCheckoutWebhookAndFulfilment(t *testing.T) {
 	if f.count(`SELECT count(*) FROM transactions`) != 1 || f.count(`SELECT count(*) FROM payment_events WHERE outcome = 'already_processed'`) != 1 {
 		t.Fatal("second confirmation applied")
 	}
+	// Retention prunes the processed event while its job is still kept. A
+	// redelivery is then a new event: accepted, processed, and harmless.
+	if _, err := f.pool.Exec(f.ctx, `DELETE FROM payment_events WHERE provider_event_id = 'ev1'`); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.webhook("ev1", payments.EventSucceeded, ref); n != 1 {
+		t.Fatalf("redelivery after pruning: accepted %d", n)
+	}
+	if errs := f.run(1); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if f.count(`SELECT count(*) FROM transactions`) != 1 || f.count(`SELECT count(*) FROM payment_events WHERE outcome = 'already_processed'`) != 2 {
+		t.Fatal("a redelivered event after pruning was applied again")
+	}
 
 	// Paying again extends the same subscription by one term.
 	pay2, err := f.svc.Checkout(f.ctx, cust, f.plan.ID, "BDT", "")

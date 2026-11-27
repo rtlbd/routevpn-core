@@ -1,6 +1,6 @@
 # Known Limitations
 
-Kept current at the end of each phase. As of **Phase 6**:
+Kept current at the end of each phase. As of **Phase 7**:
 
 ## Functional scope
 
@@ -13,6 +13,10 @@ Kept current at the end of each phase. As of **Phase 6**:
   - Phase 6: billing ledger, payments (interface and manual payments),
     vouchers, reseller wallets, usage accounting with bandwidth
     enforcement, notifications.
+  - Phase 7: least-privilege database roles, data retention, daily audit
+    chain verification, verified PostgreSQL TLS in production, a Valkey ACL,
+    dashboards, load tests, backup and restore scripts (drilled), a release
+    workflow, Actions pinned to SHAs.
 - **Worker jobs:**
   - the authentication e-mail jobs;
   - `subscriptions.expire`;
@@ -21,7 +25,8 @@ Kept current at the end of each phase. As of **Phase 6**:
 - **Periodic tasks:** `auth_cleanup`, `subscription_expiry_sweep`,
   `idempotency_cleanup`, `node_health_sweep`, `node_heartbeat_prune`,
   `vpn_reconcile_schedule`, `agent_command_prune`, `vpn_session_sweep`,
-  `payments_expire` and `subscription_reminders`. Usage is pushed by
+  `payments_expire`, `subscription_reminders`, `data_retention` and
+  `audit_chain_verify`. Usage is pushed by
   Agents, so there is no CollectUsage job.
 - **There is no RouteVPN Agent in this repository.** It is a separate
   program (`routevpn-agent`). The Core side of the protocol is exercised by
@@ -164,13 +169,31 @@ Kept current at the end of each phase. As of **Phase 6**:
 - Changing the e-mail address is not supported (needs verification of the new
   address).
 - Invitations create a `customer`; other roles are assigned in a second call
-  (`PUT /admin/users/{id}/roles`).
+  (`PUT /admin/users/{id}/roles`), after the invitee has enrolled 2FA
+  (Phase 7: roles with permissions need it).
 - Reseller scoping is by the reseller record (Phase 6); the `reseller` role grants nothing.
-- Audit chain verification is a CLI command (`admin audit-verify`), not a
-  scheduled worker task; schedule it externally. The chain does not protect
-  against a database superuser rewriting it end to end.
-- Lockout is a fixed 15-minute window per address (no progressive delay, no
-  CAPTCHA). Fixed windows allow up to twice a limit across a window boundary.
+- The audit chain is verified daily by the worker (Phase 7) and on demand
+  with `admin audit-verify`. The chain does not protect against a database
+  superuser rewriting it end to end.
+- **Lockout can be abused.** It is a fixed 15-minute window per address,
+  with no progressive delay and no CAPTCHA, and it counts every attempt.
+  Anyone who knows an address can keep its owner from signing in with a
+  password (the per-account limit's price; reset links still work).
+  Second-factor guesses are limited to 10 per hour per account, which can
+  likewise delay its owner's sign-in. Fixed windows allow up to twice a
+  limit across a window boundary.
+- **Reseller invitations reveal registered addresses.** A reseller inviting
+  an existing address gets `409`. This is limited to 50 invitations per hour
+  per reseller; resellers are vetted partners.
+- **`HTTP_TRUSTED_PROXIES` defaults to every private range** in compose.
+  Anything that can reach the API container directly could then set
+  `X-Forwarded-For`. In production, narrow it to the edge's address or
+  subnet.
+- **Pre-registration.** Anyone can register an address they do not own.
+  The account cannot enrol 2FA until verified, and a reset by the owner
+  removes anything set up before verification. But if the owner clicks the
+  verification link in an e-mail they did not ask for, the registrant
+  still knows the password. The e-mail says to ignore it.
 - Small timing differences remain on `forgot-password` and on registration of
   an existing address (threat model A4).
 - Since Phase 6, password changes and resets and turning 2FA on or off are
@@ -197,18 +220,32 @@ Kept current at the end of each phase. As of **Phase 6**:
 
 ## Operations
 
-- Single-host Compose topology only. No HA, and no automated backups or
-  WAL archiving configured (procedures documented, not exercised).
-- No Grafana dashboards are committed. Alert thresholds are initial guesses.
-- PostgreSQL and Valkey traffic inside the Docker network is plaintext.
-  Production requires the explicit `DATABASE_ALLOW_INSECURE=true` waiver
-  for this topology. The Valkey password is passed on the command line
-  (visible via `docker inspect`). Use an ACL file in hardened deployments.
+- **Single host.** Only the single-host Compose topology is supported.
+  The HA design ([high-availability.md](../architecture/high-availability.md))
+  is not deployed.
+- **Backups.** `scripts/backup.sh` and `scripts/restore.sh` exist and were
+  drilled, but nothing schedules backups: run `backup.sh` from cron or a
+  timer, and copy the files off the host. **WAL archiving / PITR is not set
+  up**, so the RPO is the backup interval.
+- **Alert thresholds** are initial guesses; tune them with production
+  data.
+- **Plaintext inside Docker.** PostgreSQL and Valkey traffic inside the
+  Docker network is plaintext. Production requires the explicit
+  `DATABASE_ALLOW_INSECURE=true` waiver for this topology; a remote
+  database must use `verify-full`/`verify-ca`. Passwords are still in the
+  containers' environment (`docker inspect`).
+- **Edge certificate expiry.** It is not monitored in the stack: that
+  needs an external probe.
 - Upgrading an existing PostgreSQL volume to a newer major image (17 → 18 → 19) needs a dump and restore (the new container refuses to start on old data). See [deployment.md](../operations/deployment.md#postgresql-major-version-upgrades).
-- One database role is used for both migrations and the application (least-privilege split planned for Phase 7).
-- No deployment workflow yet. CI only verifies.
+- **Owner needs CREATEROLE.** The migration owner needs CREATEROLE to
+  provision the application role. On a managed database without it, a DBA
+  creates `routevpn_app` and the login role.
+- **No automated deployment.** The release workflow builds, scans, pushes
+  and attests images, but deploying is manual. Neither `release.yml` nor
+  `dast.yml` has run yet.
 - Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
-- GitHub Actions are pinned to version tags (v7), not commit SHAs. Their latest versions could not be verified from this environment (GitHub access is limited to this repository). They are the versions Dependabot proposed.
+- GitHub Actions are pinned to commit SHAs (Phase 7). Docker images in workflows and compose are pinned by tag, not digest.
+- Branch protection and required checks are repository settings for the owner to enable.
 - `github.com/sethvargo/go-retry` is held at v0.6.0: v0.7.0 removed `retry.BackoffFunc`, which goose v3.30.1 needs (Dependabot is told to ignore it).
 
 ## Job queue
@@ -227,15 +264,17 @@ Kept current at the end of each phase. As of **Phase 6**:
 
 ## Verification gaps
 
-- Load testing has not been performed. **No performance or capacity claims**
-  (in particular for Argon2id under concurrent logins: 64 MiB per hash, at
-  most `AUTH_PASSWORD_HASH_CONCURRENCY` at a time per API instance).
-- The Phase 6 stack was built locally from the unmodified Dockerfile. The
+- **Load testing.** It was performed on one shared host only, with 200
+  customers, 4 nodes and 3 minutes; every agreed threshold passed
+  ([load-testing.md](../testing/load-testing.md)). **There are no capacity
+  claims at production scale**, and there were no soak tests.
+- The Phase 7 stack was built locally from the unmodified Dockerfile. The
   image CVE scan (Trivy) could not run locally, because its database could
   not be downloaded; it runs in the CI `docker` workflow.
 - Payment flows were tested only against the in-repository test double;
   no real provider has been exercised.
 - Real SMTP relays have not been tested; delivery was verified against
   Mailpit (plain SMTP) and the STARTTLS refusal path with a fake server.
-- No external security review yet (Phase 7).
+- **No external security review or penetration test.** Phase 7 ran an
+  internal review. The OWASP ZAP workflow has not run yet.
 - **Production readiness is not claimed.**

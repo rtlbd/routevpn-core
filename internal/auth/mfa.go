@@ -57,8 +57,12 @@ func (s *Service) SetupMFA(ctx context.Context, p *authctx.Principal) (*MFASetup
 		return nil, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+		u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
+		if err != nil {
 			return err
+		}
+		if !u.EmailVerified() {
+			return ErrEmailNotVerified
 		}
 		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
 		if err != nil {
@@ -83,8 +87,15 @@ func (s *Service) SetupMFA(ctx context.Context, p *authctx.Principal) (*MFASetup
 // session is signed out: from now on each session of the account has either
 // passed the second factor at login or is the one that enrolled it, which is
 // what the staff MFA requirement relies on.
-func (s *Service) EnableMFA(ctx context.Context, p *authctx.Principal, code string) ([]string, error) {
+//
+// The current password is required: a stolen session alone must not be able
+// to bind the attacker's authenticator to the account. Only an account with
+// a verified e-mail address can enrol.
+func (s *Service) EnableMFA(ctx context.Context, p *authctx.Principal, password, code string) ([]string, error) {
 	if err := s.hit(ctx, ruleMFAManageUser, "user:"+p.UserID.String()); err != nil {
+		return nil, err
+	}
+	if err := s.checkPassword(ctx, p, password); err != nil {
 		return nil, err
 	}
 	codes, hashes, err := NewRecoveryCodes()
@@ -92,6 +103,13 @@ func (s *Service) EnableMFA(ctx context.Context, p *authctx.Principal, code stri
 		return nil, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
+		if err != nil {
+			return err
+		}
+		if !u.EmailVerified() {
+			return ErrEmailNotVerified
+		}
 		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
 		if err != nil {
 			return err

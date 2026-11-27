@@ -58,6 +58,8 @@ type Config struct {
 	Readiness ReadinessConfig
 	Valkey    ValkeyConfig
 	Worker    WorkerConfig
+	// Retention is loaded for ComponentWorker only.
+	Retention RetentionConfig
 	Auth      AuthConfig
 	Argon2    Argon2Config
 	Email     EmailConfig
@@ -82,6 +84,13 @@ type DatabaseConfig struct {
 	HealthCheckPeriod time.Duration
 	ConnectTimeout    time.Duration
 	StatementTimeout  time.Duration
+	// AllowPrivilegedRole lets a service run as a superuser or a role that
+	// owns the schema (refused in production otherwise; ADR-0022).
+	AllowPrivilegedRole bool
+	// AppUser and AppPassword (ComponentMigrate only) name the
+	// least-privileged login role that `migrate up` provisions.
+	AppUser     string
+	AppPassword Secret
 }
 
 // StartupConfig controls dependency waiting at process start.
@@ -141,6 +150,17 @@ type WorkerConfig struct {
 	BackoffMax      time.Duration
 }
 
+// RetentionConfig sets how many days detail rows are kept before the
+// worker's data_retention task deletes them (ADR-0023). 0 keeps them
+// forever. Audit logs, money ledgers and usage totals are never pruned.
+type RetentionConfig struct {
+	UsageLedgerDays   int
+	NotificationsDays int
+	PaymentEventsDays int
+	VPNSessionsDays   int
+	PeerEventsDays    int
+}
+
 // Source abstracts where configuration values come from, so that loading is
 // deterministic in tests.
 type Source struct {
@@ -194,6 +214,24 @@ func Load(src Source, component Component) (Config, error) {
 		HealthCheckPeriod: l.duration("DATABASE_HEALTH_CHECK_PERIOD", 30*time.Second, time.Second, time.Hour),
 		ConnectTimeout:    l.duration("DATABASE_CONNECT_TIMEOUT", 5*time.Second, 100*time.Millisecond, time.Minute),
 		StatementTimeout:  l.duration("DATABASE_STATEMENT_TIMEOUT", 30*time.Second, 0, time.Hour),
+	}
+	if component == ComponentMigrate {
+		c.Database.AppUser = l.str("DATABASE_APP_USER", "")
+		c.Database.AppPassword = l.secret("DATABASE_APP_PASSWORD", false)
+		switch {
+		case c.Database.AppUser == "" && c.Database.AppPassword.IsSet():
+			l.errorf("DATABASE_APP_PASSWORD is set but DATABASE_APP_USER is not")
+		case c.Database.AppUser == "":
+		case !validRoleName(c.Database.AppUser):
+			l.errorf("DATABASE_APP_USER: must be a lower-case PostgreSQL role name (letters, digits, underscores; at most 63)")
+		case len(c.Database.AppPassword.Reveal()) < 16:
+			l.errorf("DATABASE_APP_PASSWORD: required with DATABASE_APP_USER, at least 16 characters")
+		case !printableASCII(c.Database.AppPassword.Reveal()):
+			// The role's SCRAM verifier is computed without SASLprep.
+			l.errorf("DATABASE_APP_PASSWORD: must be printable ASCII without spaces (e.g. openssl rand -hex 24)")
+		}
+	} else {
+		c.Database.AllowPrivilegedRole = l.boolean("DATABASE_ALLOW_PRIVILEGED_ROLE", false)
 	}
 	if c.Database.MinConns > c.Database.MaxConns {
 		l.errorf("DATABASE_MIN_CONNS (%d) must not exceed DATABASE_MAX_CONNS (%d)", c.Database.MinConns, c.Database.MaxConns)
@@ -303,6 +341,13 @@ func loadWorker(l *loader, c *Config) {
 		BackoffBase:     l.duration("WORKER_BACKOFF_BASE", 2*time.Second, 10*time.Millisecond, time.Hour),
 		BackoffMax:      l.duration("WORKER_BACKOFF_MAX", 30*time.Minute, time.Second, 7*24*time.Hour),
 	}
+	c.Retention = RetentionConfig{
+		UsageLedgerDays:   l.retentionDays("RETENTION_USAGE_LEDGER_DAYS", 400, 90),
+		NotificationsDays: l.retentionDays("RETENTION_NOTIFICATIONS_DAYS", 90, 7),
+		PaymentEventsDays: l.retentionDays("RETENTION_PAYMENT_EVENTS_DAYS", 30, 7),
+		VPNSessionsDays:   l.retentionDays("RETENTION_VPN_SESSIONS_DAYS", 180, 7),
+		PeerEventsDays:    l.retentionDays("RETENTION_PEER_EVENTS_DAYS", 180, 7),
+	}
 	if len(c.Worker.Queues) == 0 {
 		// "provisioning" carries the VPN peer jobs (Phase 5).
 		c.Worker.Queues = []string{"default", "provisioning"}
@@ -322,11 +367,21 @@ func validateDatabaseURL(l *loader, raw string, env Environment) {
 		l.errorf("DATABASE_URL: must be a postgres:// or postgresql:// URL with a host")
 		return
 	}
-	if env.IsProduction() && u.Query().Get("sslmode") == "disable" {
-		// Allowed, but only when the operator explicitly accepts plaintext on a
-		// private network.
-		if !l.boolean("DATABASE_ALLOW_INSECURE", false) {
-			l.errorf("DATABASE_URL: sslmode=disable is rejected in production unless DATABASE_ALLOW_INSECURE=true")
+	// In production the server's certificate must be verified: anything else
+	// (disable, allow, prefer, require, or no sslmode, which means prefer) can
+	// be intercepted. A database on the same host or private network may be
+	// accepted explicitly with DATABASE_ALLOW_INSECURE=true.
+	if env.IsProduction() {
+		switch mode := u.Query().Get("sslmode"); mode {
+		case "verify-ca", "verify-full":
+		default:
+			if !l.boolean("DATABASE_ALLOW_INSECURE", false) {
+				if mode == "" {
+					mode = "unset (prefer)"
+				}
+				l.errorf("DATABASE_URL: sslmode %s does not verify the server in production; use verify-full "+
+					"(with sslrootcert) or set DATABASE_ALLOW_INSECURE=true for a co-located database", mode)
+			}
 		}
 	}
 }
@@ -356,4 +411,27 @@ func validateOrigin(l *loader, origin string, env Environment) {
 	default:
 		l.errorf("HTTP_CORS_ALLOWED_ORIGINS: %q must use http or https", origin)
 	}
+}
+
+// validRoleName mirrors database.ValidRoleName (config must not import the
+// database package).
+func validRoleName(name string) bool {
+	if name == "" || len(name) > 63 || name == "routevpn_app" {
+		return false
+	}
+	for i, r := range name {
+		if !(r == '_' || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }

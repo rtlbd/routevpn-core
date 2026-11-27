@@ -61,7 +61,7 @@ func (s *stack) staffWithMFA(name, role string) (string, string) {
 	}
 	r := s.do("POST", "/api/v1/profile/2fa/setup", access, nil)
 	s.expect(r, 200, "")
-	s.expect(s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": totpNow(s.t, r.data()["secret"].(string), time.Now())}), 200, "")
+	s.expect(s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": pw, "code": totpNow(s.t, r.data()["secret"].(string), time.Now())}), 200, "")
 	return access, u.ID.String()
 }
 

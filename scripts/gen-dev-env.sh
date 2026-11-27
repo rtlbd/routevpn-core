@@ -29,17 +29,30 @@ if [ -e .env ]; then
   echo "gen-dev-env: .env already exists; leaving it unchanged"
 else
   pg=$(openssl rand -hex 24)
+  pa=$(openssl rand -hex 24)
   vk=$(openssl rand -hex 24)
   gf=$(openssl rand -hex 16)
   (
     umask 077
     sed \
       -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${pg}/" \
+      -e "s/^POSTGRES_APP_PASSWORD=.*/POSTGRES_APP_PASSWORD=${pa}/" \
       -e "s/^VALKEY_PASSWORD=.*/VALKEY_PASSWORD=${vk}/" \
       -e "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=${gf}/" \
       .env.example > .env
   )
   echo "gen-dev-env: wrote .env (mode 600) with random local secrets"
+fi
+
+# Added in Phase 7: an .env created earlier lacks the application role.
+if ! grep -q '^POSTGRES_APP_PASSWORD=' .env; then
+  {
+    echo ""
+    echo "# Least-privileged application role (ADR-0022), added by gen-dev-env.sh"
+    echo "POSTGRES_APP_USER=routevpn_app_user"
+    echo "POSTGRES_APP_PASSWORD=$(openssl rand -hex 24)"
+  } >> .env
+  echo "gen-dev-env: added POSTGRES_APP_USER and POSTGRES_APP_PASSWORD to .env"
 fi
 
 mkdir -p secrets

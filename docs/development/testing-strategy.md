@@ -13,7 +13,7 @@ passed.
 | Migration | `internal/platform/database`, `cmd/migrate` | PostgreSQL | CI `test` + `migrations` jobs |
 | Contract | `internal/app/api` (OpenAPI ↔ router, error enum, docs copy) | spec files | always |
 | End-to-end | `tests/e2e` (`-tags e2e`) | running compose stack | `make e2e`, CI `e2e` job |
-| Load | `tests/load` (Phase 7) | staging stack | manual / scheduled |
+| Load | `tests/load` (k6 and a Go harness, Phase 7) | compose stack or staging | manual (`tests/load/run.sh`) |
 | Security | [security-testing.md](../testing/security-testing.md) | — | CI + periodic |
 
 ## Phase 1 coverage map

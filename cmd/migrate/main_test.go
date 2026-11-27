@@ -5,9 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
@@ -84,5 +87,74 @@ func TestCommandsAgainstDatabase(t *testing.T) {
 	run("up")
 	if err := execute(ctx, m, []string{"down"}, true, config.EnvProduction, &bytes.Buffer{}, log); err != nil {
 		t.Fatalf("confirmed production rollback: %v", err)
+	}
+}
+
+// `migrate up` with DATABASE_APP_USER provisions a least-privileged login
+// role the services can connect as.
+func TestUpProvisionsTheApplicationRole(t *testing.T) {
+	dsn := dbtest.NewDatabase(t)
+	const user, password = "routevpn_t_migrate", "migrate-test-password-0123"
+	t.Cleanup(func() {
+		ctx := context.Background()
+		c, err := pgx.Connect(ctx, dbtest.AdminURL(t))
+		if err == nil {
+			_, _ = c.Exec(ctx, `DROP ROLE IF EXISTS `+user)
+			_ = c.Close(ctx)
+		}
+	})
+	t.Setenv("DATABASE_URL", dsn)
+	t.Setenv("DATABASE_APP_USER", user)
+	t.Setenv("DATABASE_APP_PASSWORD", password)
+	t.Setenv("APP_ENV", "development")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"up"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("migrate up: %d %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "application role ready") {
+		t.Fatalf("log: %s", stderr.String())
+	}
+	u, _ := url.Parse(dsn)
+	u.User = url.UserPassword(user, password)
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, u.String())
+	if err != nil {
+		t.Fatalf("connect as the application role: %v", err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if rc, err := database.CheckRole(ctx, conn); err != nil || rc.Privileged || rc.User != user {
+		t.Fatalf("role: %+v %v", rc, err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT count(*) FROM users`); err != nil {
+		t.Fatalf("read as the application role: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `CREATE TABLE intruder (id int)`); err == nil {
+		t.Fatal("the application role can create tables")
+	}
+	// A second run (deploys run migrate every time) keeps it working.
+	if code := run([]string{"up"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("second migrate up: %d %s", code, stderr.String())
+	}
+	// A table the application role cannot read (as when a migration runs as
+	// another role) fails the run instead of failing the services later.
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `CREATE TABLE stray (id int); REVOKE ALL ON stray FROM routevpn_app`); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := run([]string{"up"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "tables without grants for routevpn_app: stray") {
+		t.Fatalf("missing grants: code %d %s", code, stderr.String())
+	}
+	if _, err := admin.Exec(ctx, `DROP TABLE stray`); err != nil {
+		t.Fatal(err)
+	}
+	_ = admin.Close(ctx)
+	// A password that is too short is a configuration error.
+	t.Setenv("DATABASE_APP_PASSWORD", "short")
+	if code := run([]string{"up"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("short password: code %d", code)
 	}
 }

@@ -31,8 +31,10 @@ rolled-back action must not be.
   (for example per-partition chains) above a few hundred writes per second.
 - A database superuser can rewrite the whole chain. Exporting the head hash
   or verification results to an external system closes this gap if required.
-- Database-level privilege separation (INSERT/SELECT-only role) is still to
-  come in Phase 7.
+- Database-level privilege separation arrived in Phase 7: the services'
+  role has only INSERT and SELECT on the audit log
+  ([ADR-0022](0022-least-privilege-database-roles.md)). The chain is
+  verified daily by the worker.
 
 ## Alternatives considered
 

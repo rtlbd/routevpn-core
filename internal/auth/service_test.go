@@ -637,7 +637,7 @@ func TestMFALifecycle(t *testing.T) {
 	p := e.principal(first)
 	ctx := ctxFrom(nextIP())
 
-	if _, err := e.svc.EnableMFA(ctx, p, "123456"); !errors.Is(err, ErrMFANotPending) {
+	if _, err := e.svc.EnableMFA(ctx, p, goodPassword, "123456"); !errors.Is(err, ErrMFANotPending) {
 		t.Fatalf("enable before setup: %v", err)
 	}
 	setup, err := e.svc.SetupMFA(ctx, p)
@@ -655,10 +655,10 @@ func TestMFALifecycle(t *testing.T) {
 	if st, _ := e.svc.GetMFAStatus(ctx, p); st.Enabled || !st.Pending {
 		t.Fatalf("status after setup: %+v", st)
 	}
-	if _, err := e.svc.EnableMFA(ctx, p, "000000"); !errors.Is(err, ErrInvalidMFACode) {
+	if _, err := e.svc.EnableMFA(ctx, p, goodPassword, "000000"); !errors.Is(err, ErrInvalidMFACode) {
 		t.Fatalf("wrong code: %v", err)
 	}
-	codes, err := e.svc.EnableMFA(ctx, p, totpFor(t, setup, e.now()))
+	codes, err := e.svc.EnableMFA(ctx, p, goodPassword, totpFor(t, setup, e.now()))
 	if err != nil || len(codes) != 10 {
 		t.Fatalf("enable: %v %v", codes, err)
 	}
@@ -956,7 +956,7 @@ func TestDeleteOwnAccount(t *testing.T) {
 	p := e.principal(pair)
 	ctx := ctxFrom(nextIP())
 	setup, _ := e.svc.SetupMFA(ctx, p)
-	if _, err := e.svc.EnableMFA(ctx, p, totpFor(t, setup, e.now())); err != nil {
+	if _, err := e.svc.EnableMFA(ctx, p, goodPassword, totpFor(t, setup, e.now())); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.DeleteOwnAccount(ctx, p, "wrong password here", ""); !errors.Is(err, ErrInvalidCredentials) {
@@ -1054,7 +1054,7 @@ func TestSecurityNotices(t *testing.T) {
 		t.Fatal("notice after a failed change")
 	}
 	setup, _ := e.svc.SetupMFA(ctx, p)
-	if _, err := e.svc.EnableMFA(ctx, p, totpFor(t, setup, e.now())); err != nil {
+	if _, err := e.svc.EnableMFA(ctx, p, goodPassword+"x", totpFor(t, setup, e.now())); err != nil {
 		t.Fatal(err)
 	}
 	e.advance(30 * time.Second)

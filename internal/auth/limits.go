@@ -14,10 +14,14 @@ import (
 // Valkey is unavailable these operations are refused (503) rather than left
 // unprotected against brute force. Documented in docs/modules/auth.md.
 var (
-	ruleRegisterIP       = ratelimit.Rule{Name: "auth.register.ip", Limit: 10, Window: time.Hour}
-	ruleLoginIP          = ratelimit.Rule{Name: "auth.login.ip", Limit: 20, Window: time.Minute}
-	ruleLoginFailures    = ratelimit.Rule{Name: "auth.login.failures", Limit: 5, Window: 15 * time.Minute}
-	ruleMFAVerifyIP      = ratelimit.Rule{Name: "auth.mfa_verify.ip", Limit: 10, Window: time.Minute}
+	ruleRegisterIP    = ratelimit.Rule{Name: "auth.register.ip", Limit: 10, Window: time.Hour}
+	ruleLoginIP       = ratelimit.Rule{Name: "auth.login.ip", Limit: 20, Window: time.Minute}
+	ruleLoginFailures = ratelimit.Rule{Name: "auth.login.failures", Limit: 5, Window: 15 * time.Minute}
+	ruleMFAVerifyIP   = ratelimit.Rule{Name: "auth.mfa_verify.ip", Limit: 10, Window: time.Minute}
+	// ruleMFAFailuresUser caps second-factor guesses per account, whatever
+	// the number of challenges or client addresses: a known password must
+	// not allow brute-forcing the TOTP code.
+	ruleMFAFailuresUser  = ratelimit.Rule{Name: "auth.mfa_failures.user", Limit: 10, Window: time.Hour}
 	ruleRefreshIP        = ratelimit.Rule{Name: "auth.refresh.ip", Limit: 60, Window: time.Minute}
 	ruleTokenIP          = ratelimit.Rule{Name: "auth.token.ip", Limit: 10, Window: time.Minute}
 	ruleForgotIP         = ratelimit.Rule{Name: "auth.forgot.ip", Limit: 5, Window: time.Hour}

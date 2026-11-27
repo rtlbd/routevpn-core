@@ -4,8 +4,9 @@
 
 | Secret | Used by | Supplied via | Rotation |
 |---|---|---|---|
-| PostgreSQL password (in `DATABASE_URL`) | api, worker, migrate | `DATABASE_URL` or `DATABASE_URL_FILE` | Rotate the DB role password, update the secret, rolling restart |
-| `VALKEY_PASSWORD` | api, valkey | env or `VALKEY_PASSWORD_FILE` | Update Valkey ACL, then the clients |
+| PostgreSQL owner password (`POSTGRES_PASSWORD`, in migrate's `DATABASE_URL`) | migrate only (since Phase 7) | `DATABASE_URL` or `DATABASE_URL_FILE` | Rotate the role password (`ALTER ROLE`), update the secret |
+| PostgreSQL application password (`POSTGRES_APP_PASSWORD`) | api, worker, nodegw, admin CLI; migrate provisions it | `DATABASE_URL` of the services; `DATABASE_APP_PASSWORD` for migrate | Change it in `.env`, run `migrate up` (it updates the role), then restart the services ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)) |
+| `VALKEY_PASSWORD` | api, nodegw, valkey | env or `VALKEY_PASSWORD_FILE` | Change it in `.env` and recreate valkey (its ACL file is rewritten at start), then the clients |
 | `GRAFANA_ADMIN_PASSWORD` | grafana | env | On staff change |
 | JWT signing key (Ed25519, PKCS#8 PEM) | api | `AUTH_JWT_PRIVATE_KEY_FILE`; compose secret `jwt_private_key` | Every 90 days, overlapping via `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` ([token-security.md](token-security.md#rotation)) |
 | TOTP encryption key (32 bytes, base64) | api | `AUTH_TOTP_ENCRYPTION_KEY_FILE`; compose secret `totp_encryption_key` | No online rotation yet (re-encryption needed); back it up with the DB credentials |

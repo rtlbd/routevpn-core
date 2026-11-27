@@ -139,6 +139,18 @@ unregistered provider name is counted as `unknown`. Details are in
 [payments.md](payments.md#metrics), [vouchers.md](vouchers.md#metrics),
 [notifications.md](notifications.md#metrics) and [usage.md](usage.md#metrics).
 
+Phase 7 metrics (worker):
+- retention: `routevpn_retention_deleted_total{table}`, the rows deleted by
+  the hourly `data_retention` task
+  ([ADR-0023](../architecture/architecture-decisions/0023-data-retention.md));
+- audit chain: `routevpn_audit_chain_intact` (1 or 0),
+  `routevpn_audit_chain_records` and
+  `routevpn_audit_chain_verified_timestamp_seconds`, set by the daily
+  `audit_chain_verify` task ([audit-logs.md](audit-logs.md)).
+
+Dashboards are provisioned from `configs/grafana/dashboards`
+([operations/monitoring.md](../operations/monitoring.md)).
+
 ## Alerting
 
 Baseline rules are in `configs/prometheus/alerts.yml` (validated with
@@ -149,7 +161,9 @@ the nodes (Phase 4): an enabled node unhealthy for 2 minutes
 for 5 minutes (`RouteVPNNodeNeverReported`), a gateway certificate expiring within 14 days
 (`RouteVPNNodeGatewayCertificateExpiring`), more than 5 rejected node
 certificates in 15 minutes (`RouteVPNNodeAuthenticationFailures`) and more
-than 3 rejected enrolments in 15 minutes (`RouteVPNNodeEnrolmentRejected`).
+than 3 rejected enrolments in 15 minutes (`RouteVPNNodeEnrolmentRejected`). Phase 7 adds a broken audit
+chain (`RouteVPNAuditChainBroken`) and no successful verification for 2
+days (`RouteVPNAuditChainNotVerified`).
 Prometheus scrapes the gateway as job `routevpn-nodegw` (`nodegw:9091`).
 First responses: [operations/monitoring.md](../operations/monitoring.md#alerts-and-first-response).
 

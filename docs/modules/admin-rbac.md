@@ -94,7 +94,15 @@ CLI ([installation.md](../operations/installation.md#first-administrator)).
      currently holds;
    - **no escalation:** a role can only be created, edited, deleted or
      assigned by an actor holding every permission involved (before and after
-     the change).
+     the change);
+   - **staff accounts have 2FA first** (Phase 7): a role set that carries any
+     permission can only be assigned to an account with two-factor
+     authentication enabled (`409 conflict` otherwise). A staff account is
+     therefore never password-only. Otherwise whoever first enrolled an
+     authenticator with its password would own it. The `customer` and
+     `reseller` roles carry no permissions and are not affected. The
+     superadmin created by `admin create-superadmin` enrols at first sign-in,
+     before the admin endpoints admit it.
 
 These rules make horizontal and vertical escalation impossible through the
 API: a `support` agent cannot touch an `admin`, an `admin` cannot grant
@@ -139,5 +147,6 @@ issue enrolment tokens or revoke certificates),
 - Reseller scoping (resellers acting on their own customers) arrived with
   the reseller module in Phase 6. It is authorised by the caller's reseller
   record and requires 2FA; the `reseller` role still grants nothing.
-- Database-level GRANT separation (application role without UPDATE/DELETE on
-  `audit_logs`) is part of Phase 7 hardening; until then a trigger enforces it.
+- Database-level GRANT separation arrived in Phase 7: the application role
+  has no UPDATE or DELETE on `audit_logs` and the other append-only tables
+  ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).

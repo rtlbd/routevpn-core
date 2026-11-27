@@ -28,8 +28,15 @@ Later phases add subscription, device, node, provisioning and payment events.
   `[REDACTED]` at any depth before storage. Callers still never pass secrets.
 - **Append-only.** Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on
   `audit_logs` with SQLSTATE 42501, for every role including the owner unless
-  it disables triggers. (Separate database roles with INSERT/SELECT only follow
-  in Phase 7 hardening.)
+  it disables triggers. Since Phase 7 the services also connect as an
+  application role with only INSERT and SELECT on `audit_logs`, so they can
+  neither change rows nor disable the triggers
+  ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).
+- **Verified daily.** The worker task `audit_chain_verify` checks the whole
+  chain once a day, in batches of 5 000. It exports
+  `routevpn_audit_chain_intact`, `routevpn_audit_chain_records` and
+  `routevpn_audit_chain_verified_timestamp_seconds`. Alerts:
+  `RouteVPNAuditChainBroken` (critical) and `RouteVPNAuditChainNotVerified`.
 - **Hash chain.** Each row stores `prev_hash` (the previous row's `hash`, or
   32 zero bytes for the first row) and
   `hash = SHA-256(prev_hash || canonical_json(row))`, where the canonical JSON

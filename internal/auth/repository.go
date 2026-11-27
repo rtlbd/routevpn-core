@@ -431,6 +431,21 @@ type challengeRow struct {
 	Valid    bool
 }
 
+// challengeOwner returns the account of a live challenge, without locking.
+func (Repository) challengeOwner(ctx context.Context, db database.DBTX, hash []byte) (uuid.UUID, bool, error) {
+	var id uuid.UUID
+	err := db.QueryRow(ctx, `
+		SELECT user_id FROM mfa_challenges
+		WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`, hash).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, fmt.Errorf("auth: find mfa challenge: %w", err)
+	}
+	return id, true, nil
+}
+
 func (Repository) lockChallenge(ctx context.Context, tx pgx.Tx, hash []byte) (*challengeRow, error) {
 	var c challengeRow
 	err := tx.QueryRow(ctx, `

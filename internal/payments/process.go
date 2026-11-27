@@ -66,7 +66,11 @@ func (s *Service) Webhook(ctx context.Context, providerName string, header http.
 			}
 			if _, err := queue.Enqueue(ctx, tx, queue.EnqueueParams{
 				Kind: KindProcess, Payload: processPayload{EventID: id}, Priority: 30, MaxAttempts: 20, Timeout: time.Minute,
-				IdempotencyKey: fmt.Sprintf("%s:%s", providerName, e.ID),
+				// Keyed on the stored event row, not the provider's event ID:
+				// once retention has pruned a processed event, a redelivery is
+				// a new row and must get a new job (the old job can outlive
+				// the event; jobs are kept for WORKER_JOB_RETENTION).
+				IdempotencyKey: fmt.Sprintf("payment_event:%d", id),
 			}); err != nil {
 				return err
 			}

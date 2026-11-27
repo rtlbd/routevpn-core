@@ -32,8 +32,10 @@ x-app-image: &app-image
 x-app-env: &app-env
   APP_ENV: ${APP_ENV:-development}
   LOG_LEVEL: ${LOG_LEVEL:-info}
-  # Passwords must be URL-safe (gen-dev-env.sh generates hex strings).
-  DATABASE_URL: postgres://${POSTGRES_USER:-routevpn}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}
+  # The services connect as the least-privileged application role, which
+  # `migrate up` provisions (ADR-0022). Passwords must be URL-safe
+  # (gen-dev-env.sh generates hex strings).
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-routevpn_app_user}:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}@postgres:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}
   DATABASE_ALLOW_INSECURE: ${DATABASE_ALLOW_INSECURE:-false}
   DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-20}
   STARTUP_DEPENDENCY_TIMEOUT: ${STARTUP_DEPENDENCY_TIMEOUT:-60s}
@@ -79,22 +81,25 @@ services:
     restart: unless-stopped
     # Cache/coordination only: no persistence, and writes fail instead of
     # silently evicting keys when memory is exhausted.
+    #
+    # The password is never on a command line (where `ps` on the host shows
+    # it): the wrapper writes an ACL file holding only its SHA-256 to the
+    # tmpfs, then starts Valkey through the image's entrypoint (which drops to
+    # the valkey user). Dangerous commands (FLUSHALL, CONFIG, DEBUG, KEYS,
+    # ...) are denied to the application's user.
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - valkey-server
-      - --requirepass
-      - ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}
-      - --save
-      - ""
-      - --appendonly
-      - "no"
-      - --maxmemory
-      - ${VALKEY_MAXMEMORY:-256mb}
-      - --maxmemory-policy
-      - noeviction
-      - --protected-mode
-      - "yes"
+      - >-
+        umask 077 &&
+        h=$$(printf '%s' "$$VALKEY_PASSWORD" | sha256sum | cut -d' ' -f1) &&
+        printf 'user default on #%s ~* &* +@all -@dangerous\n' "$$h" > /data/users.acl &&
+        unset h &&
+        exec docker-entrypoint.sh valkey-server --aclfile /data/users.acl
+        --save '' --appendonly no --maxmemory "$$VALKEY_MAXMEMORY"
+        --maxmemory-policy noeviction --protected-mode yes
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}
+      VALKEY_MAXMEMORY: ${VALKEY_MAXMEMORY:-256mb}
     networks: [backend]
     ports:
       - "127.0.0.1:${VALKEY_HOST_PORT:-6379}:6379"
@@ -104,7 +109,8 @@ services:
     cap_add: [SETUID, SETGID, CHOWN]
     security_opt: ["no-new-privileges:true"]
     healthcheck:
-      test: ["CMD-SHELL", "valkey-cli -a \"$${VALKEY_PASSWORD}\" --no-auth-warning ping | grep -q PONG"]
+      # The password goes through the environment, not the command line.
+      test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"$${VALKEY_PASSWORD}\" valkey-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -115,6 +121,11 @@ services:
     restart: "no"
     environment:
       <<: *app-env
+      # Only migrate connects as the owner; it creates or updates the
+      # application role the other services use.
+      DATABASE_URL: postgres://${POSTGRES_USER:-routevpn}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}
+      DATABASE_APP_USER: ${POSTGRES_APP_USER:-routevpn_app_user}
+      DATABASE_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
     networks: [backend]
     healthcheck:
       disable: true
@@ -321,6 +332,7 @@ services:
       GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
     volumes:
       - ./configs/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./configs/grafana/dashboards:/etc/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     networks: [backend]
     ports:

@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"net/url"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -79,11 +80,61 @@ func NewDatabase(t testing.TB) string {
 	return u.String()
 }
 
-// NewMigratedPool creates a fresh database, applies all migrations and
-// returns a pool connected to it.
-func NewMigratedPool(t testing.TB) (*pgxpool.Pool, string) {
+// AppUser and appPassword are the least-privileged login role tests connect
+// as (a member of database.AppGroupRole). The role is cluster-wide and
+// created on first use.
+const (
+	AppUser     = "routevpn_test_app"
+	appPassword = "routevpn-test-app-password" //nolint:gosec // test-only role on the throwaway test cluster
+)
+
+var (
+	appRoleMu    sync.Mutex
+	appRoleReady = map[string]bool{}
+)
+
+// ensureAppRole creates the test login role once per admin URL. Several test
+// processes may race on a shared cluster, so conflicts are retried.
+func ensureAppRole(t testing.TB, admin string) {
 	t.Helper()
-	dsn := NewDatabase(t)
+	appRoleMu.Lock()
+	defer appRoleMu.Unlock()
+	if appRoleReady[admin] {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		t.Fatalf("dbtest: connect admin: %v", err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	for attempt := 1; ; attempt++ {
+		err = database.EnsureAppLogin(ctx, conn, AppUser, appPassword)
+		if err == nil {
+			break
+		}
+		if attempt == 10 {
+			t.Fatalf("dbtest: application role: %v", err)
+		}
+		time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
+	}
+	appRoleReady[admin] = true
+}
+
+// AppURL returns dsn with the credentials of the test application role.
+func AppURL(t testing.TB, dsn string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("dbtest: parse URL: %v", err)
+	}
+	u.User = url.UserPassword(AppUser, appPassword)
+	return u.String()
+}
+
+func migrate(t testing.TB, dsn string) {
+	t.Helper()
 	m, err := database.NewMigratorFromURL(dsn, migrations.FS, nil)
 	if err != nil {
 		t.Fatalf("dbtest: migrator: %v", err)
@@ -94,10 +145,56 @@ func NewMigratedPool(t testing.TB) (*pgxpool.Pool, string) {
 	if _, err := m.Up(ctx); err != nil {
 		t.Fatalf("dbtest: migrate up: %v", err)
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+}
+
+func pool(t testing.TB, dsn string) *pgxpool.Pool {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	p, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("dbtest: pool: %v", err)
 	}
-	t.Cleanup(pool.Close)
-	return pool, dsn
+	t.Cleanup(p.Close)
+	return p
+}
+
+// NewMigratedPool creates a fresh database, applies all migrations as the
+// owner and returns a pool and URL for the least-privileged application
+// role, as the services connect in production (ADR-0022). Tests that must
+// bypass the application's privileges (to tamper with append-only tables,
+// for example) use NewMigratedOwnerPool.
+func NewMigratedPool(t testing.TB) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := NewDatabase(t)
+	migrate(t, dsn)
+	ensureAppRole(t, AdminURL(t))
+	app := AppURL(t, dsn)
+	return pool(t, app), app
+}
+
+// NewMigratedOwnerPool is NewMigratedPool connected as the owner (the admin
+// URL's role).
+func NewMigratedOwnerPool(t testing.TB) (*pgxpool.Pool, string) {
+	t.Helper()
+	dsn := NewDatabase(t)
+	migrate(t, dsn)
+	return pool(t, dsn), dsn
+}
+
+// OwnerPool returns a pool connected as the owner to the database of an
+// application-role URL returned by NewMigratedPool, for test fixtures that
+// need owner privileges.
+func OwnerPool(t testing.TB, appURL string) *pgxpool.Pool {
+	t.Helper()
+	admin, err := url.Parse(AdminURL(t))
+	if err != nil {
+		t.Fatalf("dbtest: parse admin URL: %v", err)
+	}
+	u, err := url.Parse(appURL)
+	if err != nil {
+		t.Fatalf("dbtest: parse URL: %v", err)
+	}
+	u.User = admin.User
+	return pool(t, u.String())
 }

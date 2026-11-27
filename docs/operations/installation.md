@@ -92,11 +92,13 @@ is audited (`admin.superadmin_created`). Then:
 
 1. Sign in (`POST /api/v1/auth/login`).
 2. Enrol two-factor authentication (`POST /api/v1/profile/2fa/setup`, then
-   `/2fa/enable` with a code from your authenticator app) and store the
+   `/2fa/enable` with your password and a code from your authenticator app) and store the
    recovery codes offline. Administrative endpoints refuse accounts without 2FA
    (`403 mfa_enrollment_required`).
-3. Grant other staff roles with `PUT /api/v1/admin/users/{id}/roles`, or
-   invite them with `POST /api/v1/admin/users`.
+3. Grant other staff roles with `PUT /api/v1/admin/users/{id}/roles`. The
+   account must have 2FA enabled first, so invite new staff with
+   `POST /api/v1/admin/users`; they set a password, enrol 2FA, and then
+   receive their roles.
 
 Check the audit chain at any time with
 `docker compose run --rm -T admin audit-verify`.

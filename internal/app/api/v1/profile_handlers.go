@@ -205,14 +205,20 @@ func (h *handlers) mfaEnable(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var req codeRequest
+	var req struct {
+		Password string `json:"password"`
+		Code     string `json:"code"`
+	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	if err := req.validate(); err != nil {
+	var fc fieldCheck
+	fc.required("password", req.Password, maxPasswordBytes)
+	fc.required("code", req.Code, maxCodeLength)
+	if err := fc.err(); err != nil {
 		return err
 	}
-	codes, err := h.Auth.EnableMFA(r.Context(), p, req.Code)
+	codes, err := h.Auth.EnableMFA(r.Context(), p, req.Password, req.Code)
 	if err != nil {
 		return err
 	}

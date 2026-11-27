@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
@@ -25,6 +26,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
+	"github.com/rtlbd/routevpn-core/internal/retention"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
@@ -84,7 +86,7 @@ func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.M
 // PeriodicTasks are the maintenance tasks every worker runs (each guarded
 // by an advisory lock, so one run at a time across workers).
 func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Service, prov *provisioning.Provisioner,
-	sess *sessions.Service, pay *payments.Service, log *slog.Logger) []periodic.Task {
+	sess *sessions.Service, pay *payments.Service, ret *retention.Service, auditVerify periodic.Task, log *slog.Logger) []periodic.Task {
 	return append([]periodic.Task{
 		auth.CleanupTask(pool, log),
 		subs.SweepTask(log),
@@ -94,6 +96,8 @@ func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Ser
 		sess.SweepTask(),
 		notifications.ReminderTask(pool),
 		pay.ExpireTask(),
+		ret.Task(),
+		auditVerify,
 	}, prov.Tasks()...)
 }
 
@@ -176,7 +180,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, log), log, reg)
+	ret, err := retention.New(pool, cfg.Retention, log, reg)
+	if err != nil {
+		return err
+	}
+	auditVerify, err := audit.VerifyTask(pool, log, reg)
+	if err != nil {
+		return err
+	}
+	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, ret, auditVerify, log), log, reg)
 	if err != nil {
 		return err
 	}

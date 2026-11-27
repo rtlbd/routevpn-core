@@ -74,8 +74,18 @@ any gRPC call: they produce no `agent call` line and are not counted in
 
 ## Dashboards
 
-No dashboards are committed yet (Phase 7). Suggested panels: request rate,
-error ratio and p95 latency by route; `routevpn_dependency_up`; DB pool
-utilisation; job throughput by result; queue depth; oldest ready age;
-`routevpn_nodes` by health and admin state; Agent call rate and p95 latency
-by method and code; days until each gateway certificate expires.
+Four dashboards are provisioned read-only into Grafana's **RouteVPN**
+folder (compose profile `observability`; JSON in
+`configs/grafana/dashboards/`; edit the files, not the UI):
+
+| Dashboard | Panels |
+|---|---|
+| **RouteVPN — Overview** | targets up, failing dependencies, 5xx ratio, audit chain, DB pool use, open sessions; request rate by status; p50/p95/p99 latency; p95 by route; in-flight requests; pool connections and acquire wait |
+| **RouteVPN — Jobs and tasks** | ready and running jobs; oldest ready age; jobs by result; dead and failed by kind; attempt p95 by kind; in flight; periodic runs by result; rows pruned by retention |
+| **RouteVPN — VPN fleet** | nodes by health and state; Agent streams; gateway requests; gateway certificate expiry; peer transitions; Agent commands by outcome; stream messages; sessions; accounted traffic; usage samples ignored and limits reached |
+| **RouteVPN — Business and security** | auth operations by result; rate-limiter decisions; payment outcomes; webhooks; vouchers; subscription and device events; notification deliveries; audit records verified and last verification |
+
+`TestDashboardQueries` (e2e) runs every panel query (49) against the
+stack's Prometheus. Each must parse, and the queries on metrics that are
+always present must return data. It also checks that Grafana provisioned
+every dashboard.

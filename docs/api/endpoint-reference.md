@@ -433,16 +433,19 @@ Returns `enabled`, `pending` (setup started but not confirmed),
 `setup` (no body) generates a TOTP secret (SHA-1, 6 digits, 30 seconds)
 and returns it once as `secret` (base32) and `otpauth_uri` (for a QR
 code). Calling it again replaces an unfinished setup. Errors: 401, 409
-`conflict` (already enabled), 429, 503.
+`conflict` (already enabled, or the e-mail address is not verified yet),
+429, 503.
 
-`enable` (body: `code`, required) confirms the setup with a current
-authenticator code and returns 10 single-use `recovery_codes`
+`enable` (body: `password` and `code`, both required) confirms the setup
+with the account password and a current authenticator code, and returns 10
+single-use `recovery_codes`
 (`xxxxx-xxxxx`), shown only once. It signs out every other session of the
 account; the calling session stays valid and from then on has 2FA (it can
 use the admin endpoints if it holds permissions). Errors: 401
-`invalid_mfa_code` (wrong code; the setup stays pending), 401
-`unauthenticated`, 409 `conflict` (no setup started, or already enabled),
-422, 429, 503.
+`invalid_credentials` (wrong password), 401 `invalid_mfa_code` (wrong code;
+the setup stays pending), 401 `unauthenticated`, 409 `conflict` (no setup
+started, already enabled, or the e-mail address is not verified), 422, 429,
+503.
 
 ```http
 POST /api/v1/profile/2fa/setup HTTP/1.1
@@ -464,7 +467,7 @@ Host: api.routevpn.example
 Authorization: Bearer eyJhbGciOiJFZERTQSIs...
 Content-Type: application/json
 
-{"code":"492817"}
+{"password":"correct horse battery staple","code":"492817"}
 ```
 
 ```http
@@ -678,7 +681,8 @@ reactivate: account not `suspended`), 422.
 `GET` returns `{"roles":["customer"]}`. `PUT` body: `roles` (required,
 array of role names, at most 50; `[]` removes every role) replaces the
 whole set and returns the new set. Errors: 403 (own account; caller lacks
-a permission of the current or new roles), 404, 409 (account deleted), 422
+a permission of the current or new roles), 404, 409 (account deleted, or
+the new roles carry permissions and the account has no 2FA), 422
 (`roles` missing, too many, or an unknown role name).
 
 #### `GET` / `DELETE /api/v1/admin/users/{userID}/sessions` — an account's sessions

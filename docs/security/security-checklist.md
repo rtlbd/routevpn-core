@@ -35,10 +35,31 @@ Use this for every pull request, and fully before each release. Items marked
 
 ## Before production (Phase 7 gate)
 
-- [ ] Penetration test / external review
-- [ ] Separate DB roles: migration owner vs. application (no DDL, audit append-only)
-- [ ] TLS to PostgreSQL if not co-located. Valkey ACL file instead of command-line password.
-- [ ] Backups encrypted and restore tested ([backup-restore.md](../operations/backup-restore.md))
-- [ ] Certificate expiry alerting
-- [ ] Incident response runbook and on-call
-- [ ] GitHub Actions pinned to commit SHAs. Branch protection with required checks.
+Status after Phase 7. Ticked items are implemented and tested; unticked ones
+are open.
+
+- [ ] **Penetration test or external review.** Not done: it needs a third
+  party. Phase 7 ran an independent **internal** white-box review
+  ([security-testing.md](../testing/security-testing.md#phase-7-hardening))
+  and added a weekly OWASP ZAP baseline workflow (`dast.yml`), which has
+  not run yet.
+- [x] **Separate database roles.** A migration owner and an application
+  role (no DDL, append-only tables INSERT/SELECT only). Refused in
+  production otherwise
+  ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)).
+- [x] **TLS to PostgreSQL, and a Valkey ACL file.** Production requires
+  `sslmode=verify-full`/`verify-ca` unless explicitly co-located, which was
+  tested against a TLS-only server. Valkey uses an ACL file with a hashed
+  password and no dangerous commands.
+- [x] **Backups encrypted and the restore tested.** `scripts/backup.sh`
+  (age) and `scripts/restore.sh`, drilled
+  ([backup-restore.md](../operations/backup-restore.md#testing)).
+- [ ] **Certificate expiry alerting.** Node gateway certificates: alerted.
+  The edge (Nginx) certificate needs an external probe, which is not
+  included.
+- [ ] **Incident response.** The runbook is written
+  ([incident-response.md](../operations/incident-response.md)); an on-call
+  rota is an organisational step.
+- [ ] **GitHub.** Actions are pinned to commit SHAs (done). Branch
+  protection with required checks is a repository setting for the owner
+  to enable.

@@ -1,0 +1,83 @@
+# DAST: OWASP ZAP baseline scan (passive, unauthenticated) of the public API
+# through Nginx, on a throwaway compose stack. Weekly and on demand; not on
+# every pull request (it is slow and not a correctness gate).
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. No secrets are used.
+# Findings are triaged in configs/zap/rules.tsv (docs/testing/security-testing.md).
+
+name: dast
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dast
+  cancel-in-progress: false
+
+env:
+  GOFLAGS: -mod=readonly
+
+jobs:
+  zap-baseline:
+    name: OWASP ZAP baseline
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: routevpn-dast-${{ github.run_id }}
+      ROUTEVPN_IMAGE: routevpn-core:dast-${{ github.run_id }}
+      HTTP_PORT: "28080"
+      POSTGRES_HOST_PORT: "25432"
+      VALKEY_HOST_PORT: "26379"
+      MAILPIT_UI_PORT: "28025"
+      MAILPIT_SMTP_PORT: "21025"
+      NODEGW_PORT: "29443"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Generate throwaway secrets and development PKI
+        run: ./scripts/gen-dev-env.sh
+      - name: Start stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: ZAP baseline scan
+        # The scanner joins the edge network and targets Nginx, as an
+        # Internet client would. The OpenAPI document seeds the spider.
+        run: |
+          mkdir -p zap && chmod 777 zap
+          cp configs/zap/rules.tsv zap/rules.tsv
+          cp api/openapi/openapi.yaml zap/openapi.yaml
+          docker run --rm --network "${COMPOSE_PROJECT_NAME}_edge" -v "$PWD/zap:/zap/wrk" \
+            ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af zap-api-scan.py \
+            -t /zap/wrk/openapi.yaml -f openapi -O http://nginx:8080 \
+            -c rules.tsv -r report.html -J report.json -I
+      - name: Fail on high-risk alerts
+        # -I above keeps ZAP from failing on warnings; high-risk alerts fail here.
+        run: |
+          python3 - <<'EOF'
+          import json, sys
+          r = json.load(open("zap/report.json"))
+          high = [a["name"] for s in r.get("site", []) for a in s.get("alerts", []) if a.get("riskcode") == "3"]
+          print("high-risk alerts:", high or "none")
+          sys.exit(1 if high else 0)
+          EOF
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: zap-report
+          path: zap/report.*
+          if-no-files-found: ignore
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose down -v
+          docker rmi "$ROUTEVPN_IMAGE" || true

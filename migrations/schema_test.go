@@ -74,7 +74,7 @@ func TestIdentityConstraintsRejectInvalidState(t *testing.T) {
 }
 
 func TestAuditLogIsAppendOnly(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, _ := dbtest.NewMigratedOwnerPool(t) // the triggers bind even the owner
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `INSERT INTO audit_logs (occurred_at, actor_type, action, prev_hash, hash)
 		VALUES (now(), 'system', 'test.event', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'))`); err != nil {
@@ -298,7 +298,7 @@ func TestNodeConstraintsRejectInvalidState(t *testing.T) {
 }
 
 func TestBusinessLedgersAreAppendOnly(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, _ := dbtest.NewMigratedOwnerPool(t) // the triggers bind even the owner
 	ctx := context.Background()
 	var userID, planID, invID, payID, resID uuid.UUID
 	must := func(q string, dst *uuid.UUID, args ...any) {
@@ -340,11 +340,16 @@ func TestBusinessLedgersAreAppendOnly(t *testing.T) {
 				t.Errorf("%q: want append-only rejection, got %v", q, err)
 			}
 		}
-		// Row triggers for UPDATE and DELETE call ledger_reject_change().
+		// Row triggers for UPDATE and DELETE call ledger_reject_change(), or
+		// for the usage ledger usage_ledger_guard() (retention, 00021).
+		guard := "ledger_reject_change"
+		if table == "usage_ledger" {
+			guard = "usage_ledger_guard"
+		}
 		var n int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_trigger tg JOIN pg_proc p ON p.oid = tg.tgfoid
-			WHERE tg.tgrelid = $1::regclass AND p.proname = 'ledger_reject_change'
-			  AND tg.tgtype & 1 = 1 AND tg.tgtype & 8 = 8 AND tg.tgtype & 16 = 16`, table).Scan(&n); err != nil || n != 1 {
+			WHERE tg.tgrelid = $1::regclass AND p.proname = $2
+			  AND tg.tgtype & 1 = 1 AND tg.tgtype & 8 = 8 AND tg.tgtype & 16 = 16`, table, guard).Scan(&n); err != nil || n != 1 {
 			t.Errorf("%s: row UPDATE/DELETE trigger count %d %v", table, n, err)
 		}
 	}
@@ -353,3 +358,157 @@ func TestBusinessLedgersAreAppendOnly(t *testing.T) {
 		t.Fatalf("ledger rows after the attempts: %d %v", n, err)
 	}
 }
+
+// appendOnly lists the tables the application may only read and append to.
+var appendOnly = map[string]bool{
+	"audit_logs": true, "subscription_history": true, "transactions": true,
+	"invoice_lines": true, "reseller_transactions": true, "usage_ledger": true,
+}
+
+// TestAppRolePrivileges pins the application role's privileges on every
+// table (ADR-0022). A new append-only table must be added to appendOnly and
+// have UPDATE and DELETE revoked in its migration.
+func TestAppRolePrivileges(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	owner := dbtest.OwnerPool(t, dsn)
+	ctx := context.Background()
+
+	rows, err := owner.Query(ctx, `SELECT c.relname,
+		has_table_privilege('routevpn_app', c.oid, 'SELECT'), has_table_privilege('routevpn_app', c.oid, 'INSERT'),
+		has_table_privilege('routevpn_app', c.oid, 'UPDATE'), has_table_privilege('routevpn_app', c.oid, 'DELETE'),
+		has_table_privilege('routevpn_app', c.oid, 'TRUNCATE'), has_table_privilege('routevpn_app', c.oid, 'REFERENCES'),
+		has_table_privilege('routevpn_app', c.oid, 'TRIGGER')
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for rows.Next() {
+		var name string
+		var sel, ins, upd, del, trunc, refs, trig bool
+		if err := rows.Scan(&name, &sel, &ins, &upd, &del, &trunc, &refs, &trig); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		want := [4]bool{true, true, true, true}
+		switch {
+		case name == "goose_db_version":
+			want = [4]bool{true, false, false, false}
+		case appendOnly[name]:
+			want = [4]bool{true, true, false, false}
+		}
+		if got := [4]bool{sel, ins, upd, del}; got != want || trunc || refs || trig {
+			t.Errorf("%s: SELECT/INSERT/UPDATE/DELETE = %v (want %v), TRUNCATE %t, REFERENCES %t, TRIGGER %t",
+				name, got, want, trunc, refs, trig)
+		}
+	}
+	rows.Close()
+	if seen < 50 {
+		t.Fatalf("only %d tables checked", seen)
+	}
+	for name := range appendOnly {
+		var exists bool
+		if err := owner.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil || !exists {
+			t.Fatalf("append-only table %s missing: %v", name, err)
+		}
+	}
+
+	// What the application role is refused, whatever the triggers say.
+	var user string
+	if err := pool.QueryRow(ctx, `SELECT current_user`).Scan(&user); err != nil || user != dbtest.AppUser {
+		t.Fatalf("connected as %q: %v", user, err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE intruder (id int)`,
+		`ALTER TABLE users ADD COLUMN intruder int`,
+		`DROP TABLE jobs`,
+		`TRUNCATE jobs`,
+		`ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`,
+		`UPDATE audit_logs SET action = 'x'`,
+		`DELETE FROM usage_ledger`,
+		`DELETE FROM goose_db_version`,
+		`CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+		`CREATE ROLE intruder`,
+		`CREATE TEMP TABLE intruder (id int)`,
+	} {
+		_, err := pool.Exec(ctx, q)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Errorf("%q: want insufficient_privilege, got %v", q, err)
+		}
+	}
+	// Without grant options a GRANT only warns ("no privileges were
+	// granted"): check that it had no effect.
+	if _, err := pool.Exec(ctx, `GRANT SELECT ON users TO PUBLIC`); err != nil {
+		t.Logf("grant refused: %v", err)
+	}
+	var public bool
+	if err := owner.QueryRow(ctx, `SELECT has_table_privilege('public', 'users', 'SELECT')`).Scan(&public); err != nil || public {
+		t.Fatalf("the application role granted access to PUBLIC: %v %v", public, err)
+	}
+	// Ordinary work is allowed.
+	if _, err := pool.Exec(ctx, `INSERT INTO audit_logs (occurred_at, actor_type, action, prev_hash, hash)
+		VALUES (now(), 'system', 'test.event', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'))`); err != nil {
+		t.Fatalf("append to the audit log: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT max(version_id) FROM goose_db_version`); err != nil {
+		t.Fatalf("read the schema version: %v", err)
+	}
+}
+
+// TestPruneUsageLedgerCannotBeHijacked: prune_usage_ledger runs with the
+// owner's rights, so nothing the caller controls may change what it touches.
+// PostgreSQL searches the caller's temporary schema first unless search_path
+// lists pg_temp explicitly; a temporary "usage_ledger" with a trigger would
+// then run the caller's code as the owner (found in the Phase 7 review).
+// The application role cannot create temporary tables at all; this test
+// grants it that right to prove the function is safe on its own.
+func TestPruneUsageLedgerCannotBeHijacked(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	owner := dbtest.OwnerPool(t, dsn)
+	ctx := context.Background()
+
+	var temp bool
+	if err := pool.QueryRow(ctx, `SELECT has_database_privilege(current_user, current_database(), 'TEMPORARY')`).Scan(&temp); err != nil || temp {
+		t.Fatalf("the application role may create temporary tables: %v %v", temp, err)
+	}
+	var db string
+	if err := owner.QueryRow(ctx, `SELECT current_database()`).Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `GRANT TEMPORARY ON DATABASE `+pgxIdent(db)+` TO `+dbtest.AppUser); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx) // temporary objects live in one session
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, q := range []string{
+		`CREATE TEMP TABLE usage_ledger (id bigint, recorded_at timestamptz)`,
+		`INSERT INTO pg_temp.usage_ledger VALUES (1, now() - interval '200 days')`,
+		`CREATE FUNCTION pg_temp.hijack() RETURNS trigger LANGUAGE plpgsql AS
+			'BEGIN RAISE EXCEPTION ''hijacked: running as %'', current_user; END'`,
+		`CREATE TRIGGER hijack BEFORE DELETE ON pg_temp.usage_ledger FOR EACH ROW EXECUTE FUNCTION pg_temp.hijack()`,
+	} {
+		if _, err := conn.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var n int64
+	if err := conn.QueryRow(ctx, `SELECT prune_usage_ledger(now() - interval '100 days', 10)`).Scan(&n); err != nil {
+		t.Fatalf("prune ran the caller's code: %v", err)
+	}
+	var left int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_temp.usage_ledger`).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("the temporary table was touched: %d %v", left, err)
+	}
+	var cfg []string
+	if err := owner.QueryRow(ctx, `SELECT proconfig FROM pg_proc WHERE proname = 'prune_usage_ledger'`).Scan(&cfg); err != nil ||
+		len(cfg) != 1 || !strings.HasSuffix(cfg[0], ", pg_temp") {
+		t.Fatalf("search_path of prune_usage_ledger: %v %v", cfg, err)
+	}
+}
+
+func pgxIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }

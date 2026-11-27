@@ -126,7 +126,8 @@ changes take effect **immediately**, not when the access token expires
   password policy (a rejected password leaves the token usable), then in one
   transaction consumes the token, sets the hash, confirms the e-mail address
   (the token proves inbox control), revokes **every** session and audits
-  `auth.password_reset_completed`. The login failure counter is reset.
+  `auth.password_reset_completed`. The login failure counter is reset. If the
+  account was still unverified, any second factor is deleted (see above).
 - Invitations (`POST /admin/users`, permission `users:create`) create an
   account without a password (`password_hash = '!'`, which never verifies) and
   the `customer` role, and send a reset token with purpose `invite` (72 h).
@@ -145,14 +146,26 @@ changes take effect **immediately**, not when the access token expires
 
 | Operation | Requires | Effect |
 |---|---|---|
-| setup | session | new pending secret (replaces an unfinished one); refused when enabled |
-| enable | current TOTP code | enabled, 10 recovery codes returned once, **every other session revoked** |
+| setup | session, **verified e-mail address** | new pending secret (replaces an unfinished one); refused when enabled |
+| enable | **password** + current TOTP code, verified e-mail address | enabled, 10 recovery codes returned once, **every other session revoked** |
 | disable | password + TOTP or recovery code | secret and codes deleted, every other session revoked |
 | recovery-codes | current TOTP code (recovery codes not accepted) | 10 new codes replace the old ones |
 
 Revoking the other sessions on enable guarantees that every session of an
 account with 2FA either passed the second factor at login or is the session
 that enrolled it. The staff 2FA requirement relies on this.
+
+Two rules added after the Phase 7 security review:
+- **Enable requires the password.** A stolen session alone cannot bind the
+  attacker's authenticator to the account. That would sign out every other
+  session and survive a password reset.
+- **Enrolment requires a verified address.** A pending account can be
+  created by anyone for any address. If it could enrol an authenticator,
+  the address's owner would be locked out after resetting the password.
+  For the same reason, a password reset of an account that was still
+  `pending_verification` deletes any second factor (audited as
+  `was_unverified`). A reset of a verified account keeps it, so a reset is
+  never a way around 2FA.
 
 ## Rate limits
 
@@ -165,8 +178,9 @@ processed without brute-force protection.
 |---|---|---|
 | `auth.register.ip` | 10 / hour | client IP |
 | `auth.login.ip` | 20 / minute | client IP |
-| `auth.login.failures` | 5 failures / 15 minutes | normalised address (any input) |
+| `auth.login.failures` | 5 attempts / 15 minutes; a successful sign-in resets it | normalised address (any input) |
 | `auth.mfa_verify.ip` | 10 / minute | client IP |
+| `auth.mfa_failures.user` | 10 second-factor attempts / hour; a correct code resets it. While exhausted, sign-in with the right password gets `429` instead of a new challenge | account |
 | `auth.refresh.ip` | 60 / minute | client IP |
 | `auth.token.ip` | 10 / minute | client IP (verify-email, reset-password) |
 | `auth.forgot.ip` | 5 / hour | client IP |
@@ -175,6 +189,13 @@ processed without brute-force protection.
 | `auth.password_change.user` | 5 / 15 minutes | account |
 | `auth.mfa_manage.user` | 10 / 15 minutes | account (all 2FA management operations) |
 | `auth.account_delete.user` | 5 / 15 minutes | account |
+
+Per-account counters are **reserved before the check**: the attempt is
+counted atomically (`INCR`) before the password or code is verified, and a
+success resets the counter. Counting only failures after the check would
+let concurrent attempts all pass it before any was counted (Phase 7
+review: 60 concurrent wrong passwords were all checked). Each challenge
+also allows at most 5 attempts.
 
 Nginx adds a coarse edge limit on `/api/v1/auth/` (5 r/s per IP, burst 20).
 The client IP is taken from `X-Forwarded-For` only when the peer is in

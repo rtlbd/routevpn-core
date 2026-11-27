@@ -4,6 +4,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -83,7 +84,35 @@ func Connect(ctx context.Context, cfg config.Config, applicationName string, log
 		slog.String("host", pc.ConnConfig.Host),
 		slog.String("database", pc.ConnConfig.Database),
 		slog.Int("max_conns", int(pc.MaxConns)))
+	if err := checkLeastPrivilege(ctx, pool, cfg, log); err != nil {
+		pool.Close()
+		return nil, err
+	}
 	return pool, nil
+}
+
+// ErrPrivilegedRole refuses to run a service as a privileged role in
+// production.
+var ErrPrivilegedRole = errors.New("database: the service is connected as a superuser or schema owner; " +
+	"connect as the least-privileged application role (DATABASE_APP_USER, docs/operations/configuration.md) " +
+	"or set DATABASE_ALLOW_PRIVILEGED_ROLE=true")
+
+// checkLeastPrivilege refuses (in production) or warns about a privileged
+// connection role (ADR-0022).
+func checkLeastPrivilege(ctx context.Context, db DBTX, cfg config.Config, log *slog.Logger) error {
+	rc, err := CheckRole(ctx, db)
+	if err != nil {
+		return fmt.Errorf("database: check the connection role: %w", err)
+	}
+	if !rc.Privileged {
+		return nil
+	}
+	if cfg.Env.IsProduction() && !cfg.Database.AllowPrivilegedRole {
+		return ErrPrivilegedRole
+	}
+	log.Warn("connected to postgresql as a privileged role; the application role is recommended",
+		slog.String("role", rc.User))
+	return nil
 }
 
 // Ping checks connectivity by executing a trivial query (stronger than a

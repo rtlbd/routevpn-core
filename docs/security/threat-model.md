@@ -24,8 +24,8 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 
 | # | Boundary | Threat (STRIDE) | Mitigation | Status |
 |---|---|---|---|---|
-| T1 | Internet → API | Credential stuffing / brute force (S) | Edge per-IP limit (stricter on `/api/v1/auth/`). Per-IP limits and a per-address failure counter (5 / 15 min, also for unknown addresses) in Valkey, **fail closed** (503) if Valkey is down. Argon2id (64 MiB, t=3) with bounded concurrency slows offline cracking. Per-code limits on MFA challenges (5 attempts). | **M** (tested) |
-| T2 | Internet → API | Token theft and replay (S) | 15-min EdDSA access tokens checked against the session on every request. Refresh rotation; reuse after a 2 s window revokes the session. Tokens stored only as SHA-256. TOTP step replay rejected. TLS only, HSTS. | **M** (tested) |
+| T1 | Internet → API | Credential stuffing / brute force (S) | Edge per-IP limit (stricter on `/api/v1/auth/`). Per-IP limits and a per-address failure counter (5 / 15 min, also for unknown addresses) in Valkey, **fail closed** (503) if Valkey is down. Argon2id (64 MiB, t=3) with bounded concurrency slows offline cracking. Per-code limits on MFA challenges (5 attempts) and **per account** (10 second-factor attempts an hour, Phase 7). Per-account counters are reserved atomically **before** the check, so concurrent attempts cannot exceed them (Phase 7 review). | **M** (tested) |
+| T2 | Internet → API | Token theft and replay (S) | 15-min EdDSA access tokens checked against the session on every request. Refresh rotation; reuse after a 2 s window revokes the session. Tokens stored only as SHA-256. TOTP step replay rejected. TLS only, HSTS. A stolen session cannot enrol an authenticator: enabling 2FA needs the password (Phase 7). Staff roles need 2FA first, and enrolment needs a verified address. | **M** (tested) |
 | T3 | Internet → API | IP spoofing via X-Forwarded-For to evade limits or poison audit (S/R) | Nginx overwrites XFF. The API trusts XFF only from `HTTP_TRUSTED_PROXIES` and walks right to left. | **M** (tested) |
 | T4 | Internet → API | Injection (SQL, header, log) (T) | Parameterised SQL only. Request and correlation IDs restricted to `[A-Za-z0-9._:-]`. JSON logs. | **M** |
 | T5 | Internet → API | Mass assignment / unexpected fields (T) | Strict decoding rejects unknown fields. Separate DTOs. | **M** |
@@ -38,7 +38,7 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T12 | Core ↔ Agent | Compromised node escalates (E) | A node certificate authenticates only that node; the Agent API offers only enrolment, renewal of its own certificate and its own heartbeats. Nodes cannot change their administrative state. Phase 5: a node can complete only commands addressed to it, and report handshakes only for its own `provisioning`/`active` peers (others are ignored and counted). Engine info is strictly validated, and the client configuration is rendered only from validated values. A node never receives another node's peers. | **M** (tested) |
 | T13 | Node | 3x-ui panel exposed (I/E) | Bound to localhost. Credentials stay node-local. The Agent is the only client. Firewall guidance. | P5 |
 | T14 | Data | Client private key exposure (I) | Never received or stored (ADR-0007): registration accepts only a public key; a `private_key` field is rejected (strict decoding); logs redact such keys. | **M** (tested) |
-| T15 | Data | Audit tampering (T/R) | UPDATE/DELETE/TRUNCATE triggers, SHA-256 hash chain, `admin audit-verify`. Separate DB grants in Phase 7; a superuser can still rewrite the chain (anchor hashes externally if that matters). | **M** (tested), P7 (grants) |
+| T15 | Data | Audit tampering (T/R) | UPDATE/DELETE/TRUNCATE triggers, SHA-256 hash chain, `admin audit-verify`. Since Phase 7 the services' database role has only INSERT and SELECT on the audit log and ledgers, and cannot disable triggers (grants tested); the chain is verified daily and alerted on. A database superuser can still rewrite the chain (anchor hashes externally if that matters). | **M** (tested) |
 | T16 | Queue | Duplicate side effects from retries (T) | At-least-once queue with idempotent handlers, idempotency keys, generation fencing. | **M** (queue), P5 (handlers) |
 | T17 | Supply chain | Vulnerable or malicious dependency or image (T/E) | Pinned toolchain and images, `go mod verify`, govulncheck, Trivy, Dependabot, distroless runtime. | **M** |
 | T18 | Containers | Container breakout impact (E) | Non-root, read-only FS, `cap_drop: ALL`, `no-new-privileges`, internal backend network in production. | **M** |
@@ -68,13 +68,20 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 
 ## Residual and accepted risks
 
-- **A1:** Single-host deployment is a single point of failure (Phase 7 HA).
+- **A1:** Single-host deployment is a single point of failure. The HA
+  design ([high-availability.md](../architecture/high-availability.md)) is
+  not deployed. A host loss is recovered from backup (drilled: 28.6 s and 31 s
+  restores, RPO up to a day without WAL archiving).
 - **A2:** In-container PostgreSQL and Valkey traffic is plaintext on a
   private Docker network (`DATABASE_ALLOW_INSECURE=true` must be set
-  explicitly in production). Use TLS when the database is remote.
-- **A3:** Valkey's password is visible in `docker inspect` on the host when
-  passed via the compose command line. Use an ACL file mounted as a secret
-  in production.
+  explicitly in production). Since Phase 7, a remote database must use
+  `sslmode=verify-full` or `verify-ca`: production refuses anything else.
+- **A3:** Since Phase 7, Valkey's password is no longer on a command line,
+  where `ps` showed it: it goes into an ACL file holding its SHA-256 at
+  start. Dangerous commands are denied. The password is still in the
+  containers' environment (`docker inspect`, available to Docker
+  administrators, who are root-equivalent on the host anyway), as are the
+  database passwords.
 - **A4:** Timing side channels on `forgot-password` and on registration of an
   existing address: those paths do slightly different database work (a job
   insert, or a notice) and may be distinguishable with many precise
@@ -98,7 +105,7 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 - **A10:** A node's health is what its Agent reports plus heartbeat timing;
   a compromised Agent can claim to be healthy. Command results and
   reconciliation give some independent signal, but a compromised Agent can
-  forge those too. Independent probing is Phase 7.
+  forge those too. Independent probing of nodes is not implemented.
 - **A11:** Correct revocation relies on the Agent honouring generations and
   tombstones. The Core limits the damage of an Agent that does not:
   follow-up reconciliation, plus periodic reconciliation every 15 minutes.

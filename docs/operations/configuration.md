@@ -18,8 +18,11 @@ change as any variable.**
 |---|---|---|---|---|
 | `APP_ENV` | `development` | development, test, staging, production | A W G M C | Enables production validation rules |
 | `LOG_LEVEL` | `info` | debug, info, warn, error | A W G M C | Minimum log level |
-| `DATABASE_URL` 🔑 | — (**required**) | `postgres://` or `postgresql://` URL | A W G M C | PostgreSQL connection. Production rejects `sslmode=disable` unless `DATABASE_ALLOW_INSECURE=true`. |
-| `DATABASE_ALLOW_INSECURE` | `false` | bool | A W G M C | Explicitly accept a plaintext DB connection in production (co-located private network only) |
+| `DATABASE_URL` 🔑 | — (**required**) | `postgres://` or `postgresql://` URL | A W G M C | PostgreSQL connection. `migrate` connects as the owner; the other processes connect as the least-privileged application role ([ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md)). **Since Phase 7, production requires `sslmode=verify-full` or `verify-ca`** (with `sslrootcert=/path/ca.crt`), unless `DATABASE_ALLOW_INSECURE=true`. `disable`, `allow`, `prefer`, `require` and an unset `sslmode` do not verify the server. |
+| `DATABASE_ALLOW_INSECURE` | `false` | bool | A W G M C | Explicitly accept a connection that does not verify the server in production (a database on the same host or a private network only) |
+| `DATABASE_ALLOW_PRIVILEGED_ROLE` | `false` | bool | A W G C | Phase 7. A service whose connection role is a superuser, owns the schema, or can create roles or databases is **refused in production** (warned elsewhere). Set to `true` only for a deliberate exception. |
+| `DATABASE_APP_USER` | — | lower-case role name (`[a-z_][a-z0-9_]*`, ≤ 63), not `routevpn_app` | M | Phase 7. When set, `migrate up` creates or updates this login role as a member of `routevpn_app`, the role the services use. It needs CREATEROLE. |
+| `DATABASE_APP_PASSWORD` 🔑 | — | ≥ 16 characters; required with `DATABASE_APP_USER` | M | The application role's password. It is sent to PostgreSQL as a SCRAM-SHA-256 verifier, never in plaintext. |
 | `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W G C | Pool maximum |
 | `DATABASE_MIN_CONNS` | `2` | 0–1000, ≤ max | A W G C | Pool minimum |
 | `DATABASE_MAX_CONN_LIFETIME` | `1h` | 1m–24h | A W G C | Connection recycling (±10% jitter) |
@@ -153,6 +156,21 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
 
+### Data retention (worker, Phase 7)
+
+The hourly `data_retention` task deletes rows older than these windows, in
+batches ([ADR-0023](../architecture/architecture-decisions/0023-data-retention.md)).
+`0` keeps a table forever. The audit log, money ledgers, invoices, payments
+and usage totals are never pruned.
+
+| Variable | Default | Range | Deletes |
+|---|---|---|---|
+| `RETENTION_USAGE_LEDGER_DAYS` | `400` | 0 or 90–3650 | usage-ledger samples (daily and per-term totals stay) |
+| `RETENTION_NOTIFICATIONS_DAYS` | `90` | 0 or 7–3650 | sent, failed and skipped notifications (never pending ones) |
+| `RETENTION_PAYMENT_EVENTS_DAYS` | `30` | 0 or 7–3650 | processed webhook events |
+| `RETENTION_VPN_SESSIONS_DAYS` | `180` | 0 or 7–3650 | ended VPN sessions |
+| `RETENTION_PEER_EVENTS_DAYS` | `180` | 0 or 7–3650 | peer state history |
+
 ## E-mail (worker)
 
 Loaded by `cmd/worker` only; the worker does not start without `SMTP_HOST`,
@@ -257,8 +275,12 @@ The root CA key is never mounted into any container; only its certificate
 
 ## Compose-only variables (`.env`)
 
-Read by `compose.yaml`, not by the binaries: `POSTGRES_USER`,
-`POSTGRES_PASSWORD` 🔑 (must be URL-safe), `POSTGRES_DB`,
+Read by `compose.yaml`, not by the binaries: `POSTGRES_USER` and
+`POSTGRES_PASSWORD` 🔑 (the owner, used by `migrate` only; URL-safe),
+`POSTGRES_APP_USER` (default `routevpn_app_user`) and `POSTGRES_APP_PASSWORD` 🔑
+(the application role the services connect as, provisioned by `migrate`;
+URL-safe, ≥ 16 characters; `scripts/gen-dev-env.sh` adds both to an existing
+`.env`), `POSTGRES_DB`,
 `POSTGRES_HOST_PORT`, `DATABASE_SSLMODE`, `VALKEY_HOST_PORT`,
 `VALKEY_MAXMEMORY`, `HTTP_BIND`, `HTTP_PORT`, `PUBLIC_BIND` (production
 override), `TLS_CERT_DIR` (production), `ROUTEVPN_IMAGE`, `VERSION`,
@@ -296,6 +318,8 @@ must not be on the host at all ([pki.md](pki.md)).
 | `ROUTEVPN_E2E_BASE_URL` | `tests/e2e` (build tag `e2e`) |
 | `ROUTEVPN_E2E_MAILPIT_URL` | `tests/e2e` identity flows (Mailpit API, e.g. `http://127.0.0.1:8025`); they skip without it |
 | `ROUTEVPN_E2E_ADMIN_EMAIL`, `ROUTEVPN_E2E_ADMIN_PASSWORD` | `tests/e2e` superadmin flow (account created with `admin create-superadmin`) |
+| `ROUTEVPN_E2E_PROMETHEUS_URL`, `ROUTEVPN_E2E_GRAFANA_URL`, `ROUTEVPN_E2E_GRAFANA_PASSWORD` | `tests/e2e` `TestDashboardQueries` (stack with `--profile observability`); it skips without the Prometheus URL |
+| `LOAD_ADMIN_EMAIL`, `LOAD_ADMIN_PASSWORD`, `LOAD_USERS`, `LOAD_NODES`, `DURATION`, `READ_RATE`, `AUTH_RATE` | `tests/load/run.sh` ([load-testing.md](../testing/load-testing.md)) |
 | `ROUTEVPN_E2E_NODEGW_ADDR`, `ROUTEVPN_E2E_NODE_CA_FILE` | `tests/e2e` node enrolment and heartbeat flow: the gateway's `host:port` and the root CA certificate the test client trusts (`make e2e` defaults: `127.0.0.1:9443` and the absolute path of `secrets/pki/root/root.crt`, since `go test` runs in `tests/e2e`); it skips without them |
 
 ## Nginx

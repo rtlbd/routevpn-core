@@ -37,6 +37,7 @@ var (
 	ErrForbidden           = errors.New("auth: forbidden")
 	ErrSelfAction          = errors.New("auth: use the profile endpoints for your own account")
 	ErrSamePassword        = errors.New("auth: new password must differ from the current one")
+	ErrEmailNotVerified    = errors.New("auth: verify the e-mail address first")
 )
 
 // Lifetimes of single-use tokens.
@@ -234,16 +235,17 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 	}
 	norm, normErr := users.NormalizeEmail(email)
 	key := emailKey(norm, email)
-	d, err := s.limiter.Exceeded(ctx, ruleLoginFailures, key)
-	if err != nil {
-		return nil, ErrUnavailable
-	}
-	if !d.Allowed {
+	// Every attempt is counted before the password is checked, atomically,
+	// and a successful login resets the counter. Checking first and counting
+	// only failures afterwards would let concurrent attempts all pass the
+	// check before any of them is counted.
+	if err := s.hit(ctx, ruleLoginFailures, key); err != nil {
 		s.observe("login", "rate_limited")
-		return nil, &RateLimitError{RetryAfter: d.RetryAfter}
+		return nil, err
 	}
 
 	var u *users.User
+	var err error
 	if normErr == nil {
 		u, err = users.GetByEmail(ctx, s.pool, norm)
 		if err != nil && !errors.Is(err, users.ErrNotFound) {
@@ -252,7 +254,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 	}
 	if u == nil || u.Status == users.StatusDeleted {
 		s.hasher.DummyVerify(ctx, password)
-		s.loginFailed(ctx, key, norm, nil, "unknown_account")
+		s.loginFailed(ctx, norm, nil, "unknown_account")
 		return nil, ErrInvalidCredentials
 	}
 	ok, rehash, verr := s.hasher.Verify(ctx, u.PasswordHash, password)
@@ -260,7 +262,7 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 		s.log.ErrorContext(ctx, "stored password hash is unusable", slog.String("user_id", u.ID.String()), slog.String("error", verr.Error()))
 	}
 	if !ok {
-		s.loginFailed(ctx, key, norm, u, "wrong_password")
+		s.loginFailed(ctx, norm, u, "wrong_password")
 		return nil, ErrInvalidCredentials
 	}
 	if u.Status == users.StatusSuspended {
@@ -285,6 +287,16 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 		return nil, err
 	}
 	if mfa {
+		// No new challenge while the account's second-factor guesses are
+		// exhausted (the password was right, so this reveals nothing new).
+		d, err := s.limiter.Exceeded(ctx, ruleMFAFailuresUser, "user:"+u.ID.String())
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+		if !d.Allowed {
+			s.observe("login", "rate_limited")
+			return nil, &RateLimitError{RetryAfter: d.RetryAfter}
+		}
 		plain, hash, err := NewOpaqueToken()
 		if err != nil {
 			return nil, err
@@ -311,11 +323,10 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 	return &LoginResult{Tokens: pair}, nil
 }
 
-func (s *Service) loginFailed(ctx context.Context, key, norm string, u *users.User, reason string) {
+// loginFailed records a failed attempt. It was already counted against the
+// limit before the password check.
+func (s *Service) loginFailed(ctx context.Context, norm string, u *users.User, reason string) {
 	s.observe("login", "failed")
-	if _, err := s.limiter.Hit(ctx, ruleLoginFailures, key); err != nil {
-		s.log.WarnContext(ctx, "could not record login failure", slog.String("error", err.Error()))
-	}
 	e := audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.login_failed"}.With("reason", reason)
 	if u != nil {
 		e = e.Target("user", u.ID.String())
@@ -383,6 +394,22 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string) (*TokenP
 	if err != nil {
 		return nil, ErrInvalidMFAToken
 	}
+	// Count the guess against the account before checking it (atomically,
+	// so concurrent guesses cannot all pass). A correct code resets the
+	// counter.
+	owner, found, err := s.repo.challengeOwner(ctx, s.pool, hash)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		s.observe("mfa_verify", "failed")
+		return nil, ErrInvalidMFAToken
+	}
+	userKey := "user:" + owner.String()
+	if err := s.hit(ctx, ruleMFAFailuresUser, userKey); err != nil {
+		s.observe("mfa_verify", "rate_limited")
+		return nil, err
+	}
 	var pair *TokenPair
 	var userID uuid.UUID
 	var outcome error
@@ -391,7 +418,7 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string) (*TokenP
 		if err != nil {
 			return err
 		}
-		if c == nil || !c.Valid {
+		if c == nil || !c.Valid || c.UserID != owner {
 			outcome = ErrInvalidMFAToken
 			return nil
 		}
@@ -441,6 +468,9 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string) (*TokenP
 	}
 	if err := s.issueAccess(pair, userID); err != nil {
 		return nil, err
+	}
+	if err := s.limiter.Reset(ctx, ruleMFAFailuresUser, userKey); err != nil {
+		s.log.WarnContext(ctx, "could not reset second-factor failure counter", slog.String("error", err.Error()))
 	}
 	s.observe("mfa_verify", "succeeded")
 	return pair, nil
@@ -717,6 +747,15 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 		if err := users.SetPasswordHash(ctx, tx, uid, newHash); err != nil {
 			return err
 		}
+		// Whoever set up a never-verified account did not prove control of
+		// the inbox: drop any second factor they enrolled, so a
+		// pre-registered account cannot lock out the address's owner.
+		unverified := locked.Status == users.StatusPendingVerification
+		if unverified {
+			if err := s.repo.deleteTOTP(ctx, tx, uid); err != nil {
+				return err
+			}
+		}
 		if err := users.MarkEmailVerified(ctx, tx, uid); err != nil {
 			return err
 		}
@@ -731,7 +770,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 			}
 		}
 		return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
-			With("purpose", purpose).With("sessions_revoked", n))
+			With("purpose", purpose).With("sessions_revoked", n).With("was_unverified", unverified))
 	})
 	if err != nil {
 		return err

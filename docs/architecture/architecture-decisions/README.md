@@ -28,5 +28,8 @@ ADR-NNNN*.
 | [0019](0019-agent-command-mailbox.md) | Agent commands through a PostgreSQL mailbox | Accepted |
 | [0020](0020-payment-provider-interface-and-ledgers.md) | Payment provider interface, server-side confirmation and append-only ledgers | Accepted |
 | [0021](0021-reset-safe-usage-accounting.md) | Reset-safe usage accounting from cumulative counters | Accepted |
+| [0022](0022-least-privilege-database-roles.md) | Least-privilege database roles | Accepted |
+| [0023](0023-data-retention.md) | Data retention by periodic, batched pruning | Accepted |
+| [0024](0024-release-supply-chain.md) | Release images with attested provenance, deployed by digest | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

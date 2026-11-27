@@ -11,8 +11,8 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 )
 
-// withMFA enrols 2FA for a signed-in user; the session that enrols counts
-// as MFA-verified.
+// withMFA enrols 2FA for a signed-in customer created by verifiedCustomer
+// (password e2ePassword); the session that enrols counts as MFA-verified.
 func withMFA(t *testing.T, access string) {
 	t.Helper()
 	setup := must(t, call(t, "POST", "/api/v1/profile/2fa/setup", access, nil), 200, "").data()
@@ -20,7 +20,7 @@ func withMFA(t *testing.T, access string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": auth.TOTPCode(secret, time.Now())}), 200, "")
+	must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": e2ePassword, "code": auth.TOTPCode(secret, time.Now())}), 200, "")
 }
 
 func TestPaymentsVouchersResellersAndNotifications(t *testing.T) {

@@ -160,7 +160,7 @@ func TestEmailConfig(t *testing.T) {
 		"http links":     {"SMTP_TLS_MODE": "starttls", "AUTH_EMAIL_LINK_BASE_URL": "http://app.example"},
 	} {
 		t.Run("production "+name, func(t *testing.T) {
-			env := map[string]string{"APP_ENV": "production", "DATABASE_URL": "postgres://a:b@db/x?sslmode=require"}
+			env := map[string]string{"APP_ENV": "production", "DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full"}
 			for k, v := range extra {
 				env[k] = v
 			}

@@ -87,7 +87,7 @@ func TestLoadDefaultsWorker(t *testing.T) {
 func TestMigrateDoesNotRequireValkey(t *testing.T) {
 	env := baseEnv()
 	env["APP_ENV"] = "production"
-	env["DATABASE_URL"] = "postgres://app:pw@db:5432/routevpn?sslmode=require"
+	env["DATABASE_URL"] = "postgres://app:pw@db:5432/routevpn?sslmode=verify-full"
 	if _, err := Load(testSource(t, env, nil), ComponentMigrate); err != nil {
 		t.Fatalf("migrate config must not require Valkey settings: %v", err)
 	}
@@ -169,13 +169,27 @@ func TestProductionRules(t *testing.T) {
 	}{
 		{
 			name:    "valkey password required",
-			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=require"},
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full"},
 			wantErr: "VALKEY_PASSWORD",
 		},
 		{
 			name:    "sslmode disable rejected",
 			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=disable", "VALKEY_PASSWORD": "x"},
-			wantErr: "sslmode=disable",
+			wantErr: "sslmode disable does not verify",
+		},
+		{
+			name:    "sslmode require rejected (no server verification)",
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=require", "VALKEY_PASSWORD": "x"},
+			wantErr: "sslmode require does not verify",
+		},
+		{
+			name:    "sslmode unset rejected (prefer)",
+			env:     map[string]string{"DATABASE_URL": "postgres://a:b@db/x", "VALKEY_PASSWORD": "x"},
+			wantErr: "unset (prefer)",
+		},
+		{
+			name: "sslmode verify-ca accepted",
+			env:  map[string]string{"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-ca", "VALKEY_PASSWORD": "x"},
 		},
 		{
 			name: "sslmode disable allowed explicitly",
@@ -187,7 +201,7 @@ func TestProductionRules(t *testing.T) {
 		{
 			name: "http cors origin rejected",
 			env: map[string]string{
-				"DATABASE_URL": "postgres://a:b@db/x?sslmode=require", "VALKEY_PASSWORD": "x",
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full", "VALKEY_PASSWORD": "x",
 				"HTTP_CORS_ALLOWED_ORIGINS": "http://admin.example.com",
 			},
 			wantErr: "https",
@@ -389,5 +403,75 @@ func TestVPNClientSettings(t *testing.T) {
 	env["VPN_CLIENT_MTU"] = "1"
 	if _, err := Load(testSource(t, env, nil), ComponentWorker); err != nil {
 		t.Fatalf("worker: %v", err)
+	}
+}
+
+func TestApplicationRoleSettings(t *testing.T) {
+	load := func(c Component, extra map[string]string, files map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, files), c)
+	}
+	cfg, err := load(ComponentMigrate, map[string]string{"DATABASE_APP_USER": "routevpn_app_user"},
+		map[string]string{"/run/secrets/app": "0123456789abcdef0123\n"})
+	if err == nil {
+		t.Fatal("DATABASE_APP_USER without a password accepted")
+	}
+	cfg, err = load(ComponentMigrate, map[string]string{"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD_FILE": "/run/secrets/app"},
+		map[string]string{"/run/secrets/app": "0123456789abcdef0123\n"})
+	if err != nil || cfg.Database.AppUser != "routevpn_app_user" || cfg.Database.AppPassword.Reveal() != "0123456789abcdef0123" {
+		t.Fatalf("app role from a secret file: %+v %v", cfg.Database, err)
+	}
+	for name, extra := range map[string]map[string]string{
+		"upper case":          {"DATABASE_APP_USER": "Routevpn", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"group role":          {"DATABASE_APP_USER": "routevpn_app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"leading digit":       {"DATABASE_APP_USER": "1app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"short password":      {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "short"},
+		"non-ASCII password":  {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "pässwörd-0123456789"},
+		"password with space": {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "pass word 0123456789"},
+		"password only":       {"DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+	} {
+		if _, err := load(ComponentMigrate, extra, nil); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), "0123456789abcdef0123") {
+			t.Errorf("%s: the error echoes the password: %v", name, err)
+		}
+	}
+	// Services: the privileged-role override, off by default; the app role
+	// settings are migrate-only and ignored elsewhere.
+	cfg, err = load(ComponentWorker, nil, nil)
+	if err != nil || cfg.Database.AllowPrivilegedRole || cfg.Database.AppUser != "" {
+		t.Fatalf("worker defaults: %+v %v", cfg.Database, err)
+	}
+	cfg, err = load(ComponentWorker, map[string]string{"DATABASE_ALLOW_PRIVILEGED_ROLE": "true"}, nil)
+	if err != nil || !cfg.Database.AllowPrivilegedRole {
+		t.Fatalf("override: %+v %v", cfg.Database, err)
+	}
+}
+
+func TestRetentionSettings(t *testing.T) {
+	load := func(extra map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, nil), ComponentWorker)
+	}
+	cfg, err := load(nil)
+	if err != nil || cfg.Retention != (RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30,
+		VPNSessionsDays: 180, PeerEventsDays: 180}) {
+		t.Fatalf("defaults: %+v %v", cfg.Retention, err)
+	}
+	if cfg, err := load(map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "0", "RETENTION_NOTIFICATIONS_DAYS": "7"}); err != nil ||
+		cfg.Retention.UsageLedgerDays != 0 || cfg.Retention.NotificationsDays != 7 {
+		t.Fatalf("keep forever / minimum: %+v %v", cfg.Retention, err)
+	}
+	for k, v := range map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "89", "RETENTION_PAYMENT_EVENTS_DAYS": "6",
+		"RETENTION_VPN_SESSIONS_DAYS": "3651", "RETENTION_PEER_EVENTS_DAYS": "-1"} {
+		if _, err := load(map[string]string{k: v}); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%s: %v", k, v, err)
+		}
 	}
 }
