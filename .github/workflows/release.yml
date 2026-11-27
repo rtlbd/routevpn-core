@@ -1,0 +1,113 @@
+# Release: on a version tag, build the image, gate it on Trivy, push it to
+# GHCR and attach signed build provenance and an SBOM (GitHub artifact
+# attestations, Sigstore-signed). Deployment pulls the image by digest and
+# stays a manual, documented step (docs/operations/deployment.md).
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. Only the workflow's
+# GITHUB_TOKEN is used (packages: write, attestations: write, id-token: write).
+
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, scan, push and attest the image
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tag
+        # Releases come from main only.
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$TAG is not on main"; exit 1; }
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Build image
+        run: |
+          docker build \
+            --build-arg VERSION="$TAG" \
+            --build-arg COMMIT="$GITHUB_SHA" \
+            --build-arg BUILD_TIME="$(git show -s --format=%cI "$GITHUB_SHA")" \
+            -t "$IMAGE:$TAG" .
+      - name: Verify image runs as non-root and reports its version
+        run: |
+          [ "$(docker image inspect "$IMAGE:$TAG" --format '{{.Config.User}}')" = "nonroot:nonroot" ]
+          docker run --rm "$IMAGE:$TAG" /app/api version | grep -F "$TAG"
+      - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.76.2 image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            --scanners vuln --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            "$IMAGE:$TAG"
+      - name: SBOM (SPDX)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.76.2 image --format spdx-json --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            "$IMAGE:$TAG" > sbom.spdx.json
+          test -s sbom.spdx.json
+      - name: Push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A job-local Docker configuration, so the token never stays on the runner.
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          mkdir -p "$DOCKER_CONFIG"
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$TAG"
+          digest=$(docker image inspect "$IMAGE:$TAG" --format '{{join .RepoDigests "\n"}}' | grep "^$IMAGE@" | cut -d@ -f2)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest"; exit 1; }
+          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
+          push-to-registry: true
+      - name: Attest SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ env.DIGEST }}
+          sbom-path: sbom.spdx.json
+          push-to-registry: true
+      - name: Summary
+        run: |
+          {
+            echo "### $TAG"
+            echo
+            echo "Image: \`$IMAGE@$DIGEST\`"
+            echo
+            echo "Verify: \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY\`"
+            echo
+            echo "Deploy by digest: set \`ROUTEVPN_IMAGE=$IMAGE@$DIGEST\` (docs/operations/deployment.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/docker-config"
+          docker rmi "$IMAGE:$TAG" >/dev/null 2>&1 || true

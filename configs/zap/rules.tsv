@@ -1,0 +1,3 @@
+# OWASP ZAP rule configuration for .github/workflows/dast.yml (tab-separated:
+# rule id, IGNORE|INFO|WARN|FAIL, rule name). Every entry needs a reason in
+# docs/testing/security-testing.md. None yet: the first report sets the baseline.
