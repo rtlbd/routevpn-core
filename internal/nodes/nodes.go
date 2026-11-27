@@ -1,0 +1,813 @@
+// Package nodes owns the VPN node fleet: inventory, administrative state,
+// enrolment with single-use tokens, node client certificates, heartbeats and
+// health. Design: docs/modules/nodes.md, docs/grpc/node-registration.md.
+//
+// The package is transport-neutral: the node gateway (internal/app/nodegw)
+// maps gRPC calls onto Register, Authenticate, Renew and Heartbeat, and the
+// REST API maps admin endpoints onto the Admin* methods.
+//
+// Locking order (deadlock freedom): the vpn_nodes row first, then its
+// enrolment token or certificate rows, then its vpn_node_status row, and
+// audit.Record last. Writers lock the node row with FOR NO KEY UPDATE, never
+// FOR UPDATE: heartbeats lock the status row and then, through the foreign
+// key of their sample, take FOR KEY SHARE on the node row, which FOR UPDATE
+// would block (a deadlock against Register, which locks node then status).
+package nodes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/pki"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// Permissions used by this module (members of the admin catalogue).
+const (
+	PermRead  authctx.Permission = "nodes:read"
+	PermWrite authctx.Permission = "nodes:write"
+	PermEnrol authctx.Permission = "nodes:enrol"
+)
+
+// Protocol timing. Both the gateway (which tells agents the interval) and
+// the worker (which detects missed heartbeats) use these values.
+const (
+	HeartbeatInterval = 15 * time.Second
+	// MissedHeartbeats without a heartbeat make a node unhealthy.
+	MissedHeartbeats = 3
+	HeartbeatTimeout = MissedHeartbeats * HeartbeatInterval
+	// RecoveryHeartbeats consecutive good heartbeats make an unhealthy node
+	// healthy again.
+	RecoveryHeartbeats = 3
+	EnrolmentTokenTTL  = time.Hour
+	HeartbeatRetention = 7 * 24 * time.Hour
+	// DefaultCertificateTTL is the lifetime of node client certificates.
+	DefaultCertificateTTL = 30 * 24 * time.Hour
+)
+
+// AdminState is the operator-controlled state of a node.
+type AdminState string
+
+// Administrative states. Only enabled nodes receive new peers (Phase 5).
+const (
+	StateEnabled     AdminState = "enabled"
+	StateDisabled    AdminState = "disabled"
+	StateMaintenance AdminState = "maintenance"
+	StateDraining    AdminState = "draining"
+)
+
+// ValidAdminState reports whether s is a known state.
+func ValidAdminState(s AdminState) bool {
+	switch s {
+	case StateEnabled, StateDisabled, StateMaintenance, StateDraining:
+		return true
+	}
+	return false
+}
+
+// Health is the Core's view of a node.
+type Health string
+
+// Health states.
+const (
+	HealthUnknown   Health = "unknown"
+	HealthHealthy   Health = "healthy"
+	HealthUnhealthy Health = "unhealthy"
+)
+
+// Reasons for HealthUnhealthy.
+const (
+	ReasonHeartbeatMissed = "heartbeat_missed"
+	ReasonEngineDegraded  = "engine_degraded"
+	ReasonEngineDown      = "engine_down"
+)
+
+// EnrolmentStatus records whether a node has ever completed enrolment.
+type EnrolmentStatus string
+
+// Enrolment statuses.
+const (
+	EnrolmentPending  EnrolmentStatus = "pending"
+	EnrolmentEnrolled EnrolmentStatus = "enrolled"
+)
+
+// Limits (mirrored by CHECK constraints in migration 00011).
+const (
+	MaxPeers        = 100_000
+	MaxBandwidth    = 1_000_000
+	maxReasonLength = 500
+	maxCityLength   = 100
+	maxListed       = 1000
+	maxCertificates = 100
+	// MaxHeartbeatsListed bounds GET /admin/nodes/{id}/heartbeats.
+	MaxHeartbeatsListed = 500
+)
+
+// Errors.
+var (
+	ErrNotFound            = errors.New("nodes: node not found")
+	ErrNameTaken           = errors.New("nodes: a node with this name already exists")
+	ErrForbidden           = errors.New("nodes: forbidden")
+	ErrNotEnrolled         = errors.New("nodes: the node has not completed enrolment")
+	ErrCertificateNotFound = errors.New("nodes: certificate not found")
+)
+
+// Node is a VPN server in the fleet with its live status.
+type Node struct {
+	ID                  uuid.UUID
+	Name                string
+	CountryCode         string
+	City                string
+	RegionCode          string
+	PublicHost          string
+	VPNPort             int
+	MaxPeers            int
+	BandwidthMbps       int
+	EnrolmentStatus     EnrolmentStatus
+	EnrolledAt          *time.Time
+	AdminState          AdminState
+	AdminStateReason    *string
+	AdminStateChangedAt time.Time
+	CreatedBy           *uuid.UUID
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+	Status              Status
+	// Latest is the most recent heartbeat sample (nil before the first).
+	Latest *HeartbeatSample
+}
+
+// Status is a node's live state.
+type Status struct {
+	Health          Health
+	HealthReason    *string
+	HealthChangedAt time.Time
+	ConsecutiveOK   int
+	LastHeartbeatAt *time.Time
+	AgentVersion    *string
+	Capabilities    []string
+}
+
+// HeartbeatSample is one stored heartbeat.
+type HeartbeatSample struct {
+	ReceivedAt       time.Time
+	EngineStatus     EngineStatus
+	EngineMessage    *string
+	CPUPercent       float64
+	MemoryUsedBytes  int64
+	MemoryTotalBytes int64
+	RxBytesPerSec    int64
+	TxBytesPerSec    int64
+	ActivePeers      int
+	UptimeSeconds    int64
+}
+
+// Certificate is a client certificate issued to a node.
+type Certificate struct {
+	ID            uuid.UUID
+	NodeID        uuid.UUID
+	Serial        string
+	Fingerprint   []byte
+	Issuer        string
+	NotBefore     time.Time
+	NotAfter      time.Time
+	IssuedVia     string
+	CreatedAt     time.Time
+	RevokedAt     *time.Time
+	RevokedReason *string
+	RevokedBy     *uuid.UUID
+}
+
+// Options configures a Service.
+type Options struct {
+	// CA signs node certificates. Required for Register and Renew (node
+	// gateway only); the API and worker leave it nil.
+	CA *pki.CA
+	// CertificateTTL defaults to DefaultCertificateTTL.
+	CertificateTTL time.Duration
+	// MinAgentVersion is the oldest Agent accepted (default "0.1.0").
+	MinAgentVersion string
+	Log             *slog.Logger
+	Registerer      prometheus.Registerer
+}
+
+// Service implements node management.
+type Service struct {
+	pool       *pgxpool.Pool
+	ca         *pki.CA
+	certTTL    time.Duration
+	minAgent   version
+	log        *slog.Logger
+	events     *prometheus.CounterVec
+	transition *prometheus.CounterVec
+	fleet      *prometheus.GaugeVec
+}
+
+// NewService returns a node service.
+func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
+	if o.CertificateTTL == 0 {
+		o.CertificateTTL = DefaultCertificateTTL
+	}
+	if o.CertificateTTL < 2*time.Hour || o.CertificateTTL > 90*24*time.Hour {
+		return nil, errors.New("nodes: certificate lifetime must be between 2h and 90 days")
+	}
+	if o.MinAgentVersion == "" {
+		o.MinAgentVersion = "0.1.0"
+	}
+	minV, ok := parseVersion(o.MinAgentVersion)
+	if !ok {
+		return nil, fmt.Errorf("nodes: invalid minimum agent version %q", o.MinAgentVersion)
+	}
+	if o.CA != nil {
+		// Stored with every certificate (CHECK: 1-500 characters).
+		if n := len(o.CA.Cert.Subject.String()); n < 1 || n > 500 {
+			return nil, errors.New("nodes: the issuing CA subject must be 1-500 characters")
+		}
+	}
+	if o.Log == nil {
+		o.Log = slog.New(slog.DiscardHandler)
+	}
+	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
+	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed).",
+	}, []string{"event"})
+	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",
+		Help: "Node health transitions by new health and reason.",
+	}, []string{"health", "reason"})
+	s.fleet = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes",
+		Help: "Enrolled nodes by health and administrative state (refreshed by the worker's health sweep).",
+	}, []string{"health", "admin_state"})
+	if o.Registerer != nil {
+		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet} {
+			if err := o.Registerer.Register(c); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s, nil
+}
+
+// --- validation -------------------------------------------------------------
+
+var (
+	namePattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}$`)
+	countryPattern = regexp.MustCompile(`^[A-Z]{2}$`)
+	regionPattern  = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]{1,16})?$`)
+	labelPattern   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+)
+
+type fieldErrors []users.FieldError
+
+func (f *fieldErrors) add(field, reason string) {
+	*f = append(*f, users.FieldError{Field: field, Reason: reason})
+}
+
+func (f fieldErrors) err() error {
+	if len(f) == 0 {
+		return nil
+	}
+	return &users.ValidationError{Fields: f}
+}
+
+func cleanText(s string) string { return strings.TrimSpace(s) }
+
+func hasControl(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return unicode.IsControl(r) }) >= 0
+}
+
+// NormalizeHost validates a node's public address: a DNS name (lower-cased,
+// without a trailing dot) or an IP address literal without brackets or zone.
+func NormalizeHost(h string) (string, bool) {
+	h = strings.TrimSpace(h)
+	if h == "" || len(h) > 253 {
+		return "", false
+	}
+	if a, err := netip.ParseAddr(h); err == nil {
+		if a.Zone() != "" || a.IsUnspecified() || a.IsMulticast() {
+			return "", false
+		}
+		return a.Unmap().String(), true
+	}
+	h = strings.TrimSuffix(strings.ToLower(h), ".")
+	labels := strings.Split(h, ".")
+	if len(labels) < 2 {
+		return "", false
+	}
+	for _, l := range labels {
+		if !labelPattern.MatchString(l) {
+			return "", false
+		}
+	}
+	// A purely numeric last label would be read as an IPv4 address.
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return "", false
+	}
+	return h, true
+}
+
+// Fields are the operator-editable attributes of a node. Nil fields are
+// unchanged on update; on create every field is required.
+type Fields struct {
+	Name          *string
+	CountryCode   *string
+	City          *string
+	RegionCode    *string
+	PublicHost    *string
+	VPNPort       *int
+	MaxPeers      *int
+	BandwidthMbps *int
+}
+
+func (f *Fields) normalise() error {
+	var fe fieldErrors
+	if f.Name != nil {
+		v := strings.ToLower(cleanText(*f.Name))
+		if !namePattern.MatchString(v) {
+			fe.add("name", "must be 2-63 lowercase letters, digits or '-', starting with a letter or digit")
+		}
+		f.Name = &v
+	}
+	if f.CountryCode != nil {
+		v := strings.ToUpper(cleanText(*f.CountryCode))
+		if !countryPattern.MatchString(v) {
+			fe.add("country_code", "must be two letters (ISO 3166-1 alpha-2 format)")
+		}
+		f.CountryCode = &v
+	}
+	if f.City != nil {
+		v := cleanText(*f.City)
+		if n := utf8.RuneCountInString(v); n < 1 || n > maxCityLength || hasControl(v) || !utf8.ValidString(v) {
+			fe.add("city", "must be 1-100 characters without control characters")
+		}
+		f.City = &v
+	}
+	if f.RegionCode != nil {
+		v := strings.ToLower(cleanText(*f.RegionCode))
+		if !regionPattern.MatchString(v) {
+			fe.add("region_code", "must look like 'sg' or 'us-east' (two letters, optional '-' suffix)")
+		}
+		f.RegionCode = &v
+	}
+	if f.PublicHost != nil {
+		v, ok := NormalizeHost(*f.PublicHost)
+		if !ok {
+			fe.add("public_host", "must be a DNS name or an IP address")
+		}
+		f.PublicHost = &v
+	}
+	if f.VPNPort != nil && (*f.VPNPort < 1 || *f.VPNPort > 65535) {
+		fe.add("vpn_port", "must be between 1 and 65535")
+	}
+	if f.MaxPeers != nil && (*f.MaxPeers < 1 || *f.MaxPeers > MaxPeers) {
+		fe.add("max_peers", fmt.Sprintf("must be between 1 and %d", MaxPeers))
+	}
+	if f.BandwidthMbps != nil && (*f.BandwidthMbps < 1 || *f.BandwidthMbps > MaxBandwidth) {
+		fe.add("bandwidth_mbps", fmt.Sprintf("must be between 1 and %d", MaxBandwidth))
+	}
+	return fe.err()
+}
+
+func validReason(reason *string) (*string, error) {
+	if reason == nil {
+		return nil, nil
+	}
+	v := cleanText(*reason)
+	if v == "" {
+		return nil, nil
+	}
+	if utf8.RuneCountInString(v) > maxReasonLength || hasControl(v) || !utf8.ValidString(v) {
+		var fe fieldErrors
+		fe.add("reason", "must be at most 500 characters without control characters")
+		return nil, fe.err()
+	}
+	return &v, nil
+}
+
+// --- reads ------------------------------------------------------------------
+
+const nodeColumns = `
+	n.id, n.name, n.country_code, n.city, n.region_code, n.public_host, n.vpn_port, n.max_peers,
+	n.bandwidth_mbps, n.enrolment_status, n.enrolled_at, n.admin_state, n.admin_state_reason,
+	n.admin_state_changed_at, n.created_by, n.created_at, n.updated_at,
+	s.health, s.health_reason, s.health_changed_at, s.consecutive_ok, s.last_heartbeat_at,
+	s.agent_version, s.capabilities,
+	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
+	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds`
+
+const nodeFrom = `
+	FROM vpn_nodes n
+	JOIN vpn_node_status s ON s.node_id = n.id
+	LEFT JOIN LATERAL (
+		SELECT * FROM vpn_node_heartbeats hb WHERE hb.node_id = n.id ORDER BY hb.received_at DESC, hb.id DESC LIMIT 1
+	) h ON true`
+
+func scanNode(row pgx.Row) (*Node, error) {
+	var n Node
+	var (
+		receivedAt                        *time.Time
+		engine                            *string
+		engineMsg                         *string
+		cpu                               *float32
+		memUsed, memTotal, rx, tx, uptime *int64
+		peers                             *int32
+	)
+	err := row.Scan(&n.ID, &n.Name, &n.CountryCode, &n.City, &n.RegionCode, &n.PublicHost, &n.VPNPort, &n.MaxPeers,
+		&n.BandwidthMbps, &n.EnrolmentStatus, &n.EnrolledAt, &n.AdminState, &n.AdminStateReason,
+		&n.AdminStateChangedAt, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt,
+		&n.Status.Health, &n.Status.HealthReason, &n.Status.HealthChangedAt, &n.Status.ConsecutiveOK,
+		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
+		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime)
+	if err != nil {
+		return nil, err
+	}
+	if receivedAt != nil {
+		n.Latest = &HeartbeatSample{
+			ReceivedAt: *receivedAt, EngineStatus: EngineStatus(*engine), EngineMessage: engineMsg,
+			CPUPercent: float64(*cpu), MemoryUsedBytes: *memUsed, MemoryTotalBytes: *memTotal,
+			RxBytesPerSec: *rx, TxBytesPerSec: *tx, ActivePeers: int(*peers), UptimeSeconds: *uptime,
+		}
+	}
+	if n.Status.Capabilities == nil {
+		n.Status.Capabilities = []string{}
+	}
+	return &n, nil
+}
+
+// get reads a node (forUpdate locks its vpn_nodes row).
+func get(ctx context.Context, db database.DBTX, id uuid.UUID, forUpdate bool) (*Node, error) {
+	if forUpdate {
+		var exists bool
+		// NO KEY UPDATE: see the locking order in the package comment.
+		if err := db.QueryRow(ctx, `SELECT true FROM vpn_nodes WHERE id = $1 FOR NO KEY UPDATE`, id).Scan(&exists); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, err
+		}
+	}
+	n, err := scanNode(db.QueryRow(ctx, `SELECT `+nodeColumns+nodeFrom+` WHERE n.id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return n, err
+}
+
+// Filter narrows AdminList. Zero values match everything.
+type Filter struct {
+	AdminState AdminState
+	Health     Health
+	RegionCode string
+}
+
+// AdminList returns nodes ordered by name (at most 1000; fleets are small).
+func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, f Filter) ([]*Node, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	var fe fieldErrors
+	if f.AdminState != "" && !ValidAdminState(f.AdminState) {
+		fe.add("admin_state", "must be enabled, disabled, maintenance or draining")
+	}
+	if f.Health != "" && f.Health != HealthUnknown && f.Health != HealthHealthy && f.Health != HealthUnhealthy {
+		fe.add("health", "must be unknown, healthy or unhealthy")
+	}
+	// Normalised like on create and update.
+	f.RegionCode = strings.ToLower(strings.TrimSpace(f.RegionCode))
+	if f.RegionCode != "" && !regionPattern.MatchString(f.RegionCode) {
+		fe.add("region_code", "is not a region code")
+	}
+	if err := fe.err(); err != nil {
+		return nil, err
+	}
+	q := `SELECT ` + nodeColumns + nodeFrom + ` WHERE ($1 = '' OR n.admin_state = $1) AND ($2 = '' OR s.health = $2)
+		AND ($3 = '' OR n.region_code = $3) ORDER BY n.name LIMIT ` + fmt.Sprint(maxListed)
+	rows, err := s.pool.Query(ctx, q, string(f.AdminState), string(f.Health), f.RegionCode)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Node{}
+	for rows.Next() {
+		n, err := scanNode(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// AdminGet returns one node.
+func (s *Service) AdminGet(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Node, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	return get(ctx, s.pool, id, false)
+}
+
+// --- admin writes -----------------------------------------------------------
+
+func mapNameTaken(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "vpn_nodes_name_uq" {
+		return ErrNameTaken
+	}
+	return err
+}
+
+// Create adds a node in state pending enrolment and administratively
+// disabled. It is enabled after it has enrolled.
+func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields) (*Node, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	var fe fieldErrors
+	for _, r := range []struct {
+		name    string
+		missing bool
+	}{
+		{"name", f.Name == nil}, {"country_code", f.CountryCode == nil}, {"city", f.City == nil},
+		{"region_code", f.RegionCode == nil}, {"public_host", f.PublicHost == nil}, {"vpn_port", f.VPNPort == nil},
+		{"max_peers", f.MaxPeers == nil}, {"bandwidth_mbps", f.BandwidthMbps == nil},
+	} {
+		if r.missing {
+			fe.add(r.name, "is required")
+		}
+	}
+	if err := fe.err(); err != nil {
+		return nil, err
+	}
+	if err := f.normalise(); err != nil {
+		return nil, err
+	}
+	var out *Node
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO vpn_nodes (id, name, country_code, city, region_code, public_host, vpn_port, max_peers,
+			                       bandwidth_mbps, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			id, *f.Name, *f.CountryCode, *f.City, *f.RegionCode, *f.PublicHost, *f.VPNPort, *f.MaxPeers,
+			*f.BandwidthMbps, actor.UserID); err != nil {
+			return mapNameTaken(err)
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, id); err != nil {
+			return err
+		}
+		if out, err = get(ctx, tx, id, false); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_created").Target("vpn_node", id.String()).
+			With("name", *f.Name).With("region_code", *f.RegionCode))
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues("created").Inc()
+	return out, nil
+}
+
+// Update edits a node's attributes.
+func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.UUID, f Fields) (*Node, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	if err := f.normalise(); err != nil {
+		return nil, err
+	}
+	var sets []string
+	var args []any
+	var changed []string
+	set := func(col string, v any) {
+		args = append(args, v)
+		sets = append(sets, fmt.Sprintf("%s = $%d", col, len(args)+1))
+		changed = append(changed, col)
+	}
+	if f.Name != nil {
+		set("name", *f.Name)
+	}
+	if f.CountryCode != nil {
+		set("country_code", *f.CountryCode)
+	}
+	if f.City != nil {
+		set("city", *f.City)
+	}
+	if f.RegionCode != nil {
+		set("region_code", *f.RegionCode)
+	}
+	if f.PublicHost != nil {
+		set("public_host", *f.PublicHost)
+	}
+	if f.VPNPort != nil {
+		set("vpn_port", *f.VPNPort)
+	}
+	if f.MaxPeers != nil {
+		set("max_peers", *f.MaxPeers)
+	}
+	if f.BandwidthMbps != nil {
+		set("bandwidth_mbps", *f.BandwidthMbps)
+	}
+	var out *Node
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := get(ctx, tx, id, true); err != nil {
+			return err
+		}
+		if len(sets) > 0 {
+			q := "UPDATE vpn_nodes SET " + strings.Join(sets, ", ") + " WHERE id = $1"
+			if _, err := tx.Exec(ctx, q, append([]any{id}, args...)...); err != nil {
+				return mapNameTaken(err)
+			}
+		}
+		var err error
+		if out, err = get(ctx, tx, id, false); err != nil {
+			return err
+		}
+		if len(changed) == 0 {
+			return nil
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_updated").Target("vpn_node", id.String()).With("fields", changed))
+	})
+	return out, err
+}
+
+// SetAdminState changes a node's administrative state. Only an enrolled
+// node can be enabled. Setting the current state again changes nothing.
+func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, id uuid.UUID, state AdminState, reason *string) (*Node, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	if !ValidAdminState(state) {
+		var fe fieldErrors
+		fe.add("admin_state", "must be enabled, disabled, maintenance or draining")
+		return nil, fe.err()
+	}
+	r, err := validReason(reason)
+	if err != nil {
+		return nil, err
+	}
+	var out *Node
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		cur, err := get(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		if cur.AdminState == state {
+			out = cur
+			return nil
+		}
+		if state == StateEnabled && cur.EnrolmentStatus != EnrolmentEnrolled {
+			return ErrNotEnrolled
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE vpn_nodes SET admin_state = $2, admin_state_reason = $3, admin_state_changed_at = now()
+			WHERE id = $1`, id, string(state), r); err != nil {
+			return err
+		}
+		if out, err = get(ctx, tx, id, false); err != nil {
+			return err
+		}
+		ev := audit.User(actor.UserID, "admin.node_state_changed").Target("vpn_node", id.String()).
+			With("from", string(cur.AdminState)).With("to", string(state))
+		if r != nil {
+			ev = ev.With("reason", *r)
+		}
+		return audit.Record(ctx, tx, ev)
+	})
+	return out, err
+}
+
+// --- certificates and heartbeats (admin views) -------------------------------
+
+const certColumns = `id, node_id, serial, fingerprint, issuer, not_before, not_after, issued_via, created_at,
+	revoked_at, revoked_reason, revoked_by`
+
+func scanCert(row pgx.Row) (*Certificate, error) {
+	var c Certificate
+	err := row.Scan(&c.ID, &c.NodeID, &c.Serial, &c.Fingerprint, &c.Issuer, &c.NotBefore, &c.NotAfter, &c.IssuedVia,
+		&c.CreatedAt, &c.RevokedAt, &c.RevokedReason, &c.RevokedBy)
+	return &c, err
+}
+
+// AdminCertificates lists a node's certificates, newest first (at most 100).
+func (s *Service) AdminCertificates(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID) ([]*Certificate, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	if _, err := get(ctx, s.pool, nodeID, false); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT `+certColumns+` FROM vpn_node_certificates WHERE node_id = $1
+		ORDER BY created_at DESC, id DESC LIMIT `+fmt.Sprint(maxCertificates), nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Certificate{}
+	for rows.Next() {
+		c, err := scanCert(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// RevokeCertificate revokes one of a node's certificates; the node gateway
+// refuses it from the next call on. Revoking twice changes nothing.
+func (s *Service) RevokeCertificate(ctx context.Context, actor *authctx.Principal, nodeID, certID uuid.UUID) (*Certificate, error) {
+	if !actor.Has(PermEnrol) {
+		return nil, ErrForbidden
+	}
+	var out *Certificate
+	revoked := false
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := get(ctx, tx, nodeID, true); err != nil {
+			return err
+		}
+		c, err := scanCert(tx.QueryRow(ctx, `SELECT `+certColumns+` FROM vpn_node_certificates
+			WHERE id = $1 AND node_id = $2 FOR UPDATE`, certID, nodeID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrCertificateNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if c.RevokedAt != nil {
+			out = c
+			return nil
+		}
+		if out, err = scanCert(tx.QueryRow(ctx, `UPDATE vpn_node_certificates
+			SET revoked_at = now(), revoked_reason = 'admin', revoked_by = $2
+			WHERE id = $1 RETURNING `+certColumns, certID, actor.UserID)); err != nil {
+			return err
+		}
+		revoked = true
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_certificate_revoked").
+			Target("vpn_node", nodeID.String()).With("certificate_id", certID.String()).With("serial", c.Serial))
+	})
+	if err != nil {
+		return nil, err
+	}
+	if revoked {
+		s.events.WithLabelValues("certificate_revoked").Inc()
+	}
+	return out, nil
+}
+
+// AdminHeartbeats returns a node's most recent heartbeats, newest first.
+func (s *Service) AdminHeartbeats(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID, limit int) ([]HeartbeatSample, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	if limit < 1 || limit > MaxHeartbeatsListed {
+		var fe fieldErrors
+		fe.add("limit", fmt.Sprintf("must be between 1 and %d", MaxHeartbeatsListed))
+		return nil, fe.err()
+	}
+	if _, err := get(ctx, s.pool, nodeID, false); err != nil {
+		return nil, err
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes,
+		       rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds
+		FROM vpn_node_heartbeats WHERE node_id = $1 ORDER BY received_at DESC, id DESC LIMIT $2`, nodeID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []HeartbeatSample{}
+	for rows.Next() {
+		var h HeartbeatSample
+		var cpu float32
+		if err := rows.Scan(&h.ReceivedAt, &h.EngineStatus, &h.EngineMessage, &cpu, &h.MemoryUsedBytes, &h.MemoryTotalBytes,
+			&h.RxBytesPerSec, &h.TxBytesPerSec, &h.ActivePeers, &h.UptimeSeconds); err != nil {
+			return nil, err
+		}
+		h.CPUPercent = float64(cpu)
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}

@@ -9,6 +9,8 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 | API liveness (public) | `https://<host>/healthz` |
 | API readiness / metrics | `http://api:9091/readyz`, `/metrics` (internal network only) |
 | Worker readiness / metrics | `http://worker:9091/readyz`, `/metrics` |
+| Node gateway readiness / metrics | `http://nodegw:9091/readyz`, `/metrics` (Prometheus job `routevpn-nodegw`) |
+| Node gateway gRPC (Agents only) | `NODEGW_BIND:NODEGW_PORT`, default `9443`; TLS 1.3 with mutual TLS, not behind Nginx |
 | Prometheus | `docker compose --profile observability up -d` → `127.0.0.1:9090` |
 | Grafana | `127.0.0.1:3000`, Prometheus datasource pre-provisioned |
 
@@ -16,7 +18,7 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 
 | Alert | Likely causes | First steps |
 |---|---|---|
-| `RouteVPNTargetDown` | container down or crash-looping, ops port unreachable | `docker compose ps`, `docker compose logs --tail=200 <svc>` |
+| `RouteVPNTargetDown` | container down or crash-looping, ops port unreachable | `docker compose ps`, `docker compose logs --tail=200 <svc>`. For `routevpn-nodegw`: a gateway that refuses to start logs `process failed` with the reason ([configuration.md](configuration.md#startup-checks)); while it is down every node will turn unhealthy. |
 | `RouteVPNDependencyDown` | DB or Valkey down, schema behind (`dependency="schema"`) | check the dependency container. For schema: run `migrate up`. |
 | `RouteVPNHighServerErrorRate` | dependency errors, bugs | filter logs `level=ERROR`, group by `route`. Use `request_id` to trace. |
 | `RouteVPNDeadJobsIncreasing` | handler bug, permanent upstream failure | `SELECT kind, last_error … WHERE status='dead'` ([schema-reference.md](../database/schema-reference.md#useful-operator-queries)) |
@@ -25,8 +27,13 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 | `RouteVPNDBPoolSaturated` | slow queries, pool too small | `pg_stat_activity` (filter `application_name`), raise `DATABASE_MAX_CONNS` carefully |
 | `RouteVPNRefreshTokenReuse` | stolen refresh tokens, or a client refreshing concurrently | audit log `action=auth.refresh_token_reused` (metadata `user_id`); look for one client version or one user |
 | `RouteVPNLoginRateLimited` | credential stuffing, a misbehaving client | audit `auth.login_failed` grouped by `client_ip`; edge blocks if one source |
-| `RouteVPNRateLimiterErrors` | Valkey down or unreachable from the API | Valkey container and `routevpn_dependency_up{dependency="valkey"}`. Sign-ins return 503 until it recovers (fail closed by design). |
-| `RouteVPNPeriodicTaskFailing` | DB errors in `auth_cleanup` | worker logs `msg="periodic task failed"` |
+| `RouteVPNRateLimiterErrors` | Valkey down or unreachable from the API or the node gateway | Valkey container and `routevpn_dependency_up{dependency="valkey"}`; the `rule` label says which limit (`nodegw.register.ip` is node enrolment). Sign-ins return 503 and enrolments `Unavailable` until it recovers (fail closed by design). Heartbeats and renewals are not rate limited. |
+| `RouteVPNPeriodicTaskFailing` | DB errors in `auth_cleanup`, `node_health_sweep`, `node_heartbeat_prune` or another worker task | worker logs `msg="periodic task failed"`. A failing `node_health_sweep` means silent nodes are **not** being marked unhealthy and `routevpn_nodes` is stale. |
+| `RouteVPNNodeUnhealthy` | An enabled node is `unhealthy` for 2 minutes: no heartbeat for 45 s (`heartbeat_missed`: node or Agent down, network or firewall between node and Core, node certificate revoked or expired, gateway down), or the Agent reported its VPN engine `degraded`/`down` (`engine_degraded`, `engine_down`) | `GET /api/v1/admin/nodes?health=unhealthy` shows `health_reason`, `last_heartbeat_at` and the latest heartbeat. All nodes at once: check the `nodegw` target and the gateway port/firewall first. One node: the Agent's logs on that node, then gateway logs for its `node_id` (`msg="agent call"`, `msg="node certificate rejected"`). Recovery is automatic after 3 good heartbeats and enqueues a reconcile. Take a node out of rotation with `/disable`, `/maintenance` or `/drain` meanwhile. |
+| `RouteVPNNodeNeverReported` | An enabled node has been `unknown` for 5 minutes: it enrolled (or re-enrolled) but never sent a heartbeat, so the health sweep cannot mark it unhealthy | The Agent on that node: did it store the new certificate and start heartbeating? Gateway logs for its `node_id`. Disable the node until it reports. |
+| `RouteVPNNodeGatewayCertificateExpiring` | A certificate the gateway uses expires in under 14 days (for 1 h); the `certificate` label says which: `server` (gateway TLS certificate), `issuing_ca`, `trust_anchor` (root CA) | `server`: issue a new one and overwrite the files in place ([deployment.md](deployment.md#rotating-the-gateway-tls-certificate)); it is reloaded within 30 s. `issuing_ca`: rotate it per [pki.md](pki.md) and restart `nodegw`; until then node certificates are issued with ever shorter lifetimes (capped at the CA's expiry), and with less than 1 h left enrolment and renewal fail with `Unavailable`. `trust_anchor`: plan the root CA renewal ([pki.md](pki.md)); every Agent's trust bundle changes. |
+| `RouteVPNNodeAuthenticationFailures` | More than 5 rejected node certificates in 15 minutes: a node still dialing with a revoked certificate (revoked by an admin, superseded by a renewal or re-enrolment), a certificate unknown to this database (decommissioned node, database restored from an older backup), or an identity mismatch | Gateway logs `msg="node certificate rejected"` grouped by `reason` (`revoked`, `unknown_certificate`, `expired`, `identity_mismatch`, `no_node_identity`), `serial` and `remote`. Legitimate node: issue an enrolment token and re-enrol it. Unknown source: block it at the firewall. **`identity_mismatch` is a security incident** (a certificate signed outside the Core; audit `nodes.identity_mismatch`): follow the issuing CA compromise response in [certificate-management.md](../security/certificate-management.md#compromise-response). |
+| `RouteVPNNodeEnrolmentRejected` | More than 3 rejected enrolments in 15 minutes: an enrolment token reused (an Agent retrying after it already enrolled, or a leaked token), expired (tokens live 1 h), revoked, malformed or guessed | Gateway logs `msg="node enrolment rejected"` (`reason`: `unknown`, `used`, `revoked`, `expired`) and `msg="agent call"` with `method="RegisterNode"` and `remote`; audit `nodes.enrolment_rejected` for known tokens. Issue a fresh token for a legitimate node. Attempts beyond 10 per minute per address are refused by the rate limiter (`ResourceExhausted`) and are counted in `routevpn_ratelimit_decisions_total{rule="nodegw.register.ip",result="limited"}`, not in this alert. |
 
 ## Useful log queries (jq)
 
@@ -34,10 +41,24 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 docker compose logs --no-log-prefix api | jq -c 'select(.level=="ERROR")'
 docker compose logs --no-log-prefix api worker | jq -c 'select(.request_id=="<id>" or .correlation_id=="<id>")'
 docker compose logs --no-log-prefix api | jq -r 'select(.msg=="http request") | [.status,.route,.duration_ms] | @tsv'
+# node gateway: every non-OK Agent call, and rejected certificates
+docker compose logs --no-log-prefix nodegw | jq -c 'select(.msg=="agent call" and .code!="OK")'
+docker compose logs --no-log-prefix nodegw | jq -r 'select(.msg=="node certificate rejected") | [.reason,.serial,.remote] | @tsv'
+# health transitions (heartbeat-driven ones in nodegw, missed heartbeats in the worker)
+docker compose logs --no-log-prefix nodegw worker | jq -c 'select(.msg=="node health changed")'
 ```
+
+Successful heartbeats are logged at `DEBUG` (one per node every 15 s); set
+`LOG_LEVEL=debug` on `nodegw` to see them. TLS handshake failures (wrong CA,
+TLS 1.2, a client certificate that does not chain to the root) happen before
+any gRPC call: they produce no `agent call` line and are not counted in
+`routevpn_nodegw_requests_total`, so diagnose them from the Agent side
+([troubleshooting.md](troubleshooting.md#node-gateway-and-agents)).
 
 ## Dashboards
 
 No dashboards are committed yet (Phase 7). Suggested panels: request rate,
 error ratio and p95 latency by route; `routevpn_dependency_up`; DB pool
-utilisation; job throughput by result; queue depth; oldest ready age.
+utilisation; job throughput by result; queue depth; oldest ready age;
+`routevpn_nodes` by health and admin state; Agent call rate and p95 latency
+by method and code; days until each gateway certificate expires.

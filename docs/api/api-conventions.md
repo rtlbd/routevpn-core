@@ -72,8 +72,10 @@ must treat it as opaque and send it with the same filters. When
 `next_cursor` is absent, there are no more pages. An out-of-range `limit` or
 an invalid `cursor` returns 422 `validation_failed`. Small bounded lists
 (roles, permissions, sessions, the plan catalogue and admin plan list,
-devices, subscription history) are not paginated and have no `pagination`
-in `meta`.
+devices, subscription history, and since Phase 4 the admin node list, a
+node's certificates and its heartbeats) are not paginated and have no
+`pagination` in `meta`. The heartbeat list takes a `limit` (1–500, default
+100) but no `cursor`.
 
 ## Filtering and sorting
 
@@ -97,6 +99,14 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/admin/plans` | create a plan |
 | `POST /api/v1/admin/subscriptions` | grant a subscription |
 | `POST /api/v1/admin/subscriptions/{subscriptionID}/extend` | extend a subscription |
+| `POST /api/v1/admin/nodes` | add a VPN node (Phase 4) |
+
+`POST /api/v1/admin/nodes/{nodeID}/enrolment-token` is deliberately **not**
+in this list: its response holds the plaintext enrolment token, a secret
+that must never be stored, and storing the response for replay would store
+it. The header is ignored there; every call issues a new token and
+invalidates the node's previous unused one, so a client whose response was
+lost simply calls again.
 
 Every other endpoint ignores the header. Requests without the header are
 processed normally, with no idempotency protection. Future endpoints with

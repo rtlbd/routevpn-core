@@ -47,9 +47,27 @@
 | Access kept after suspension, expiry, deletion | revocation-job assertions in the subscriptions and devices tests; lifecycle hook tests |
 | Owner seeing internal fields | HTTP test asserts no `granted_by` or suspension reason in the owner view |
 
+## Node identity (Phase 4, implemented)
+
+| Threat | Test |
+|---|---|
+| Certificate from another CA | `nodegw` `TestTLSPolicy` (handshake refused) |
+| Certificate from the right CA that the Core never issued | `TestTLSPolicy`, `nodes` `TestAuthenticateRenewAndRevoke` (`unknown_certificate`) |
+| Certificate whose SAN names another node | `TestAuthenticateRenewAndRevoke` (`identity_mismatch`, audited) |
+| Revoked certificate, also on an open connection | `TestEnrolHeartbeatRenewRevoke`, HTTP `TestNodeHTTPFlow`, e2e `TestNodeEnrolmentAndHeartbeat` |
+| Expired certificate (as recorded) | `TestAuthenticateRenewAndRevoke` |
+| Server certificate used as a client certificate, client certificate used as server certificate | `TestTLSPolicy`, `TestCertReloader` |
+| TLS 1.2 downgrade | `TestTLSPolicy` |
+| Calls without a client certificate | `TestEnrolHeartbeatRenewRevoke`, e2e |
+| Enrolment token reuse, expiry, replacement, guessing, concurrency | `nodes` `TestEnrolmentTokens` (audit reasons, metrics), `TestConcurrentRegistrationUsesTokenOnce` (8 concurrent, one certificate), `nodegw` `TestEnrolmentRateLimit` (limit and fail-closed) |
+| Key reuse across nodes or on renewal | `TestEnrolmentTokens`, `TestAuthenticateRenewAndRevoke` |
+| Token stored or leaked | `TestEnrolmentTokens` (hash only, not in audit), `TestNodeHTTPFlow` (not in the Idempotency-Key store or audit), CI log scan for `rvn_enrol_` and `PRIVATE KEY` |
+| CSR content copied into the certificate | `pki` `TestNodeCertificateIsDecidedByTheCore` |
+| Unsupported or tampered CSRs | `pki` `TestCSRKeyTypes` |
+| Misconfigured issuing CA (root online, wrong key, foreign chain) | `pki` `TestLoadIssuingCA`, `nodegw` `TestIssuerMustChainToTrustBundle`, `TestRunStartsAndStopsCleanly` |
+| Node admin endpoints without permission | `TestAdminRoutesDeclarePermissions`, `nodes` `TestCreateUpdateStateAndAuthorization`, `TestNodeHTTPFlow` |
+
 ## Per phase (planned)
-- Phase 4: mTLS negative tests (wrong CA, expired cert, fingerprint/node
-  mismatch, revoked cert).
 - Phase 6: forged and replayed payment webhooks, voucher brute force and
   race tests.
 - Phase 7: external penetration test, DAST (OWASP ZAP baseline) against

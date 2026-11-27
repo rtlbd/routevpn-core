@@ -10,10 +10,10 @@
 ## First run
 
 ```bash
-./scripts/gen-dev-env.sh        # .env and secrets/ (JWT signing key, TOTP key)
+./scripts/gen-dev-env.sh        # .env and secrets/ (JWT signing key, TOTP key, development PKI; needs Go)
 make up                         # build image, start full stack, wait for healthy
 curl -s http://127.0.0.1:8080/healthz
-make e2e                        # black-box tests through Nginx and Mailpit
+make e2e                        # black-box tests through Nginx, Mailpit and the node gateway
 ```
 
 Development e-mail goes to Mailpit: http://127.0.0.1:8025. To run the admin
@@ -26,7 +26,10 @@ make e2e E2E_ADMIN_EMAIL=admin@example.com E2E_ADMIN_PASSWORD="$PW"
 ```
 
 The admin e2e test enrols 2FA for that account, so it runs once per fresh
-stack (it skips itself afterwards).
+stack (it skips itself afterwards). The node gateway e2e test
+(`TestNodeEnrolmentAndHeartbeat`) also needs these credentials; it dials the
+gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
+([integration-testing.md](../testing/integration-testing.md#node-gateway-end-to-end)).
 
 ## Everyday commands
 
@@ -43,10 +46,12 @@ stack (it skips itself afterwards).
 | `make test-race` | unit tests with `-race` |
 | `make test-integration` | starts PostgreSQL + Valkey via compose, runs **all** tests with `-race` and coverage |
 | `make migrate-validate` | up → down-to 0 → up on a scratch database |
-| `make build` | binaries in `./bin` (api, worker, migrate, admin) |
+| `make build` | binaries in `./bin` (api, worker, nodegw, migrate, admin) |
+| `make proto` | `buf lint`, then `buf generate`: regenerates `api/gen/go` from `api/proto` |
+| `make proto-check` | as `make proto`, then fails if `api/gen` differs from the committed code (CI, `lint.yml`) |
 | `make docker-build` | image `routevpn-core:dev` |
 | `make compose-config` | validates base, observability and production compose files |
-| `make logs` | follow api and worker logs |
+| `make logs` | follow api and worker logs (`docker compose logs -f nodegw` for the gateway) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
 
 ## Running binaries outside Docker
@@ -61,12 +66,46 @@ VALKEY_ADDRS=127.0.0.1:6379 VALKEY_PASSWORD="$VALKEY_PASSWORD" go run ./cmd/api
 # in another terminal (OPS_ADDR=:9092 avoids a port clash; `docker compose up -d mailpit`
 # provides SMTP on 127.0.0.1:1025):
 SMTP_HOST=127.0.0.1 SMTP_PORT=1025 OPS_ADDR=:9092 go run ./cmd/worker
+# node gateway on :9443 with the development PKI (OPS_ADDR=:9093 avoids the other ops ports):
+VALKEY_ADDRS=127.0.0.1:6379 VALKEY_PASSWORD="$VALKEY_PASSWORD" OPS_ADDR=:9093 \
+  NODEGW_TLS_CERT_FILE=secrets/pki/nodegw/server.crt NODEGW_TLS_KEY_FILE=secrets/pki/nodegw/server.key \
+  NODEGW_CLIENT_CA_FILE=secrets/pki/root/root.crt \
+  NODEGW_ISSUING_CA_CERT_FILE=secrets/pki/issuing/issuing.crt NODEGW_ISSUING_CA_KEY_FILE=secrets/pki/issuing/issuing.key \
+  go run ./cmd/nodegw
 printf '%s' "$PW" | go run ./cmd/admin create-superadmin --email admin@example.com
 ```
+
+## gRPC contracts and generated code
+
+The Agent protocol is defined in `api/proto/routevpn/agent/v1/agent.proto`
+([agent-protocol.md](../grpc/agent-protocol.md),
+[ADR-0018](../architecture/architecture-decisions/0018-agent-protocol-tooling.md)).
+The generated Go code in `api/gen/go` is **committed** and must never be
+edited by hand. After changing a `.proto` file:
+
+```bash
+make proto          # buf lint (STANDARD rules, buf.yaml), then buf generate (buf.gen.yaml)
+git add api/proto api/gen
+```
+
+- No `protoc` installation is needed: `buf` (pinned `BUF_VERSION=v1.75.0`)
+  runs with `go run` and compiles the schema itself.
+- `buf.gen.yaml` uses local plugins only: `protoc-gen-go` at the version in
+  `go.mod` and `protoc-gen-go-grpc` v1.6.2, both run with `go run`. No remote
+  (BSR) plugins. The first run downloads these modules through the Go module
+  proxy.
+- `clean: true` in `buf.gen.yaml` deletes `api/gen/go` before generating, so
+  code for removed files does not linger.
+- CI (`lint.yml`) runs `make proto-check`, which fails when the schema is not
+  lint-clean or `api/gen` differs from what `buf generate` produces
+  (including new untracked files).
+- Changes within `v1` must be additive; field numbers are never reused
+  ([agent-protocol.md](../grpc/agent-protocol.md#versioning)).
 
 ## Pinned tool versions
 
 Set in the `Makefile`: `STATICCHECK_VERSION=v0.8.2`, `GOVULNCHECK_VERSION=v1.10.0`,
-`GOLANGCI_LINT_VERSION=v2.15.0`, `GITLEAKS_VERSION=v8.30.1`.
+`GOLANGCI_LINT_VERSION=v2.15.0`, `GITLEAKS_VERSION=v8.30.1`, `BUF_VERSION=v1.75.0`
+(the `protoc-gen-go-grpc` version is pinned in `buf.gen.yaml`).
 CI image scanning uses `aquasec/trivy:0.76.2`. Bump these deliberately in a
 dedicated change.

@@ -1,4 +1,4 @@
-# Baseline alerts for Phase 1 and Phase 2 components. Thresholds are starting points and
+# Baseline alerts for the Phase 1-4 components. Thresholds are starting points and
 # must be tuned with production data (docs/operations/monitoring.md).
 groups:
   - name: routevpn-foundation
@@ -83,3 +83,35 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Periodic task {{ $labels.task }} keeps failing"
+  - name: routevpn-nodes
+    rules:
+      - alert: RouteVPNNodeUnhealthy
+        expr: routevpn_nodes{health="unhealthy", admin_state="enabled"} > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} enabled VPN node(s) are unhealthy (missed heartbeats or engine problem)"
+      - alert: RouteVPNNodeNeverReported
+        # Enrolled (or re-enrolled) and enabled, but no heartbeat yet: the
+        # health sweep only acts on nodes that have reported at least once.
+        expr: routevpn_nodes{health="unknown", admin_state="enabled"} > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} enabled VPN node(s) have not sent a heartbeat since enrolment"
+      - alert: RouteVPNNodeGatewayCertificateExpiring
+        expr: routevpn_nodegw_certificate_expiry_timestamp_seconds - time() < 14 * 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "Node gateway {{ $labels.certificate }} certificate expires in under 14 days"
+      - alert: RouteVPNNodeAuthenticationFailures
+        expr: increase(routevpn_node_events_total{event="authentication_failed"}[15m]) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: "The node gateway keeps rejecting node certificates (revoked, unknown, mis-bound or recorded as expired; TLS handshake failures are not counted)"
+      - alert: RouteVPNNodeEnrolmentRejected
+        expr: increase(routevpn_node_events_total{event="enrolment_rejected"}[15m]) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "Repeated rejected node enrolments (token reuse or guessing)"

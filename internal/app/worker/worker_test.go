@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/config/configtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 )
@@ -90,5 +92,26 @@ func TestRunRefusesOutdatedSchema(t *testing.T) {
 	err := Run(context.Background(), workerConfig(t, dsn), logger.Discard())
 	if err == nil || !strings.Contains(err.Error(), "run migrations") {
 		t.Fatalf("want schema error, got %v", err)
+	}
+}
+
+func TestPeriodicTasksAreValid(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	n, err := nodes.NewService(pool, nodes.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := PeriodicTasks(pool, subscriptions.NewService(pool, nil, logger.Discard(), nil), n, logger.Discard())
+	names := map[string]bool{}
+	for _, tk := range tasks {
+		names[tk.Name] = true
+	}
+	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep", "node_heartbeat_prune"} {
+		if !names[want] {
+			t.Errorf("task %s missing", want)
+		}
+	}
+	if _, err := periodic.New(pool, tasks, logger.Discard(), nil); err != nil {
+		t.Fatal(err)
 	}
 }

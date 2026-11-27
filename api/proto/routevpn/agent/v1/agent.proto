@@ -1,0 +1,147 @@
+// RouteVPN Agent protocol, version 1: the contract between the RouteVPN Core
+// node gateway and the RouteVPN Agent running on each VPN node.
+//
+// Semantics, security rules and versioning: docs/grpc/agent-protocol.md.
+// Only additive changes are allowed within v1; field numbers are never
+// reused (enforced by `buf breaking`).
+syntax = "proto3";
+
+package routevpn.agent.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1;agentv1";
+
+// AgentService is served by the Core node gateway. The Agent always dials
+// out to the Core; nodes expose no management port.
+//
+// Transport: gRPC over TLS 1.3. RegisterNode is the only method that may be
+// called without a client certificate; every other method requires mutual
+// TLS with a current, unrevoked certificate issued to the calling node.
+service AgentService {
+  // RegisterNode exchanges a one-time enrolment token and a certificate
+  // signing request for the node's first client certificate. The token is
+  // single use and expires one hour after it was issued.
+  rpc RegisterNode(RegisterNodeRequest) returns (RegisterNodeResponse);
+
+  // RenewCertificate issues a new client certificate for a new key pair.
+  // Authenticated with the node's current certificate.
+  rpc RenewCertificate(RenewCertificateRequest) returns (RenewCertificateResponse);
+
+  // Heartbeat reports liveness, engine status and metrics. Agents call it
+  // every heartbeat_interval; missed heartbeats make the node unhealthy.
+  rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+}
+
+message RegisterNodeRequest {
+  // The token shown once to the operator when it was issued.
+  string enrolment_token = 1;
+  // PKCS#10 certificate signing request (DER) for a key pair generated on
+  // the node (ECDSA P-256, ECDSA P-384 or Ed25519). The private key never
+  // leaves the node. The Core ignores the requested subject and extensions.
+  bytes csr_der = 2;
+  // Semantic version of the Agent, e.g. "1.4.2".
+  string agent_version = 3;
+  // Optional features the Agent supports, e.g. "engine.3xui".
+  repeated string capabilities = 4;
+}
+
+message RegisterNodeResponse {
+  // The node this certificate identifies (also in the certificate's URI
+  // SAN spiffe://routevpn/node/{node_id}).
+  string node_id = 1;
+  // Issued certificate and the chain to present with it.
+  IssuedCertificate certificate = 2;
+  // How often to call Heartbeat.
+  google.protobuf.Duration heartbeat_interval = 3;
+}
+
+message RenewCertificateRequest {
+  // PKCS#10 certificate signing request (DER) for a new key pair. Reusing
+  // the key of any earlier certificate is rejected.
+  bytes csr_der = 1;
+}
+
+message RenewCertificateResponse {
+  IssuedCertificate certificate = 1;
+}
+
+// IssuedCertificate is a client certificate issued by the Core.
+message IssuedCertificate {
+  // The leaf certificate (DER).
+  bytes certificate_der = 1;
+  // Intermediate CA certificates (DER), starting with the leaf's issuer,
+  // excluding the leaf and the root. Present them together with the leaf.
+  repeated bytes chain_der = 2;
+  google.protobuf.Timestamp not_after = 3;
+  // Renew after this time (two thirds of the certificate lifetime).
+  google.protobuf.Timestamp renew_after = 4;
+}
+
+// EngineStatus is the Agent's view of the local VPN engine.
+enum EngineStatus {
+  ENGINE_STATUS_UNSPECIFIED = 0;
+  // The engine is running and manageable.
+  ENGINE_STATUS_OK = 1;
+  // The engine runs with problems (for example its management API is slow).
+  ENGINE_STATUS_DEGRADED = 2;
+  // The engine is not running or cannot be managed.
+  ENGINE_STATUS_DOWN = 3;
+}
+
+message HeartbeatRequest {
+  string agent_version = 1;
+  EngineStatus engine_status = 2;
+  // Short human-readable detail for DEGRADED or DOWN (at most 200
+  // characters). Must not contain secrets.
+  string engine_message = 3;
+  NodeMetrics metrics = 4;
+  repeated string capabilities = 5;
+}
+
+// NodeMetrics is a point-in-time sample of node resource use.
+message NodeMetrics {
+  // CPU utilisation over the last interval, 0 to 100.
+  double cpu_percent = 1;
+  uint64 memory_used_bytes = 2;
+  uint64 memory_total_bytes = 3;
+  // Network throughput of the VPN interface over the last interval.
+  uint64 rx_bytes_per_second = 4;
+  uint64 tx_bytes_per_second = 5;
+  // Peers currently configured in the engine.
+  uint32 active_peers = 6;
+  uint64 uptime_seconds = 7;
+}
+
+// AdminState is the operator-controlled state of a node.
+enum AdminState {
+  ADMIN_STATE_UNSPECIFIED = 0;
+  // Receives new peers.
+  ADMIN_STATE_ENABLED = 1;
+  // Receives no new peers.
+  ADMIN_STATE_DISABLED = 2;
+  // Under maintenance: receives no new peers.
+  ADMIN_STATE_MAINTENANCE = 3;
+  // Receives no new peers; existing peers stay until they are moved.
+  ADMIN_STATE_DRAINING = 4;
+}
+
+// HealthState is the Core's view of a node's health.
+enum HealthState {
+  HEALTH_STATE_UNSPECIFIED = 0;
+  // No heartbeat received yet.
+  HEALTH_STATE_UNKNOWN = 1;
+  HEALTH_STATE_HEALTHY = 2;
+  // Heartbeats are missing or report an engine problem.
+  HEALTH_STATE_UNHEALTHY = 3;
+}
+
+message HeartbeatResponse {
+  google.protobuf.Timestamp server_time = 1;
+  google.protobuf.Duration heartbeat_interval = 2;
+  AdminState admin_state = 3;
+  HealthState health = 4;
+  // When the certificate used for this call should be renewed.
+  google.protobuf.Timestamp certificate_renew_after = 5;
+}

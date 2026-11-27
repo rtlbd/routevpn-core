@@ -1,19 +1,48 @@
 # Known Limitations
 
-Kept current at the end of each phase. As of **Phase 3**:
+Kept current at the end of each phase. As of **Phase 4**:
 
 ## Functional scope
 
 - Implemented: foundation (Phase 1); authentication, users, RBAC, audit log
-  (Phase 2); plans, subscriptions, devices, Idempotency-Key (Phase 3). Nodes,
-  provisioning, usage, billing, payments, resellers, vouchers and
-  notifications are designed (module docs) but **not implemented**.
+  (Phase 2); plans, subscriptions, devices, Idempotency-Key (Phase 3); node
+  inventory, enrolment, node PKI, heartbeats and health (Phase 4).
+  Provisioning, IPAM, scheduling, sessions, usage, billing, payments,
+  resellers, vouchers and notifications are designed (module docs) but **not
+  implemented**.
 - The worker runs the authentication e-mail jobs, `subscriptions.expire`,
-  and the periodic tasks `auth_cleanup`, `subscription_expiry_sweep` and
-  `idempotency_cleanup`. ProvisionPeer, RevokePeer, ReconcileNode,
-  CollectUsage and ProcessPayment arrive with their modules.
-- The gRPC Agent contract is a design document. No `.proto` file, no gRPC
-  server, no mTLS yet (Phase 4).
+  and the periodic tasks `auth_cleanup`, `subscription_expiry_sweep`,
+  `idempotency_cleanup`, `node_health_sweep` and `node_heartbeat_prune`.
+  ProvisionPeer, RevokePeer, ReconcileNode, CollectUsage and ProcessPayment
+  arrive with their modules.
+- The Agent protocol v1 has `RegisterNode`, `RenewCertificate` and
+  `Heartbeat`; the `Connect` stream and peer commands are Phase 5. There is
+  no RouteVPN Agent in this repository (a separate program); the protocol is
+  exercised by test clients only.
+
+## Nodes (Phase 4)
+
+- No peers are configured on nodes yet. `admin_state` and `health` are
+  recorded but nothing schedules peers by them until Phase 5; the
+  client-facing server list (`GET /api/v1/vpn/servers`) is Phase 5 too.
+- AmneziaWG obfuscation parameters are not stored yet (Phase 5, after the
+  3x-ui/AmneziaWG verification gate).
+- Health relies on the Agent's own report and heartbeat timing (threat model
+  A10). Detection of a silent node takes 45–55 s.
+- `vpn.reconcile_node` jobs wait on the `provisioning` queue for the Phase 5
+  handler.
+- The enrolment rate limit is per source address as the gateway sees it;
+  behind NAT or Docker's userland proxy callers share it (A9).
+- Rotating the issuing CA or the trust bundle requires a gateway restart.
+  With Compose file secrets, the gateway certificate must be overwritten in
+  place to be hot-reloaded ([pki.md](../operations/pki.md)).
+- `buf breaking` is not enforced yet: there is no released contract to
+  compare against before this phase.
+- Nodes cannot be deleted (no endpoint); disable them. Heartbeat history is
+  kept 7 days.
+- A single gateway instance was tested; several replicas behind a TCP load
+  balancer should work (no in-memory state besides the certificate cache)
+  but were not tested.
 
 ## Entitlements (Phase 3)
 

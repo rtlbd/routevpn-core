@@ -6,8 +6,8 @@
 
 ## Artefacts
 
-- One OCI image containing `/app/api`, `/app/worker` and `/app/migrate`, built
-  by `make docker-build` or CI. Version metadata is stamped with `-ldflags`
+- One OCI image containing `/app/api`, `/app/worker`, `/app/nodegw`,
+  `/app/migrate` and `/app/admin`, built by `make docker-build` or CI. Version metadata is stamped with `-ldflags`
   (`/app/api version`).
 - Publish images to a registry and deploy **by digest**
   (`ROUTEVPN_IMAGE=registry.example.com/routevpn-core@sha256:…`). Never
@@ -23,13 +23,14 @@ must:
   with required reviewers
 - take the image digest produced and scanned by CI
 - read secrets from the environment, never from the repository
-- run `migrate up` as its own step, then roll out api and worker, then run
-  smoke tests (`make e2e E2E_BASE_URL=https://…`)
+- run `migrate up` as its own step, then roll out api, worker and nodegw,
+  then run smoke tests (`make e2e E2E_BASE_URL=https://…`)
 
 ## Single-host production procedure
 
 1. Prepare the host: Docker plus the Compose plugin, a firewall allowing only
-   80 and 443 (plus SSH from admin networks), NTP.
+   80 and 443 (plus SSH from admin networks, and the node gateway port from
+   the VPN nodes only, see [Node gateway](#node-gateway)), NTP.
 2. Create `/etc/routevpn/` with `.env` (production values, `APP_ENV` is set
    by the override), `PUBLIC_BIND=0.0.0.0`, `TLS_CERT_DIR=/etc/routevpn/tls`,
    `ROUTEVPN_IMAGE=<digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
@@ -42,6 +43,8 @@ must:
    `AUTH_EMAIL_LINK_BASE_URL` (https URL of the client app). The production
    override refuses to start without them, and it disables Mailpit.
 3. Install the TLS certificate ([certificate-management.md](../security/certificate-management.md)).
+   Create the node PKI under `${SECRETS_DIR}/pki` and restrict the gateway
+   port ([Node gateway](#node-gateway)).
 4. Deploy:
 
 ```bash
@@ -58,20 +61,129 @@ make e2e E2E_BASE_URL=https://api.example.com
    `printf '%s' "$PW" | $COMPOSE run --rm -T admin create-superadmin --email ops@example.com`.
 
 Note: in production `make e2e` runs only the probes that need no Mailpit
-(the identity flows skip themselves without `E2E_MAILPIT_URL`).
+(the identity flows skip themselves without `E2E_MAILPIT_URL`). The node
+enrolment test needs `E2E_ADMIN_EMAIL`/`E2E_ADMIN_PASSWORD` and creates a
+node; do not run it against production.
+
+## Node gateway
+
+The `nodegw` service terminates mutual TLS itself. It is **not** behind
+Nginx: the production override publishes its gRPC port directly
+(`${NODEGW_BIND:-0.0.0.0}:${NODEGW_PORT:-9443}`), and the gateway reaches
+PostgreSQL and Valkey over the internal `backend` network.
+
+### 1. Create the PKI
+
+Follow [pki.md](pki.md#production-setup). In short:
+
+1. On an offline machine, create the root CA (`admin pki init-root`), the
+   issuing CA (`admin pki issue-intermediate`) and the gateway's server
+   certificate for the DNS name and/or address the Agents dial
+   (`admin pki issue-server --dns … --ip …`). **The root key (`root.key`)
+   stays offline**: it is never copied to the Core host and never mounted
+   into a container.
+2. Copy `root.crt`, `issuing.crt`, `issuing.key`, `server.crt` and
+   `server.key` to the host, into `${SECRETS_DIR}/pki/root/`,
+   `${SECRETS_DIR}/pki/issuing/` and `${SECRETS_DIR}/pki/nodegw/` (the
+   layout Compose expects, [configuration.md](configuration.md#compose-only-variables-env)).
+3. Make the two key files readable by the container user only, as for the
+   other secrets ([secrets-management.md](../security/secrets-management.md#using-docker-secrets-with-compose-production-pattern)):
+   `chown 65532:65532` and mode `0400`.
+
+`admin pki` needs no database or configuration; [pki.md](pki.md) lists the
+ways to run it. The development PKI made by `scripts/gen-dev-env.sh` must
+never be used in production.
+
+### 2. Configure and restrict the port
+
+In `/etc/routevpn/.env` set `NODEGW_PORT` (default `9443`), optionally
+`NODEGW_BIND` (the override defaults to `0.0.0.0`; set the public address
+if the host has several), `NODEGW_NODE_CERT_TTL` and
+`NODEGW_MIN_AGENT_VERSION` ([configuration.md](configuration.md#node-gateway-cmdnodegw)).
+
+Only the VPN nodes may reach the gRPC port. Restrict it to their addresses
+with the host firewall. Ports published by Docker are forwarded before the
+host's `INPUT` rules apply, so a plain `ufw`/`INPUT` rule does **not**
+filter them; with Docker's iptables backend put the rules in the
+`DOCKER-USER` chain, for example:
+
+```bash
+# Insert the DROP first: each -I goes to the top, so the node rules end up above it.
+iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 9443 --ctdir ORIGINAL -j DROP
+iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 9443 --ctdir ORIGINAL -s 198.51.100.10 -j RETURN
+iptables -I DOCKER-USER -p tcp -m conntrack --ctorigdstport 9443 --ctdir ORIGINAL -s 198.51.100.11 -j RETURN
+```
+
+Persist the rules, add the equivalent `ip6tables` rules if the host has
+IPv6, and update them whenever a node is added or removed. Then check from a
+node:
+
+```bash
+openssl s_client -connect nodegw.example.com:9443 -tls1_3 -alpn h2 -CAfile root.crt -brief </dev/null
+```
+
+and from any other address that the connection is refused or times out.
+
+The enrolment rate limit (10 per minute) is keyed on the source address the
+gateway sees. Connections that Docker relays through its userland proxy
+(for example IPv6 clients reaching an IPv4-only container network) appear
+to come from the Docker bridge and share one limit.
+
+### 3. Deploy and verify
+
+`nodegw` is part of the normal `$COMPOSE up -d --no-build --wait`. It starts
+after `migrate` and once Valkey is healthy, and refuses to start if the PKI
+does not check out ([configuration.md](configuration.md#startup-checks)).
+Verify with `$COMPOSE ps nodegw`, the log line
+`routevpn node gateway started` (with `issuing_ca` and
+`issuing_ca_not_after`) and the `routevpn-nodegw` Prometheus target.
+
+### Rotating the gateway TLS certificate
+
+The server certificate is reloaded without a restart, but only if the files
+are overwritten **in place**. Compose file secrets are single-file bind
+mounts: a file renamed over the old one (`mv`, `install`, an editor's "safe
+save") is not seen by the running container.
+
+```bash
+NEW=$(mktemp -d)
+# the same --dns/--ip values as the current certificate:
+admin pki issue-server --ca-dir ${SECRETS_DIR}/pki/issuing --out "$NEW" --dns nodegw.example.com
+cat "$NEW/server.key" > ${SECRETS_DIR}/pki/nodegw/server.key   # keeps inode, owner and mode
+cat "$NEW/server.crt" > ${SECRETS_DIR}/pki/nodegw/server.crt
+rm -rf "$NEW"
+```
+
+The files are checked on new TLS handshakes, at most every 30 s, so as long
+as Agents connect (every connection is recycled after at most 1 h) the
+gateway picks the pair up within about 30 s and logs
+`gateway TLS certificate loaded` with the new `not_after`, and
+`routevpn_nodegw_certificate_expiry_timestamp_seconds{certificate="server"}`
+changes. A `gateway TLS certificate reload failed; keeping the previous one`
+between the two writes is harmless; the pair is read again at the next
+check. Alternatively replace the files any way you like and run
+`$COMPOSE restart nodegw`, which mounts the paths again.
+
+The trust bundle and the issuing CA (certificate and key) are read only at
+startup: after replacing them, restart `nodegw`. Rotating the issuing CA or
+the root is described in [pki.md](pki.md).
 
 ## Upgrades
 
 1. Check the release notes for migrations. They must follow expand/contract
    ([migration-policy.md](../database/migration-policy.md)).
 2. Take a backup ([backup-restore.md](backup-restore.md)).
-3. Run `migrate up` with the new image. Old API and worker instances keep
-   working, because readiness accepts a newer schema.
-4. Roll out api and worker (`up -d`). Shutdown is graceful: readiness
-   reports `draining` for `HTTP_DRAIN_DELAY`, in-flight requests finish
-   within `HTTP_SHUTDOWN_TIMEOUT`, and in-flight jobs finish within
-   `WORKER_SHUTDOWN_TIMEOUT`. Anything still running is requeued
-   (`interrupted`).
+3. Run `migrate up` with the new image. Old API, worker and nodegw
+   instances keep working, because readiness accepts a newer schema.
+4. Roll out api, worker and nodegw (`up -d`). Shutdown is graceful:
+   readiness reports `draining` for `HTTP_DRAIN_DELAY` (`NODEGW_DRAIN_DELAY`
+   for the gateway), in-flight requests finish within
+   `HTTP_SHUTDOWN_TIMEOUT` (`NODEGW_SHUTDOWN_TIMEOUT` for gRPC calls), and
+   in-flight jobs finish within `WORKER_SHUTDOWN_TIMEOUT`. Anything still
+   running is requeued (`interrupted`). Open Agent connections are closed,
+   and a single gateway is unreachable while it restarts: if Agents cannot send a
+   heartbeat for 45 s, the worker marks their nodes unhealthy, and each needs
+   3 good heartbeats to recover, so keep gateway restarts short.
 5. Smoke test, then watch error-rate and queue alerts.
 
 ## Rollback
@@ -96,14 +208,14 @@ dump **before** pulling or checking out the new `compose.yaml`, while the old
 PostgreSQL container is still running:
 
 ```bash
-docker compose stop api worker nginx
+docker compose stop api worker nodegw nginx
 docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' > pre-upgrade.dump
 git pull                                 # now the newer-PostgreSQL compose.yaml
 docker compose down                      # keeps volumes
 docker volume rm routevpn_pgdata         # only after verifying pre-upgrade.dump (pg_restore --list)
 docker compose up -d postgres --wait     # fresh volume on the new major
 docker compose exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --no-owner --exit-on-error' < pre-upgrade.dump
-docker compose up -d --wait              # migrate, api, worker, nginx
+docker compose up -d --wait              # migrate, api, worker, nodegw, nginx
 ```
 
 Development environments can simply run `docker compose down -v` and start

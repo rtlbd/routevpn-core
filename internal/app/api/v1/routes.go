@@ -11,6 +11,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
@@ -30,6 +31,7 @@ type Deps struct {
 	Plans         *plans.Service
 	Subscriptions *subscriptions.Service
 	Devices       *devices.Service
+	Nodes         *nodes.Service
 	// Idempotency stores Idempotency-Key records for the POST endpoints
 	// listed in idempotentRoutes.
 	Idempotency *idempotency.Store
@@ -97,6 +99,19 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/users/{userID}/devices", admin.PermDevicesRead, h.adminListUserDevices},
 		{http.MethodGet, "/devices/{deviceID}", admin.PermDevicesRead, h.adminGetDevice},
 		{http.MethodPost, "/devices/{deviceID}/revoke", admin.PermDevicesRevoke, h.adminRevokeDevice},
+
+		{http.MethodGet, "/nodes", admin.PermNodesRead, h.adminListNodes},
+		{http.MethodPost, "/nodes", admin.PermNodesWrite, h.adminCreateNode},
+		{http.MethodGet, "/nodes/{nodeID}", admin.PermNodesRead, h.adminGetNode},
+		{http.MethodPatch, "/nodes/{nodeID}", admin.PermNodesWrite, h.adminUpdateNode},
+		{http.MethodPost, "/nodes/{nodeID}/enable", admin.PermNodesWrite, h.adminNodeState(nodes.StateEnabled)},
+		{http.MethodPost, "/nodes/{nodeID}/disable", admin.PermNodesWrite, h.adminNodeState(nodes.StateDisabled)},
+		{http.MethodPost, "/nodes/{nodeID}/maintenance", admin.PermNodesWrite, h.adminNodeState(nodes.StateMaintenance)},
+		{http.MethodPost, "/nodes/{nodeID}/drain", admin.PermNodesWrite, h.adminNodeState(nodes.StateDraining)},
+		{http.MethodPost, "/nodes/{nodeID}/enrolment-token", admin.PermNodesEnrol, h.adminIssueEnrolmentToken},
+		{http.MethodGet, "/nodes/{nodeID}/certificates", admin.PermNodesRead, h.adminListNodeCertificates},
+		{http.MethodPost, "/nodes/{nodeID}/certificates/{certificateID}/revoke", admin.PermNodesEnrol, h.adminRevokeNodeCertificate},
+		{http.MethodGet, "/nodes/{nodeID}/heartbeats", admin.PermNodesRead, h.adminListNodeHeartbeats},
 	}
 }
 
@@ -109,6 +124,9 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/plans":                                 true,
 	"POST /api/v1/admin/subscriptions":                         true,
 	"POST /api/v1/admin/subscriptions/{subscriptionID}/extend": true,
+	"POST /api/v1/admin/nodes":                                 true,
+	// Not POST .../enrolment-token: its response holds a secret that must
+	// never be stored.
 }
 
 // IdempotentRoutes lists the endpoints that honour Idempotency-Key (for

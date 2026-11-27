@@ -28,7 +28,7 @@ Other modules go through the owning module's service interface. Cross-module
 consistency uses transactions orchestrated by a service, never ad-hoc joins
 into another module's tables from a handler.
 
-## Current schema (Phases 1–3)
+## Current schema (Phases 1–4)
 
 | Migration | Phase | Objects |
 |---|---|---|
@@ -42,6 +42,8 @@ into another module's tables from a handler.
 | [00008_subscriptions](schema-reference.md#00008_subscriptions) | 3 | `subscriptions` (plan snapshot, one current per user), `subscription_history` (append-only), `subscription_history_reject_change()` trigger function |
 | [00009_devices](schema-reference.md#00009_devices) | 3 | `devices`, `device_keys` (public keys only, never reused) |
 | [00010_entitlement_permissions](schema-reference.md#00010_entitlement_permissions) | 3 | Seeds the `plans:*`, `subscriptions:*` and `devices:*` permissions and grants them to system roles |
+| [00011_vpn_nodes](schema-reference.md#00011_vpn_nodes) | 4 | `vpn_nodes` (inventory, administrative state), `vpn_node_status` (live health, one row per node), `vpn_node_enrolment_tokens` (hashed, single use), `vpn_node_certificates` (node client certificates, key never reused), `vpn_node_heartbeats` (time series) |
+| [00012_node_permissions](schema-reference.md#00012_node_permissions) | 4 | Seeds the `nodes:*` permissions and grants them to system roles |
 
 Phase 2 notes:
 
@@ -61,6 +63,23 @@ Phase 3 notes:
   also has no FK.
 - Prices are `bigint` minor units with a `text` ISO 4217 code checked by
   `^[A-Z]{3}$`.
+
+Phase 4 notes:
+
+- Enrolment tokens are stored only as 32-byte SHA-256 hashes, like the Phase 2
+  tokens. The Core never stores node private keys: `vpn_node_certificates`
+  holds the certificate's serial, issuer, validity and the SHA-256 of its DER
+  and of its public key (`spki_fingerprint`, unique across all rows, so a key
+  is never reused).
+- Live state is split from the inventory: heartbeats update only
+  `vpn_node_status` and append to `vpn_node_heartbeats`, never the `vpn_nodes`
+  row.
+- `vpn_node_heartbeats` is a time series with a `bigint` identity key. The
+  hourly worker task `node_heartbeat_prune` deletes samples older than 7 days
+  in batches of 10 000 rows, and enrolment tokens 7 days after they expired
+  (one statement; the table is small). Certificates are kept.
+- Node child rows (`vpn_node_status`, tokens, certificates, heartbeats) are
+  owned and `ON DELETE CASCADE`; references to `users` are `ON DELETE SET NULL`.
 
 Details: [schema-reference.md](schema-reference.md). Diagram: [er-diagram.md](er-diagram.md).
 The list of planned entities and their phases is in [er-diagram.md](er-diagram.md#planned-domain-model).

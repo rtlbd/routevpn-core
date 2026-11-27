@@ -123,7 +123,7 @@ func TestSystemRolesSeeded(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM permissions`).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"superadmin": total, "admin": total - 1, "support": 7, "reseller": 0, "customer": 0}
+	want := map[string]int{"superadmin": total, "admin": total - 1, "support": 8, "reseller": 0, "customer": 0}
 	for name, n := range want {
 		if got[name] != n {
 			t.Errorf("role %s has %d permissions, want %d", name, got[name], n)
@@ -210,6 +210,88 @@ func TestEntitlementConstraintsRejectInvalidState(t *testing.T) {
 		var pgErr *pgconn.PgError
 		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
 			t.Errorf("%q: want append-only rejection, got %v", q, err)
+		}
+	}
+}
+
+// TestNodeConstraintsRejectInvalidState covers the Phase 4 node tables.
+func TestNodeConstraintsRejectInvalidState(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	var nodeID, certID string
+	must := func(q string, dst *string, args ...any) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, q, args...).Scan(dst); err != nil {
+			t.Fatalf("valid row rejected (%s): %v", q, err)
+		}
+	}
+	insertNode := `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps)
+		VALUES ('sg-1', 'SG', 'Singapore', 'sg', 'sg-1.example.net', 51820, 100, 1000) RETURNING id`
+	must(insertNode, &nodeID)
+	must(`INSERT INTO vpn_node_status (node_id) VALUES ($1) RETURNING node_id`, &nodeID, nodeID)
+	must(`INSERT INTO vpn_node_certificates (node_id, serial, fingerprint, spki_fingerprint, issuer, not_before, not_after, issued_via)
+		VALUES ($1, 'ab12', decode(repeat('01', 32), 'hex'), decode(repeat('02', 32), 'hex'), 'CN=issuing', now(), now() + interval '30 days', 'enrolment')
+		RETURNING id`, &certID, nodeID)
+	var tokenID string
+	must(`INSERT INTO vpn_node_enrolment_tokens (node_id, token_hash, expires_at) VALUES ($1, decode(repeat('03', 32), 'hex'), now() + interval '1 hour') RETURNING id`, &tokenID, nodeID)
+
+	n := func(col, val string) string {
+		return `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, ` + col + `)
+			VALUES ('x-` + strings.ReplaceAll(col, "_", "-") + `', 'SG', 'Singapore', 'sg', 'h.example.net', 51820, 100, 1000, ` + val + `)`
+	}
+	hb := func(cols, vals string) string {
+		return `INSERT INTO vpn_node_heartbeats (node_id, engine_status, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_sec,
+			tx_bytes_per_sec, active_peers, uptime_seconds` + cols + `) VALUES ('` + nodeID + `', 'ok', 1, 1, 2, 0, 0, 0, 0` + vals + `)`
+	}
+	bad := map[string]string{
+		"duplicate name":            insertNode,
+		"name format":               `UPDATE vpn_nodes SET name = 'SG 1' WHERE id = '` + nodeID + `'`,
+		"country format":            `UPDATE vpn_nodes SET country_code = 'sg' WHERE id = '` + nodeID + `'`,
+		"region format":             `UPDATE vpn_nodes SET region_code = 'Asia' WHERE id = '` + nodeID + `'`,
+		"host format":               `UPDATE vpn_nodes SET public_host = 'h o s t' WHERE id = '` + nodeID + `'`,
+		"port range":                `UPDATE vpn_nodes SET vpn_port = 70000 WHERE id = '` + nodeID + `'`,
+		"max peers range":           `UPDATE vpn_nodes SET max_peers = 0 WHERE id = '` + nodeID + `'`,
+		"unknown admin state":       n("admin_state", "'paused'"),
+		"enabled before enrolment":  n("admin_state", "'enabled'"),
+		"enrolled without time":     n("enrolment_status", "'enrolled'"),
+		"empty state reason":        n("admin_state_reason", "''"),
+		"unhealthy without reason":  `UPDATE vpn_node_status SET health = 'unhealthy' WHERE node_id = '` + nodeID + `'`,
+		"healthy with reason":       `UPDATE vpn_node_status SET health = 'healthy', health_reason = 'engine_down' WHERE node_id = '` + nodeID + `'`,
+		"unknown health reason":     `UPDATE vpn_node_status SET health = 'unhealthy', health_reason = 'tired' WHERE node_id = '` + nodeID + `'`,
+		"negative recovery count":   `UPDATE vpn_node_status SET consecutive_ok = -1 WHERE node_id = '` + nodeID + `'`,
+		"agent version format":      `UPDATE vpn_node_status SET agent_version = 'v1' WHERE node_id = '` + nodeID + `'`,
+		"second live token":         `INSERT INTO vpn_node_enrolment_tokens (node_id, token_hash, expires_at) VALUES ('` + nodeID + `', decode(repeat('04', 32), 'hex'), now() + interval '1 hour')`,
+		"token hash length":         `UPDATE vpn_node_enrolment_tokens SET token_hash = decode('00', 'hex') WHERE id = '` + tokenID + `'`,
+		"token used and revoked":    `UPDATE vpn_node_enrolment_tokens SET used_at = now(), revoked_at = now() WHERE id = '` + tokenID + `'`,
+		"token expiry before issue": `UPDATE vpn_node_enrolment_tokens SET expires_at = created_at - interval '1 second' WHERE id = '` + tokenID + `'`,
+		"reused key":                `INSERT INTO vpn_node_certificates (node_id, serial, fingerprint, spki_fingerprint, issuer, not_before, not_after, issued_via) VALUES ('` + nodeID + `', 'cd34', decode(repeat('05', 32), 'hex'), decode(repeat('02', 32), 'hex'), 'CN=issuing', now(), now() + interval '1 day', 'renewal')`,
+		"duplicate fingerprint":     `INSERT INTO vpn_node_certificates (node_id, serial, fingerprint, spki_fingerprint, issuer, not_before, not_after, issued_via) VALUES ('` + nodeID + `', 'cd35', decode(repeat('01', 32), 'hex'), decode(repeat('06', 32), 'hex'), 'CN=issuing', now(), now() + interval '1 day', 'renewal')`,
+		"serial format":             `UPDATE vpn_node_certificates SET serial = 'XYZ' WHERE id = '` + certID + `'`,
+		"validity inverted":         `UPDATE vpn_node_certificates SET not_after = not_before WHERE id = '` + certID + `'`,
+		"revoked without reason":    `UPDATE vpn_node_certificates SET revoked_at = now() WHERE id = '` + certID + `'`,
+		"unknown revoke reason":     `UPDATE vpn_node_certificates SET revoked_at = now(), revoked_reason = 'whim' WHERE id = '` + certID + `'`,
+		"unknown issuance":          `UPDATE vpn_node_certificates SET issued_via = 'magic' WHERE id = '` + certID + `'`,
+		"heartbeat engine status":   strings.Replace(hb("", ""), "'ok'", "'fine'", 1),
+		"heartbeat cpu":             strings.Replace(hb("", ""), "'ok', 1,", "'ok', 101,", 1),
+		"heartbeat memory":          strings.Replace(hb("", ""), "1, 1, 2,", "1, 3, 2,", 1),
+		"heartbeat empty message":   hb(", engine_message", ", ''"),
+	}
+	for name, q := range bad {
+		_, err := pool.Exec(ctx, q)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || !strings.HasPrefix(pgErr.Code, "23") {
+			t.Errorf("%s: want an integrity-constraint violation, got %v", name, err)
+		}
+	}
+	// The same statement shapes with valid values are accepted, so each case
+	// above fails on the rule it names.
+	for name, q := range map[string]string{
+		"heartbeat":    hb("", ""),
+		"admin state":  n("admin_state", "'maintenance'"),
+		"state reason": strings.Replace(n("admin_state_reason", "'kernel upgrade'"), "x-admin-state-reason", "x-reason", 1),
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("valid %s rejected: %v", name, err)
 		}
 	}
 }

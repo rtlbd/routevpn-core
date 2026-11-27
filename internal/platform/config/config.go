@@ -42,6 +42,9 @@ const (
 	// ComponentAdmin is the operator CLI (cmd/admin): database and password
 	// hashing only.
 	ComponentAdmin
+	// ComponentNodeGateway is the gRPC endpoint for RouteVPN Agents
+	// (cmd/nodegw): database, Valkey, TLS material and the issuing CA.
+	ComponentNodeGateway
 )
 
 // Config is the complete, validated process configuration.
@@ -58,6 +61,8 @@ type Config struct {
 	Auth      AuthConfig
 	Argon2    Argon2Config
 	Email     EmailConfig
+	// NodeGateway is loaded for ComponentNodeGateway only.
+	NodeGateway NodeGatewayConfig
 }
 
 // LogConfig configures structured logging.
@@ -196,7 +201,7 @@ func Load(src Source, component Component) (Config, error) {
 	}
 	c.Startup.DependencyTimeout = l.duration("STARTUP_DEPENDENCY_TIMEOUT", 60*time.Second, time.Second, 30*time.Minute)
 
-	if component == ComponentAPI || component == ComponentWorker {
+	if component == ComponentAPI || component == ComponentWorker || component == ComponentNodeGateway {
 		c.Ops.Addr = l.str("OPS_ADDR", ":9091")
 		validateListenAddr(l, "OPS_ADDR", c.Ops.Addr)
 		c.Readiness.CheckTimeout = l.duration("READINESS_CHECK_TIMEOUT", 2*time.Second, 100*time.Millisecond, time.Minute)
@@ -213,6 +218,10 @@ func Load(src Source, component Component) (Config, error) {
 	if component == ComponentWorker {
 		loadWorker(l, &c)
 		loadEmail(l, &c)
+	}
+	if component == ComponentNodeGateway {
+		loadValkey(l, &c)
+		loadNodeGateway(l, &c)
 	}
 
 	if err := errors.Join(l.errs...); err != nil {

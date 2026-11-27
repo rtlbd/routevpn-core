@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -52,5 +53,34 @@ func TestRevokePeersIsTransactional(t *testing.T) {
 	}
 	if queue != Queue || kind != KindRevokePeers || priority != 50 {
 		t.Fatalf("job %s %s %d", queue, kind, priority)
+	}
+}
+
+func TestReconcileNode(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	if err := EnqueueReconcileNode(ctx, pool, ReconcileNode{Reason: ReconcileNodeRecovered}); !errors.Is(err, ErrInvalidRevocation) {
+		t.Fatalf("nil node: %v", err)
+	}
+	node := uuid.New()
+	if err := EnqueueReconcileNode(ctx, pool, ReconcileNode{NodeID: node, Reason: "whim"}); !errors.Is(err, ErrInvalidRevocation) {
+		t.Fatalf("unknown reason: %v", err)
+	}
+	at := time.Now()
+	for range 2 {
+		if err := EnqueueReconcileNode(ctx, pool, ReconcileNode{NodeID: node, Reason: ReconcileNodeRecovered, RequestedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EnqueueReconcileNode(ctx, pool, ReconcileNode{NodeID: node, Reason: ReconcileNodeReEnrolled}); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = $1 AND queue = $2 AND payload->>'node_id' = $3`,
+		KindReconcileNode, Queue, node.String()).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("jobs: %d (same node, reason and time must deduplicate)", n)
 	}
 }

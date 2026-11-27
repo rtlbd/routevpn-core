@@ -46,6 +46,18 @@ services:
       resources:
         limits: { cpus: "2", memory: 1g }
 
+  nodegw:
+    environment:
+      APP_ENV: production
+      NODEGW_DRAIN_DELAY: ${NODEGW_DRAIN_DELAY:-5s}
+    ports: !override
+      # Agents on the VPN nodes dial this port; restrict it to their
+      # addresses with the host firewall.
+      - "${NODEGW_BIND:-0.0.0.0}:${NODEGW_PORT:-9443}:9443"
+    deploy:
+      resources:
+        limits: { cpus: "1", memory: 512m }
+
   admin:
     environment:
       APP_ENV: production
@@ -79,7 +91,7 @@ services:
 
 networks:
   # No direct egress for the data tier. The API reaches the outside only via
-  # the edge network and the worker via the egress network (SMTP).
-  # (Phase 4 adds a dedicated network for Agent gRPC.)
+  # the edge network, the worker via the egress network (SMTP) and the node
+  # gateway via the agents network (its published gRPC port).
   backend:
     internal: true

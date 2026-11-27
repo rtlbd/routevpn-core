@@ -33,7 +33,7 @@ flowchart LR
 | API request handling | Strict JSON decoding (unknown fields rejected), body limit, per-request deadline, security headers, allow-list CORS without credentials, panic recovery without detail leakage | Implemented |
 | AuthN/AuthZ | EdDSA JWT access tokens validated against the session on every request, rotating single-use refresh tokens with reuse detection, optional TOTP (required for staff), RBAC with per-route permissions and service-level hierarchy checks, fail-closed rate limits | Implemented (Phase 2) |
 | API → PostgreSQL / Valkey | Credentials from env or `_FILE` secrets. `sslmode` enforced in production unless explicitly waived. Valkey password required in production. | Implemented |
-| Core ↔ Agent | mTLS with node-unique certificates, certificate pinning to the RouteVPN CA | Phase 4 |
+| Core ↔ Agent | Mutual TLS 1.3 with node-unique certificates from the private RouteVPN PKI, per-call certificate checks against the database, Agents pin the RouteVPN root ([ADR-0017](architecture-decisions/0017-node-gateway-and-node-pki.md)) | **Implemented** (Phase 4) |
 | Agent → 3x-ui | Localhost only. Credentials stay on the node. | Phase 5 |
 | Containers | Non-root (UID 65532), read-only root FS, `cap_drop: ALL`, `no-new-privileges`, distroless runtime | Implemented |
 | Supply chain | Pinned toolchain and images, `go mod verify`, govulncheck, Trivy, Dependabot | Implemented |

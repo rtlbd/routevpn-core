@@ -12,6 +12,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
@@ -39,8 +40,9 @@ type Handlers struct {
 	Subscriptions *subscriptions.Service
 }
 
-// RegisterHandlers registers every job handler. vpn.revoke_peers jobs (queue
-// "provisioning") have no handler until Phase 5 and wait durably.
+// RegisterHandlers registers every job handler. vpn.revoke_peers and
+// vpn.reconcile_node jobs (queue "provisioning") have no handler until
+// Phase 5 and wait durably.
 func RegisterHandlers(reg *queue.Registry, h Handlers) error {
 	if h.Mailer == nil || h.Subscriptions == nil {
 		return errors.New("worker: auth mailer and subscriptions service are required")
@@ -62,6 +64,18 @@ func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.M
 		return nil, err
 	}
 	return auth.NewMailer(pool, sender, cfg.Email.LinkBaseURL, log)
+}
+
+// PeriodicTasks are the maintenance tasks every worker runs (each guarded
+// by an advisory lock, so one run at a time across workers).
+func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Service, log *slog.Logger) []periodic.Task {
+	return []periodic.Task{
+		auth.CleanupTask(pool, log),
+		subs.SweepTask(log),
+		idempotency.NewStore(pool).CleanupTask(log),
+		n.SweepTask(log),
+		n.PruneTask(log),
+	}
 }
 
 // RunnerConfig maps process configuration to queue runner configuration.
@@ -110,11 +124,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc}); err != nil {
 		return err
 	}
-	tasks, err := periodic.New(pool, []periodic.Task{
-		auth.CleanupTask(pool, log),
-		subsSvc.SweepTask(log),
-		idempotency.NewStore(pool).CleanupTask(log),
-	}, log, reg)
+	nodesSvc, err := nodes.NewService(pool, nodes.Options{Log: log, Registerer: reg})
+	if err != nil {
+		return err
+	}
+	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, log), log, reg)
 	if err != nil {
 		return err
 	}

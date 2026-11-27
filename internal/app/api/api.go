@@ -20,6 +20,7 @@ import (
 	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/cache"
@@ -182,8 +183,15 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	// subscription in the same transaction.
 	usersSvc.AddLifecycleHook(subsSvc)
 	usersSvc.AddLifecycleHook(devicesSvc)
+	// The API manages nodes but never signs certificates: the issuing CA
+	// key is held by the node gateway only.
+	nodesSvc, err := nodes.NewService(pool, nodes.Options{Log: log, Registerer: reg})
+	if err != nil {
+		return v1.Deps{}, err
+	}
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
-		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Idempotency: idempotency.NewStore(pool)}, nil
+		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc,
+		Idempotency: idempotency.NewStore(pool)}, nil
 }
 
 // runServers serves public and ops until ctx is cancelled or one fails, then

@@ -45,3 +45,5 @@ jobs:
         run: |
           go mod verify
           make tidy-check
+      - name: proto lint and generated code drift (buf)
+        run: make proto-check
