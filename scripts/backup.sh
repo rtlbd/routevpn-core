@@ -34,15 +34,26 @@ start=$(date +%s)
 counts_file="/tmp/backup-counts-$ts-$$.json"
 file=
 complete=
+ours=() # files this run created; a failed run removes only these
 cleanup() {
   [ -n "$complete" ] && return
   # A failed run leaves no partial dump or metadata behind.
-  [ -n "$file" ] && rm -f "$file"
-  rm -f "$base.json"
+  for f in "${ours[@]}"; do rm -f "$f"; done
   dc exec -T -e COUNTS_FILE="$counts_file" postgres sh -c 'rm -f "$COUNTS_FILE"' >/dev/null 2>&1 || true
   echo "backup: failed; no backup was written" >&2
 }
 trap cleanup EXIT
+# Reserve this run's names atomically (noclobber): two backups started in the
+# same second must not overwrite each other's files.
+set -C
+reserve() {
+  if ! : 2>/dev/null > "$1"; then
+    echo "backup: $1 already exists (another backup started in the same second); try again" >&2
+    exit 1
+  fi
+  ours+=("$1")
+}
+reserve "$base.json"
 
 # One consistent point in time: a session inside the postgres container
 # opens a REPEATABLE READ transaction and exports its snapshot; the row
@@ -78,10 +89,12 @@ snapshot_dump() {
 if [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
   command -v age >/dev/null || { echo "backup: age is not installed" >&2; exit 1; }
   file="$base.dump.age"
-  snapshot_dump | age -r "$BACKUP_AGE_RECIPIENT" > "$file"
+  reserve "$file"
+  snapshot_dump | age -r "$BACKUP_AGE_RECIPIENT" >| "$file"
 else
   file="$base.dump"
-  snapshot_dump > "$file"
+  reserve "$file"
+  snapshot_dump >| "$file"
   echo "backup: WARNING: the dump is not encrypted; set BACKUP_AGE_RECIPIENT before it leaves this host" >&2
 fi
 info=$(dc exec -T -e COUNTS_FILE="$counts_file" postgres sh -c 'cat "$COUNTS_FILE" && rm -f "$COUNTS_FILE"')
@@ -98,7 +111,7 @@ fi
 sum=$(sha256sum "$file" | cut -d' ' -f1)
 size=$(stat -c %s "$file")
 elapsed=$(( $(date +%s) - start ))
-cat > "$base.json" <<EOF
+cat >| "$base.json" <<EOF
 {"file": "$(basename "$file")", "sha256": "$sum", "bytes": $size, "created_at": "$ts", "seconds": $elapsed,
  "schema_version": $version, "encrypted": $([ -n "${BACKUP_AGE_RECIPIENT:-}" ] && echo true || echo false), "row_counts": $counts}
 EOF
