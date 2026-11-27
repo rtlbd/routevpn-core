@@ -1,0 +1,418 @@
+{
+  "uid": "routevpn-jobs",
+  "title": "RouteVPN — Jobs and tasks",
+  "description": "Durable queue, periodic tasks and data retention.",
+  "tags": [
+    "routevpn",
+    "jobs"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "30s",
+  "time": {
+    "from": "now-3h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "routevpn"
+      ],
+      "asDropdown": true,
+      "title": "RouteVPN",
+      "includeVars": false,
+      "keepTime": true
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Durable job queue",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Ready and running jobs",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum by (queue, status) (routevpn_jobs_queue_depth)",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{queue}} {{status}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Oldest ready job age",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "max by (queue) (routevpn_jobs_oldest_ready_age_seconds)",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{queue}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "description": "Alert RouteVPNJobBacklog fires above 10 minutes."
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Jobs processed by result",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum by (result) (rate(routevpn_jobs_processed_total[5m]))",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Dead or failed jobs by kind (1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum by (kind) (increase(routevpn_jobs_processed_total{result=~\"dead|failed\"}[1h]))",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Attempt duration p95 by kind",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, kind) (rate(routevpn_jobs_attempt_duration_seconds_bucket[5m])))",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{kind}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Jobs in flight",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum by (job) (routevpn_jobs_in_flight)",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "type": "row",
+      "title": "Periodic tasks and retention",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 25,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Periodic runs by result (1h)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum by (task, result) (increase(routevpn_periodic_runs_total[1h]))",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{task}} {{result}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Rows pruned by retention (1d)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "routevpn-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 26,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum by (table) (increase(routevpn_retention_deleted_total[1d]))",
+          "refId": "A",
+          "range": true,
+          "legendFormat": "{{table}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "routevpn-prometheus"
+          },
+          "expr": "sum(increase(routevpn_jobs_pruned_total[1d]))",
+          "refId": "B",
+          "range": true,
+          "legendFormat": "jobs"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}
