@@ -74,7 +74,7 @@ func TestIdentityConstraintsRejectInvalidState(t *testing.T) {
 }
 
 func TestAuditLogIsAppendOnly(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, _ := dbtest.NewMigratedOwnerPool(t) // the triggers bind even the owner
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `INSERT INTO audit_logs (occurred_at, actor_type, action, prev_hash, hash)
 		VALUES (now(), 'system', 'test.event', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'))`); err != nil {
@@ -298,7 +298,7 @@ func TestNodeConstraintsRejectInvalidState(t *testing.T) {
 }
 
 func TestBusinessLedgersAreAppendOnly(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, _ := dbtest.NewMigratedOwnerPool(t) // the triggers bind even the owner
 	ctx := context.Background()
 	var userID, planID, invID, payID, resID uuid.UUID
 	must := func(q string, dst *uuid.UUID, args ...any) {
@@ -351,5 +351,102 @@ func TestBusinessLedgersAreAppendOnly(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM transactions) + (SELECT count(*) FROM invoice_lines) + (SELECT count(*) FROM reseller_transactions)`).Scan(&n); err != nil || n != 3 {
 		t.Fatalf("ledger rows after the attempts: %d %v", n, err)
+	}
+}
+
+// appendOnly lists the tables the application may only read and append to.
+var appendOnly = map[string]bool{
+	"audit_logs": true, "subscription_history": true, "transactions": true,
+	"invoice_lines": true, "reseller_transactions": true, "usage_ledger": true,
+}
+
+// TestAppRolePrivileges pins the application role's privileges on every
+// table (ADR-0022). A new append-only table must be added to appendOnly and
+// have UPDATE and DELETE revoked in its migration.
+func TestAppRolePrivileges(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	owner := dbtest.OwnerPool(t, dsn)
+	ctx := context.Background()
+
+	rows, err := owner.Query(ctx, `SELECT c.relname,
+		has_table_privilege('routevpn_app', c.oid, 'SELECT'), has_table_privilege('routevpn_app', c.oid, 'INSERT'),
+		has_table_privilege('routevpn_app', c.oid, 'UPDATE'), has_table_privilege('routevpn_app', c.oid, 'DELETE'),
+		has_table_privilege('routevpn_app', c.oid, 'TRUNCATE'), has_table_privilege('routevpn_app', c.oid, 'REFERENCES'),
+		has_table_privilege('routevpn_app', c.oid, 'TRIGGER')
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY 1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for rows.Next() {
+		var name string
+		var sel, ins, upd, del, trunc, refs, trig bool
+		if err := rows.Scan(&name, &sel, &ins, &upd, &del, &trunc, &refs, &trig); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		want := [4]bool{true, true, true, true}
+		switch {
+		case name == "goose_db_version":
+			want = [4]bool{true, false, false, false}
+		case appendOnly[name]:
+			want = [4]bool{true, true, false, false}
+		}
+		if got := [4]bool{sel, ins, upd, del}; got != want || trunc || refs || trig {
+			t.Errorf("%s: SELECT/INSERT/UPDATE/DELETE = %v (want %v), TRUNCATE %t, REFERENCES %t, TRIGGER %t",
+				name, got, want, trunc, refs, trig)
+		}
+	}
+	rows.Close()
+	if seen < 50 {
+		t.Fatalf("only %d tables checked", seen)
+	}
+	for name := range appendOnly {
+		var exists bool
+		if err := owner.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, name).Scan(&exists); err != nil || !exists {
+			t.Fatalf("append-only table %s missing: %v", name, err)
+		}
+	}
+
+	// What the application role is refused, whatever the triggers say.
+	var user string
+	if err := pool.QueryRow(ctx, `SELECT current_user`).Scan(&user); err != nil || user != dbtest.AppUser {
+		t.Fatalf("connected as %q: %v", user, err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE intruder (id int)`,
+		`ALTER TABLE users ADD COLUMN intruder int`,
+		`DROP TABLE jobs`,
+		`TRUNCATE jobs`,
+		`ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`,
+		`UPDATE audit_logs SET action = 'x'`,
+		`DELETE FROM usage_ledger`,
+		`DELETE FROM goose_db_version`,
+		`CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
+		`CREATE ROLE intruder`,
+	} {
+		_, err := pool.Exec(ctx, q)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Errorf("%q: want insufficient_privilege, got %v", q, err)
+		}
+	}
+	// Without grant options a GRANT only warns ("no privileges were
+	// granted"): check that it had no effect.
+	if _, err := pool.Exec(ctx, `GRANT SELECT ON users TO PUBLIC`); err != nil {
+		t.Logf("grant refused: %v", err)
+	}
+	var public bool
+	if err := owner.QueryRow(ctx, `SELECT has_table_privilege('public', 'users', 'SELECT')`).Scan(&public); err != nil || public {
+		t.Fatalf("the application role granted access to PUBLIC: %v %v", public, err)
+	}
+	// Ordinary work is allowed.
+	if _, err := pool.Exec(ctx, `INSERT INTO audit_logs (occurred_at, actor_type, action, prev_hash, hash)
+		VALUES (now(), 'system', 'test.event', decode(repeat('00', 32), 'hex'), decode(repeat('01', 32), 'hex'))`); err != nil {
+		t.Fatalf("append to the audit log: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `SELECT max(version_id) FROM goose_db_version`); err != nil {
+		t.Fatalf("read the schema version: %v", err)
 	}
 }

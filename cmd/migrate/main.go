@@ -11,6 +11,10 @@
 //	migrate down [--confirm]        roll back the most recent migration
 //	migrate down-to N [--confirm]   roll back to version N
 //
+// With DATABASE_APP_USER and DATABASE_APP_PASSWORD set, `up` also creates or
+// updates that login role as a member of routevpn_app, the least-privileged
+// role the services connect as (ADR-0022).
+//
 // Rollbacks are refused when APP_ENV=production unless --confirm is given,
 // because down migrations can destroy data.
 package main
@@ -27,6 +31,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
@@ -85,7 +91,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	if err := execute(ctx, m, args, confirm, cfg.Env, stdout, log); err != nil {
+	if err := execute(ctx, m, args, confirm, cfg.Env, stdout, log); err == nil && args[0] == "up" && cfg.Database.AppUser != "" {
+		if err := provisionAppRole(ctx, cfg, log); err != nil {
+			log.Error("cannot provision the application role", slog.String("role", cfg.Database.AppUser), slog.String("error", err.Error()))
+			return 1
+		}
+	} else if err != nil {
 		log.Error("migration command failed", slog.String("command", args[0]), slog.String("error", err.Error()))
 		if errors.Is(err, errUsage) {
 			_, _ = fmt.Fprint(stderr, usage)
@@ -97,6 +108,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 var errUsage = errors.New("invalid usage")
+
+// provisionAppRole creates or updates the least-privileged login role the
+// services connect as (ADR-0022). It needs CREATEROLE.
+func provisionAppRole(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	conn, err := pgx.Connect(ctx, cfg.Database.URL.Reveal())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if err := database.EnsureAppLogin(ctx, conn, cfg.Database.AppUser, cfg.Database.AppPassword.Reveal()); err != nil {
+		return err
+	}
+	log.Info("application role ready", slog.String("role", cfg.Database.AppUser), slog.String("group", database.AppGroupRole))
+	return nil
+}
 
 func execute(ctx context.Context, m *database.Migrator, args []string, confirm bool, env config.Environment, out io.Writer, log *slog.Logger) error {
 	guardDown := func() error {

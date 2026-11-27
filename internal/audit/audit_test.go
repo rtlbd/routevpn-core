@@ -119,7 +119,7 @@ func mustVerify(t *testing.T, pool *pgxpool.Pool) VerifyResult {
 }
 
 func TestRecordVerifyAndTamperDetection(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, dsn := dbtest.NewMigratedPool(t)
 	actor := uuid.New()
 	// Mix of IPv4, compressible IPv6, no IP, metadata with numbers and nesting.
 	record(t, pool, withRequest("203.0.113.9"), User(actor, "auth.login_succeeded").With("method", "password"))
@@ -145,11 +145,21 @@ func TestRecordVerifyAndTamperDetection(t *testing.T) {
 	}
 
 	ctx := context.Background()
+	// The application role can neither change rows nor disable the guard.
+	for _, q := range []string{
+		`UPDATE audit_logs SET metadata = '{}'`,
+		`ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`,
+	} {
+		if _, err := pool.Exec(ctx, q); err == nil {
+			t.Fatalf("application role ran %q", q)
+		}
+	}
 	// Simulate an attacker with table-owner rights who disables the guard.
-	if _, err := pool.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`); err != nil {
+	owner := dbtest.OwnerPool(t, dsn)
+	if _, err := owner.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE audit_logs SET metadata = '{"reason": "nothing"}' WHERE action = 'admin.user_suspended'`); err != nil {
+	if _, err := owner.Exec(ctx, `UPDATE audit_logs SET metadata = '{"reason": "nothing"}' WHERE action = 'admin.user_suspended'`); err != nil {
 		t.Fatal(err)
 	}
 	res = mustVerify(t, pool)
@@ -159,15 +169,16 @@ func TestRecordVerifyAndTamperDetection(t *testing.T) {
 }
 
 func TestDeletionIsDetected(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, dsn := dbtest.NewMigratedPool(t)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
 		record(t, pool, ctx, Event{ActorType: ActorSystem, Action: "test.event", Metadata: map[string]any{"i": i}})
 	}
-	if _, err := pool.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`); err != nil {
+	owner := dbtest.OwnerPool(t, dsn)
+	if _, err := owner.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM audit_logs WHERE id = 2`); err != nil {
+	if _, err := owner.Exec(ctx, `DELETE FROM audit_logs WHERE id = 2`); err != nil {
 		t.Fatal(err)
 	}
 	res := mustVerify(t, pool)

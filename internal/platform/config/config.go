@@ -82,6 +82,13 @@ type DatabaseConfig struct {
 	HealthCheckPeriod time.Duration
 	ConnectTimeout    time.Duration
 	StatementTimeout  time.Duration
+	// AllowPrivilegedRole lets a service run as a superuser or a role that
+	// owns the schema (refused in production otherwise; ADR-0022).
+	AllowPrivilegedRole bool
+	// AppUser and AppPassword (ComponentMigrate only) name the
+	// least-privileged login role that `migrate up` provisions.
+	AppUser     string
+	AppPassword Secret
 }
 
 // StartupConfig controls dependency waiting at process start.
@@ -194,6 +201,21 @@ func Load(src Source, component Component) (Config, error) {
 		HealthCheckPeriod: l.duration("DATABASE_HEALTH_CHECK_PERIOD", 30*time.Second, time.Second, time.Hour),
 		ConnectTimeout:    l.duration("DATABASE_CONNECT_TIMEOUT", 5*time.Second, 100*time.Millisecond, time.Minute),
 		StatementTimeout:  l.duration("DATABASE_STATEMENT_TIMEOUT", 30*time.Second, 0, time.Hour),
+	}
+	if component == ComponentMigrate {
+		c.Database.AppUser = l.str("DATABASE_APP_USER", "")
+		c.Database.AppPassword = l.secret("DATABASE_APP_PASSWORD", false)
+		switch {
+		case c.Database.AppUser == "" && c.Database.AppPassword.IsSet():
+			l.errorf("DATABASE_APP_PASSWORD is set but DATABASE_APP_USER is not")
+		case c.Database.AppUser == "":
+		case !validRoleName(c.Database.AppUser):
+			l.errorf("DATABASE_APP_USER: must be a lower-case PostgreSQL role name (letters, digits, underscores; at most 63)")
+		case len(c.Database.AppPassword.Reveal()) < 16:
+			l.errorf("DATABASE_APP_PASSWORD: required with DATABASE_APP_USER, at least 16 characters")
+		}
+	} else {
+		c.Database.AllowPrivilegedRole = l.boolean("DATABASE_ALLOW_PRIVILEGED_ROLE", false)
 	}
 	if c.Database.MinConns > c.Database.MaxConns {
 		l.errorf("DATABASE_MIN_CONNS (%d) must not exceed DATABASE_MAX_CONNS (%d)", c.Database.MinConns, c.Database.MaxConns)
@@ -356,4 +378,18 @@ func validateOrigin(l *loader, origin string, env Environment) {
 	default:
 		l.errorf("HTTP_CORS_ALLOWED_ORIGINS: %q must use http or https", origin)
 	}
+}
+
+// validRoleName mirrors database.ValidRoleName (config must not import the
+// database package).
+func validRoleName(name string) bool {
+	if name == "" || len(name) > 63 || name == "routevpn_app" {
+		return false
+	}
+	for i, r := range name {
+		if !(r == '_' || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
 }

@@ -391,3 +391,46 @@ func TestVPNClientSettings(t *testing.T) {
 		t.Fatalf("worker: %v", err)
 	}
 }
+
+func TestApplicationRoleSettings(t *testing.T) {
+	load := func(c Component, extra map[string]string, files map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, files), c)
+	}
+	cfg, err := load(ComponentMigrate, map[string]string{"DATABASE_APP_USER": "routevpn_app_user"},
+		map[string]string{"/run/secrets/app": "0123456789abcdef0123\n"})
+	if err == nil {
+		t.Fatal("DATABASE_APP_USER without a password accepted")
+	}
+	cfg, err = load(ComponentMigrate, map[string]string{"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD_FILE": "/run/secrets/app"},
+		map[string]string{"/run/secrets/app": "0123456789abcdef0123\n"})
+	if err != nil || cfg.Database.AppUser != "routevpn_app_user" || cfg.Database.AppPassword.Reveal() != "0123456789abcdef0123" {
+		t.Fatalf("app role from a secret file: %+v %v", cfg.Database, err)
+	}
+	for name, extra := range map[string]map[string]string{
+		"upper case":     {"DATABASE_APP_USER": "Routevpn", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"group role":     {"DATABASE_APP_USER": "routevpn_app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"leading digit":  {"DATABASE_APP_USER": "1app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"short password": {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "short"},
+		"password only":  {"DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+	} {
+		if _, err := load(ComponentMigrate, extra, nil); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), "0123456789abcdef0123") {
+			t.Errorf("%s: the error echoes the password: %v", name, err)
+		}
+	}
+	// Services: the privileged-role override, off by default; the app role
+	// settings are migrate-only and ignored elsewhere.
+	cfg, err = load(ComponentWorker, nil, nil)
+	if err != nil || cfg.Database.AllowPrivilegedRole || cfg.Database.AppUser != "" {
+		t.Fatalf("worker defaults: %+v %v", cfg.Database, err)
+	}
+	cfg, err = load(ComponentWorker, map[string]string{"DATABASE_ALLOW_PRIVILEGED_ROLE": "true"}, nil)
+	if err != nil || !cfg.Database.AllowPrivilegedRole {
+		t.Fatalf("override: %+v %v", cfg.Database, err)
+	}
+}

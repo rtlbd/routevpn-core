@@ -32,8 +32,10 @@ x-app-image: &app-image
 x-app-env: &app-env
   APP_ENV: ${APP_ENV:-development}
   LOG_LEVEL: ${LOG_LEVEL:-info}
-  # Passwords must be URL-safe (gen-dev-env.sh generates hex strings).
-  DATABASE_URL: postgres://${POSTGRES_USER:-routevpn}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}
+  # The services connect as the least-privileged application role, which
+  # `migrate up` provisions (ADR-0022). Passwords must be URL-safe
+  # (gen-dev-env.sh generates hex strings).
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-routevpn_app_user}:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}@postgres:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}
   DATABASE_ALLOW_INSECURE: ${DATABASE_ALLOW_INSECURE:-false}
   DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-20}
   STARTUP_DEPENDENCY_TIMEOUT: ${STARTUP_DEPENDENCY_TIMEOUT:-60s}
@@ -115,6 +117,11 @@ services:
     restart: "no"
     environment:
       <<: *app-env
+      # Only migrate connects as the owner; it creates or updates the
+      # application role the other services use.
+      DATABASE_URL: postgres://${POSTGRES_USER:-routevpn}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}
+      DATABASE_APP_USER: ${POSTGRES_APP_USER:-routevpn_app_user}
+      DATABASE_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
     networks: [backend]
     healthcheck:
       disable: true
