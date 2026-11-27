@@ -61,6 +61,17 @@ jobs:
           bin/migrate version | tee /dev/stderr | grep -q 'current=0'
           bin/migrate up
           bin/migrate status
+      - name: Application role is provisioned (twice, as on every deploy)
+        env:
+          APP_ENV: test
+          DATABASE_URL: postgres://routevpn:ci-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/routevpn?sslmode=disable
+          DATABASE_APP_USER: routevpn_ci_app
+          DATABASE_APP_PASSWORD: ci-only-app-password-0123
+        # Its privileges are checked by TestAppRolePrivileges and
+        # TestUpProvisionsTheApplicationRole in the test workflow.
+        run: |
+          bin/migrate up 2>&1 | tee /dev/stderr | grep 'application role ready' > /dev/null
+          bin/migrate up 2>&1 | tee /dev/stderr | grep 'application role ready' > /dev/null
       - name: Migration file naming
         run: |
           bad=$(find migrations -name '*.sql' | grep -vE '^migrations/[0-9]{5}_[a-z0-9_]+\.sql$' || true)

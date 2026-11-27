@@ -434,3 +434,28 @@ func TestApplicationRoleSettings(t *testing.T) {
 		t.Fatalf("override: %+v %v", cfg.Database, err)
 	}
 }
+
+func TestRetentionSettings(t *testing.T) {
+	load := func(extra map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, nil), ComponentWorker)
+	}
+	cfg, err := load(nil)
+	if err != nil || cfg.Retention != (RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30,
+		VPNSessionsDays: 180, PeerEventsDays: 180}) {
+		t.Fatalf("defaults: %+v %v", cfg.Retention, err)
+	}
+	if cfg, err := load(map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "0", "RETENTION_NOTIFICATIONS_DAYS": "7"}); err != nil ||
+		cfg.Retention.UsageLedgerDays != 0 || cfg.Retention.NotificationsDays != 7 {
+		t.Fatalf("keep forever / minimum: %+v %v", cfg.Retention, err)
+	}
+	for k, v := range map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "89", "RETENTION_PAYMENT_EVENTS_DAYS": "6",
+		"RETENTION_VPN_SESSIONS_DAYS": "3651", "RETENTION_PEER_EVENTS_DAYS": "-1"} {
+		if _, err := load(map[string]string{k: v}); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%s: %v", k, v, err)
+		}
+	}
+}

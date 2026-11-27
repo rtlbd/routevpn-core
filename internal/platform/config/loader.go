@@ -181,3 +181,13 @@ func splitHostPort(addr string) (string, string, error) {
 	}
 	return host, port, nil
 }
+
+// retentionDays reads a retention window in days: 0 (keep forever) or
+// minDays-3650.
+func (l *loader) retentionDays(key string, def, minDays int) int {
+	v := l.intRange(key, def, 0, 3650)
+	if v != 0 && v < minDays {
+		l.errorf("%s: must be 0 (keep forever) or at least %d", key, minDays)
+	}
+	return v
+}

@@ -16,6 +16,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
+	"github.com/rtlbd/routevpn-core/internal/retention"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 )
@@ -141,14 +142,18 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, logger.Discard())
+	ret, err := retention.New(pool, config.RetentionConfig{UsageLedgerDays: 400}, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, ret, logger.Discard())
 	names := map[string]bool{}
 	for _, tk := range tasks {
 		names[tk.Name] = true
 	}
 	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep",
 		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "subscription_reminders",
-		"payments_expire"} {
+		"payments_expire", "data_retention"} {
 		if !names[want] {
 			t.Errorf("task %s missing", want)
 		}

@@ -340,11 +340,16 @@ func TestBusinessLedgersAreAppendOnly(t *testing.T) {
 				t.Errorf("%q: want append-only rejection, got %v", q, err)
 			}
 		}
-		// Row triggers for UPDATE and DELETE call ledger_reject_change().
+		// Row triggers for UPDATE and DELETE call ledger_reject_change(), or
+		// for the usage ledger usage_ledger_guard() (retention, 00021).
+		guard := "ledger_reject_change"
+		if table == "usage_ledger" {
+			guard = "usage_ledger_guard"
+		}
 		var n int
 		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_trigger tg JOIN pg_proc p ON p.oid = tg.tgfoid
-			WHERE tg.tgrelid = $1::regclass AND p.proname = 'ledger_reject_change'
-			  AND tg.tgtype & 1 = 1 AND tg.tgtype & 8 = 8 AND tg.tgtype & 16 = 16`, table).Scan(&n); err != nil || n != 1 {
+			WHERE tg.tgrelid = $1::regclass AND p.proname = $2
+			  AND tg.tgtype & 1 = 1 AND tg.tgtype & 8 = 8 AND tg.tgtype & 16 = 16`, table, guard).Scan(&n); err != nil || n != 1 {
 			t.Errorf("%s: row UPDATE/DELETE trigger count %d %v", table, n, err)
 		}
 	}
