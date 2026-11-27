@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/cache"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/cache"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 )
 
 func TestClientOptionMapping(t *testing.T) {

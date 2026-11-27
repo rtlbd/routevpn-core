@@ -10,7 +10,7 @@ import (
 
 // These variables are overridden at link time, for example:
 //
-//	go build -ldflags "-X github.com/routetechnologies/routevpn-core/internal/platform/buildinfo.version=v0.1.0"
+//	go build -ldflags "-X github.com/rtlbd/routevpn-core/internal/platform/buildinfo.version=v0.1.0"
 var (
 	version   = "dev"
 	commit    = ""

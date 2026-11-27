@@ -18,8 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
-	"github.com/routetechnologies/routevpn-core/migrations"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/migrations"
 )
 
 // EnvURL is the environment variable holding the admin connection URL.

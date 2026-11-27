@@ -13,10 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/mail"
-	"github.com/routetechnologies/routevpn-core/internal/platform/periodic"
-	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/platform/mail"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // Job kinds. Payloads carry only a user ID: single-use tokens are generated

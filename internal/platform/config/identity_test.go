@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/config/configtest"
 )
 
 func TestAuthConfigLoads(t *testing.T) {

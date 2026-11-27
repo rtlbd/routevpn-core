@@ -14,8 +14,8 @@ import (
 
 	"github.com/valkey-io/valkey-go"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/startup"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/startup"
 )
 
 // ClientOption converts application configuration into valkey-go options.

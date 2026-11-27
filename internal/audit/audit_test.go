@@ -14,8 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 func TestValidate(t *testing.T) {

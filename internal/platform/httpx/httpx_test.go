@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 func reqWithID() *http.Request {

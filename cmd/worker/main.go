@@ -10,9 +10,9 @@ package main
 import (
 	"os"
 
-	"github.com/routetechnologies/routevpn-core/internal/app/worker"
-	"github.com/routetechnologies/routevpn-core/internal/platform/bootstrap"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/app/worker"
+	"github.com/rtlbd/routevpn-core/internal/platform/bootstrap"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
 )
 
 func main() {

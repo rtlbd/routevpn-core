@@ -25,7 +25,7 @@ ARG BUILD_TIME=unknown
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     set -eu; \
-    pkg=github.com/routetechnologies/routevpn-core/internal/platform/buildinfo; \
+    pkg=github.com/rtlbd/routevpn-core/internal/platform/buildinfo; \
     ldflags="-s -w -X ${pkg}.version=${VERSION} -X ${pkg}.commit=${COMMIT} -X ${pkg}.buildTime=${BUILD_TIME}"; \
     for cmd in api worker migrate admin; do \
       go build -ldflags "${ldflags}" -o "/out/${cmd}" "./cmd/${cmd}"; \
@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM gcr.io/distroless/static-debian13:nonroot AS runtime
 LABEL org.opencontainers.image.title="routevpn-core" \
       org.opencontainers.image.description="RouteVPN Core control plane (API, worker, migrate, admin CLI)" \
-      org.opencontainers.image.source="https://github.com/routetechnologies/routevpn-core"
+      org.opencontainers.image.source="https://github.com/rtlbd/routevpn-core"
 COPY --from=build /out/ /app/
 USER nonroot:nonroot
 EXPOSE 8080 9091

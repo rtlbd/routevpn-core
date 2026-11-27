@@ -12,8 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 // EnqueueParams describes a job to create.

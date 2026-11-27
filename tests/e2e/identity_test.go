@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/auth"
 )
 
 // The identity tests need the Mailpit API of the compose stack

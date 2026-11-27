@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 // RedactedValue replaces the value of any sensitive attribute.

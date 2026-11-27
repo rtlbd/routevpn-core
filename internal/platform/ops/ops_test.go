@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
-	"github.com/routetechnologies/routevpn-core/internal/platform/health"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
+	"github.com/rtlbd/routevpn-core/internal/platform/health"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/telemetry"
 )
 
 func TestOpsServerEndpoints(t *testing.T) {

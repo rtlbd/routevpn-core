@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
+	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 )
 
 func TestRegistryExposesBuildInfoAndRuntime(t *testing.T) {

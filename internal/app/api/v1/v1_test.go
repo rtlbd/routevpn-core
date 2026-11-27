@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/admin"
-	"github.com/routetechnologies/routevpn-core/internal/auth"
-	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 func TestAPIErrorMapping(t *testing.T) {

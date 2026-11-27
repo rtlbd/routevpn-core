@@ -8,12 +8,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/routetechnologies/routevpn-core/internal/admin"
-	"github.com/routetechnologies/routevpn-core/internal/audit"
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
-	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 const testHash = `$argon2id$v=19$m=19456,t=1,p=1$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g`

@@ -19,12 +19,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/health"
-	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/platform/server"
-	"github.com/routetechnologies/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/health"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/server"
+	"github.com/rtlbd/routevpn-core/internal/telemetry"
 )
 
 func testHTTPConfig() config.HTTPConfig {

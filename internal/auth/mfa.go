@@ -5,9 +5,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/routetechnologies/routevpn-core/internal/audit"
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // MFASetup is returned when two-factor setup starts. The secret is shown to

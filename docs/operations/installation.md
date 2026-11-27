@@ -19,7 +19,7 @@ Pinned images: `postgres:19.0-alpine3.24`, `valkey/valkey:9.2.0-alpine3.24`,
 ## Local / evaluation install
 
 ```bash
-git clone <repo> routevpn-core && cd routevpn-core
+git clone https://github.com/rtlbd/routevpn-core.git && cd routevpn-core
 ./scripts/gen-dev-env.sh          # writes .env (mode 600) and secrets/ (JWT signing key, TOTP key)
 docker compose up -d --build --wait
 curl -s http://127.0.0.1:8080/healthz      # {"status":"ok"}

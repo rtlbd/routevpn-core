@@ -270,3 +270,19 @@ time of writing.
 Review Phase 2. Once accepted, Phase 3 (subscription and device) starts
 with the idempotency-key store and the detailed designs of `plans.md`,
 `subscriptions.md` and `devices.md`.
+
+## Post-Phase-2 updates
+
+### 2026-11-27: Repository moved to `rtlbd/routevpn-core`
+
+The repository was transferred from the `RouteTechnologies` organisation to
+`rtlbd`. The Go module path changed accordingly from
+`github.com/routetechnologies/routevpn-core` to
+`github.com/rtlbd/routevpn-core` (all imports, `go.mod`, the build-info
+`-ldflags` in the Makefile and Dockerfile, the goimports local prefix in
+`.golangci.yml`, and the image's `org.opencontainers.image.source` label).
+GitHub redirects the old URLs, but local clones should update their remote:
+`git remote set-url origin https://github.com/rtlbd/routevpn-core.git`.
+The licence identifier `LicenseRef-RouteTechnologies-Proprietary` names the
+copyright holder, not the GitHub organisation, and is unchanged. The
+repository inspection above records the state at the start of Phase 1.

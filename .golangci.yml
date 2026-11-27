@@ -48,4 +48,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/routetechnologies/routevpn-core
+        - github.com/rtlbd/routevpn-core

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/config/configtest"
 )
 
 func noRun(context.Context, config.Config, *slog.Logger) error { return nil }

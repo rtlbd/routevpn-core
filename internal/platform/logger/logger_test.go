@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 func decode(t *testing.T, buf *bytes.Buffer) map[string]any {

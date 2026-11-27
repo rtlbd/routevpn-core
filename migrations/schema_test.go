@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 )
 
 // TestIdentityConstraintsRejectInvalidState proves that the database itself

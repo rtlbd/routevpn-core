@@ -6,7 +6,7 @@ package admin
 import (
 	"slices"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 )
 
 // Permissions. The catalogue below is the source of truth; migration 00004

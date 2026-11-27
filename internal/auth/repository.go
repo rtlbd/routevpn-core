@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
 
 // Session revocation reasons (must match user_sessions_revoked_reason_valid).

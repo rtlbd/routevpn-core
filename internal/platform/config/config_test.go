@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/config/configtest"
 )
 
 const testDBURL = "postgres://app:s3cr3t-pw@db.internal:5432/routevpn?sslmode=disable"

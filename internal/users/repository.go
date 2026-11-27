@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
 
 const userColumns = `u.id, u.email, u.email_verified_at, u.password_hash, u.status, u.metadata::text,
