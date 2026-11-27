@@ -1,8 +1,10 @@
 # Token Security
 
 - **Status:** Implemented (Phase 2) for access, refresh, e-mail and MFA
-  challenge tokens. Node enrolment tokens follow in Phase 4. Code:
-  `internal/auth/tokens.go`, `internal/auth/totp.go`.
+  challenge tokens; Phase 4 for node enrolment tokens (single use, 1 hour,
+  32 random bytes with the prefix `rvn_enrol_`, stored as SHA-256; see
+  [node-registration.md](../grpc/node-registration.md#rules)). Code:
+  `internal/auth/tokens.go`, `internal/auth/totp.go`, `internal/nodes/agent.go`.
 
 ## Access tokens (JWT)
 

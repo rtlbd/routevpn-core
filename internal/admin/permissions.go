@@ -9,8 +9,8 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 )
 
-// Permissions. The catalogue below is the source of truth; migrations 00004
-// and 00010 seed the same rows (TestCatalogueMatchesDatabase keeps them
+// Permissions. The catalogue below is the source of truth; migrations 00004,
+// 00010 and 00012 seed the same rows (TestCatalogueMatchesDatabase keeps them
 // equal). New permissions are added by a migration together with this list.
 const (
 	PermUsersRead      authctx.Permission = "users:read"
@@ -31,6 +31,10 @@ const (
 	PermSubscriptionsWrite authctx.Permission = "subscriptions:write"
 	PermDevicesRead        authctx.Permission = "devices:read"
 	PermDevicesRevoke      authctx.Permission = "devices:revoke"
+
+	PermNodesRead  authctx.Permission = "nodes:read"
+	PermNodesWrite authctx.Permission = "nodes:write"
+	PermNodesEnrol authctx.Permission = "nodes:enrol"
 )
 
 // Definition describes one permission.
@@ -57,6 +61,9 @@ var catalogue = []Definition{
 	{PermSubscriptionsWrite, "Grant, extend, suspend, reactivate and cancel subscriptions"},
 	{PermDevicesRead, "View users' devices"},
 	{PermDevicesRevoke, "Revoke users' devices"},
+	{PermNodesRead, "View VPN nodes, their certificates and health"},
+	{PermNodesWrite, "Create and edit VPN nodes and change their administrative state"},
+	{PermNodesEnrol, "Issue node enrolment tokens and revoke node certificates"},
 }
 
 // Catalogue returns every permission definition.

@@ -1,7 +1,7 @@
 # RouteVPN Core — local development and single-host stack.
 #
 #   ./scripts/gen-dev-env.sh        # create .env and secrets/ with random local secrets
-#   docker compose up --build -d    # postgres, valkey, migrate, api, worker, nginx, mailpit
+#   docker compose up --build -d    # postgres, valkey, migrate, api, worker, nodegw, nginx, mailpit
 #   docker compose --profile observability up -d   # + prometheus, grafana
 #   printf '%s' "$PASSWORD" | docker compose run --rm -T admin create-superadmin --email you@example.com
 #
@@ -183,6 +183,42 @@ services:
       migrate:
         condition: service_completed_successfully
 
+  nodegw:
+    # gRPC endpoint for RouteVPN Agents (enrolment, certificate renewal,
+    # heartbeats). Agents dial out to it; it holds the issuing CA key.
+    <<: [*app-image, *app-hardening]
+    command: ["/app/nodegw"]
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      VALKEY_ADDRS: valkey:6379
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}
+      NODEGW_GRPC_ADDR: ":9443"
+      NODEGW_TLS_CERT_FILE: /run/secrets/nodegw_tls_cert
+      NODEGW_TLS_KEY_FILE: /run/secrets/nodegw_tls_key
+      NODEGW_CLIENT_CA_FILE: /run/secrets/node_ca_bundle
+      NODEGW_ISSUING_CA_CERT_FILE: /run/secrets/node_issuing_ca_cert
+      NODEGW_ISSUING_CA_KEY_FILE: /run/secrets/node_issuing_ca_key
+      NODEGW_NODE_CERT_TTL: ${NODEGW_NODE_CERT_TTL:-720h}
+      NODEGW_MIN_AGENT_VERSION: ${NODEGW_MIN_AGENT_VERSION:-0.1.0}
+    secrets: [nodegw_tls_cert, nodegw_tls_key, node_ca_bundle, node_issuing_ca_cert, node_issuing_ca_key]
+    # "agents" carries Agent traffic only; "backend" reaches PostgreSQL and Valkey.
+    networks: [backend, agents]
+    ports:
+      - "${NODEGW_BIND:-127.0.0.1}:${NODEGW_PORT:-9443}:9443"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "/app/nodegw", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      valkey:
+        condition: service_healthy
+
   admin:
     # Operator CLI (cmd/admin); never started by "up".
     profiles: [tools]
@@ -297,6 +333,8 @@ networks:
   edge: {}
   # Outbound mail: the worker and its SMTP relay.
   egress: {}
+  # RouteVPN Agents -> node gateway (published gRPC port only).
+  agents: {}
 
 secrets:
   # Created by scripts/gen-dev-env.sh; see docs/operations/configuration.md.
@@ -304,6 +342,17 @@ secrets:
     file: ${SECRETS_DIR:-./secrets}/jwt_private_key.pem
   totp_encryption_key:
     file: ${SECRETS_DIR:-./secrets}/totp_encryption_key
+  # Core <-> Agent PKI (docs/operations/pki.md). The root CA key is never mounted.
+  node_ca_bundle:
+    file: ${SECRETS_DIR:-./secrets}/pki/root/root.crt
+  node_issuing_ca_cert:
+    file: ${SECRETS_DIR:-./secrets}/pki/issuing/issuing.crt
+  node_issuing_ca_key:
+    file: ${SECRETS_DIR:-./secrets}/pki/issuing/issuing.key
+  nodegw_tls_cert:
+    file: ${SECRETS_DIR:-./secrets}/pki/nodegw/server.crt
+  nodegw_tls_key:
+    file: ${SECRETS_DIR:-./secrets}/pki/nodegw/server.key
 
 volumes:
   pgdata: {}

@@ -67,3 +67,5 @@ before it:
 | 00008 | subscriptions | 3 | `subscriptions`, `subscription_history` with append-only triggers |
 | 00009 | devices | 3 | `devices`, `device_keys` |
 | 00010 | entitlement_permissions | 3 | seeds six `plans:*`, `subscriptions:*` and `devices:*` permissions and grants them to `superadmin`, `admin` and `support` |
+| 00011 | vpn_nodes | 4 | `vpn_nodes`, `vpn_node_status`, `vpn_node_enrolment_tokens`, `vpn_node_certificates`, `vpn_node_heartbeats` |
+| 00012 | node_permissions | 4 | seeds three `nodes:*` permissions; grants all three to `superadmin` and `admin`, and `nodes:read` to `support` |

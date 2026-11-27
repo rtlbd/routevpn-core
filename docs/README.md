@@ -39,10 +39,10 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [plans.md](modules/plans.md) | **Implemented** (Phase 3) |
 | [subscriptions.md](modules/subscriptions.md) | **Implemented** (Phase 3; payment and voucher activation in Phase 6) |
 | [devices.md](modules/devices.md) | **Implemented** (Phase 3; last-seen tracking in Phase 5) |
-| [nodes.md](modules/nodes.md) | Planned (Phase 4) |
+| [nodes.md](modules/nodes.md) | **Implemented** (Phase 4; client server list and AmneziaWG parameters in Phase 5) |
 | [scheduler.md](modules/scheduler.md) | Planned (Phase 5) |
 | [ipam.md](modules/ipam.md) | Planned (Phase 5) |
-| [vpn-provisioning.md](modules/vpn-provisioning.md) | Planned (Phase 5); revocation outbox (producer side) implemented in Phase 3 |
+| [vpn-provisioning.md](modules/vpn-provisioning.md) | Planned (Phase 5); revocation and reconciliation outbox (producer side) implemented in Phases 3–4 |
 | [sessions.md](modules/sessions.md) | Planned (Phase 5) |
 | [usage.md](modules/usage.md) | Planned (Phase 6) |
 | [billing.md](modules/billing.md) | Planned (Phase 6) |
@@ -69,7 +69,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 
 ## Agent gRPC protocol
 
-- [grpc/agent-protocol.md](grpc/agent-protocol.md): service contract (design)
+- [grpc/agent-protocol.md](grpc/agent-protocol.md): service contract (v1: enrolment, renewal, heartbeats implemented)
 - [grpc/node-registration.md](grpc/node-registration.md): node enrolment and identity
 - [grpc/command-reference.md](grpc/command-reference.md): command semantics and idempotency
 
@@ -85,6 +85,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 
 - [operations/installation.md](operations/installation.md)
 - [operations/configuration.md](operations/configuration.md): every environment variable
+- [operations/pki.md](operations/pki.md): Core ↔ Agent PKI runbook (root, issuing CA, gateway certificate, rotation)
 - [operations/deployment.md](operations/deployment.md)
 - [operations/backup-restore.md](operations/backup-restore.md)
 - [operations/disaster-recovery.md](operations/disaster-recovery.md)

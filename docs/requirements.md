@@ -16,7 +16,7 @@ Status reflects the current implementation.
 | FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | **Implemented** (bandwidth enforcement with the usage ledger, Phase 6) |
 | FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** for admin grants (payment and voucher activation in Phase 6) |
 | FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | **Implemented** (last-seen tracking from session telemetry in Phase 5) |
-| FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | Planned |
+| FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | **Implemented** (states recorded; scheduling by them in Phase 5) |
 | FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | Planned |
 | FR-IPAM-1 | Per-node IPv4 pools (IPv6-ready) with duplicate-free allocation | 5 | Planned |
 | FR-PROV-1 | Asynchronous, idempotent peer provisioning with reconciliation | 5 | Planned |
@@ -34,7 +34,7 @@ Status reflects the current implementation.
 
 | ID | Requirement | Status |
 |---|---|---|
-| NFR-SEC-1 | TLS on every external API. mTLS between Core and Agent. | TLS edge config implemented (Phase 1). mTLS in Phase 4. |
+| NFR-SEC-1 | TLS on every external API. mTLS between Core and Agent. | TLS edge config implemented (Phase 1). Core ↔ Agent mutual TLS 1.3 implemented (Phase 4). |
 | NFR-SEC-2 | No passwords, tokens or private keys ever logged or stored in plaintext | **Implemented**: key-based log redaction, `Secret` type, no query strings logged; passwords as Argon2id, tokens and recovery codes as SHA-256, TOTP secrets AES-256-GCM encrypted, signing keys only in secret files (Phase 2). |
 | NFR-SEC-3 | Containers run as non-root on read-only filesystems with dropped capabilities | **Implemented** |
 | NFR-SEC-4 | Dependency and image vulnerability scanning in CI | **Implemented** (govulncheck, Trivy) |

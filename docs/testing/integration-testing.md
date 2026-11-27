@@ -49,6 +49,18 @@ parallel-safe.
   `internal/{plans,subscriptions,devices,provisioning}` and
   `internal/platform/idempotency`; constraint tests for the new tables in
   `migrations/schema_test.go`.
+- Nodes (Phase 4): `internal/nodes` against PostgreSQL (node CRUD and
+  admin states with authorization, enrolment tokens, a token used once under
+  concurrent registrations, authentication, renewal and revocation,
+  re-enrolment, the heartbeat health state machine); `internal/app/nodegw`
+  with a real gRPC server over TLS on a migrated database
+  (`TestEnrolHeartbeatRenewRevoke`, `TestTLSPolicy`: TLS 1.2, a foreign CA,
+  a stray certificate from the right CA and a server certificate used as
+  client certificate are all refused; the enrolment rate limit and its
+  fail-closed path; certificate hot reload; the issuer-chain startup check),
+  and `TestRunStartsAndStopsCleanly` (`nodegw.Run` against real PostgreSQL
+  and Valkey; skips without `ROUTEVPN_TEST_VALKEY_ADDR`). `internal/platform/pki`
+  and `cmd/admin` (`admin pki`) have unit tests that need no services.
 - HTTP end to end inside the test process
   (`internal/app/api/identity_integration_test.go`): the real router with the
   real services, the Valkey rate limiter and a real queue runner delivering
@@ -59,8 +71,39 @@ parallel-safe.
   reading e-mails from Mailpit's API (`ROUTEVPN_E2E_MAILPIT_URL`), plus the
   CLI-bootstrapped superadmin flow (`ROUTEVPN_E2E_ADMIN_EMAIL/_PASSWORD`),
   and the plan → grant → device → rotation → suspension → cancellation flow
-  (`tests/e2e/entitlement_test.go`). The superadmin's 2FA enrolment runs once
-  per test binary (`adminSession`), so the e2e tests can run in any order.
+  (`tests/e2e/entitlement_test.go`), and node enrolment and heartbeats
+  through the node gateway (`tests/e2e/node_test.go`, below). The
+  superadmin's 2FA enrolment runs once per test binary (`adminSession`), so
+  the e2e tests can run in any order.
+
+## Node gateway end to end
+
+`TestNodeEnrolmentAndHeartbeat` (`tests/e2e/node_test.go`) acts as a
+RouteVPN Agent against the running stack: it dials the gateway with TLS 1.3,
+trusting only the RouteVPN root CA, and uses the admin API through Nginx.
+
+1. Creates a node (`POST /api/v1/admin/nodes`); enabling it before
+   enrolment is refused (409).
+2. Issues an enrolment token and calls `RegisterNode` with a fresh ECDSA
+   P-256 key; checks the node ID and the 15 s heartbeat interval.
+3. Reusing the token gives `Unauthenticated`; `Heartbeat` without a client
+   certificate gives `Unauthenticated`.
+4. Sends a heartbeat with the issued certificate: the node is `healthy` and
+   `disabled`, and the admin API shows `enrolled`, the Agent version and the
+   latest heartbeat. After `/enable` the next heartbeat reports `enabled`.
+5. Revokes the certificate through the admin API: the next heartbeat **on
+   the same connection** gives `Unauthenticated`.
+6. Re-enrols with a new token and sends a heartbeat with the new
+   certificate; the heartbeat history holds 3 samples.
+
+| Variable | `make e2e` variable and default | Meaning |
+|---|---|---|
+| `ROUTEVPN_E2E_NODEGW_ADDR` | `E2E_NODEGW_ADDR=127.0.0.1:9443` | gateway `host:port` (the server certificate must name that host; the development one covers `127.0.0.1`, `localhost` and `nodegw`) |
+| `ROUTEVPN_E2E_NODE_CA_FILE` | `E2E_NODE_CA_FILE=$(CURDIR)/secrets/pki/root/root.crt` | root CA certificate to trust; absolute because `go test` runs in `tests/e2e` |
+| `ROUTEVPN_E2E_ADMIN_EMAIL`, `ROUTEVPN_E2E_ADMIN_PASSWORD` | `E2E_ADMIN_EMAIL`, `E2E_ADMIN_PASSWORD` (empty) | superadmin for the admin API |
+
+The test skips when the gateway variables or the admin credentials are
+missing. It creates a node, so run it only against development or CI stacks.
 
 ## CI
 
@@ -68,15 +111,15 @@ Each check is its own workflow file in `.github/workflows/`:
 
 | File | Check | Required check name |
 |---|---|---|
-| `lint.yml` | gofmt, go vet, staticcheck, `go mod verify`, tidy | `Format, vet, staticcheck, tidy` |
+| `lint.yml` | gofmt, go vet, staticcheck, `go mod verify`, tidy, `make proto-check` (buf lint and generated-code drift in `api/gen`) | `Format, vet, staticcheck, tidy` |
 | `test.yml` | unit and integration tests, `-race`, coverage (PostgreSQL + Valkey service containers) | `Tests (unit + integration, race detector)` |
 | `migrations.yml` | up, full rollback, up again, file naming | `Migration validation` |
 | `golangci-lint.yml` | golangci-lint (`.golangci.yml`) and its formatter check | `golangci-lint` |
 | `gitleaks.yml` | secret scan over the full git history (`.gitleaks.toml`) | `gitleaks` |
 | `vulncheck.yml` | govulncheck | `Dependency vulnerability scan` |
-| `build.yml` | build api, worker, migrate | `Build binaries` |
+| `build.yml` | `make build` (every binary in `CMDS`: api, worker, nodegw, migrate, admin), smoke check of api, worker, migrate | `Build binaries` |
 | `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |
-| `e2e.yml` | full compose stack and black-box tests | `End-to-end (compose stack)` |
+| `e2e.yml` | full compose stack (including `nodegw` with a throwaway development PKI) and black-box tests, audit chain check, log scans for leaked secrets | `End-to-end (compose stack)` |
 
 The workflows are independent. They run in parallel, and there is no ordering
 between them (GitHub `needs` works only inside one file). Use branch
@@ -85,7 +128,9 @@ protection to require all of them.
 All jobs run on self-hosted runners labelled `docker-runner` by default
 (`runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}`).
 Set the repository variable `RUNS_ON` (a JSON array) to use other runners.
-Runners need Docker, make, bash, openssl and curl.
+Runners need Docker, make, bash, openssl and curl. Go is installed by
+`actions/setup-go` in the workflows that need it (in `e2e.yml`,
+`scripts/gen-dev-env.sh` creates the development PKI with `go run ./cmd/admin pki`).
 
 Service containers in `test.yml` and `migrations.yml` use
 `postgres:19.0-alpine3.24` and `valkey/valkey:9.2.0-alpine3.24`, the same
@@ -94,5 +139,20 @@ versions as `compose.yaml` (keep them in sync).
 Parallel jobs on one Docker host do not collide: service containers in
 `test.yml` and `migrations.yml` get random host ports
 (`job.services.<name>.ports[...]`), and `e2e.yml` uses a unique Compose
-project name, a unique image tag and non-default host ports (18080, 15432,
-16379). Images built by `docker.yml` and `e2e.yml` are removed at the end.
+project name, a unique image tag and non-default host ports (HTTP 18080,
+PostgreSQL 15432, Valkey 16379, Mailpit 18025/11025, node gateway 19443).
+Images built by `docker.yml` and `e2e.yml` are removed at the end.
+
+### Log scans in `e2e.yml`
+
+After the tests, `e2e.yml` greps the logs of every container
+(`docker compose logs`) and fails the job if they contain:
+
+| Pattern | Catches |
+|---|---|
+| `ci-leak-probe` (sent as a query string to `/healthz`) | query strings in access logs |
+| the job's superadmin password, `end to end passphrase` | passwords in logs |
+| `rvn_enrol_` | node enrolment tokens (their fixed prefix) |
+| `PRIVATE KEY` | PEM private keys (for example the gateway's or the issuing CA's key) |
+
+On failure the full logs are dumped before tear-down.

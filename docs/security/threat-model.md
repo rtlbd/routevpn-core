@@ -34,8 +34,8 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T8 | Internet → API | DoS via large or slow requests (D) | Body limits (Nginx and API), header/read/write timeouts, per-request deadline, `limit_conn`, statement timeout. | **M** |
 | T9 | API | Horizontal or vertical privilege escalation (E) | Per-request permissions from the DB. Every admin route declared with a permission (router-walking test). Service-level checks: no self-administration, target's permissions must be a subset of the actor's, no granting of unheld permissions. Staff endpoints require 2FA. Reseller scoping in Phase 6. | **M** (tested), P6 (reseller) |
 | T10 | Client → API | Forged payment or subscription status (T) | Status derived only from verified provider webhooks or API lookups. Client input ignored. | P6 |
-| T11 | Core ↔ Agent | Rogue node / node impersonation (S) | mTLS with node-unique certs. Fingerprint ↔ node binding. Single-use enrolment tokens. Short-lived certs and a denylist. | P4 |
-| T12 | Core ↔ Agent | Compromised node escalates (E) | The Agent can affect only its own peers. The Core validates every event against that node's peers. No Core credentials on the node beyond its own cert. | P4 |
+| T11 | Core ↔ Agent | Rogue node / node impersonation (S) | TLS 1.3 with node-unique client certificates from a private PKI; keys generated on the node. Every call maps the certificate fingerprint to its database row and requires it to be unrevoked, unexpired and bound to the node named in its SAN (mismatch audited). Single-use, 1-hour, hashed enrolment tokens; reuse audited; 10 enrolments per minute per address. | **M** (tested, incl. e2e) |
+| T12 | Core ↔ Agent | Compromised node escalates (E) | A node certificate authenticates only that node; the Agent API offers only enrolment, renewal of its own certificate and its own heartbeats. Nodes cannot change their administrative state. Phase 5 commands and events will be validated against that node's peers. | **M** (Phase 4 surface), P5 (commands) |
 | T13 | Node | 3x-ui panel exposed (I/E) | Bound to localhost. Credentials stay node-local. The Agent is the only client. Firewall guidance. | P5 |
 | T14 | Data | Client private key exposure (I) | Never received or stored (ADR-0007): registration accepts only a public key; a `private_key` field is rejected (strict decoding); logs redact such keys. | **M** (tested) |
 | T15 | Data | Audit tampering (T/R) | UPDATE/DELETE/TRUNCATE triggers, SHA-256 hash chain, `admin audit-verify`. Separate DB grants in Phase 7; a superuser can still rewrite the chain (anchor hashes externally if that matters). | **M** (tested), P7 (grants) |
@@ -52,6 +52,11 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T26 | Client → API | Weak or duplicate WireGuard keys: low-order points, non-canonical encodings, reused or another user's key (S/T) | Canonical 32-byte X25519 only, low-order points rejected via `crypto/ecdh`, public keys unique forever. | **M** (tested) |
 | T27 | Client → API | Duplicate side effects from retried requests (T) | Idempotency-Key store scoped to principal, method and path; unknown outcomes block rather than re-execute; natural uniqueness (one current subscription, unique keys) as a second line. | **M** (tested) |
 | T28 | Client → API | Self-granted or escalated entitlements (E) | No client-writable subscription state; admin grants follow the privilege hierarchy and forbid self-administration. | **M** (tested) |
+| T30 | Core ↔ Agent | Theft of the issuing CA key (S) | Held only by the separate node gateway process (not the internet-facing API); certificates minted with a stolen key are refused because only recorded certificates authenticate. Root key offline; startup refuses a root as issuing CA. | **M** |
+| T31 | Core ↔ Agent | Stolen node key or certificate (S) | 30-day lifetime; a new key for every certificate (unique SPKI); revocation effective on the next call, also on open connections; re-enrolment revokes all earlier certificates. | **M** (tested) |
+| T32 | Core ↔ Agent | Enrolment token leakage (I/S) | Shown once; stored as SHA-256; never in logs, audit metadata or the Idempotency-Key store (endpoint deliberately not idempotent; CI scans logs for the token prefix); expires in 1 hour; a new token revokes the previous one. | **M** (tested) |
+| T33 | Core ↔ Agent | Downgrade or MITM of the Agent connection (T/I) | TLS 1.3 only (TLS 1.2 refused, tested); Agents pin the RouteVPN root; server certificate restricted to server auth and node certificates to client auth (tested both ways). | **M** (tested) |
+| T34 | Internet → node gateway | DoS on the gRPC port (D) | 4 MiB messages, 64 streams per connection, 10 s handshake and call deadlines, keepalive enforcement, enrolment rate limit; firewall restricted to node addresses. | **M** (limits), host firewall (operator) |
 | T29 | Data | Access retained after suspension, expiry or revocation (E) | Revocation jobs enqueued in the same transaction as the change (outbox); expiry scheduled per subscription plus a sweep. Peer removal itself ships in Phase 5. | **M** (outbox), P5 (enforcement on nodes) |
 
 ## Residual and accepted risks
@@ -77,6 +82,12 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 - **A8:** A crash between a handler's commit and storing its idempotent
   response blocks that key for 24 hours (409) instead of re-executing; the
   client must check state and use a new key.
+- **A9:** The enrolment rate limit is per source address as the gateway sees
+  it. Behind NAT or Docker's userland proxy (connections to a published port
+  from the same host) all callers share one address and one limit.
+- **A10:** A node's health is what its Agent reports plus heartbeat timing;
+  a compromised Agent can claim to be healthy. Phase 5 adds independent
+  signals (command results, reconciliation drift).
 
 Review this model at the start of each phase and whenever a new trust
 boundary appears.

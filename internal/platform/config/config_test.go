@@ -295,3 +295,57 @@ func TestSecretNeverPrints(t *testing.T) {
 		t.Error("empty secret should print empty")
 	}
 }
+
+func TestLoadNodeGateway(t *testing.T) {
+	files := map[string]string{
+		"/pki/server.crt": "cert", "/pki/server.key": "key", "/pki/root.crt": "root",
+		"/pki/issuing.crt": "issuing", "/pki/issuing.key": "issuing-key\n",
+	}
+	env := map[string]string{
+		"DATABASE_URL":                testDBURL,
+		"NODEGW_TLS_CERT_FILE":        "/pki/server.crt",
+		"NODEGW_TLS_KEY_FILE":         "/pki/server.key",
+		"NODEGW_CLIENT_CA_FILE":       "/pki/root.crt",
+		"NODEGW_ISSUING_CA_CERT_FILE": "/pki/issuing.crt",
+		"NODEGW_ISSUING_CA_KEY_FILE":  "/pki/issuing.key",
+	}
+	c, err := Load(FromMap(env, files), ComponentNodeGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := c.NodeGateway
+	if g.Addr != ":9443" || c.Ops.Addr != ":9091" || g.CertificateTTL != 30*24*time.Hour || g.MinAgentVersion != "0.1.0" ||
+		string(g.ClientCA) != "root" || string(g.IssuingCACert) != "issuing" || g.IssuingCAKey.Reveal() != "issuing-key" ||
+		len(c.Valkey.Addrs) != 1 {
+		t.Fatalf("defaults: %+v", c)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", g), "issuing-key") {
+		t.Fatal("issuing CA key printed")
+	}
+
+	// Everything missing is reported together.
+	_, err = Load(FromMap(map[string]string{"DATABASE_URL": testDBURL}, nil), ComponentNodeGateway)
+	for _, want := range []string{"NODEGW_TLS_CERT_FILE", "NODEGW_TLS_KEY_FILE", "NODEGW_CLIENT_CA_FILE", "NODEGW_ISSUING_CA_CERT_FILE", "NODEGW_ISSUING_CA_KEY"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("missing %s not reported: %v", want, err)
+		}
+	}
+	bad := map[string]string{}
+	for k, v := range env {
+		bad[k] = v
+	}
+	bad["NODEGW_MIN_AGENT_VERSION"] = "v1"
+	bad["NODEGW_NODE_CERT_TTL"] = "1h"
+	bad["NODEGW_GRPC_ADDR"] = ":9091"
+	bad["NODEGW_CLIENT_CA_FILE"] = "/pki/missing.crt"
+	_, err = Load(FromMap(bad, files), ComponentNodeGateway)
+	for _, want := range []string{"NODEGW_MIN_AGENT_VERSION", "NODEGW_NODE_CERT_TTL", "must differ", "/pki/missing.crt"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s not reported: %v", want, err)
+		}
+	}
+	// The API does not need the gateway's settings.
+	if _, err := Load(testSource(t, baseEnv(), nil), ComponentAPI); err != nil {
+		t.Fatal(err)
+	}
+}

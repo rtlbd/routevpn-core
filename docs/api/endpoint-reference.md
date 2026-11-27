@@ -558,16 +558,30 @@ Reading an account (`GET /users`, `GET /users/{userID}`, `GET
 | GET | `/users/{userID}/devices` | `devices:read` | 200 device list |
 | GET | `/devices/{deviceID}` | `devices:read` | 200 device |
 | POST | `/devices/{deviceID}/revoke` | `devices:revoke` | 200 device |
+| GET | `/nodes` | `nodes:read` | 200 node list |
+| POST | `/nodes` | `nodes:write` | 201 node, `Location` header |
+| GET | `/nodes/{nodeID}` | `nodes:read` | 200 node |
+| PATCH | `/nodes/{nodeID}` | `nodes:write` | 200 node |
+| POST | `/nodes/{nodeID}/enable` | `nodes:write` | 200 node |
+| POST | `/nodes/{nodeID}/disable` | `nodes:write` | 200 node |
+| POST | `/nodes/{nodeID}/maintenance` | `nodes:write` | 200 node |
+| POST | `/nodes/{nodeID}/drain` | `nodes:write` | 200 node |
+| POST | `/nodes/{nodeID}/enrolment-token` | `nodes:enrol` | 201 enrolment token |
+| GET | `/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list |
+| POST | `/nodes/{nodeID}/certificates/{certificateID}/revoke` | `nodes:enrol` | 200 certificate |
+| GET | `/nodes/{nodeID}/heartbeats` | `nodes:read` | 200 heartbeat list |
 
 This table is `adminRoutes()` in `internal/app/api/v1/routes.go`: an admin
-route cannot be mounted without a permission. The rows from `/plans` on are
-the Phase 3 endpoints, documented in [Admin (Phase 3)](#admin-phase-3).
+route cannot be mounted without a permission. The rows from `/plans` to
+`/devices/{deviceID}/revoke` are the Phase 3 endpoints, documented in
+[Admin (Phase 3)](#admin-phase-3); the rows from `/nodes` on are the
+Phase 4 endpoints, documented in [Admin (Phase 4)](#admin-phase-4).
 Seeded system roles: `superadmin` (every permission), `admin` (every
 permission except `roles:write`), `support` (`users:read`,
-`sessions:read`, `sessions:revoke`, and since Phase 3 `plans:read`,
-`subscriptions:read`, `devices:read`, `devices:revoke`), `reseller` and
-`customer` (no admin permissions). The admin endpoints have no application
-rate limits.
+`sessions:read`, `sessions:revoke`, since Phase 3 `plans:read`,
+`subscriptions:read`, `devices:read`, `devices:revoke`, and since Phase 4
+`nodes:read`), `reseller` and `customer` (no admin permissions). The admin
+endpoints have no application rate limits.
 
 **Account object** (`data` of the user endpoints): `id`, `email`,
 `email_verified_at`, `status` (`pending_verification`, `active`,
@@ -779,10 +793,10 @@ column, bearer checks, JSON bodies, `204` for actions without a result,
   in `internal/app/api/v1/routes.go`): `POST /api/v1/devices`, `POST
   /api/v1/devices/{deviceID}/keys`, `POST /api/v1/admin/plans`, `POST
   /api/v1/admin/subscriptions`, `POST
-  /api/v1/admin/subscriptions/{subscriptionID}/extend`. Every other
-  endpoint ignores the header. Semantics (replay with
-  `Idempotent-Replayed: true`, 409 on reuse with a different body or while
-  in progress, 4xx replayed too, 24 h retention):
+  /api/v1/admin/subscriptions/{subscriptionID}/extend`, and since Phase 4
+  `POST /api/v1/admin/nodes`. Every other endpoint ignores the header.
+  Semantics (replay with `Idempotent-Replayed: true`, 409 on reuse with a
+  different body or while in progress, 4xx replayed too, 24 h retention):
   [api-conventions.md](api-conventions.md#idempotency).
 - **Snapshots.** A subscription copies the plan's `duration_days`,
   `device_limit`, `bandwidth_limit_bytes`, `tier` and `allowed_regions` at
@@ -1329,6 +1343,475 @@ is scheduled), 415 and 422 (`cancel` only; `at_period_end` missing).
   account's (403). Success: 200 admin device object. Errors: 400, 401,
   403, 404.
 
+## Phase 4 — VPN nodes
+
+Administration of the VPN node fleet: inventory, administrative state,
+enrolment tokens, node client certificates and heartbeats. The node side
+(enrolment, certificate renewal and heartbeats from the RouteVPN Agent) is
+gRPC on the node gateway, not REST:
+[grpc/node-registration.md](../grpc/node-registration.md),
+[grpc/agent-protocol.md](../grpc/agent-protocol.md). The contract for every
+REST operation is in [openapi.yaml](openapi.yaml). Error codes:
+[error-codes.md](error-codes.md) (Phase 4 adds none). Module design:
+[nodes](../modules/nodes.md). The customer-facing server list (`GET
+/api/v1/vpn/servers`) is not part of Phase 4; it follows in Phase 5 (see
+[Planned endpoints](#planned-endpoints)).
+
+### Common rules (Phase 4)
+
+Everything in the Phase 2 [common rules](#common-rules) applies (JSON
+bodies, unknown fields and wrong types return 422, malformed JSON returns
+400, a path ID that is not a UUID returns 400 `invalid_request` with `node
+ID must be a UUID` or `certificate ID must be a UUID`, `Cache-Control:
+no-store` on every response). In addition:
+
+- **Access.** Every node endpoint is an admin endpoint: the [access
+  requirements](#access-requirements) apply unchanged (bearer token, 2FA on
+  the caller's account, then the permission). The permission of every route
+  is in the [admin permission table](#admin). Nodes belong to no account,
+  so the privilege hierarchy does not apply: the permission is the only
+  check.
+- **Permissions.** `nodes:read` (list and view nodes, certificates and
+  heartbeats), `nodes:write` (create, edit, change the administrative
+  state), `nodes:enrol` (issue enrolment tokens, revoke certificates).
+  `superadmin` and `admin` hold all three; `support` holds `nodes:read`
+  only.
+- **Idempotency-Key.** Of these endpoints only `POST /api/v1/admin/nodes`
+  honours it. `POST /api/v1/admin/nodes/{nodeID}/enrolment-token`
+  deliberately does **not**: its response holds a secret, and storing the
+  response for replay would store the secret. The header is ignored there,
+  and every call issues a new token. Semantics:
+  [api-conventions.md](api-conventions.md#idempotency).
+- **Secrets.** The enrolment token is the only secret in this API. It
+  appears once, in the response that issues it, and is stored only as a
+  SHA-256 hash; it is never written to the audit log or the idempotency
+  store. No endpoint returns a certificate's private key (it is generated
+  on the node and never leaves it) or the certificate itself; certificates
+  are listed by serial number and fingerprint.
+- **Lists.** The node, certificate and heartbeat lists are bounded and not
+  paginated (no `cursor`, no `pagination` in `meta`).
+- **Rate limits.** None at the application level (Nginx per-IP limits
+  only), like the other admin endpoints.
+- **Audit.** Every change writes an audit entry in the same transaction:
+  `admin.node_created`, `admin.node_updated` (the changed fields),
+  `admin.node_state_changed` (`from`, `to`, `reason`),
+  `admin.node_enrolment_token_issued` (whether it is a re-enrolment, how
+  many unused tokens it replaced; never the token) and
+  `admin.node_certificate_revoked` (certificate ID and serial). Setting a
+  node to the state it already has writes nothing.
+
+**Node lifecycle.** A node is created `pending` enrolment and
+administratively `disabled`. An operator issues an enrolment token and
+hands it to the node's Agent, which exchanges it on the node gateway for
+its first client certificate (`RegisterNode`); the node is then
+`enrolled`. Only an enrolled node can be enabled.
+
+| Field | Values | Set by |
+|---|---|---|
+| `enrolment_status` | `pending` (never enrolled), `enrolled` | the node gateway, when an Agent completes enrolment; never reset |
+| `admin_state` | `enabled`, `disabled`, `maintenance`, `draining` | operators, with the state endpoints below |
+| `health` | `unknown`, `healthy`, `unhealthy` | the Core, from heartbeats; never by operators or the node |
+
+- **Administrative state.** Any state can change to any other, except that
+  `enabled` requires `enrolment_status: enrolled` (409 `conflict`
+  otherwise). Only `enabled` nodes will receive new peers once peer
+  placement exists (Phase 5); `draining` nodes keep their existing peers
+  until they are moved; `disabled` and `maintenance` nodes get no new
+  peers. In Phase 4 the state is recorded, reported to the Agent in every
+  heartbeat response, and counted in the `routevpn_nodes` metric (enrolled
+  nodes only).
+- **Health.** `unknown` until the first heartbeat after enrolment (and again
+  after a re-enrolment). A heartbeat reporting engine status `ok` makes an
+  `unknown` node `healthy`; one reporting `degraded` or `down` makes the
+  node `unhealthy` at once (`health_reason` `engine_degraded` or
+  `engine_down`). No heartbeat for 45 seconds (3 missed at the 15-second
+  interval) makes it `unhealthy` with `health_reason: heartbeat_missed`,
+  detected by a worker sweep within about 10 seconds more. An `unhealthy`
+  node becomes `healthy` again after 3 consecutive good heartbeats. Health
+  and administrative state are independent: an enabled node can be
+  unhealthy, and a disabled node keeps reporting health.
+
+### Admin (Phase 4)
+
+| Method and path | Permission | Success | Idempotency-Key |
+|---|---|---|---|
+| `GET /api/v1/admin/nodes` | `nodes:read` | 200 node list | — |
+| `POST /api/v1/admin/nodes` | `nodes:write` | 201 node, `Location` header | yes |
+| `GET /api/v1/admin/nodes/{nodeID}` | `nodes:read` | 200 node | — |
+| `PATCH /api/v1/admin/nodes/{nodeID}` | `nodes:write` | 200 node | — |
+| `POST /api/v1/admin/nodes/{nodeID}/enable` | `nodes:write` | 200 node | — |
+| `POST /api/v1/admin/nodes/{nodeID}/disable` | `nodes:write` | 200 node | — |
+| `POST /api/v1/admin/nodes/{nodeID}/maintenance` | `nodes:write` | 200 node | — |
+| `POST /api/v1/admin/nodes/{nodeID}/drain` | `nodes:write` | 200 node | — |
+| `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` | `nodes:enrol` | 201 enrolment token | **no** (response holds a secret) |
+| `GET /api/v1/admin/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list | — |
+| `POST /api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` | `nodes:enrol` | 200 certificate | — |
+| `GET /api/v1/admin/nodes/{nodeID}/heartbeats` | `nodes:read` | 200 heartbeat list | — |
+
+**Node object**: `id`, `name`, `country_code`, `city`, `region_code`,
+`public_host`, `vpn_port`, `max_peers`, `bandwidth_mbps` (the operator
+fields below, as stored after normalisation), `enrolment_status`,
+`enrolled_at` (the first enrolment; `null` while `pending`),
+`admin_state`, `admin_state_reason` (the reason given with the last state
+change, or `null`), `admin_state_changed_at`, `health`, `health_reason`
+(`heartbeat_missed`, `engine_degraded`, `engine_down`, or `null` unless
+`unhealthy`), `health_changed_at` (last change of `health` or its reason),
+`consecutive_ok_heartbeats`, `last_heartbeat_at`, `agent_version` and
+`capabilities` (as last reported by the Agent; `null` and `[]` before the
+first enrolment), `latest_heartbeat` (the most recent heartbeat object, or
+`null` before the first one), `created_by` (the administrator's user ID,
+or `null`), `created_at`, `updated_at`. Every field is always present;
+unset ones are `null`.
+
+**Heartbeat object**: `received_at`, `engine_status` (`ok`, `degraded`,
+`down`), `engine_message` (at most 200 characters, or `null`),
+`cpu_percent` (0–100), `memory_used_bytes`, `memory_total_bytes`,
+`rx_bytes_per_second`, `tx_bytes_per_second`, `active_peers`,
+`uptime_seconds`.
+
+**Certificate object**: `id`, `serial` (hexadecimal), `fingerprint_sha256`
+(SHA-256 of the DER certificate, 64 lowercase hex characters), `issuer`,
+`not_before`, `not_after`, `issued_via` (`enrolment`, `renewal`), `status`
+(`revoked` when `revoked_at` is set, else `expired` once `not_after` has
+passed, else `active`; computed at request time), `created_at`,
+`revoked_at`, `revoked_reason` (`admin`: revoked with the endpoint below;
+`superseded`: replaced by a renewal; `re_enrolled`: replaced by a new
+enrolment; or `null`), `revoked_by` (the administrator for `admin`, else
+`null`).
+
+#### `GET /api/v1/admin/nodes` — list nodes
+
+Query parameters (all optional, combined with AND): `admin_state`
+(`enabled`, `disabled`, `maintenance`, `draining`), `health` (`unknown`,
+`healthy`, `unhealthy`), `region_code` (exact match against the stored,
+lower-case code, e.g. `sg` or `us-east`; the filter is trimmed and
+lower-cased first, like on create). Ordered by `name`, at most 1000 nodes (fleets are
+small; not paginated). Each node includes its live health and its latest
+heartbeat. Errors: 401, 403, 422 (unknown `admin_state` or `health`,
+malformed `region_code`).
+
+```http
+GET /api/v1/admin/nodes?region_code=sg&health=healthy HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+X-Request-ID: 1d3f5b7c9e0a2c4e6b8d0f1a3c5e7b9d
+
+{"data":[{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"enabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:20:09.512730Z","health":"healthy","health_reason":null,"health_changed_at":"2026-11-27T12:14:53.004821Z","consecutive_ok_heartbeats":412,"last_heartbeat_at":"2026-11-27T13:58:41.226590Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":{"received_at":"2026-11-27T13:58:41.226590Z","engine_status":"ok","engine_message":null,"cpu_percent":7.5,"memory_used_bytes":412090368,"memory_total_bytes":2061000704,"rx_bytes_per_second":1835008,"tx_bytes_per_second":5242880,"active_peers":37,"uptime_seconds":86913},"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:20:09.512730Z"}],"meta":{"request_id":"1d3f5b7c9e0a2c4e6b8d0f1a3c5e7b9d"}}
+```
+
+#### `POST /api/v1/admin/nodes` — add a node
+
+Body (every field required):
+
+| Field | Rules (applied after trimming surrounding spaces) |
+|---|---|
+| `name` | Lower-cased, then `^[a-z0-9][a-z0-9-]{1,62}$` (2–63 characters). Unique across the fleet (409 `conflict` otherwise). |
+| `country_code` | Upper-cased, then two letters `^[A-Z]{2}$` (ISO 3166-1 alpha-2, e.g. `SG`; only the format is checked). |
+| `city` | 1–100 characters, no control characters. |
+| `region_code` | Lower-cased, then `^[a-z]{2}(-[a-z0-9]{1,16})?$` (e.g. `sg`, `us-east`); the same codes as a plan's `allowed_regions`. |
+| `public_host` | The address clients connect to: a DNS name (at least two labels of letters, digits and inner `-`, each 1–63 characters; at most 253 characters; lower-cased, a trailing `.` removed; the last label not all digits) or an IP address literal (IPv4 or IPv6 without brackets or zone; not unspecified such as `0.0.0.0` or `::`, not multicast; an IPv4-mapped IPv6 address is stored as IPv4). |
+| `vpn_port` | Integer 1–65535 (the AmneziaWG/WireGuard UDP port). |
+| `max_peers` | Integer 1–100000. |
+| `bandwidth_mbps` | Integer 1–1000000. |
+
+String fields are also limited to 1024 bytes of valid UTF-8 (`is too long
+or not valid UTF-8`). Missing fields are all reported at once (`is
+required`), before the format checks. No other field is accepted: there
+is no field for enrolment or health data, and AmneziaWG obfuscation
+parameters are not part of the Phase 4 API, so a body such as
+`{"awg_jc":4,...}` returns 422 (`is not a recognised field`).
+
+The new node is `pending` enrolment, `disabled`, health `unknown`, with
+`latest_heartbeat: null` and `capabilities: []`. Next, [issue an enrolment
+token](#post-apiv1adminnodesnodeidenrolment-token--issue-an-enrolment-token),
+and enable the node after it has enrolled. Accepts `Idempotency-Key`.
+
+Success: 201 with the node and `Location: /api/v1/admin/nodes/{id}`.
+Errors: 400 `invalid_request` (malformed JSON, empty body, invalid
+`Idempotency-Key` header), 401, 403, 409 `conflict` (a node with this name
+already exists; Idempotency-Key reused with a different body or still in
+progress), 415, 422 (missing or invalid fields, unknown fields).
+
+The `Idempotency-Key` value below is a readable example; any 8–200
+printable ASCII characters without spaces are accepted, and a fresh UUID
+per operation is recommended:
+
+```http
+POST /api/v1/admin/nodes HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+Idempotency-Key: example-add-node-sg-sin-01
+
+{"name":"sg-sin-01","country_code":"sg","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000}
+```
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+Location: /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001
+X-Request-ID: 2e4a6c8d0f1b3d5f7a9c1e2b4d6f8a0c
+
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000,"enrolment_status":"pending","enrolled_at":null,"admin_state":"disabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:00:03.118204Z","health":"unknown","health_reason":null,"health_changed_at":"2026-11-27T12:00:03.118204Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":null,"agent_version":null,"capabilities":[],"latest_heartbeat":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:00:03.118204Z"},"meta":{"request_id":"2e4a6c8d0f1b3d5f7a9c1e2b4d6f8a0c"}}
+```
+
+A retry with the same key and body replays this response with
+`Idempotent-Replayed: true`; the node is not created twice. The same body
+without a key (or with a new key) creates nothing either, because the name
+is taken:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"conflict","message":"a node with this name already exists","request_id":"3f5b7d9e1a2c4e6a8b0d2f3a5c7e9b1d"}}
+```
+
+Missing and invalid fields:
+
+```http
+POST /api/v1/admin/nodes HTTP/1.1
+Content-Type: application/json
+
+{"name":"x"}
+```
+
+```http
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"validation_failed","message":"request validation failed","request_id":"4a6c8e0f2b3d5f7b9d1e3a5c7f9b0d2e","details":[{"field":"country_code","reason":"is required"},{"field":"city","reason":"is required"},{"field":"region_code","reason":"is required"},{"field":"public_host","reason":"is required"},{"field":"vpn_port","reason":"is required"},{"field":"max_peers","reason":"is required"},{"field":"bandwidth_mbps","reason":"is required"}]}}
+```
+
+Once every field is present, format errors are reported per field, e.g.
+`{"field":"name","reason":"must be 2-63 lowercase letters, digits or '-',
+starting with a letter or digit"}`, `{"field":"public_host","reason":"must
+be a DNS name or an IP address"}`, `{"field":"max_peers","reason":"must be
+between 1 and 100000"}`.
+
+#### `GET /api/v1/admin/nodes/{nodeID}` — one node
+
+Returns the node object, including its live health and latest heartbeat.
+Errors: 400 (not a UUID), 401, 403, 404 (unknown node).
+
+#### `PATCH /api/v1/admin/nodes/{nodeID}` — edit a node
+
+Body: any of the create fields, with the same rules; only the fields sent
+change. At least one is required: `{}` (or a body whose fields are all
+`null`) returns 400 `invalid_request` ("nothing to update"). `null` means
+"unchanged"; no field can be cleared. Renaming to a name another node has
+returns 409 `conflict`. The node's certificates identify it by its ID, not
+by its name or address, so editing never requires re-enrolment. State,
+enrolment and health fields cannot be set here (422, unknown field); use
+the state endpoints.
+
+Success: 200 node. Errors: 400 (not a UUID, malformed JSON, nothing to
+update), 401, 403, 404, 409 `conflict` (name taken), 415, 422.
+
+```http
+PATCH /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001 HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"max_peers":750,"bandwidth_mbps":2500}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"pending","enrolled_at":null,"admin_state":"disabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:00:03.118204Z","health":"unknown","health_reason":null,"health_changed_at":"2026-11-27T12:00:03.118204Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":null,"agent_version":null,"capabilities":[],"latest_heartbeat":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:05:40.771093Z"},"meta":{"request_id":"5b7d9f1a3c4e6b8d0f2a4c6e8a1b3d5f"}}
+```
+
+#### `POST /api/v1/admin/nodes/{nodeID}/enable`, `/disable`, `/maintenance` and `/drain` — change the administrative state
+
+Each sets `admin_state` to `enabled`, `disabled`, `maintenance` or
+`draining` respectively ([node lifecycle](#common-rules-phase-4)). The body
+is optional: send none, or `{"reason":"..."}` with `Content-Type:
+application/json`. `reason` is at most 500 characters after trimming,
+without control characters; an empty or blank reason counts as none. The
+reason is shown to administrators only (`admin_state_reason`) and recorded
+in the audit log.
+
+A change sets `admin_state`, replaces `admin_state_reason` with the new
+reason (or `null` when none is given) and sets `admin_state_changed_at`.
+Requesting the state the node already has changes nothing, not even the
+reason, and returns the node (200). `enable` requires a node that has
+completed enrolment (`enrolment_status: enrolled`); a `pending` node
+returns 409 `conflict`. Enabling does not require the node to be healthy.
+`disable`, `maintenance` and `drain` work in any enrolment status.
+
+Success: 200 node. Errors: 400 (not a UUID, malformed JSON), 401, 403, 404,
+409 `conflict` (`enable` on a node that has not enrolled), 415 (a body
+without `Content-Type: application/json`), 422 (invalid `reason`, unknown
+fields).
+
+```http
+POST /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/maintenance HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"reason":"kernel upgrade"}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"maintenance","admin_state_reason":"kernel upgrade","admin_state_changed_at":"2026-11-27T14:02:17.640385Z","health":"healthy","health_reason":null,"health_changed_at":"2026-11-27T12:14:53.004821Z","consecutive_ok_heartbeats":427,"last_heartbeat_at":"2026-11-27T14:02:11.903452Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":{"received_at":"2026-11-27T14:02:11.903452Z","engine_status":"ok","engine_message":null,"cpu_percent":6.25,"memory_used_bytes":409993216,"memory_total_bytes":2061000704,"rx_bytes_per_second":1572864,"tx_bytes_per_second":4718592,"active_peers":35,"uptime_seconds":87124},"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T14:02:17.640385Z"},"meta":{"request_id":"6c8e0a2b4d5f7a9c1e3b5d7f9a0c2e4b"}}
+```
+
+Enabling a node that has not enrolled yet:
+
+```http
+POST /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000003/enable HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"conflict","message":"the node must complete enrolment before it can be enabled","request_id":"7d9f1b3c5e6a8c0e2f4a6c8e0b1d3f5a"}}
+```
+
+#### `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` — issue an enrolment token
+
+No request body (any body is ignored). Issues a single-use token that lets
+the node's Agent enrol as **this** node: the Agent sends it with its
+certificate signing request in `RegisterNode` on the node gateway and
+receives its first client certificate
+([grpc/node-registration.md](../grpc/node-registration.md)). The token has
+the form `rvn_enrol_` followed by 43 base64url characters (the prefix
+makes a leaked token recognisable to secret scanners) and expires one hour
+after issue (`expires_at`).
+
+- **Shown once.** The plaintext is in this response only and is stored as a
+  SHA-256 hash. Hand it to the Agent over a secure channel; do not paste it
+  into tickets or chat.
+- **Not idempotent.** `Idempotency-Key` is ignored. Every call issues a new
+  token and invalidates every earlier unused token of the node. If a
+  response is lost in transit, call again: the new call makes the lost
+  token useless.
+- **Any state.** Tokens can be issued for a node in any administrative
+  state.
+- **Re-enrolment.** For an already enrolled node, a new token allows
+  re-enrolment (for example after a key compromise). The node's existing
+  certificates keep working until the new enrolment completes; then they
+  are revoked (`revoked_reason: re_enrolled`) and health resets to
+  `unknown`.
+
+Success: 201 with `node_id`, `token` and `expires_at` (no `Location`
+header). Errors: 400 (not a UUID), 401, 403, 404 (unknown node).
+
+```http
+POST /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/enrolment-token HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+X-Request-ID: 8e0a2c4d6f7b9d1f3a5c7e9b0d2f4a6c
+
+{"data":{"node_id":"0193c4e0-0000-7000-8000-000000000001","token":"rvn_enrol_EXAMPLE-not-a-real-token-000000000000000000","expires_at":"2026-11-27T13:10:44.305818Z"},"meta":{"request_id":"8e0a2c4d6f7b9d1f3a5c7e9b0d2f4a6c"}}
+```
+
+The `token` value above is a placeholder in the real format; a real token
+is random.
+
+#### `GET /api/v1/admin/nodes/{nodeID}/certificates` — a node's certificates
+
+Every client certificate issued to the node (by enrolment or renewal),
+newest first, at most 100. Only metadata is returned: no certificate
+body, and never a private key. Errors: 400 (not a UUID), 401, 403, 404
+(unknown node).
+
+```http
+GET /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/certificates HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":[{"id":"0193c4f0-0000-7000-8000-000000000002","serial":"5a1e0c9d3b7f2a4e6c8d0b1f3a5c7e9d","fingerprint_sha256":"1282f91b236f159097784720c30d2cb82080f305cafe37e4bf1fb9543f894f23","issuer":"CN=RouteVPN Node Issuing CA","not_before":"2026-11-27T12:13:52Z","not_after":"2026-12-27T12:14:52Z","issued_via":"enrolment","status":"active","created_at":"2026-11-27T12:14:52.380117Z","revoked_at":null,"revoked_reason":null,"revoked_by":null}],"meta":{"request_id":"9f1b3d5e7a8c0e2a4b6d8f0a1c3e5b7d"}}
+```
+
+#### `POST /api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` — revoke a certificate
+
+No request body (any body is ignored). Revokes one of the node's
+certificates (`revoked_reason: admin`, `revoked_by` set to the caller).
+The node gateway refuses the certificate from the next call on, including
+on connections that are already open, so the Agent can no longer send
+heartbeats or renew with it. The node's administrative state and
+enrolment status do not change. If the node has no other active
+certificate, its heartbeats stop being accepted and its health becomes
+`unhealthy` (`heartbeat_missed`) about 45 seconds later. To bring the node
+back, issue a new enrolment token and re-enrol it. After a
+suspected key compromise, disable the node first, then revoke, then
+re-enrol.
+
+Revoking a certificate that is already revoked (for any reason) returns it
+unchanged (200) and writes no audit entry. A certificate ID that belongs
+to another node returns 404.
+
+Success: 200 certificate. Errors: 400 (a path ID that is not a UUID), 401,
+403, 404 (unknown node, or no such certificate on this node).
+
+```http
+POST /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/certificates/0193c4f0-0000-7000-8000-000000000002/revoke HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193c4f0-0000-7000-8000-000000000002","serial":"5a1e0c9d3b7f2a4e6c8d0b1f3a5c7e9d","fingerprint_sha256":"1282f91b236f159097784720c30d2cb82080f305cafe37e4bf1fb9543f894f23","issuer":"CN=RouteVPN Node Issuing CA","not_before":"2026-11-27T12:13:52Z","not_after":"2026-12-27T12:14:52Z","issued_via":"enrolment","status":"revoked","created_at":"2026-11-27T12:14:52.380117Z","revoked_at":"2026-11-27T14:20:05.118734Z","revoked_reason":"admin","revoked_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f"},"meta":{"request_id":"0a2c4e6f8b9d1f3b5c7e9a1d2f4b6c8e"}}
+```
+
+#### `GET /api/v1/admin/nodes/{nodeID}/heartbeats` — recent heartbeats
+
+The node's most recent heartbeat objects, newest first. Query: `limit`
+(integer 1–500, default 100; no cursor). Heartbeats are kept for 7 days.
+Errors: 400 (not a UUID), 401, 403, 404 (unknown node), 422 (`limit` not
+an integer: `must be an integer`; out of range: `must be between 1 and
+500`).
+
+```http
+GET /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/heartbeats?limit=2 HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":[{"received_at":"2026-11-27T13:58:41.226590Z","engine_status":"ok","engine_message":null,"cpu_percent":7.5,"memory_used_bytes":412090368,"memory_total_bytes":2061000704,"rx_bytes_per_second":1835008,"tx_bytes_per_second":5242880,"active_peers":37,"uptime_seconds":86913},{"received_at":"2026-11-27T13:58:26.219034Z","engine_status":"ok","engine_message":null,"cpu_percent":8,"memory_used_bytes":411566080,"memory_total_bytes":2061000704,"rx_bytes_per_second":1966080,"tx_bytes_per_second":5505024,"active_peers":37,"uptime_seconds":86898}],"meta":{"request_id":"1b3d5f7a9c0e2b4d6f8a0c1e3b5d7f9a"}}
+```
+
 ## Planned endpoints
 
 Listed per module in `docs/modules/*.md` ("API surface"). Each gets full
@@ -1336,14 +1819,15 @@ request and response examples here when implemented. The Phase 2 prefixes
 (`/api/v1/auth/`, `/api/v1/profile`, and the identity part of
 `/api/v1/admin/`) and the Phase 3 prefixes (`/api/v1/plans`,
 `/api/v1/subscriptions`, `/api/v1/devices`, and the plan, subscription and
-device part of `/api/v1/admin/`) are documented above. There is no `/api/v1/users/`
+device part of `/api/v1/admin/`) and the Phase 4 prefix (`/api/v1/admin/nodes`)
+are documented above. There is no `/api/v1/users/`
 prefix: the caller's account is `/api/v1/profile`, other accounts are
 under `/api/v1/admin/users`.
 
 | Prefix | Module | Phase |
 |---|---|---|
-| `/api/v1/admin/` (further admin surfaces) | admin surfaces of later modules | 4+ |
-| `/api/v1/vpn/servers/` | nodes | 4 |
+| `/api/v1/admin/` (further admin surfaces) | admin surfaces of later modules | 5+ |
+| `/api/v1/vpn/servers/` (client-safe server list) | nodes | 5 (deferred from Phase 4) |
 | `/api/v1/vpn/connect/`, `/api/v1/vpn/disconnect/` | vpn-provisioning | 5 |
 | `/api/v1/vpn/sessions/` | sessions | 5 |
 | `/api/v1/vpn/statistics/`, `/api/v1/usage/` | usage | 6 |

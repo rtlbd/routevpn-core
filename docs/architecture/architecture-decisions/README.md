@@ -23,5 +23,7 @@ ADR-NNNN*.
 | [0014](0014-identity-dependencies.md) | Identity dependencies | Accepted |
 | [0015](0015-idempotency-key-store.md) | Idempotency-Key store in PostgreSQL | Accepted |
 | [0016](0016-entitlement-snapshots-expiry-and-revocation-outbox.md) | Entitlement snapshots, scheduled expiry and the revocation outbox | Accepted |
+| [0017](0017-node-gateway-and-node-pki.md) | A separate node gateway and a private PKI for node identity | Accepted |
+| [0018](0018-agent-protocol-tooling.md) | Agent protocol tooling: protobuf, buf and committed generated code | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

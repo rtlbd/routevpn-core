@@ -869,3 +869,323 @@ Grants (`role_permissions`):
 Down: deletes the `role_permissions` rows for the six permissions first (the
 FK from `role_permissions.permission` is `ON DELETE RESTRICT`), then the six
 `permissions` rows.
+
+---
+
+## 00011_vpn_nodes
+
+File: `migrations/00011_vpn_nodes.sql`. Design: [nodes](../modules/nodes.md),
+[node-registration](../grpc/node-registration.md),
+[ADR-0017](../architecture/architecture-decisions/0017-node-gateway-and-node-pki.md).
+
+A node is created by an operator (`pending` enrolment, administratively
+`disabled`), enrolled with a single-use token stored only as a SHA-256 hash,
+and then authenticates to the node gateway with client certificates issued by
+the RouteVPN issuing CA. Every certificate uses a fresh key pair. Live state
+(health, last heartbeat, agent version) lives in `vpn_node_status`, so
+heartbeats never rewrite the inventory row. Written only by `internal/nodes`.
+
+Locking order (`internal/nodes/nodes.go`): the `vpn_nodes` row
+(`SELECT … FOR NO KEY UPDATE`) first, then the node's enrolment-token or
+certificate rows, then its `vpn_node_status` row, `audit.Record` last.
+Heartbeats lock the status row (`FOR UPDATE OF s`) and re-check their
+certificate under that lock; the health sweep uses `FOR UPDATE SKIP LOCKED`
+on status rows. Every INSERT into a child table (a heartbeat, a token, a
+certificate) takes `FOR KEY SHARE` on the parent `vpn_nodes` row through its
+foreign-key check. `FOR KEY SHARE` conflicts with `FOR UPDATE` but not with
+`FOR NO KEY UPDATE`, which is why node writers use the latter: with
+`FOR UPDATE`, a heartbeat (status row, then the node row via the foreign
+key) deadlocked against enrolment (node row, then status row). Found in
+review, reproduced by `TestConcurrentHeartbeatsAndAdminWrites`.
+
+### `vpn_nodes`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. |
+| `name` | text | no | | `^[a-z0-9][a-z0-9-]{1,62}$` (2…63 chars). Unique. |
+| `country_code` | text | no | | ISO 3166-1 alpha-2, `^[A-Z]{2}$` |
+| `city` | text | no | | 1…100 chars |
+| `region_code` | text | no | | `^[a-z]{2}(-[a-z0-9]{1,16})?$`, the same format as `plans.allowed_regions` elements |
+| `public_host` | text | no | | `^[A-Za-z0-9.:-]{1,253}$`. The application stores a lower-case DNS name without trailing dot or an IP literal without brackets or zone (`nodes.NormalizeHost`). |
+| `vpn_port` | integer | no | | 1…65535 |
+| `max_peers` | integer | no | | 1…100000 |
+| `bandwidth_mbps` | integer | no | | 1…1000000 |
+| `enrolment_status` | text | no | `'pending'` | `pending`, `enrolled`. Never returns to `pending`. |
+| `enrolled_at` | timestamptz | yes | | Set exactly when `enrolment_status = 'enrolled'`; first enrolment time (kept on re-enrolment) |
+| `admin_state` | text | no | `'disabled'` | `enabled`, `disabled`, `maintenance`, `draining`. `enabled` only when enrolled. |
+| `admin_state_reason` | text | yes | | 1…500 chars |
+| `admin_state_changed_at` | timestamptz | no | `now()` | |
+| `created_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | `updated_at` maintained by trigger `vpn_nodes_set_updated_at` |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `vpn_nodes_name_format` | `name ~ '^[a-z0-9][a-z0-9-]{1,62}$'` |
+| `vpn_nodes_country_format` | `country_code ~ '^[A-Z]{2}$'` |
+| `vpn_nodes_city_length` | `length(city)` 1…100 |
+| `vpn_nodes_region_format` | `region_code ~ '^[a-z]{2}(-[a-z0-9]{1,16})?$'` |
+| `vpn_nodes_public_host_format` | `public_host ~ '^[A-Za-z0-9.:-]{1,253}$'` |
+| `vpn_nodes_vpn_port_range` | `vpn_port` 1…65535 |
+| `vpn_nodes_max_peers_range` | `max_peers` 1…100000 |
+| `vpn_nodes_bandwidth_range` | `bandwidth_mbps` 1…1000000 |
+| `vpn_nodes_enrolment_status_valid` | `enrolment_status IN ('pending', 'enrolled')` |
+| `vpn_nodes_enrolled_consistency` | `enrolled` ⇔ `enrolled_at IS NOT NULL` |
+| `vpn_nodes_admin_state_valid` | Admin-state enum |
+| `vpn_nodes_enabled_requires_enrolment` | `admin_state <> 'enabled' OR enrolment_status = 'enrolled'` |
+| `vpn_nodes_admin_state_reason_length` | `admin_state_reason IS NULL OR length` 1…500 |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_nodes_pkey` | `(id)` | lookups, `FOR NO KEY UPDATE` locking of the node row |
+| `vpn_nodes_name_uq` | UNIQUE `(name)` | uniqueness (violation mapped to `nodes.ErrNameTaken`); admin listing `ORDER BY name` |
+| `vpn_nodes_region_idx` | `(region_code)` | admin listing filtered by region |
+| `vpn_nodes_created_by_idx` | `(created_by) WHERE created_by IS NOT NULL` | FK `ON DELETE SET NULL` |
+
+### `vpn_node_status`
+
+Live state, one row per node, inserted in the same transaction as the node.
+Written by heartbeats, by (re-)enrolment (reset to `unknown`) and by the
+health sweep.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `node_id` | uuid | no | | PK. FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `health` | text | no | `'unknown'` | `unknown`, `healthy`, `unhealthy` |
+| `health_reason` | text | yes | | `heartbeat_missed`, `engine_degraded`, `engine_down`. Set exactly when `health = 'unhealthy'`. |
+| `health_changed_at` | timestamptz | no | `now()` | |
+| `consecutive_ok` | integer | no | 0 | 0…1000000. Consecutive heartbeats reporting a working engine; reset by a bad heartbeat, a missed heartbeat window or re-enrolment. Three make an unhealthy node healthy again. |
+| `last_heartbeat_at` | timestamptz | yes | | NULL before the first heartbeat after (re-)enrolment |
+| `agent_version` | text | yes | | `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]{1,32})?$` |
+| `capabilities` | text[] | no | `'{}'` | At most 32 elements (the application sorts and de-duplicates them) |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `vpn_node_status_health_valid` | Health enum |
+| `vpn_node_status_reason_valid` | `health_reason IS NULL OR` reason enum |
+| `vpn_node_status_reason_consistency` | `(health = 'unhealthy') = (health_reason IS NOT NULL)`: `unhealthy` always says why, `unknown` and `healthy` never carry a reason |
+| `vpn_node_status_consecutive_ok_range` | `consecutive_ok` 0…1000000 |
+| `vpn_node_status_agent_version_format` | `agent_version IS NULL` or the format above |
+| `vpn_node_status_capabilities_count` | `cardinality(capabilities) <= 32` |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_node_status_pkey` | `(node_id)` | join from `vpn_nodes`, heartbeat `FOR UPDATE`; also the FK cascade |
+| `vpn_node_status_heartbeat_idx` | `(last_heartbeat_at) WHERE last_heartbeat_at IS NOT NULL` | health sweep (`last_heartbeat_at < now() - 45 s`) |
+
+### `vpn_node_enrolment_tokens`
+
+Single-use enrolment tokens (`rvn_enrol_` + 43 base64url characters; the
+plaintext is returned once and never stored). Issuing a token revokes the
+node's previous unused one. A token for an enrolled node allows re-enrolment.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `token_hash` | bytea | no | | SHA-256 of the token, exactly 32 bytes. Unique. |
+| `created_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `created_at` | timestamptz | no | `now()` | |
+| `expires_at` | timestamptz | no | | `> created_at`. The application sets `now() + 1 hour`. |
+| `used_at` | timestamptz | yes | | Set when an enrolment consumes the token |
+| `revoked_at` | timestamptz | yes | | Set when a newer token replaces it |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `vpn_node_enrolment_tokens_hash_length` | `octet_length(token_hash) = 32` |
+| `vpn_node_enrolment_tokens_expiry_valid` | `expires_at > created_at` |
+| `vpn_node_enrolment_tokens_single_outcome` | `used_at IS NULL OR revoked_at IS NULL` (a token is used or revoked, never both) |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_node_enrolment_tokens_pkey` | `(id)` | consuming the token (`UPDATE … WHERE id`) |
+| `vpn_node_enrolment_tokens_hash_uq` | UNIQUE `(token_hash)` | token lookup at registration |
+| `vpn_node_enrolment_tokens_one_live_uq` | UNIQUE `(node_id) WHERE used_at IS NULL AND revoked_at IS NULL` | invariant: at most one unused, unrevoked token per node (expired ones count until revoked or pruned); revoking the previous token when a new one is issued |
+| `vpn_node_enrolment_tokens_node_idx` | `(node_id)` | FK `ON DELETE CASCADE` from `vpn_nodes` |
+| `vpn_node_enrolment_tokens_created_by_idx` | `(created_by) WHERE created_by IS NOT NULL` | FK `ON DELETE SET NULL` |
+| `vpn_node_enrolment_tokens_expires_idx` | `(expires_at)` | retention (`node_heartbeat_prune`) |
+
+There is no full index on `node_id`: the cascade from `vpn_nodes` scans the
+table (it is small and pruned).
+
+### `vpn_node_certificates`
+
+Client certificates issued to nodes. Rows are never deleted by the
+application; revocation sets `revoked_at`, and `Authenticate` checks the row on
+every gateway call.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `serial` | text | no | | Lower-case hex serial number, `^[0-9a-f]{1,64}$` (random 127-bit values). Unique per `issuer`. |
+| `fingerprint` | bytea | no | | SHA-256 of the certificate DER, exactly 32 bytes. Unique (identity lookup on every call). |
+| `spki_fingerprint` | bytea | no | | SHA-256 of the SubjectPublicKeyInfo, exactly 32 bytes. Unique across all rows, revoked or not: every certificate needs a new key. |
+| `issuer` | text | no | | Issuer DN (`pkix.Name.String()`), 1…500 chars |
+| `not_before` | timestamptz | no | | |
+| `not_after` | timestamptz | no | | `> not_before` |
+| `issued_via` | text | no | | `enrolment`, `renewal` |
+| `created_at` | timestamptz | no | `now()` | |
+| `revoked_at` | timestamptz | yes | | Set together with `revoked_reason` |
+| `revoked_reason` | text | yes | | `admin`, `superseded` (renewal), `re_enrolled` |
+| `revoked_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL**. Only on a revoked row (set by the admin revocation). |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `vpn_node_certificates_serial_format` | `serial ~ '^[0-9a-f]{1,64}$'` |
+| `vpn_node_certificates_fingerprint_length` | `octet_length(fingerprint) = 32` |
+| `vpn_node_certificates_spki_length` | `octet_length(spki_fingerprint) = 32` |
+| `vpn_node_certificates_issuer_length` | `length(issuer)` 1…500 |
+| `vpn_node_certificates_validity` | `not_after > not_before` |
+| `vpn_node_certificates_issued_via_valid` | `issued_via IN ('enrolment', 'renewal')` |
+| `vpn_node_certificates_revoked_consistency` | `revoked_at` and `revoked_reason` both NULL or both set |
+| `vpn_node_certificates_revoked_reason_valid` | `revoked_reason IS NULL OR` reason enum |
+| `vpn_node_certificates_revoked_by_only_when_revoked` | `revoked_by IS NULL OR revoked_at IS NOT NULL` |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_node_certificates_pkey` | `(id)` | renewal and admin revocation (`FOR UPDATE`) |
+| `vpn_node_certificates_fingerprint_uq` | UNIQUE `(fingerprint)` | `Authenticate` on every gateway call |
+| `vpn_node_certificates_spki_uq` | UNIQUE `(spki_fingerprint)`, **not partial** | a key is used for one certificate only (violation mapped to `nodes.ErrKeyReused`) |
+| `vpn_node_certificates_serial_uq` | UNIQUE `(issuer, serial)` | serial uniqueness per issuing CA |
+| `vpn_node_certificates_node_idx` | `(node_id, created_at DESC, id DESC)` | a node's certificates, newest first (same order as the query); revoking a node's active certificates on renewal and re-enrolment; FK from `vpn_nodes` |
+| `vpn_node_certificates_revoked_by_idx` | `(revoked_by) WHERE revoked_by IS NOT NULL` | FK `ON DELETE SET NULL` |
+
+### `vpn_node_heartbeats`
+
+Heartbeat samples (time series). Pruned after 7 days (see Retention below).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint identity | no | | PK (`GENERATED ALWAYS`) |
+| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `received_at` | timestamptz | no | `now()` | Also written to `vpn_node_status.last_heartbeat_at` |
+| `engine_status` | text | no | | `ok`, `degraded`, `down` |
+| `engine_message` | text | yes | | 1…200 chars (empty messages are stored as NULL) |
+| `cpu_percent` | real | no | | 0…100 |
+| `memory_used_bytes` | bigint | no | | ≥ 0, ≤ `memory_total_bytes` |
+| `memory_total_bytes` | bigint | no | | |
+| `rx_bytes_per_sec` | bigint | no | | ≥ 0 |
+| `tx_bytes_per_sec` | bigint | no | | ≥ 0 |
+| `active_peers` | integer | no | | ≥ 0 |
+| `uptime_seconds` | bigint | no | | ≥ 0 |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `vpn_node_heartbeats_engine_status_valid` | `engine_status IN ('ok', 'degraded', 'down')` |
+| `vpn_node_heartbeats_engine_message_length` | `engine_message IS NULL OR length` 1…200 |
+| `vpn_node_heartbeats_cpu_range` | `cpu_percent BETWEEN 0 AND 100` |
+| `vpn_node_heartbeats_memory_valid` | `memory_used_bytes >= 0 AND memory_total_bytes >= memory_used_bytes` |
+| `vpn_node_heartbeats_rates_valid` | `rx_bytes_per_sec >= 0 AND tx_bytes_per_sec >= 0` |
+| `vpn_node_heartbeats_peers_valid` | `active_peers >= 0` |
+| `vpn_node_heartbeats_uptime_valid` | `uptime_seconds >= 0` |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_node_heartbeats_pkey` | `(id)` | batched prune (`DELETE … WHERE id IN (…)`) |
+| `vpn_node_heartbeats_node_idx` | `(node_id, received_at DESC, id DESC)` | latest sample per node (`LEFT JOIN LATERAL … ORDER BY received_at DESC, id DESC LIMIT 1`); a node's recent heartbeats (same order, no sort); FK from `vpn_nodes` |
+| `vpn_node_heartbeats_received_idx` | `(received_at)` | retention |
+
+### Foreign keys
+
+| Name | Column | References | ON DELETE |
+|---|---|---|---|
+| `vpn_nodes_created_by_fkey` | `vpn_nodes.created_by` | `users(id)` | SET NULL |
+| `vpn_node_status_node_id_fkey` | `vpn_node_status.node_id` | `vpn_nodes(id)` | CASCADE |
+| `vpn_node_enrolment_tokens_node_id_fkey` | `vpn_node_enrolment_tokens.node_id` | `vpn_nodes(id)` | CASCADE |
+| `vpn_node_enrolment_tokens_created_by_fkey` | `vpn_node_enrolment_tokens.created_by` | `users(id)` | SET NULL |
+| `vpn_node_certificates_node_id_fkey` | `vpn_node_certificates.node_id` | `vpn_nodes(id)` | CASCADE |
+| `vpn_node_certificates_revoked_by_fkey` | `vpn_node_certificates.revoked_by` | `users(id)` | SET NULL |
+| `vpn_node_heartbeats_node_id_fkey` | `vpn_node_heartbeats.node_id` | `vpn_nodes(id)` | CASCADE |
+
+The names are PostgreSQL's defaults (the migration does not name its foreign
+keys). The application never deletes nodes; the cascades only matter for
+manual deletion.
+
+Triggers: `vpn_nodes_set_updated_at` (`BEFORE UPDATE … FOR EACH ROW EXECUTE FUNCTION set_updated_at()`).
+The other four tables have no `updated_at` and no triggers.
+
+### Retention
+
+The worker task `node_heartbeat_prune` (`nodes.Service.Prune`, hourly):
+
+- deletes `vpn_node_heartbeats` rows with `received_at` older than 7 days, in
+  batches of 10 000 rows (`DELETE … WHERE id IN (SELECT id … LIMIT 10000)`,
+  repeated until a batch is short);
+- deletes `vpn_node_enrolment_tokens` rows whose `expires_at` is more than
+  7 days in the past, used or not, in one statement.
+
+`vpn_nodes`, `vpn_node_status` and `vpn_node_certificates` are not pruned.
+
+Seeded rows: none.
+
+Down: drops `vpn_node_heartbeats`, `vpn_node_certificates`,
+`vpn_node_enrolment_tokens`, `vpn_node_status`, then `vpn_nodes` (indexes and
+the trigger go with their tables).
+
+### Useful operator queries
+
+```sql
+-- Fleet by health and administrative state
+SELECT s.health, s.health_reason, n.admin_state, count(*)
+FROM vpn_nodes n JOIN vpn_node_status s ON s.node_id = n.id
+GROUP BY 1, 2, 3 ORDER BY 1, 2, 3;
+
+-- Active certificates of one node
+SELECT serial, issued_via, not_before, not_after
+FROM vpn_node_certificates
+WHERE node_id = $1 AND revoked_at IS NULL AND not_after > now()
+ORDER BY created_at DESC;
+```
+
+---
+
+## 00012_node_permissions
+
+File: `migrations/00012_node_permissions.sql`. Design:
+[admin-rbac](../modules/admin-rbac.md), [nodes](../modules/nodes.md).
+
+No schema change. Extends the permission catalogue (kept equal to
+`internal/admin/permissions.go` by `TestCatalogueMatchesDatabase`) and grants
+the new permissions to system roles.
+
+Seeded permissions (3, 20 in total):
+
+| Permission | Description |
+|---|---|
+| `nodes:read` | View VPN nodes, their certificates and health |
+| `nodes:write` | Create and edit VPN nodes and change their administrative state |
+| `nodes:enrol` | Issue node enrolment tokens and revoke node certificates |
+
+Grants (`role_permissions`):
+
+| Role | Receives |
+|---|---|
+| `superadmin` | all three |
+| `admin` | all three |
+| `support` | `nodes:read` |
+| `reseller`, `customer` | none |
+
+Down: deletes the `role_permissions` rows for the three permissions first (the
+FK from `role_permissions.permission` is `ON DELETE RESTRICT`), then the three
+`permissions` rows.

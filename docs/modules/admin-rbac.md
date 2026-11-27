@@ -36,12 +36,15 @@
 | `subscriptions:write` | Grant, extend, suspend, reactivate and cancel subscriptions |
 | `devices:read` | View users' devices |
 | `devices:revoke` | Revoke users' devices |
+| `nodes:read` | View VPN nodes, their certificates and health (Phase 4) |
+| `nodes:write` | Create and edit VPN nodes and change their administrative state (Phase 4) |
+| `nodes:enrol` | Issue node enrolment tokens and revoke node certificates (Phase 4) |
 
 | System role | Permissions |
 |---|---|
 | `superadmin` | all |
 | `admin` | all except `roles:write` |
-| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke` |
+| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read` |
 | `reseller` | none yet (Phase 6 adds reseller-scoped permissions) |
 | `customer` | none (customer features are authorised by ownership, not permissions) |
 
@@ -107,7 +110,10 @@ plus the user and session events listed in [users](users.md) and
 contents, custom role CRUD, escalation guards, self-assignment refusal,
 role-in-use deletion refusal, and "remove all roles" (a nil slice regression).
 Router coverage: `TestAdminRoutesDeclarePermissions`. HTTP: support versus
-superadmin scenarios in `internal/app/api/identity_integration_test.go`.
+superadmin scenarios in `internal/app/api/identity_integration_test.go`;
+for the node permissions (support may read nodes but not create, edit,
+issue enrolment tokens or revoke certificates),
+`internal/app/api/node_integration_test.go`.
 
 ## Not in Phase 2
 

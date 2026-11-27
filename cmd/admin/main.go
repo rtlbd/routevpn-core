@@ -7,6 +7,8 @@
 //	admin create-superadmin --email ADDRESS   create a verified superadmin; the
 //	                                          password is read from stdin
 //	admin audit-verify                        verify the audit log hash chain
+//	admin pki <command>                       create the Core <-> Agent PKI
+//	                                          (no database needed; see pki.go)
 //
 // The password must be piped (never passed as an argument, which would leave
 // it in shell history and the process list):
@@ -25,6 +27,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -48,6 +51,8 @@ commands:
   create-superadmin --email ADDRESS   create a verified superadmin account;
                                       the password is read from stdin
   audit-verify                        verify the audit log hash chain
+  pki <command>                       create the Core <-> Agent PKI (run "admin pki"
+                                      for its commands; needs no database)
 `
 
 func main() {
@@ -60,6 +65,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
+	}
+	if args[0] == "pki" {
+		// The root CA is created offline: no configuration or database.
+		return runPKI(args[1:], stdout, stderr, time.Now())
 	}
 	info := buildinfo.Get()
 	cfg, err := config.Load(config.FromEnvironment(), config.ComponentAdmin)

@@ -314,13 +314,112 @@ key. `subscription_history` is append-only (UPDATE, DELETE and TRUNCATE are
 rejected by triggers). `device_keys.public_key` is unique across all rows,
 including revoked ones.
 
+## Implemented (Phase 4: VPN nodes)
+
+Migration `00011_vpn_nodes` (`00012_node_permissions` only seeds
+permissions). Relationship labels give the FK column and its `ON DELETE`
+rule; `users` is the Phase 2 table above. Columns, constraints and indexes:
+[schema-reference.md](schema-reference.md#00011_vpn_nodes).
+
+```mermaid
+erDiagram
+  vpn_nodes ||--|| vpn_node_status : "node_id, CASCADE (live state)"
+  vpn_nodes ||--o{ vpn_node_enrolment_tokens : "node_id, CASCADE (one live)"
+  vpn_nodes ||--o{ vpn_node_certificates : "node_id, CASCADE"
+  vpn_nodes ||--o{ vpn_node_heartbeats : "node_id, CASCADE"
+  users |o--o{ vpn_nodes : "created_by, SET NULL"
+  users |o--o{ vpn_node_enrolment_tokens : "created_by, SET NULL"
+  users |o--o{ vpn_node_certificates : "revoked_by, SET NULL"
+  users {
+    uuid id PK
+  }
+  vpn_nodes {
+    uuid id PK
+    text name UK
+    text country_code "ISO 3166-1 alpha-2"
+    text city
+    text region_code "same format as plan regions"
+    text public_host "DNS name or IP literal"
+    int vpn_port "1-65535"
+    int max_peers "1-100000"
+    int bandwidth_mbps "1-1000000"
+    text enrolment_status "pending|enrolled"
+    timestamptz enrolled_at
+    text admin_state "enabled|disabled|maintenance|draining"
+    text admin_state_reason
+    timestamptz admin_state_changed_at
+    uuid created_by FK "nullable"
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  vpn_node_status {
+    uuid node_id PK, FK
+    text health "unknown|healthy|unhealthy"
+    text health_reason "heartbeat_missed|engine_degraded|engine_down"
+    timestamptz health_changed_at
+    int consecutive_ok
+    timestamptz last_heartbeat_at
+    text agent_version "semver"
+    text_array capabilities "max 32"
+  }
+  vpn_node_enrolment_tokens {
+    uuid id PK
+    uuid node_id FK "one unused, unrevoked per node"
+    bytea token_hash UK "sha256"
+    uuid created_by FK "nullable"
+    timestamptz created_at
+    timestamptz expires_at
+    timestamptz used_at
+    timestamptz revoked_at
+  }
+  vpn_node_certificates {
+    uuid id PK
+    uuid node_id FK
+    text serial "hex, unique with issuer"
+    bytea fingerprint UK "sha256 of DER"
+    bytea spki_fingerprint UK "sha256 of key, never reused"
+    text issuer
+    timestamptz not_before
+    timestamptz not_after
+    text issued_via "enrolment|renewal"
+    timestamptz created_at
+    timestamptz revoked_at
+    text revoked_reason "admin|superseded|re_enrolled"
+    uuid revoked_by FK "nullable"
+  }
+  vpn_node_heartbeats {
+    bigint id PK
+    uuid node_id FK
+    timestamptz received_at
+    text engine_status "ok|degraded|down"
+    text engine_message
+    real cpu_percent "0-100"
+    bigint memory_used_bytes
+    bigint memory_total_bytes
+    bigint rx_bytes_per_sec
+    bigint tx_bytes_per_sec
+    int active_peers
+    bigint uptime_seconds
+  }
+```
+
+`vpn_node_status` has exactly one row per node, inserted with the node (the
+database does not enforce its existence; the application creates both in one
+transaction). `capabilities` is `text[]`. `vpn_node_certificates.spki_fingerprint`
+is unique across all rows, including revoked ones. `vpn_node_heartbeats` is a
+time series pruned after 7 days.
+
 ## Planned domain model
 
 **Design only.** Columns are finalised in each phase's migration, and the
-diagram is updated in the same change. Phase 2 and Phase 3 entities are
-implemented (see above); the implemented model adds token, MFA and
+diagram is updated in the same change. Phase 2, Phase 3 and Phase 4 entities
+are implemented (see above); the implemented model adds token, MFA and
 recovery-code tables, `plan_prices` and `idempotency_keys`, and
 `audit_logs.actor_id` and `subscription_history.actor_id` have no foreign key.
+Phase 4 replaced the planned `vpn_node_health` and `vpn_node_capacity` with
+`vpn_node_status` (live state), `vpn_node_heartbeats` (samples) and the
+capacity columns `max_peers` and `bandwidth_mbps` on `vpn_nodes`, and added
+`vpn_node_enrolment_tokens` and `vpn_node_certificates`.
 
 ```mermaid
 erDiagram
@@ -364,6 +463,6 @@ erDiagram
 |---|---|---|
 | users, user_profiles, user_sessions, refresh_tokens, roles, permissions, role_permissions, audit_logs (**implemented**, with email_verification_tokens, password_reset_tokens, mfa_challenges, user_totp, user_recovery_codes, user_roles) | 2 | auth, users, admin-rbac, audit-logs |
 | plans, subscriptions, subscription_history, devices, device_keys (**implemented**, with plan_prices, idempotency_keys) | 3 | plans, subscriptions, devices |
-| vpn_nodes, vpn_node_health, vpn_node_capacity | 4 | nodes |
+| vpn_nodes (**implemented**, with vpn_node_status, vpn_node_enrolment_tokens, vpn_node_certificates, vpn_node_heartbeats in place of vpn_node_health and vpn_node_capacity) | 4 | nodes |
 | ip_pools, ip_allocations, vpn_allocations, vpn_peers, provisioning_jobs, provisioning_events, vpn_sessions | 5 | ipam, vpn-provisioning, sessions |
 | usage_snapshots, usage_ledger, payments, transactions, invoices, resellers, reseller_wallets, reseller_transactions, voucher_batches, vouchers, voucher_redemptions, notifications | 6 | usage, payments, billing, reseller, vouchers, notifications |

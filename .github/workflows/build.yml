@@ -35,10 +35,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Build api, worker, migrate
+      - name: Build api, worker, nodegw, migrate, admin
         run: make build
       - name: Smoke-check binaries
         run: |
-          for b in api worker migrate; do test -x "bin/$b"; done
+          for b in api worker nodegw migrate admin; do test -x "bin/$b"; done
           bin/api version
           bin/worker version
+          bin/nodegw version

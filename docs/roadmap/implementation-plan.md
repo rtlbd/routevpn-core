@@ -377,3 +377,104 @@ this change have not run yet at the time of writing.
 
 Review Phase 3. Once accepted, Phase 4 (node infrastructure: proto, gRPC
 server, mTLS PKI, enrolment, heartbeat) starts with its detailed design.
+
+## Phase 4 report
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | Agent protocol v1 (`RegisterNode`, `RenewCertificate`, `Heartbeat`) as protobuf, linted with buf, generated Go code committed and checked for drift in CI | `api/proto/routevpn/agent/v1`, `api/gen/go`, `buf.yaml`, `buf.gen.yaml`, [agent-protocol.md](../grpc/agent-protocol.md), [ADR-0018](../architecture/architecture-decisions/0018-agent-protocol-tooling.md) |
+| 2 | Private PKI: offline root, issuing CA, node and gateway certificates; CSR validation (P-256, P-384, Ed25519); the Core decides every certificate field | `internal/platform/pki`, [certificate-management.md](../security/certificate-management.md) |
+| 3 | `admin pki init-root`, `issue-intermediate`, `issue-server` (no database needed, never overwrite, keys `0600`) | `cmd/admin/pki.go`, [operations/pki.md](../operations/pki.md) |
+| 4 | Node gateway process: TLS 1.3 only, mutual TLS for every method except enrolment, per-call certificate checks against the database, enrolment rate limit, gRPC limits and keepalive, server certificate hot reload, startup checks of the CA chain | `cmd/nodegw`, `internal/app/nodegw`, [ADR-0017](../architecture/architecture-decisions/0017-node-gateway-and-node-pki.md) |
+| 5 | Migrations 00011 (nodes, live status, enrolment tokens, certificates, heartbeats) and 00012 (permissions `nodes:read`, `nodes:write`, `nodes:enrol`); reversible | `migrations/`, [schema-reference.md](../database/schema-reference.md) |
+| 6 | Node module: inventory, administrative state, single-use hashed enrolment tokens, re-enrolment, renewal with a new key every time, revocation, heartbeat health state machine, sweep and pruning tasks, `vpn.reconcile_node` outbox on recovery and re-enrolment | `internal/nodes`, `internal/provisioning/outbox.go`, [modules/nodes.md](../modules/nodes.md) |
+| 7 | 12 admin REST operations on 10 paths (`/api/v1/admin/nodes...`), OpenAPI updated | `internal/app/api/v1/node_handlers.go`, `api/openapi/openapi.yaml` |
+| 8 | Compose service `nodegw` with its own network and published port, PKI secrets, production override; development PKI from `gen-dev-env.sh` | `compose.yaml`, `deployments/compose.production.yaml`, `scripts/gen-dev-env.sh` |
+| 9 | Metrics (gateway requests and latency, certificate expiry, node fleet, node events, health transitions), Prometheus scrape job, five node alerts | `configs/prometheus` |
+| 10 | CI: proto check in the lint workflow, gateway in the build smoke check and the e2e stack, e2e log scan for enrolment tokens and private keys | `.github/workflows` |
+| 11 | Docs: node module, protocol, registration, PKI policy and runbook, two ADRs, schema and ER diagram, API reference, configuration, deployment, monitoring, troubleshooting, threat model (T11, T12, T30–T34, A9, A10), security tests | `docs/` |
+
+### Verification results (executed 2026-11-27, all observed)
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `make fmt-check` | **pass** |
+| Modules | `make tidy-check`, `go mod verify` | **pass**; new direct dependencies `google.golang.org/grpc` v1.85.0 and `google.golang.org/protobuf` v1.36.12 |
+| Vet | `make vet` (incl. `-tags e2e`) | **pass** |
+| Static analysis | `make staticcheck` and `-tags e2e ./tests/...` | **pass**, 0 findings |
+| Lint | `make golangci-lint` | **pass**, 0 issues. Six gosec findings in new code were fixed, not suppressed: file access in the PKI CLI is confined with `os.Root`; unsigned heartbeat counters are converted through one bounds-checked helper; a constant was renamed (G101 false positive). |
+| Dependency CVEs | `make vuln` | **pass**, "No vulnerabilities found." |
+| Protocol | `make proto-check` (buf v1.75.0 lint + regenerate + diff) | **pass** |
+| Tests | `go test -race -count=1 ./...` against PostgreSQL 19.0 + Valkey 9.2.0 | **pass**: 254 top-level tests (plus 45 subtests) passed, 0 failed, **0 skipped**. Total statement coverage 65.0%; nodes 85.4%, nodegw 77.9%, pki 86.0%, config 91.1%, admin CLI 73.0%, provisioning 100%. |
+| Flakiness | nodes, app (api, v1, nodegw, worker), pki, config, provisioning, admin CLI, migrations with `-race -count=3`; the concurrency test with `-count=5` | **pass** in all repetitions |
+| Concurrency | 8 concurrent enrolments with one token; 4 heartbeat loops against 6 re-enrolments and edits of the same node | **pass**: one certificate; no deadlock; no heartbeat from a revoked certificate changes the node |
+| Database constraints | `TestNodeConstraintsRejectInvalidState` (31 invalid statements, valid counterparts accepted); migration up/down tests | **pass** |
+| OpenAPI | `openapi-spec-validator`; `TestOpenAPICoversRoutes`; copy in `docs/api` identical | **pass**: valid 3.1; 77 operations on 60 paths match the router |
+| Route permissions | `TestAdminRoutesDeclarePermissions` | **pass**: 46 admin routes declared |
+| Image | `docker build` (CA-injection variant) | **pass**: five binaries, `nonroot:nonroot`, about 124 MB (was about 85 MB; the gRPC and protobuf libraries) |
+| Image CVEs | Trivy 0.76.2, HIGH/CRITICAL, ignore-unfixed | **pass**: 0 findings (debian 13.8 base, api, worker, nodegw, migrate, admin) |
+| Compose, Prometheus, workflows | `make compose-config`; `promtool check config` (16 rules); `actionlint` v1.7.12 | **pass** |
+| Stack startup | `docker compose up -d --wait` from empty volumes with the development PKI | **pass**: postgres, valkey, mailpit, api, worker, nodegw, nginx healthy |
+| E2E | `make e2e` with a CLI-created superadmin | **pass**, 9/9: the earlier eight plus `TestNodeEnrolmentAndHeartbeat` (create node → token → `RegisterNode` over TLS → token reuse refused → heartbeat without and with a client certificate → enable → revocation refuses the open connection → re-enrolment → heartbeat history) |
+| Audit chain | `admin audit-verify` after e2e | **pass**: "audit log intact: 39 entries verified" |
+| Jobs and state | `jobs` and `vpn_nodes` after e2e | `vpn.reconcile_node` 1 pending (the re-enrolment) and `vpn.revoke_peers` 4 pending on `provisioning`, as designed; the node `healthy`, `enabled`, 2 certificates |
+| Log hygiene | all container logs scanned for the test passwords, `rvn_enrol_`, `PRIVATE KEY` and a query-string probe | **pass**: 0 occurrences; no 5xx and no ERROR entries in api, worker and nodegw |
+| Secrets | `make gitleaks` (v8.30.1) over the full history | **pass**, no leaks |
+
+### Defects found and fixed during verification
+
+- **Deadlock between enrolment and heartbeats** of the same node (found in
+  the database review, reproduced by a new test that failed with SQLSTATE
+  40P01): node writers took `FOR UPDATE` on the node row, which conflicts
+  with the `FOR KEY SHARE` that a heartbeat's foreign-key check takes after
+  the heartbeat locked the status row. Node writers now use
+  `FOR NO KEY UPDATE`.
+- **A heartbeat that raced a revocation or re-enrolment** could overwrite
+  the reset status. Heartbeats now re-check their certificate after locking
+  the status row (and count it as an authentication failure).
+- A token pruned between Register's two lookups produced an internal error
+  instead of "invalid token".
+- An issuing CA subject longer than the database allows would have broken
+  every enrolment; it is now rejected at startup.
+- The heartbeat index did not match the query order; an unused index was
+  removed and a foreign-key index added.
+- The trust-anchor expiry gauge reported the last anchor instead of the
+  earliest-expiring one.
+- The `region_code` list filter was not lower-cased (create was).
+- OpenAPI declared 409 on state changes that cannot return it, and its name
+  and region patterns rejected input the API accepts.
+- The e2e CA path was relative to the wrong directory.
+- An alert for enabled nodes that never report was missing (the sweep only
+  acts on nodes that reported once).
+
+### Deviations from the plan
+
+- **Separate node gateway process** instead of a gRPC listener in the API
+  (ADR-0017): the issuing CA key never enters the internet-facing process.
+- **No `Connect` stream yet**: it carries the Phase 5 commands and is added
+  then as an additive change; streaming calls are refused today.
+- **AmneziaWG obfuscation parameters are not stored**: published constraints
+  differ and AmneziaWG 2.0 changed them; they follow the Phase 5
+  verification gate.
+- **Client server list** (`GET /api/v1/vpn/servers`) moved to Phase 5 with
+  node selection.
+- Planned tables `vpn_node_health` and `vpn_node_capacity` became
+  `vpn_node_status`, `vpn_node_heartbeats` and capacity columns on
+  `vpn_nodes`.
+- Revocation is checked on every call rather than only at the handshake.
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#nodes-phase-4). In short: no
+real RouteVPN Agent exists yet (test clients exercise the protocol); one
+gateway instance tested; no load tests; no external security review; no
+production readiness claim. The CI workflows for this change have not run
+yet at the time of writing.
+
+### Next step
+
+Review Phase 4. Once accepted, Phase 5 (provisioning) starts with the
+3x-ui/AmneziaWG verification gate (ADR-0006), then IPAM, the scheduler, the
+`Connect` stream and the peer commands.

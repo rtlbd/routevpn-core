@@ -1,0 +1,352 @@
+package v1
+
+import (
+	"encoding/hex"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+)
+
+// --- views ----------------------------------------------------------------------
+
+type heartbeatView struct {
+	ReceivedAt       time.Time          `json:"received_at"`
+	EngineStatus     nodes.EngineStatus `json:"engine_status"`
+	EngineMessage    *string            `json:"engine_message"`
+	CPUPercent       float64            `json:"cpu_percent"`
+	MemoryUsedBytes  int64              `json:"memory_used_bytes"`
+	MemoryTotalBytes int64              `json:"memory_total_bytes"`
+	RxBytesPerSecond int64              `json:"rx_bytes_per_second"`
+	TxBytesPerSecond int64              `json:"tx_bytes_per_second"`
+	ActivePeers      int                `json:"active_peers"`
+	UptimeSeconds    int64              `json:"uptime_seconds"`
+}
+
+func newHeartbeatView(h nodes.HeartbeatSample) heartbeatView {
+	return heartbeatView{ReceivedAt: h.ReceivedAt, EngineStatus: h.EngineStatus, EngineMessage: h.EngineMessage,
+		CPUPercent: h.CPUPercent, MemoryUsedBytes: h.MemoryUsedBytes, MemoryTotalBytes: h.MemoryTotalBytes,
+		RxBytesPerSecond: h.RxBytesPerSec, TxBytesPerSecond: h.TxBytesPerSec, ActivePeers: h.ActivePeers,
+		UptimeSeconds: h.UptimeSeconds}
+}
+
+type nodeView struct {
+	ID                      uuid.UUID             `json:"id"`
+	Name                    string                `json:"name"`
+	CountryCode             string                `json:"country_code"`
+	City                    string                `json:"city"`
+	RegionCode              string                `json:"region_code"`
+	PublicHost              string                `json:"public_host"`
+	VPNPort                 int                   `json:"vpn_port"`
+	MaxPeers                int                   `json:"max_peers"`
+	BandwidthMbps           int                   `json:"bandwidth_mbps"`
+	EnrolmentStatus         nodes.EnrolmentStatus `json:"enrolment_status"`
+	EnrolledAt              *time.Time            `json:"enrolled_at"`
+	AdminState              nodes.AdminState      `json:"admin_state"`
+	AdminStateReason        *string               `json:"admin_state_reason"`
+	AdminStateChangedAt     time.Time             `json:"admin_state_changed_at"`
+	Health                  nodes.Health          `json:"health"`
+	HealthReason            *string               `json:"health_reason"`
+	HealthChangedAt         time.Time             `json:"health_changed_at"`
+	ConsecutiveOKHeartbeats int                   `json:"consecutive_ok_heartbeats"`
+	LastHeartbeatAt         *time.Time            `json:"last_heartbeat_at"`
+	AgentVersion            *string               `json:"agent_version"`
+	Capabilities            []string              `json:"capabilities"`
+	LatestHeartbeat         *heartbeatView        `json:"latest_heartbeat"`
+	CreatedBy               *uuid.UUID            `json:"created_by"`
+	CreatedAt               time.Time             `json:"created_at"`
+	UpdatedAt               time.Time             `json:"updated_at"`
+}
+
+func newNodeView(n *nodes.Node) nodeView {
+	v := nodeView{ID: n.ID, Name: n.Name, CountryCode: n.CountryCode, City: n.City, RegionCode: n.RegionCode,
+		PublicHost: n.PublicHost, VPNPort: n.VPNPort, MaxPeers: n.MaxPeers, BandwidthMbps: n.BandwidthMbps,
+		EnrolmentStatus: n.EnrolmentStatus, EnrolledAt: n.EnrolledAt, AdminState: n.AdminState,
+		AdminStateReason: n.AdminStateReason, AdminStateChangedAt: n.AdminStateChangedAt,
+		Health: n.Status.Health, HealthReason: n.Status.HealthReason, HealthChangedAt: n.Status.HealthChangedAt,
+		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
+		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
+		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
+	if n.Latest != nil {
+		hv := newHeartbeatView(*n.Latest)
+		v.LatestHeartbeat = &hv
+	}
+	return v
+}
+
+type nodeCertificateView struct {
+	ID                uuid.UUID  `json:"id"`
+	Serial            string     `json:"serial"`
+	FingerprintSHA256 string     `json:"fingerprint_sha256"`
+	Issuer            string     `json:"issuer"`
+	NotBefore         time.Time  `json:"not_before"`
+	NotAfter          time.Time  `json:"not_after"`
+	IssuedVia         string     `json:"issued_via"`
+	Status            string     `json:"status"`
+	CreatedAt         time.Time  `json:"created_at"`
+	RevokedAt         *time.Time `json:"revoked_at"`
+	RevokedReason     *string    `json:"revoked_reason"`
+	RevokedBy         *uuid.UUID `json:"revoked_by"`
+}
+
+func newNodeCertificateView(c *nodes.Certificate, now time.Time) nodeCertificateView {
+	st := "active"
+	switch {
+	case c.RevokedAt != nil:
+		st = "revoked"
+	case !now.Before(c.NotAfter):
+		st = "expired"
+	}
+	return nodeCertificateView{ID: c.ID, Serial: c.Serial, FingerprintSHA256: hex.EncodeToString(c.Fingerprint),
+		Issuer: c.Issuer, NotBefore: c.NotBefore, NotAfter: c.NotAfter, IssuedVia: c.IssuedVia, Status: st,
+		CreatedAt: c.CreatedAt, RevokedAt: c.RevokedAt, RevokedReason: c.RevokedReason, RevokedBy: c.RevokedBy}
+}
+
+// --- handlers -------------------------------------------------------------------
+
+type nodeRequest struct {
+	Name          *string `json:"name"`
+	CountryCode   *string `json:"country_code"`
+	City          *string `json:"city"`
+	RegionCode    *string `json:"region_code"`
+	PublicHost    *string `json:"public_host"`
+	VPNPort       *int    `json:"vpn_port"`
+	MaxPeers      *int    `json:"max_peers"`
+	BandwidthMbps *int    `json:"bandwidth_mbps"`
+}
+
+func (q nodeRequest) fields() nodes.Fields {
+	return nodes.Fields{Name: q.Name, CountryCode: q.CountryCode, City: q.City, RegionCode: q.RegionCode,
+		PublicHost: q.PublicHost, VPNPort: q.VPNPort, MaxPeers: q.MaxPeers, BandwidthMbps: q.BandwidthMbps}
+}
+
+func (q nodeRequest) check() error {
+	var fc fieldCheck
+	for _, f := range []struct {
+		name string
+		v    *string
+	}{{"name", q.Name}, {"country_code", q.CountryCode}, {"city", q.City}, {"region_code", q.RegionCode}, {"public_host", q.PublicHost}} {
+		if f.v != nil {
+			fc.optional(f.name, *f.v, 1024)
+		}
+	}
+	return fc.err()
+}
+
+func (h *handlers) adminListNodes(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	list, err := h.Nodes.AdminList(r.Context(), p, nodes.Filter{
+		AdminState: nodes.AdminState(q.Get("admin_state")), Health: nodes.Health(q.Get("health")), RegionCode: q.Get("region_code"),
+	})
+	if err != nil {
+		return err
+	}
+	out := make([]nodeView, len(list))
+	for i, n := range list {
+		out[i] = newNodeView(n)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) adminCreateNode(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req nodeRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if err := req.check(); err != nil {
+		return err
+	}
+	n, err := h.Nodes.Create(r.Context(), p, req.fields())
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Location", "/api/v1/admin/nodes/"+n.ID.String())
+	return writeData(w, r, http.StatusCreated, newNodeView(n))
+}
+
+func (h *handlers) adminGetNode(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	n, err := h.Nodes.AdminGet(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newNodeView(n))
+}
+
+func (h *handlers) adminUpdateNode(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	var req nodeRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req == (nodeRequest{}) {
+		return httpx.ErrInvalidRequest("nothing to update")
+	}
+	if err := req.check(); err != nil {
+		return err
+	}
+	n, err := h.Nodes.Update(r.Context(), p, id, req.fields())
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newNodeView(n))
+}
+
+// decodeOptional decodes a JSON body if the request has one (an empty body
+// leaves dst unchanged).
+func decodeOptional(r *http.Request, dst any) error {
+	if r.ContentLength == 0 {
+		return nil
+	}
+	return decode(r, dst)
+}
+
+// adminNodeState returns the handler for one administrative state action.
+func (h *handlers) adminNodeState(state nodes.AdminState) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		p, err := principal(r)
+		if err != nil {
+			return err
+		}
+		id, err := uuidParam(r, "nodeID", "node ID")
+		if err != nil {
+			return err
+		}
+		var req struct {
+			Reason *string `json:"reason"`
+		}
+		if err := decodeOptional(r, &req); err != nil {
+			return err
+		}
+		if req.Reason != nil {
+			var fc fieldCheck
+			fc.optional("reason", *req.Reason, maxReasonLength*4)
+			if err := fc.err(); err != nil {
+				return err
+			}
+		}
+		n, err := h.Nodes.SetAdminState(r.Context(), p, id, state, req.Reason)
+		if err != nil {
+			return err
+		}
+		return writeData(w, r, http.StatusOK, newNodeView(n))
+	}
+}
+
+func (h *handlers) adminIssueEnrolmentToken(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	tok, err := h.Nodes.IssueEnrolmentToken(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	// The plaintext token appears only in this response (Cache-Control:
+	// no-store is set for every API response). The endpoint is deliberately
+	// not idempotent: storing the response would store the token.
+	return writeData(w, r, http.StatusCreated, struct {
+		NodeID    uuid.UUID `json:"node_id"`
+		Token     string    `json:"token"`
+		ExpiresAt time.Time `json:"expires_at"`
+	}{tok.NodeID, tok.Token, tok.ExpiresAt})
+}
+
+func (h *handlers) adminListNodeCertificates(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	list, err := h.Nodes.AdminCertificates(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	now := h.Now()
+	out := make([]nodeCertificateView, len(list))
+	for i, c := range list {
+		out[i] = newNodeCertificateView(c, now)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) adminRevokeNodeCertificate(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	certID, err := uuidParam(r, "certificateID", "certificate ID")
+	if err != nil {
+		return err
+	}
+	c, err := h.Nodes.RevokeCertificate(r.Context(), p, id, certID)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newNodeCertificateView(c, h.Now()))
+}
+
+func (h *handlers) adminListNodeHeartbeats(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			return httpx.ErrValidation(httpx.FieldError{Field: "limit", Reason: "must be an integer"})
+		}
+		limit = n
+	}
+	list, err := h.Nodes.AdminHeartbeats(r.Context(), p, id, limit)
+	if err != nil {
+		return err
+	}
+	out := make([]heartbeatView, len(list))
+	for i, hb := range list {
+		out[i] = newHeartbeatView(hb)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}

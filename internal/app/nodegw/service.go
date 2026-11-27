@@ -1,0 +1,310 @@
+package nodegw
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"log/slog"
+	"net"
+	"net/netip"
+	"runtime/debug"
+	"strings"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/pki"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+)
+
+// NodeService is the part of *nodes.Service the gateway uses.
+type NodeService interface {
+	Register(ctx context.Context, in nodes.RegisterInput) (*nodes.Enrolment, error)
+	Authenticate(ctx context.Context, leaf *x509.Certificate) (*nodes.Identity, error)
+	Renew(ctx context.Context, id *nodes.Identity, csr []byte) (*pki.Issued, error)
+	Heartbeat(ctx context.Context, id *nodes.Identity, in nodes.HeartbeatInput) (*nodes.HeartbeatResult, error)
+}
+
+// registerRule limits enrolment attempts per source address (fail closed:
+// enrolment is a credential exchange).
+var registerRule = ratelimit.Rule{Name: "nodegw.register.ip", Limit: 10, Window: time.Minute}
+
+// callTimeout bounds every unary call.
+const callTimeout = 10 * time.Second
+
+// methods that may be called without a client certificate.
+var anonymousMethods = map[string]bool{
+	agentv1.AgentService_RegisterNode_FullMethodName: true,
+}
+
+type identityKey struct{}
+
+func identityFrom(ctx context.Context) *nodes.Identity {
+	id, _ := ctx.Value(identityKey{}).(*nodes.Identity)
+	return id
+}
+
+// server implements agentv1.AgentServiceServer.
+type server struct {
+	agentv1.UnimplementedAgentServiceServer
+	nodes   NodeService
+	limiter ratelimit.Hitter
+	log     *slog.Logger
+	metrics *metrics
+}
+
+type metrics struct {
+	requests *prometheus.CounterVec
+	duration *prometheus.HistogramVec
+	expiry   *prometheus.GaugeVec
+}
+
+func newMetrics(reg prometheus.Registerer) (*metrics, error) {
+	m := &metrics{
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "routevpn", Subsystem: "nodegw", Name: "requests_total",
+			Help: "Agent gRPC calls by method and status code.",
+		}, []string{"method", "code"}),
+		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: "routevpn", Subsystem: "nodegw", Name: "request_duration_seconds",
+			Help:    "Agent gRPC call duration by method.",
+			Buckets: []float64{.005, .01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10},
+		}, []string{"method"}),
+		expiry: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Namespace: "routevpn", Subsystem: "nodegw", Name: "certificate_expiry_timestamp_seconds",
+			Help: "Expiry (Unix time) of the gateway's server certificate, the issuing CA and the trust anchors.",
+		}, []string{"certificate"}),
+	}
+	for _, c := range []prometheus.Collector{m.requests, m.duration, m.expiry} {
+		if err := reg.Register(c); err != nil {
+			return nil, err
+		}
+	}
+	return m, nil
+}
+
+func shortMethod(full string) string {
+	if i := strings.LastIndexByte(full, '/'); i >= 0 {
+		return full[i+1:]
+	}
+	return full
+}
+
+// unaryInterceptor recovers panics, bounds the call, authenticates the
+// node (every method except RegisterNode), rate limits enrolment, and
+// records metrics and an access log line. It never logs request bodies:
+// they carry enrolment tokens and CSRs.
+func (s *server) unaryInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	start := time.Now()
+	method := shortMethod(info.FullMethod)
+	remote := peerAddr(ctx)
+	defer func() {
+		if p := recover(); p != nil {
+			s.log.ErrorContext(ctx, "panic in gRPC handler", slog.String("method", method), slog.Any("panic", p),
+				slog.String("stack", string(debug.Stack())))
+			err = status.Error(codes.Internal, "internal error")
+		}
+		code := status.Code(err)
+		s.metrics.requests.WithLabelValues(method, code.String()).Inc()
+		s.metrics.duration.WithLabelValues(method).Observe(time.Since(start).Seconds())
+		attrs := []any{slog.String("method", method), slog.String("code", code.String()),
+			slog.Duration("duration", time.Since(start)), slog.String("remote", remote.String())}
+		if id := identityFrom(ctx); id != nil {
+			attrs = append(attrs, slog.String("node_id", id.NodeID.String()))
+		}
+		level := slog.LevelDebug // heartbeats every 15 s per node
+		if code != codes.OK || method != "Heartbeat" {
+			level = slog.LevelInfo
+		}
+		if code == codes.Internal || code == codes.Unknown {
+			level = slog.LevelError
+		}
+		s.log.Log(ctx, level, "agent call", attrs...)
+	}()
+
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+
+	if anonymousMethods[info.FullMethod] {
+		if err := ratelimit.Enforce(ctx, s.limiter, registerRule, ratelimit.IPKey(remote)); err != nil {
+			var ex *ratelimit.ExceededError
+			if errors.As(err, &ex) {
+				return nil, status.Error(codes.ResourceExhausted, "too many enrolment attempts; retry later")
+			}
+			s.log.ErrorContext(ctx, "enrolment rate limiter unavailable", slog.String("error", err.Error()))
+			return nil, status.Error(codes.Unavailable, "temporarily unavailable")
+		}
+		return handler(ctx, req)
+	}
+
+	leaf := clientLeaf(ctx)
+	if leaf == nil {
+		return nil, status.Error(codes.Unauthenticated, "a client certificate is required")
+	}
+	id, err := s.nodes.Authenticate(ctx, leaf)
+	if err != nil {
+		var ae *nodes.AuthError
+		if errors.As(err, &ae) {
+			s.log.WarnContext(ctx, "node certificate rejected", slog.String("reason", ae.Reason),
+				slog.String("serial", leaf.SerialNumber.Text(16)), slog.String("remote", remote.String()))
+			return nil, status.Error(codes.Unauthenticated, "client certificate not accepted")
+		}
+		return nil, s.internal(ctx, err)
+	}
+	return handler(context.WithValue(ctx, identityKey{}, id), req)
+}
+
+func peerAddr(ctx context.Context) netip.Addr {
+	p, ok := peer.FromContext(ctx)
+	if !ok || p.Addr == nil {
+		return netip.Addr{}
+	}
+	if tcp, ok := p.Addr.(*net.TCPAddr); ok {
+		a, _ := netip.AddrFromSlice(tcp.IP)
+		return a.Unmap()
+	}
+	ap, err := netip.ParseAddrPort(p.Addr.String())
+	if err != nil {
+		return netip.Addr{}
+	}
+	return ap.Addr().Unmap()
+}
+
+// clientLeaf returns the verified client certificate, or nil.
+func clientLeaf(ctx context.Context) *x509.Certificate {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return nil
+	}
+	ti, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(ti.State.VerifiedChains) == 0 || len(ti.State.VerifiedChains[0]) == 0 {
+		return nil
+	}
+	return ti.State.VerifiedChains[0][0]
+}
+
+func (s *server) internal(ctx context.Context, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	}
+	if errors.Is(err, context.Canceled) {
+		return status.Error(codes.Canceled, "canceled")
+	}
+	s.log.ErrorContext(ctx, "agent call failed", slog.String("error", err.Error()))
+	return status.Error(codes.Internal, "internal error")
+}
+
+// toStatus maps domain errors to gRPC status codes (docs/grpc/agent-protocol.md#errors).
+func (s *server) toStatus(ctx context.Context, err error) error {
+	msg := strings.TrimPrefix(err.Error(), "nodes: ")
+	var ae *nodes.AuthError
+	switch {
+	case errors.Is(err, nodes.ErrInvalidToken):
+		return status.Error(codes.Unauthenticated, "invalid or expired enrolment token")
+	case errors.As(err, &ae), errors.Is(err, nodes.ErrNotFound):
+		return status.Error(codes.Unauthenticated, "client certificate not accepted")
+	case errors.Is(err, nodes.ErrInvalidCSR), errors.Is(err, nodes.ErrInvalidAgent), errors.Is(err, nodes.ErrInvalidHeartbeat):
+		return status.Error(codes.InvalidArgument, msg)
+	case errors.Is(err, nodes.ErrKeyReused):
+		return status.Error(codes.AlreadyExists, msg)
+	case errors.Is(err, nodes.ErrAgentTooOld), errors.Is(err, nodes.ErrRenewalTooEarly):
+		return status.Error(codes.FailedPrecondition, msg)
+	case errors.Is(err, pki.ErrIssuerExpiring):
+		s.log.ErrorContext(ctx, "the issuing CA expires too soon to issue node certificates; rotate it")
+		return status.Error(codes.Unavailable, "certificate issuance is temporarily unavailable")
+	}
+	return s.internal(ctx, err)
+}
+
+func issued(c *pki.Issued) *agentv1.IssuedCertificate {
+	return &agentv1.IssuedCertificate{
+		CertificateDer: c.DER(),
+		ChainDer:       c.Chain,
+		NotAfter:       timestamppb.New(c.Cert.NotAfter),
+		RenewAfter:     timestamppb.New(pki.RenewAfter(c.Cert)),
+	}
+}
+
+// RegisterNode implements agentv1.AgentServiceServer.
+func (s *server) RegisterNode(ctx context.Context, req *agentv1.RegisterNodeRequest) (*agentv1.RegisterNodeResponse, error) {
+	e, err := s.nodes.Register(ctx, nodes.RegisterInput{
+		Token: req.GetEnrolmentToken(), CSR: req.GetCsrDer(),
+		AgentVersion: req.GetAgentVersion(), Capabilities: req.GetCapabilities(),
+	})
+	if err != nil {
+		return nil, s.toStatus(ctx, err)
+	}
+	return &agentv1.RegisterNodeResponse{
+		NodeId:            e.NodeID.String(),
+		Certificate:       issued(e.Cert),
+		HeartbeatInterval: durationpb.New(nodes.HeartbeatInterval),
+	}, nil
+}
+
+// RenewCertificate implements agentv1.AgentServiceServer.
+func (s *server) RenewCertificate(ctx context.Context, req *agentv1.RenewCertificateRequest) (*agentv1.RenewCertificateResponse, error) {
+	c, err := s.nodes.Renew(ctx, identityFrom(ctx), req.GetCsrDer())
+	if err != nil {
+		return nil, s.toStatus(ctx, err)
+	}
+	return &agentv1.RenewCertificateResponse{Certificate: issued(c)}, nil
+}
+
+var engineStatus = map[agentv1.EngineStatus]nodes.EngineStatus{
+	agentv1.EngineStatus_ENGINE_STATUS_OK:       nodes.EngineOK,
+	agentv1.EngineStatus_ENGINE_STATUS_DEGRADED: nodes.EngineDegraded,
+	agentv1.EngineStatus_ENGINE_STATUS_DOWN:     nodes.EngineDown,
+}
+
+var adminState = map[nodes.AdminState]agentv1.AdminState{
+	nodes.StateEnabled:     agentv1.AdminState_ADMIN_STATE_ENABLED,
+	nodes.StateDisabled:    agentv1.AdminState_ADMIN_STATE_DISABLED,
+	nodes.StateMaintenance: agentv1.AdminState_ADMIN_STATE_MAINTENANCE,
+	nodes.StateDraining:    agentv1.AdminState_ADMIN_STATE_DRAINING,
+}
+
+var healthState = map[nodes.Health]agentv1.HealthState{
+	nodes.HealthUnknown:   agentv1.HealthState_HEALTH_STATE_UNKNOWN,
+	nodes.HealthHealthy:   agentv1.HealthState_HEALTH_STATE_HEALTHY,
+	nodes.HealthUnhealthy: agentv1.HealthState_HEALTH_STATE_UNHEALTHY,
+}
+
+// Heartbeat implements agentv1.AgentServiceServer.
+func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (*agentv1.HeartbeatResponse, error) {
+	m := req.GetMetrics()
+	if m == nil {
+		return nil, status.Error(codes.InvalidArgument, "metrics are required")
+	}
+	r, err := s.nodes.Heartbeat(ctx, identityFrom(ctx), nodes.HeartbeatInput{
+		AgentVersion:     req.GetAgentVersion(),
+		Capabilities:     req.GetCapabilities(),
+		EngineStatus:     engineStatus[req.GetEngineStatus()],
+		EngineMessage:    req.GetEngineMessage(),
+		CPUPercent:       m.GetCpuPercent(),
+		MemoryUsedBytes:  m.GetMemoryUsedBytes(),
+		MemoryTotalBytes: m.GetMemoryTotalBytes(),
+		RxBytesPerSec:    m.GetRxBytesPerSecond(),
+		TxBytesPerSec:    m.GetTxBytesPerSecond(),
+		ActivePeers:      m.GetActivePeers(),
+		UptimeSeconds:    m.GetUptimeSeconds(),
+	})
+	if err != nil {
+		return nil, s.toStatus(ctx, err)
+	}
+	return &agentv1.HeartbeatResponse{
+		ServerTime:            timestamppb.New(r.ServerTime),
+		HeartbeatInterval:     durationpb.New(nodes.HeartbeatInterval),
+		AdminState:            adminState[r.AdminState],
+		Health:                healthState[r.Health],
+		CertificateRenewAfter: timestamppb.New(r.RenewAfter),
+	}, nil
+}

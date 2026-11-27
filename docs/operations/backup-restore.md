@@ -3,7 +3,11 @@
 **What to back up:** PostgreSQL only. It holds all business state, including
 the job queue. Valkey holds nothing that needs a backup (by design). Also
 keep, separately and encrypted: `.env` and secret files, TLS material, and
-(from Phase 4) the CA keys.
+the node PKI: the issuing CA certificate and key and the gateway certificate
+(`${SECRETS_DIR}/pki`), plus the offline root CA key in its own offline
+storage ([pki.md](pki.md)). Losing the root key means a new hierarchy and
+re-enrolling every node; losing the issuing key means a new intermediate
+(existing node certificates keep working until renewal).
 
 ## Logical backups (baseline)
 

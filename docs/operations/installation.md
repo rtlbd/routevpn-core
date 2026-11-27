@@ -8,7 +8,7 @@
 | Docker Engine | 24+ (tested with 29.x) |
 | Docker Compose plugin | v2.24+ (needs `!reset`/`!override` merge tags; tested with v5.x) |
 | openssl | for `scripts/gen-dev-env.sh` |
-| Go | 1.27.4 (only for building and testing outside Docker) |
+| Go | 1.27.4 (for `scripts/gen-dev-env.sh`, which creates the development PKI with `go run ./cmd/admin pki`, and for building and testing outside Docker) |
 
 Pinned images: `postgres:19.0-alpine3.24`, `valkey/valkey:9.2.0-alpine3.24`,
 `nginx:1.31.10-alpine3.24` (run as UID 101), `axllent/mailpit:v1.34.0`
@@ -20,7 +20,7 @@ Pinned images: `postgres:19.0-alpine3.24`, `valkey/valkey:9.2.0-alpine3.24`,
 
 ```bash
 git clone https://github.com/rtlbd/routevpn-core.git && cd routevpn-core
-./scripts/gen-dev-env.sh          # writes .env (mode 600) and secrets/ (JWT signing key, TOTP key)
+./scripts/gen-dev-env.sh          # writes .env (mode 600) and secrets/ (JWT signing key, TOTP key, development PKI)
 docker compose up -d --build --wait
 curl -s http://127.0.0.1:8080/healthz      # {"status":"ok"}
 ```
@@ -33,8 +33,49 @@ it, for example
 `curl -X POST http://127.0.0.1:8080/api/v1/auth/verify-email -H 'Content-Type: application/json' -d '{"token":"…"}'`.
 
 An existing `.env` from Phase 1 keeps working: run `./scripts/gen-dev-env.sh`
-again to add the missing `secrets/` files (it never overwrites anything); new
-variables have defaults in `compose.yaml`.
+again to add the missing `secrets/` files, including `secrets/pki/` for the
+node gateway (it never overwrites anything); new variables have defaults in
+`compose.yaml`.
+
+## Node gateway and the development PKI
+
+The `nodegw` service is the gRPC endpoint RouteVPN Agents dial (TLS 1.3,
+mutual TLS; [configuration.md](configuration.md#node-gateway-cmdnodegw)).
+It needs a private PKI, which `scripts/gen-dev-env.sh` creates with the
+admin CLI:
+
+| Directory | Files | Created by | Used as |
+|---|---|---|---|
+| `secrets/pki/root/` | `root.crt`, `root.key` | `admin pki init-root --out secrets/pki/root --name "RouteVPN Development Root CA"` | `root.crt` is the trust bundle (`node_ca_bundle`); `root.key` is never mounted |
+| `secrets/pki/issuing/` | `issuing.crt`, `issuing.key` | `admin pki issue-intermediate --root-dir secrets/pki/root --out secrets/pki/issuing --name "RouteVPN Development Issuing CA"` | the issuing CA the gateway signs node certificates with |
+| `secrets/pki/nodegw/` | `server.crt` (with chain), `server.key` | `admin pki issue-server --ca-dir secrets/pki/issuing --out secrets/pki/nodegw --dns nodegw,localhost --ip 127.0.0.1` | the gateway's TLS server certificate |
+
+The `admin pki` subcommands need no database and never overwrite existing
+files (each refuses if its output exists). They write private keys with mode
+0600 and certificates with mode 0644, creating the output directory with mode
+0700. The script then relaxes `issuing.key` and `server.key` to 0644 so the
+containers (UID 65532) can read them, like the other development secrets.
+
+| Command | Flags (defaults) | Writes |
+|---|---|---|
+| `init-root` | `--out DIR` (required), `--name` (`RouteVPN Root CA`), `--days` (`3650`, at most 7300) | `root.crt`, `root.key`: self-signed ECDSA P-384 root that may sign only intermediates |
+| `issue-intermediate` | `--root-dir DIR` and `--out DIR` (required), `--name` (`RouteVPN Node Issuing CA`), `--days` (`730`, at most 1825, capped at the root's expiry) | `issuing.crt`, `issuing.key`: ECDSA P-384 issuing CA that may sign only end-entity certificates |
+| `issue-server` | `--ca-dir DIR` (the issuing CA) and `--out DIR` (required), `--dns NAMES` and/or `--ip ADDRS` (comma-separated, at least one), `--name` (`routevpn-nodegw`), `--days` (`90`, at most 397) | `server.crt` (server certificate followed by the issuing CA), `server.key` (ECDSA P-256) |
+
+**This PKI is for development only.** Its root key sits next to the other
+files on the developer's disk, and the server certificate names only
+`nodegw`, `localhost` and `127.0.0.1`. Production PKI:
+[pki.md](pki.md) and [deployment.md](deployment.md#node-gateway).
+
+The development server certificate is valid for 397 days and the script
+does not renew it. When it expires, `nodegw` stops starting
+(`gateway TLS certificate: expired`): delete `secrets/pki/nodegw/` and run
+`./scripts/gen-dev-env.sh` again.
+
+In development the gRPC port is published on `127.0.0.1:9443` only
+(`NODEGW_BIND`, `NODEGW_PORT`). To let an Agent on another machine connect,
+set `NODEGW_BIND` and issue a server certificate for the name or address it
+dials.
 
 ## First administrator
 
@@ -68,8 +109,8 @@ docker compose --profile observability up -d
 ```
 
 What happens on `up`: PostgreSQL and Valkey become healthy, `migrate up`
-runs once, then the API and worker start, and Nginx starts once the API is
-ready. See [deployment-architecture.md](../architecture/deployment-architecture.md).
+runs once, then the API, worker and node gateway start, and Nginx starts once
+the API is ready. See [deployment-architecture.md](../architecture/deployment-architecture.md).
 
 ## Verifying an install
 
@@ -77,7 +118,10 @@ ready. See [deployment-architecture.md](../architecture/deployment-architecture.
 docker compose ps                                  # all services healthy, migrate exited (0)
 docker compose run --rm migrate /app/migrate version   # current=N latest=N pending=false
 docker compose exec api /app/api healthcheck && echo ready
-make e2e                                           # black-box checks through Nginx (+ Mailpit flows)
+docker compose exec nodegw /app/nodegw healthcheck && echo ready
+# TLS 1.3 handshake with the gateway, verified against the development root:
+openssl s_client -connect 127.0.0.1:9443 -tls1_3 -alpn h2 -CAfile secrets/pki/root/root.crt -brief </dev/null
+make e2e                                           # black-box checks through Nginx (+ Mailpit flows, node gateway)
 ```
 
 Production installation: [deployment.md](deployment.md).

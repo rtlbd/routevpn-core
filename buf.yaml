@@ -1,0 +1,11 @@
+# buf configuration for the gRPC contracts in api/proto.
+# Lint and breaking-change rules: docs/grpc/agent-protocol.md#versioning.
+version: v2
+modules:
+  - path: api/proto
+lint:
+  use:
+    - STANDARD
+breaking:
+  use:
+    - FILE

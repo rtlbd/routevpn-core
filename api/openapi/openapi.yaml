@@ -57,7 +57,8 @@ tags:
       pair; the private key never leaves the device and is never accepted.
   - name: Admin
     description: |
-      Administrative user, role, session and audit-log management. Every
+      Administrative management of users, roles, sessions, the audit log,
+      plans, subscriptions, devices and VPN nodes. Every
       operation requires an access token of an account with two-factor
       authentication enabled (`403 mfa_enrollment_required` otherwise) and the
       permission named in its description. Staff can only manage accounts whose
@@ -1642,6 +1643,304 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
 
 
+  /api/v1/admin/nodes:
+    get:
+      tags: [Admin]
+      operationId: adminListNodes
+      summary: List VPN nodes
+      description: |
+        Permission: `nodes:read`. Ordered by name, at most 1000 (fleets are
+        small; not paginated). Each node includes its live health and most
+        recent heartbeat.
+      parameters:
+        - { name: admin_state, in: query, schema: { $ref: "#/components/schemas/NodeAdminState" } }
+        - { name: health, in: query, schema: { $ref: "#/components/schemas/NodeHealth" } }
+        - { name: region_code, in: query, schema: { type: string, pattern: "^[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?$" }, description: Lower-cased before matching. }
+      responses:
+        "200": { $ref: "#/components/responses/Nodes" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminCreateNode
+      summary: Add a VPN node
+      description: |
+        Permission: `nodes:write`. Accepts `Idempotency-Key`. The node starts
+        `pending` enrolment and administratively `disabled`; issue an
+        enrolment token next, and enable it once it has enrolled.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeCreate" }
+      responses:
+        "201":
+          description: Node created.
+          headers:
+            Location: { description: URL of the node., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetNode
+      summary: Get a VPN node
+      description: "Permission: `nodes:read`."
+      responses:
+        "200": { $ref: "#/components/responses/Node" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateNode
+      summary: Edit a VPN node
+      description: "Permission: `nodes:write`. Only the fields sent change; at least one is required."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodePatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Node" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/enable:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminEnableNode
+      summary: Enable a node
+      description: |
+        Permission: `nodes:write`. Sets the administrative state to `enabled`. Only an enrolled node can be enabled (`409 conflict` otherwise).
+        Setting the current state again changes nothing. The body is optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeStateChange" }
+      responses:
+        "200": { $ref: "#/components/responses/Node" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/disable:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminDisableNode
+      summary: Disable a node
+      description: |
+        Permission: `nodes:write`. Sets the administrative state to `disabled`.
+        Setting the current state again changes nothing. The body is optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeStateChange" }
+      responses:
+        "200": { $ref: "#/components/responses/Node" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/maintenance:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminNodeMaintenance
+      summary: Put a node into maintenance
+      description: |
+        Permission: `nodes:write`. Sets the administrative state to `maintenance`.
+        Setting the current state again changes nothing. The body is optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeStateChange" }
+      responses:
+        "200": { $ref: "#/components/responses/Node" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/drain:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminDrainNode
+      summary: Drain a node
+      description: |
+        Permission: `nodes:write`. Sets the administrative state to `draining`. Existing peers stay until they are moved (Phase 5).
+        Setting the current state again changes nothing. The body is optional.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeStateChange" }
+      responses:
+        "200": { $ref: "#/components/responses/Node" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/enrolment-token:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminIssueNodeEnrolmentToken
+      summary: Issue a node enrolment token
+      description: |
+        Permission: `nodes:enrol`. Returns a single-use token, valid for one
+        hour, that the RouteVPN Agent exchanges for its first client
+        certificate (`RegisterNode`). The token is shown only in this response
+        and stored only as a SHA-256 hash. Issuing a new token invalidates the
+        node's previous unused token. For an enrolled node this allows
+        re-enrolment: the node's existing certificates are revoked when the new
+        enrolment completes. Does not accept `Idempotency-Key` (the response
+        holds a secret). No request body.
+      responses:
+        "201":
+          description: Token issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/NodeEnrolmentToken" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/nodes/{nodeID}/certificates:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    get:
+      tags: [Admin]
+      operationId: adminListNodeCertificates
+      summary: List a node's certificates
+      description: "Permission: `nodes:read`. Newest first, at most 100."
+      responses:
+        "200":
+          description: The node's client certificates.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/NodeCertificate" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+      - { $ref: "#/components/parameters/CertificateID" }
+    post:
+      tags: [Admin]
+      operationId: adminRevokeNodeCertificate
+      summary: Revoke a node certificate
+      description: |
+        Permission: `nodes:enrol`. The node gateway refuses the certificate
+        from the next call on, including on open connections. Revoking twice
+        returns the certificate unchanged. No request body. After a key
+        compromise, also disable the node and re-enrol it.
+      responses:
+        "200":
+          description: The certificate.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/NodeCertificate" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/nodes/{nodeID}/heartbeats:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    get:
+      tags: [Admin]
+      operationId: adminListNodeHeartbeats
+      summary: Recent heartbeats of a node
+      description: "Permission: `nodes:read`. Newest first. Heartbeats are kept for 7 days."
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+      responses:
+        "200":
+          description: Heartbeat samples.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/NodeHeartbeat" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1733,6 +2032,16 @@ components:
       schema: { type: string, format: uuid }
     SubscriptionID:
       name: subscriptionID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    NodeID:
+      name: nodeID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    CertificateID:
+      name: certificateID
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -2405,6 +2714,127 @@ components:
         data: { $ref: "#/components/schemas/Device" }
         meta: { $ref: "#/components/schemas/Meta" }
 
+    NodeAdminState:
+      type: string
+      enum: [enabled, disabled, maintenance, draining]
+      description: Operator-controlled state. Only `enabled` nodes receive new peers (Phase 5).
+    NodeHealth:
+      type: string
+      enum: [unknown, healthy, unhealthy]
+      description: |
+        `unknown` until the first heartbeat after enrolment; `unhealthy` when
+        heartbeats stop (3 missed, 45 s) or report an engine problem; healthy
+        again after 3 consecutive good heartbeats.
+    NodeWritable:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9-]{1,62}$", description: "Unique; trimmed and lower-cased before validation." }
+        country_code: { type: string, pattern: "^[A-Za-z]{2}$", description: "ISO 3166-1 alpha-2 format (only the format is checked); upper-cased." }
+        city: { type: string, minLength: 1, maxLength: 100 }
+        region_code: { type: string, pattern: "^[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?$", description: "Region code such as sg or us-east; lower-cased." }
+        public_host: { type: string, maxLength: 253, description: DNS name or IP address clients connect to. }
+        vpn_port: { type: integer, minimum: 1, maximum: 65535 }
+        max_peers: { type: integer, minimum: 1, maximum: 100000 }
+        bandwidth_mbps: { type: integer, minimum: 1, maximum: 1000000 }
+    NodeCreate:
+      allOf:
+        - { $ref: "#/components/schemas/NodeWritable" }
+      required: [name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps]
+      unevaluatedProperties: false
+    NodePatch:
+      allOf:
+        - { $ref: "#/components/schemas/NodeWritable" }
+      minProperties: 1
+      unevaluatedProperties: false
+    NodeStateChange:
+      type: object
+      additionalProperties: false
+      properties:
+        reason: { type: string, maxLength: 500 }
+    NodeHeartbeat:
+      type: object
+      additionalProperties: false
+      required: [received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_second, tx_bytes_per_second, active_peers, uptime_seconds]
+      properties:
+        received_at: { type: string, format: date-time }
+        engine_status: { type: string, enum: [ok, degraded, down] }
+        engine_message: { type: [string, "null"], maxLength: 200 }
+        cpu_percent: { type: number, minimum: 0, maximum: 100 }
+        memory_used_bytes: { type: integer, minimum: 0 }
+        memory_total_bytes: { type: integer, minimum: 0 }
+        rx_bytes_per_second: { type: integer, minimum: 0 }
+        tx_bytes_per_second: { type: integer, minimum: 0 }
+        active_peers: { type: integer, minimum: 0 }
+        uptime_seconds: { type: integer, minimum: 0 }
+    Node:
+      type: object
+      additionalProperties: false
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, created_by, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        country_code: { type: string }
+        city: { type: string }
+        region_code: { type: string }
+        public_host: { type: string }
+        vpn_port: { type: integer }
+        max_peers: { type: integer }
+        bandwidth_mbps: { type: integer }
+        enrolment_status: { type: string, enum: [pending, enrolled] }
+        enrolled_at: { type: [string, "null"], format: date-time }
+        admin_state: { $ref: "#/components/schemas/NodeAdminState" }
+        admin_state_reason: { type: [string, "null"] }
+        admin_state_changed_at: { type: string, format: date-time }
+        health: { $ref: "#/components/schemas/NodeHealth" }
+        health_reason: { type: [string, "null"], enum: [heartbeat_missed, engine_degraded, engine_down, null] }
+        health_changed_at: { type: string, format: date-time, description: Last change of health or its reason. }
+        consecutive_ok_heartbeats: { type: integer, minimum: 0 }
+        last_heartbeat_at: { type: [string, "null"], format: date-time }
+        agent_version: { type: [string, "null"] }
+        capabilities: { type: array, items: { type: string } }
+        latest_heartbeat:
+          oneOf:
+            - { $ref: "#/components/schemas/NodeHeartbeat" }
+            - { type: "null" }
+        created_by: { type: [string, "null"], format: uuid }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    NodeEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Node" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    NodeEnrolmentToken:
+      type: object
+      additionalProperties: false
+      required: [node_id, token, expires_at]
+      properties:
+        node_id: { type: string, format: uuid }
+        token:
+          type: string
+          pattern: "^rvn_enrol_[A-Za-z0-9_-]{43}$"
+          description: Secret. Give it to the node's Agent only; it is never shown again.
+        expires_at: { type: string, format: date-time }
+    NodeCertificate:
+      type: object
+      additionalProperties: false
+      required: [id, serial, fingerprint_sha256, issuer, not_before, not_after, issued_via, status, created_at, revoked_at, revoked_reason, revoked_by]
+      properties:
+        id: { type: string, format: uuid }
+        serial: { type: string, description: Hexadecimal serial number. }
+        fingerprint_sha256: { type: string, pattern: "^[0-9a-f]{64}$", description: SHA-256 of the certificate (DER). }
+        issuer: { type: string }
+        not_before: { type: string, format: date-time }
+        not_after: { type: string, format: date-time }
+        issued_via: { type: string, enum: [enrolment, renewal] }
+        status: { type: string, enum: [active, revoked, expired] }
+        created_at: { type: string, format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+        revoked_reason: { type: [string, "null"], enum: [admin, superseded, re_enrolled, null] }
+        revoked_by: { type: [string, "null"], format: uuid }
+
   responses:
     BadRequest:
       description: Malformed request.
@@ -2670,4 +3100,21 @@ components:
             required: [data]
             properties:
               data: { $ref: "#/components/schemas/AdminDevice" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    Node:
+      description: The node.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/NodeEnvelope" }
+    Nodes:
+      description: The nodes.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: array
+                items: { $ref: "#/components/schemas/Node" }
               meta: { $ref: "#/components/schemas/Meta" }

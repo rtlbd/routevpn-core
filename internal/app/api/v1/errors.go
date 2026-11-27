@@ -12,6 +12,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -143,6 +144,14 @@ func apiError(err error) error {
 		return conflict("this public key is already registered; generate a new key pair")
 	case errors.Is(err, devices.ErrRevoked):
 		return conflict("the device is revoked")
+	case errors.Is(err, nodes.ErrNotFound), errors.Is(err, nodes.ErrCertificateNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, nodes.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, nodes.ErrNameTaken):
+		return conflict("a node with this name already exists")
+	case errors.Is(err, nodes.ErrNotEnrolled):
+		return conflict("the node must complete enrolment before it can be enabled")
 	case errors.Is(err, admin.ErrInvalidRole):
 		// Field-level role errors are *users.ValidationError and are mapped
 		// above; this is only the bare "missing name" case.

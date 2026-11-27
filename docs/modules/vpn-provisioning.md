@@ -4,7 +4,9 @@
   of peer revocation: `vpn.revoke_peers` jobs on the `provisioning` queue,
   enqueued in the same transaction as the change that requires them
   (`internal/provisioning/outbox.go`, [devices.md](devices.md#revocation-outbox)).
-  The Phase 5 handler must treat targets without peers as done.
+  The Phase 5 handler must treat targets without peers as done. Phase 4
+  added `vpn.reconcile_node` jobs (same queue), queued when a node recovers
+  from `unhealthy` or is re-enrolled ([nodes.md](nodes.md#states)).
 - **Purpose:** Make each node's peer set match the database, reliably.
 
 This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.

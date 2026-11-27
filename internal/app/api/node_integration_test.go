@@ -1,0 +1,174 @@
+package api
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/pki"
+)
+
+func TestNodeHTTPFlow(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	_, cust, _ := s.signUp("cust")
+
+	body := map[string]any{"name": "sg-1", "country_code": "sg", "city": "Singapore", "region_code": "sg",
+		"public_host": "sg-1.example.net", "vpn_port": 51820, "max_peers": 500, "bandwidth_mbps": 1000}
+	s.expect(s.do("POST", "/api/v1/admin/nodes", support, body), 403, "forbidden")
+	s.expect(s.do("GET", "/api/v1/admin/nodes", cust, nil), 403, "")
+	idem := map[string]string{"Idempotency-Key": "node-" + uuid.NewString()}
+	r := s.doH("POST", "/api/v1/admin/nodes", boss, body, idem)
+	s.expect(r, 201, "")
+	nodeID := r.data()["id"].(string)
+	if r.header.Get("Location") != "/api/v1/admin/nodes/"+nodeID || r.data()["country_code"] != "SG" ||
+		r.data()["admin_state"] != "disabled" || r.data()["health"] != "unknown" || r.data()["latest_heartbeat"] != nil ||
+		r.data()["enrolment_status"] != "pending" {
+		t.Fatalf("create: %v", r.data())
+	}
+	if again := s.doH("POST", "/api/v1/admin/nodes", boss, body, idem); again.code != 201 || again.header.Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replay: %d %v", again.code, again.header)
+	}
+	s.expect(s.do("POST", "/api/v1/admin/nodes", boss, body), 409, "conflict")
+	s.expect(s.do("POST", "/api/v1/admin/nodes", boss, map[string]any{"name": "x"}), 422, "validation_failed")
+	s.expect(s.do("POST", "/api/v1/admin/nodes", boss, map[string]any{"name": "sg-2", "awg_jc": 4}), 422, "validation_failed")
+
+	// Reads (support may read).
+	r = s.do("GET", "/api/v1/admin/nodes?health=unknown&region_code=sg", support, nil)
+	if r.code != 200 || len(r.body["data"].([]any)) != 1 {
+		t.Fatalf("list: %v", r.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/admin/nodes?admin_state=asleep", support, nil), 422, "validation_failed")
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+uuid.NewString(), support, nil), 404, "not_found")
+	s.expect(s.do("GET", "/api/v1/admin/nodes/not-a-uuid", support, nil), 400, "invalid_request")
+	s.expect(s.do("PATCH", "/api/v1/admin/nodes/"+nodeID, boss, map[string]any{}), 400, "invalid_request")
+	s.expect(s.do("PATCH", "/api/v1/admin/nodes/"+nodeID, support, map[string]any{"max_peers": 10}), 403, "forbidden")
+	if r := s.do("PATCH", "/api/v1/admin/nodes/"+nodeID, boss, map[string]any{"max_peers": 250, "city": "Jurong"}); r.code != 200 ||
+		r.data()["max_peers"].(float64) != 250 || r.data()["city"] != "Jurong" {
+		t.Fatalf("patch: %v", r.raw)
+	}
+
+	// State changes: enabling needs enrolment; a reason body is optional.
+	s.expect(s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/enable", boss, nil), 409, "conflict")
+	if r := s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/maintenance", boss, map[string]string{"reason": "kernel upgrade"}); r.code != 200 ||
+		r.data()["admin_state"] != "maintenance" || r.data()["admin_state_reason"] != "kernel upgrade" {
+		t.Fatalf("maintenance: %v", r.raw)
+	}
+	if r := s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/drain", boss, nil); r.code != 200 || r.data()["admin_state"] != "draining" ||
+		r.data()["admin_state_reason"] != nil {
+		t.Fatalf("drain: %v", r.raw)
+	}
+	s.expect(s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/disable", boss, map[string]string{"bogus": "x"}), 422, "validation_failed")
+
+	// Enrolment token: shown once, never stored by the idempotency layer.
+	s.expect(s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/enrolment-token", support, nil), 403, "forbidden")
+	tk := map[string]string{"Idempotency-Key": "tok-" + uuid.NewString()}
+	r1 := s.doH("POST", "/api/v1/admin/nodes/"+nodeID+"/enrolment-token", boss, nil, tk)
+	r2 := s.doH("POST", "/api/v1/admin/nodes/"+nodeID+"/enrolment-token", boss, nil, tk)
+	s.expect(r1, 201, "")
+	s.expect(r2, 201, "")
+	tok1, tok2 := r1.data()["token"].(string), r2.data()["token"].(string)
+	if tok1 == tok2 || r2.header.Get("Idempotent-Replayed") != "" || r1.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("enrolment token responses: %v %v", r1.header, r2.header)
+	}
+	var stored int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM idempotency_keys WHERE convert_from(response_body, 'UTF8') LIKE '%rvn_enrol_%'`).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("token stored by the idempotency layer: %d %v", stored, err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE metadata::text LIKE '%rvn_enrol_%'`).Scan(&stored); err != nil || stored != 0 {
+		t.Fatalf("token in the audit log: %d %v", stored, err)
+	}
+
+	// Enrol and heartbeat as the gateway would (the API holds no CA).
+	gw := gatewayService(t, s)
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	csr, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "a"}}, key)
+	if _, err := gw.Register(ctx, nodes.RegisterInput{Token: tok1, CSR: csr, AgentVersion: "1.0.0"}); err == nil {
+		t.Fatal("replaced token accepted")
+	}
+	e, err := gw.Register(ctx, nodes.RegisterInput{Token: tok2, CSR: csr, AgentVersion: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := gw.Authenticate(ctx, e.Cert.Cert)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := gw.Heartbeat(ctx, id, nodes.HeartbeatInput{AgentVersion: "1.0.0", EngineStatus: nodes.EngineOK,
+			CPUPercent: 3, MemoryUsedBytes: 10, MemoryTotalBytes: 20, ActivePeers: 4}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r = s.do("GET", "/api/v1/admin/nodes/"+nodeID, support, nil)
+	lh, _ := r.data()["latest_heartbeat"].(map[string]any)
+	if r.code != 200 || r.data()["health"] != "healthy" || r.data()["enrolment_status"] != "enrolled" || lh == nil ||
+		lh["active_peers"].(float64) != 4 || r.data()["agent_version"] != "1.0.0" {
+		t.Fatalf("node after heartbeats: %v", r.raw)
+	}
+	if r := s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/heartbeats?limit=1", support, nil); r.code != 200 || len(r.body["data"].([]any)) != 1 {
+		t.Fatalf("heartbeats: %v", r.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/heartbeats?limit=abc", support, nil), 422, "validation_failed")
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/heartbeats?limit=0", support, nil), 422, "validation_failed")
+	if r := s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/enable", boss, nil); r.code != 200 || r.data()["admin_state"] != "enabled" {
+		t.Fatalf("enable: %v", r.raw)
+	}
+
+	// Certificates.
+	r = s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/certificates", support, nil)
+	certs, _ := r.body["data"].([]any)
+	if r.code != 200 || len(certs) != 1 {
+		t.Fatalf("certificates: %v", r.raw)
+	}
+	c := certs[0].(map[string]any)
+	fp := pki.CertFingerprint(e.Cert.Cert.Raw)
+	if c["status"] != "active" || len(c["fingerprint_sha256"].(string)) != 64 || c["issued_via"] != "enrolment" ||
+		c["fingerprint_sha256"] != hex.EncodeToString(fp[:]) {
+		t.Fatalf("certificate view: %v", c)
+	}
+	certPath := "/api/v1/admin/nodes/" + nodeID + "/certificates/" + c["id"].(string) + "/revoke"
+	s.expect(s.do("POST", certPath, support, nil), 403, "forbidden")
+	s.expect(s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/certificates/"+uuid.NewString()+"/revoke", boss, nil), 404, "not_found")
+	if r := s.do("POST", certPath, boss, nil); r.code != 200 || r.data()["status"] != "revoked" || r.data()["revoked_reason"] != "admin" {
+		t.Fatalf("revoke: %v", r.raw)
+	}
+	if _, err := gw.Authenticate(ctx, e.Cert.Cert); err == nil {
+		t.Fatal("revoked certificate still authenticates")
+	}
+	var audits int
+	if err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT action) FROM audit_logs WHERE action LIKE 'admin.node_%' OR action LIKE 'nodes.%'`).Scan(&audits); err != nil || audits != 7 {
+		t.Fatalf("distinct node audit actions: %d %v", audits, err)
+	}
+}
+
+// gatewayService is a nodes.Service with an issuing CA, standing in for the
+// node gateway process.
+func gatewayService(t *testing.T, s *stack) *nodes.Service {
+	t.Helper()
+	root, err := pki.NewRootCA("test root", time.Now(), 24*time.Hour*30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca, err := root.NewIntermediateCA("test issuing", time.Now(), 24*time.Hour*20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := nodes.NewService(s.pool, nodes.Options{CA: ca, MinAgentVersion: "1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}

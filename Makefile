@@ -7,7 +7,7 @@ SHELL := /usr/bin/env bash
 
 GO          ?= go
 PKGS        := ./...
-CMDS        := api worker migrate admin
+CMDS        := api worker nodegw migrate admin
 VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -20,6 +20,7 @@ GOVULNCHECK_VERSION ?= v1.10.0
 STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GITLEAKS_VERSION ?= v8.30.1
+BUF_VERSION ?= v1.75.0
 
 # Integration test dependencies (started by `make deps-up`, matching compose.yaml).
 TEST_DB_URL     ?= postgres://$${POSTGRES_USER:-routevpn}:$${POSTGRES_PASSWORD}@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/$${POSTGRES_DB:-routevpn}?sslmode=disable
@@ -28,6 +29,9 @@ E2E_BASE_URL    ?= http://127.0.0.1:8080
 E2E_MAILPIT_URL ?= http://127.0.0.1:8025
 E2E_ADMIN_EMAIL ?=
 E2E_ADMIN_PASSWORD ?=
+E2E_NODEGW_ADDR ?= 127.0.0.1:9443
+# Absolute: go test runs the e2e package in tests/e2e.
+E2E_NODE_CA_FILE ?= $(CURDIR)/secrets/pki/root/root.crt
 
 .PHONY: help
 help: ## Show this help
@@ -52,6 +56,18 @@ vet: ## Run go vet (including the e2e build tag)
 .PHONY: staticcheck
 staticcheck: ## Run staticcheck (pinned version)
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) $(PKGS)
+
+.PHONY: proto
+proto: ## Lint api/proto and regenerate the committed Go code (buf, pinned)
+	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) lint
+	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate
+
+.PHONY: proto-check
+proto-check: ## Fail if api/proto is not lint-clean or the generated code is stale
+	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) lint
+	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate
+	@if [ -n "$$(git status --porcelain -- api/gen)" ]; then \
+	  echo "generated code is out of date; run make proto and commit api/gen"; git status --porcelain -- api/gen; exit 1; fi
 
 .PHONY: golangci-lint
 golangci-lint: ## Run golangci-lint (pinned; config in .golangci.yml) and its formatter check
@@ -93,9 +109,10 @@ test-integration: deps-up ## Unit + integration tests against compose PostgreSQL
 	$(GO) test -race -count=1 -coverprofile=coverage.out $(PKGS)
 
 .PHONY: e2e
-e2e: ## Black-box tests against a running stack (E2E_BASE_URL, E2E_MAILPIT_URL, E2E_ADMIN_EMAIL/PASSWORD)
+e2e: ## Black-box tests against a running stack (E2E_BASE_URL, E2E_MAILPIT_URL, E2E_ADMIN_EMAIL/PASSWORD, E2E_NODEGW_ADDR, E2E_NODE_CA_FILE)
 	ROUTEVPN_E2E_BASE_URL="$(E2E_BASE_URL)" ROUTEVPN_E2E_MAILPIT_URL="$(E2E_MAILPIT_URL)" \
 	ROUTEVPN_E2E_ADMIN_EMAIL="$(E2E_ADMIN_EMAIL)" ROUTEVPN_E2E_ADMIN_PASSWORD="$(E2E_ADMIN_PASSWORD)" \
+	ROUTEVPN_E2E_NODEGW_ADDR="$(E2E_NODEGW_ADDR)" ROUTEVPN_E2E_NODE_CA_FILE="$(E2E_NODE_CA_FILE)" \
 	$(GO) test -tags e2e -count=1 -v ./tests/e2e/...
 
 .PHONY: cover
@@ -105,7 +122,7 @@ cover: ## Show the coverage summary from the last test-integration run
 ## --- Build -----------------------------------------------------------------
 
 .PHONY: build
-build: ## Build api, worker, migrate and admin binaries into ./bin
+build: ## Build the api, worker, nodegw, migrate and admin binaries into ./bin
 	@mkdir -p bin
 	for c in $(CMDS); do CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o bin/$$c ./cmd/$$c; done
 
@@ -166,4 +183,4 @@ openapi-sync: ## Copy the canonical OpenAPI spec into docs/api/
 
 .PHONY: clean
 clean: ## Remove build output
-	rm -f bin/api bin/worker bin/migrate bin/admin coverage.out
+	rm -f $(addprefix bin/,$(CMDS)) coverage.out

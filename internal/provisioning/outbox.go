@@ -49,7 +49,8 @@ type RevokePeers struct {
 	RequestedAt time.Time `json:"requested_at"`
 }
 
-// ErrInvalidRevocation reports a malformed request.
+// ErrInvalidRevocation reports a malformed outbox request (revocation or
+// reconciliation).
 var ErrInvalidRevocation = errors.New("provisioning: invalid revocation request")
 
 func (r RevokePeers) validate() error {
@@ -87,6 +88,49 @@ func EnqueueRevokePeers(ctx context.Context, db database.DBTX, r RevokePeers) er
 		Priority:    50, // revocation beats provisioning
 		MaxAttempts: 100,
 		Timeout:     2 * time.Minute,
+	})
+	return err
+}
+
+// KindReconcileNode compares the peers configured on a node with the
+// database and repairs drift in both directions (Phase 5 handler).
+const KindReconcileNode = "vpn.reconcile_node"
+
+// Reconciliation reasons.
+const (
+	ReconcileNodeRecovered  = "node_recovered"
+	ReconcileNodeReEnrolled = "node_re_enrolled"
+)
+
+// ReconcileNode is the payload of a vpn.reconcile_node job.
+type ReconcileNode struct {
+	NodeID      uuid.UUID `json:"node_id"`
+	Reason      string    `json:"reason"`
+	RequestedAt time.Time `json:"requested_at"`
+}
+
+// EnqueueReconcileNode adds a reconciliation job in db's transaction. Jobs
+// for the same node and reason requested at the same instant are
+// deduplicated.
+func EnqueueReconcileNode(ctx context.Context, db database.DBTX, r ReconcileNode) error {
+	if r.NodeID == uuid.Nil {
+		return fmt.Errorf("%w: nil node id", ErrInvalidRevocation)
+	}
+	if r.Reason != ReconcileNodeRecovered && r.Reason != ReconcileNodeReEnrolled {
+		return fmt.Errorf("%w: unknown reconcile reason %q", ErrInvalidRevocation, r.Reason)
+	}
+	if r.RequestedAt.IsZero() {
+		r.RequestedAt = time.Now().UTC()
+	}
+	r.RequestedAt = r.RequestedAt.UTC().Truncate(time.Microsecond)
+	_, err := queue.Enqueue(ctx, db, queue.EnqueueParams{
+		Kind:           KindReconcileNode,
+		Queue:          Queue,
+		Payload:        r,
+		Priority:       20,
+		MaxAttempts:    50,
+		Timeout:        5 * time.Minute,
+		IdempotencyKey: fmt.Sprintf("%s:%s:%d", r.NodeID, r.Reason, r.RequestedAt.UnixMicro()),
 	})
 	return err
 }

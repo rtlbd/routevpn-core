@@ -1,6 +1,8 @@
 # Agent Command Reference
 
-- **Status:** Design (Phase 4/5). Every command is **idempotent**. The Agent
+- **Status:** Design (Phase 5). Not part of the v1 contract yet: Phase 4
+  implements enrolment, renewal and heartbeats ([agent-protocol.md](agent-protocol.md));
+  these commands arrive with the `Connect` stream. Every command is **idempotent**. The Agent
   stores the last applied `generation` per peer locally and treats
   duplicate `command_id`s as replays (returning the cached result for 10 min).
 

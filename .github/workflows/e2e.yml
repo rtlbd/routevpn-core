@@ -38,6 +38,7 @@ jobs:
       VALKEY_HOST_PORT: "16379"
       MAILPIT_UI_PORT: "18025"
       MAILPIT_SMTP_PORT: "11025"
+      NODEGW_PORT: "19443"
       E2E_ADMIN_EMAIL: e2e-admin@example.com
     steps:
       - uses: actions/checkout@v7
@@ -46,7 +47,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Generate throwaway secrets
+      - name: Generate throwaway secrets and development PKI
         run: ./scripts/gen-dev-env.sh
       - name: Start stack
         run: docker compose up -d --build --wait --wait-timeout 300
@@ -64,6 +65,7 @@ jobs:
           E2E_MAILPIT_URL=http://127.0.0.1:${{ env.MAILPIT_UI_PORT }}
           E2E_ADMIN_EMAIL="$E2E_ADMIN_EMAIL"
           E2E_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD"
+          E2E_NODEGW_ADDR=127.0.0.1:${{ env.NODEGW_PORT }}
       - name: Verify the audit log chain
         run: docker compose run --rm -T admin audit-verify
       - name: Check logs for leaked query strings
@@ -77,6 +79,9 @@ jobs:
         run: |
           if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e 'end to end passphrase'; then
             echo "a password leaked into logs"; exit 1
+          fi
+          if docker compose logs 2>&1 | grep -qF -e 'rvn_enrol_' -e 'PRIVATE KEY'; then
+            echo "an enrolment token or private key leaked into logs"; exit 1
           fi
       - name: Dump logs on failure
         if: failure()

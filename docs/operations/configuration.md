@@ -2,37 +2,38 @@
 
 All configuration is read from environment variables
 ([ADR-0005](../architecture/architecture-decisions/0005-configuration-via-environment-and-secret-files.md)).
-Source of truth: `internal/platform/config/config.go`. **Update this page in
-the same change as any variable.**
+Source of truth: `internal/platform/config/config.go` (node gateway:
+`internal/platform/config/nodegw.go`). **Update this page in the same
+change as any variable.**
 
 - Durations use Go syntax (`500ms`, `30s`, `5m`, `720h`). Out-of-range values are rejected.
 - Variables marked 🔑 are secrets. Each also accepts `<NAME>_FILE` (a path).
   Setting both is an error, and a trailing newline in the file is trimmed.
 - Invalid configuration: the process logs every problem and exits with code 2.
-- *Applies to:* A = api, W = worker, M = migrate, C = admin CLI (`cmd/admin`).
+- *Applies to:* A = api, W = worker, G = node gateway (`cmd/nodegw`), M = migrate, C = admin CLI (`cmd/admin`).
 
 ## Common
 
 | Variable | Default | Range / values | Applies to | Description |
 |---|---|---|---|---|
-| `APP_ENV` | `development` | development, test, staging, production | A W M C | Enables production validation rules |
-| `LOG_LEVEL` | `info` | debug, info, warn, error | A W M C | Minimum log level |
-| `DATABASE_URL` 🔑 | — (**required**) | `postgres://` or `postgresql://` URL | A W M C | PostgreSQL connection. Production rejects `sslmode=disable` unless `DATABASE_ALLOW_INSECURE=true`. |
-| `DATABASE_ALLOW_INSECURE` | `false` | bool | A W M C | Explicitly accept a plaintext DB connection in production (co-located private network only) |
-| `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W C | Pool maximum |
-| `DATABASE_MIN_CONNS` | `2` | 0–1000, ≤ max | A W C | Pool minimum |
-| `DATABASE_MAX_CONN_LIFETIME` | `1h` | 1m–24h | A W C | Connection recycling (±10% jitter) |
-| `DATABASE_MAX_CONN_IDLE_TIME` | `15m` | 1s–24h | A W C | Idle connection close |
-| `DATABASE_HEALTH_CHECK_PERIOD` | `30s` | 1s–1h | A W C | Pool background health check |
-| `DATABASE_CONNECT_TIMEOUT` | `5s` | 100ms–1m | A W C | Per-connection dial timeout |
-| `DATABASE_STATEMENT_TIMEOUT` | `30s` | 0–1h (0 = none) | A W C | Server-side `statement_timeout` per connection. Not applied to migrations. |
-| `STARTUP_DEPENDENCY_TIMEOUT` | `60s` | 1s–30m | A W M C | How long to wait for PostgreSQL/Valkey at startup before exiting |
+| `APP_ENV` | `development` | development, test, staging, production | A W G M C | Enables production validation rules |
+| `LOG_LEVEL` | `info` | debug, info, warn, error | A W G M C | Minimum log level |
+| `DATABASE_URL` 🔑 | — (**required**) | `postgres://` or `postgresql://` URL | A W G M C | PostgreSQL connection. Production rejects `sslmode=disable` unless `DATABASE_ALLOW_INSECURE=true`. |
+| `DATABASE_ALLOW_INSECURE` | `false` | bool | A W G M C | Explicitly accept a plaintext DB connection in production (co-located private network only) |
+| `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W G C | Pool maximum |
+| `DATABASE_MIN_CONNS` | `2` | 0–1000, ≤ max | A W G C | Pool minimum |
+| `DATABASE_MAX_CONN_LIFETIME` | `1h` | 1m–24h | A W G C | Connection recycling (±10% jitter) |
+| `DATABASE_MAX_CONN_IDLE_TIME` | `15m` | 1s–24h | A W G C | Idle connection close |
+| `DATABASE_HEALTH_CHECK_PERIOD` | `30s` | 1s–1h | A W G C | Pool background health check |
+| `DATABASE_CONNECT_TIMEOUT` | `5s` | 100ms–1m | A W G C | Per-connection dial timeout |
+| `DATABASE_STATEMENT_TIMEOUT` | `30s` | 0–1h (0 = none) | A W G C | Server-side `statement_timeout` per connection. Not applied to migrations. |
+| `STARTUP_DEPENDENCY_TIMEOUT` | `60s` | 1s–30m | A W G M C | How long to wait for PostgreSQL/Valkey at startup before exiting |
 
-## Ops listener (api, worker)
+## Ops listener (api, worker, node gateway)
 
 | Variable | Default | Range | Description |
 |---|---|---|---|
-| `OPS_ADDR` | `:9091` | `[host]:port` | Internal listener: `/healthz`, `/readyz`, `/metrics`. Never expose publicly. Also used by the `healthcheck` subcommand. |
+| `OPS_ADDR` | `:9091` | `[host]:port` | Internal listener: `/healthz`, `/readyz`, `/metrics`. Never expose publicly. Also used by the `healthcheck` subcommand. Must differ from `HTTP_ADDR` (api) and `NODEGW_GRPC_ADDR` (node gateway). |
 | `READINESS_CHECK_TIMEOUT` | `2s` | 100ms–1m | Overall deadline for readiness checks |
 
 ## API (`cmd/api`)
@@ -59,6 +60,9 @@ the same change as any variable.**
 | `VALKEY_TLS_ENABLED` | `false` | bool | TLS 1.2+ to Valkey |
 | `VALKEY_TLS_SERVER_NAME` | *(empty)* | | SNI / verification name |
 | `VALKEY_DIAL_TIMEOUT` | `5s` | 100ms–1m | Dial timeout |
+
+The `VALKEY_*` variables are also loaded by the node gateway, with the same
+defaults and rules (`VALKEY_PASSWORD` is required in production there too).
 
 ## Authentication (API)
 
@@ -154,6 +158,90 @@ Mailpit development sink (`SMTP_HOST=mailpit`, `SMTP_PORT=1025`,
 | `SMTP_TIMEOUT` | `30s` | 1s–5m | Deadline for delivering one message (or the job's deadline, if earlier) |
 | `AUTH_EMAIL_LINK_BASE_URL` | — (**required**) | Absolute URL without query, fragment or user info; trailing `/` trimmed | Client application that serves the `/verify-email` and `/reset-password` pages; links are `<base>/verify-email?token=…` and `<base>/reset-password?token=…`. Must be `https` in production (`http` allowed only outside production). |
 
+## Node gateway (`cmd/nodegw`)
+
+The node gateway is the gRPC endpoint RouteVPN Agents dial for enrolment,
+certificate renewal and heartbeats
+([ADR-0017](../architecture/architecture-decisions/0017-node-gateway-and-node-pki.md),
+[agent-protocol.md](../grpc/agent-protocol.md)). It is the only process that
+holds the issuing CA key. Besides the variables below it loads the common
+variables, `OPS_ADDR`, `READINESS_CHECK_TIMEOUT` and the `VALKEY_*`
+variables. The PKI files are created with `admin pki`
+([installation](installation.md#node-gateway-and-the-development-pki),
+production: [pki.md](pki.md)).
+
+| Variable | Default | Range / format | Description |
+|---|---|---|---|
+| `NODEGW_GRPC_ADDR` | `:9443` | `[host]:port`, ≠ `OPS_ADDR` | gRPC listener for Agents (TLS 1.3 only, mutual TLS). In Compose this is the container port; the host side is `NODEGW_BIND`:`NODEGW_PORT`. |
+| `NODEGW_TLS_CERT_FILE` | — (**required**) | path to PEM: the server certificate first, then its intermediates | The gateway's server certificate chain. It must be readable at startup, valid for server authentication (EKU `serverAuth`) and unexpired. **Reloaded without a restart** (see below). Compose: `/run/secrets/nodegw_tls_cert`. |
+| `NODEGW_TLS_KEY_FILE` | — (**required**) | path to the PEM private key | Key of the server certificate. Reloaded together with the certificate. Compose: `/run/secrets/nodegw_tls_key`. |
+| `NODEGW_CLIENT_CA_FILE` | — (**required**) | path to a non-empty PEM bundle of CA certificates only | Trust bundle that node client certificates must chain to: the RouteVPN **root** CA certificate. Read at startup only. Compose: `/run/secrets/node_ca_bundle`. |
+| `NODEGW_ISSUING_CA_CERT_FILE` | — (**required**) | path to PEM: the issuing CA certificate, then any further intermediates, **never the root** | The CA that signs node certificates. Read at startup only. Compose: `/run/secrets/node_issuing_ca_cert`. |
+| `NODEGW_ISSUING_CA_KEY` 🔑 | — (**required**) | one PEM `PRIVATE KEY` block (PKCS#8), nothing after it | Private key of the issuing CA. Read at startup only. Compose sets `NODEGW_ISSUING_CA_KEY_FILE=/run/secrets/node_issuing_ca_key`. |
+| `NODEGW_NODE_CERT_TTL` | `720h` (30 days) | 2h–2160h (90 days) | Lifetime of issued node client certificates, capped at the issuing CA's own expiry. Agents are told to renew at 2/3 of the lifetime; a renewal is accepted once half of it has elapsed. |
+| `NODEGW_MIN_AGENT_VERSION` | `0.1.0` | semantic version `X.Y.Z` with an optional `-prerelease` | Oldest Agent version accepted by `RegisterNode` and `Heartbeat`; older Agents get `FailedPrecondition`. |
+| `NODEGW_SHUTDOWN_TIMEOUT` | `20s` | 1s–10m | Wait for in-flight calls on shutdown, then close the remaining connections. Keep Compose `stop_grace_period` (30 s) above this plus `NODEGW_DRAIN_DELAY`. |
+| `NODEGW_DRAIN_DELAY` | `0s` | 0–5m | After SIGTERM, report `draining` on `/readyz` for this long before stopping the gRPC server. The production override sets `5s`. |
+
+`NODEGW_CLIENT_CA_FILE` and `NODEGW_ISSUING_CA_CERT_FILE` are plain paths
+(there is no inline variant). The issuing CA key is a secret like the others:
+set `NODEGW_ISSUING_CA_KEY` *or* `NODEGW_ISSUING_CA_KEY_FILE`, not both.
+
+### Startup checks
+
+Configuration errors exit with code 2, like every process. After the
+configuration loads, the gateway refuses to start (logs `process failed`,
+exit code 1) when:
+
+- the issuing CA certificate is not a CA allowed to sign certificates
+  (`pki: invalid issuing CA: the first certificate is not a signing CA`);
+- the issuing CA certificate is self-signed, i.e. a root
+  (`pki: invalid issuing CA: a root CA must not be online; use an intermediate`);
+- the issuing CA key does not match its certificate
+  (`pki: invalid issuing CA: the private key does not match the certificate`);
+- the issuing CA's subject is longer than 500 characters (it is stored with
+  every issued certificate);
+- the trust bundle contains a certificate that is not a CA;
+- the issuing CA does not chain to the trust bundle, or is expired
+  (`issuing CA does not chain to the node client CA bundle: …`), since every
+  certificate it issued would then be refused at the TLS handshake;
+- the server certificate is expired, not valid for server authentication, or
+  does not match its key (`gateway TLS certificate: …`);
+- the database schema is older than the binary (as for the worker), or
+  PostgreSQL/Valkey are unreachable within `STARTUP_DEPENDENCY_TIMEOUT`.
+
+### What is reloaded, and when
+
+| Material | Reloaded | How to change it |
+|---|---|---|
+| Server certificate and key (`NODEGW_TLS_CERT_FILE`, `NODEGW_TLS_KEY_FILE`) | Yes. On a new TLS handshake, at most every 30 s, the gateway compares both files' modification times and re-reads them when either changed. A pair that does not load (mismatched, expired, wrong EKU, half written) is logged (`gateway TLS certificate reload failed; keeping the previous one`) and the previous certificate stays in use; it is retried at the next check. | Overwrite the files **in place**, or restart `nodegw` ([deployment.md](deployment.md#rotating-the-gateway-tls-certificate)) |
+| Trust bundle, issuing CA certificate and key | No, read at startup only | Replace the files, then restart `nodegw` ([pki.md](pki.md)) |
+
+Docker Compose file secrets are bind mounts of a single file. Replacing the
+file by renaming a new one over it (`mv`, `install`, most editors' "safe
+save") creates a new inode that the running container **does not see**: it
+keeps the old file. Write the new content into the existing file
+(`cat new.crt > server.crt`, `cp new.crt server.crt`) or restart the
+container, which mounts the path again.
+
+The root CA key is never mounted into any container; only its certificate
+(the trust bundle) is.
+
+### Fixed limits (not configurable)
+
+| Limit | Value |
+|---|---|
+| TLS | 1.3 only, ALPN `h2`. A client certificate is optional at the handshake but, when presented, must chain to the trust bundle. Every method except `RegisterNode` requires one. |
+| Message size | 4 MiB, both directions |
+| Concurrent streams per connection | 64 |
+| Connection (handshake) timeout | 10 s |
+| Keepalive | the server pings after 30 s without activity and closes the connection if there is no answer within 10 s; clients may ping at most every 10 s (also without active calls) |
+| Connection age | connections are closed gracefully after 1 h (30 s grace), so Agents reconnect and spread across gateway replicas |
+| Per-call timeout | 10 s |
+| Enrolment rate limit | `RegisterNode`: 10 attempts per minute per source address (IPv6: per /64), counted in Valkey (rule `nodegw.register.ip`). **Fails closed**: if Valkey is unavailable, enrolment returns `Unavailable`. |
+| Heartbeat interval | 15 s (sent to Agents); 3 missed heartbeats (45 s) make a node unhealthy, 3 consecutive good heartbeats make it healthy again ([nodes.md](../modules/nodes.md)) |
+| Streaming calls | refused with `Unimplemented` (none exist in protocol v1 yet) |
+
 ## Compose-only variables (`.env`)
 
 Read by `compose.yaml`, not by the binaries: `POSTGRES_USER`,
@@ -166,8 +254,25 @@ override), `TLS_CERT_DIR` (production), `ROUTEVPN_IMAGE`, `VERSION`,
 `SECRETS_DIR` (directory holding `jwt_private_key.pem` and
 `totp_encryption_key`, default `./secrets`), `MAILPIT_UI_PORT` (loopback port
 of the Mailpit web UI, default `8025`), `MAILPIT_SMTP_PORT` (loopback SMTP
-port of Mailpit, default `1025`; Mailpit is disabled in production). See
-`.env.example`.
+port of Mailpit, default `1025`; Mailpit is disabled in production),
+`NODEGW_BIND` (host interface the node gateway's gRPC port is published on:
+`127.0.0.1` in `compose.yaml`, `0.0.0.0` in the production override),
+`NODEGW_PORT` (host port, default `9443`). See `.env.example`.
+
+`NODEGW_NODE_CERT_TTL` and `NODEGW_MIN_AGENT_VERSION` in `.env` are passed
+through to the gateway. Its PKI files are Compose secrets under
+`${SECRETS_DIR:-./secrets}/pki`:
+
+| Compose secret | Host file | Variable in the container |
+|---|---|---|
+| `node_ca_bundle` | `pki/root/root.crt` | `NODEGW_CLIENT_CA_FILE` |
+| `node_issuing_ca_cert` | `pki/issuing/issuing.crt` | `NODEGW_ISSUING_CA_CERT_FILE` |
+| `node_issuing_ca_key` | `pki/issuing/issuing.key` | `NODEGW_ISSUING_CA_KEY_FILE` |
+| `nodegw_tls_cert` | `pki/nodegw/server.crt` | `NODEGW_TLS_CERT_FILE` |
+| `nodegw_tls_key` | `pki/nodegw/server.key` | `NODEGW_TLS_KEY_FILE` |
+
+`pki/root/root.key` is not referenced by any Compose file. In production it
+must not be on the host at all ([pki.md](pki.md)).
 
 ## Test-only variables
 
@@ -178,6 +283,7 @@ port of Mailpit, default `1025`; Mailpit is disabled in production). See
 | `ROUTEVPN_E2E_BASE_URL` | `tests/e2e` (build tag `e2e`) |
 | `ROUTEVPN_E2E_MAILPIT_URL` | `tests/e2e` identity flows (Mailpit API, e.g. `http://127.0.0.1:8025`); they skip without it |
 | `ROUTEVPN_E2E_ADMIN_EMAIL`, `ROUTEVPN_E2E_ADMIN_PASSWORD` | `tests/e2e` superadmin flow (account created with `admin create-superadmin`) |
+| `ROUTEVPN_E2E_NODEGW_ADDR`, `ROUTEVPN_E2E_NODE_CA_FILE` | `tests/e2e` node enrolment and heartbeat flow: the gateway's `host:port` and the root CA certificate the test client trusts (`make e2e` defaults: `127.0.0.1:9443` and the absolute path of `secrets/pki/root/root.crt`, since `go test` runs in `tests/e2e`); it skips without them |
 
 ## Nginx
 
