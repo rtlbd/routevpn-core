@@ -793,3 +793,189 @@ See [known-limitations.md](known-limitations.md#business-phase-6).
   migrate-validate` ignores a `POSTGRES_HOST_PORT` exported in the shell,
   because it sources `.env` afterwards. With the defaults it passes.
 - **Production readiness is not claimed.**
+
+## Phase 7 report
+
+Scope as agreed:
+- **What was done:** everything that can be tested in this environment:
+  - least-privilege database roles;
+  - k6 load tests run with thresholds;
+  - a backup, restore and DR drill, run and timed;
+  - dashboards;
+  - a release workflow;
+  - Actions pinned to SHAs;
+  - data retention;
+  - a Valkey ACL;
+  - verified PostgreSQL TLS;
+  - an internal security review;
+  - an HA design.
+- **Not done:** an external penetration test and load at production scale.
+  Both are documented.
+- **Deploy:** build, scan, sign and push the image on a release tag.
+  Deploying stays a documented manual step.
+- **Load:** the proposed thresholds, recorded as evidence from this sandbox
+  only.
+- **Retention:** prune jobs. The usage ledger is kept 400 days (its daily and
+  per-term totals forever), sent notifications 90 days, processed webhook
+  events 30 days. The audit log and the money ledgers are never pruned.
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | **Least-privilege database roles.** Migration 00020: the NOLOGIN group `routevpn_app` gets row access only, and only SELECT/INSERT on the six append-only tables. There is no DDL, TRUNCATE, TRIGGER or temporary tables, and no CONNECT for PUBLIC. `migrate up` provisions the login role with a client-computed SCRAM verifier and refuses privileged or foreign roles. Production refuses services connected as a privileged role. The whole integration suite runs as the application role. | `migrations/00020_app_role.sql`, `internal/platform/database/approle.go`, `cmd/migrate`, [ADR-0022](../architecture/architecture-decisions/0022-least-privilege-database-roles.md) |
+| 2 | **Data retention.** Migration 00021: indexes, plus a guarded SECURITY DEFINER `prune_usage_ledger` (90-day floor, a trigger and a session flag). The hourly `data_retention` task works in batches, and `routevpn_retention_deleted_total{table}` counts the deletions. | `migrations/00021_retention.sql`, `internal/retention`, [ADR-0023](../architecture/architecture-decisions/0023-data-retention.md) |
+| 3 | **Audit chain verification.** The chain is verified in batches of 5 000 by a daily `audit_chain_verify` task. Three gauges and two alerts (`RouteVPNAuditChainBroken`, `RouteVPNAuditChainNotVerified`). | `internal/audit`, `configs/prometheus/alerts.yml` |
+| 4 | **Transport and Valkey hardening.** Production requires `sslmode=verify-full`/`verify-ca` unless the single-host waiver is set. Valkey uses an ACL file (the password is not on the command line), and `-@dangerous` blocks commands such as FLUSHALL. | `internal/platform/config`, `compose.yaml` |
+| 5 | **Dashboards.** Four provisioned Grafana dashboards (overview, jobs, fleet, business) with 49 queries. `TestDashboardQueries` runs every query against the live Prometheus. | `configs/grafana`, `tests/e2e/dashboards_test.go` |
+| 6 | **Load tests.** A Go harness (customers through the real sign-up flow; Agents speaking the gRPC protocol), k6 scenarios with the agreed thresholds, and a runner. Guarded against use on production. | `tests/load`, [load-testing.md](../testing/load-testing.md) |
+| 7 | **Backup, restore and DR.** A snapshot-consistent backup (optional age encryption, row counts). A restore into a scratch database, with count checks, an atomic swap, a trap on failure, migrate and audit verification. Drilled and timed. | `scripts/backup.sh`, `scripts/restore.sh`, [backup-restore.md](../operations/backup-restore.md), [disaster-recovery.md](../operations/disaster-recovery.md) |
+| 8 | **Release supply chain.** On a `vX.Y.Z` tag on main: build, non-root check, Trivy gate, SPDX SBOM, push to GHCR and Sigstore-signed provenance and SBOM attestations, on a dedicated runner. Every Action is pinned to a commit SHA, and the tool images by digest. A weekly OWASP ZAP API scan. | `.github/workflows/release.yml`, `dast.yml`, [ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md) |
+| 9 | **HA design and incident response.** Per-component failover, failure modes and prerequisites (not deployed). A first-hour incident runbook. | [high-availability.md](../architecture/high-availability.md), [incident-response.md](../operations/incident-response.md) |
+| 10 | **Internal security review and fixes.** Two white-box reviews. The critical, high and medium findings were fixed with regression tests, notably a SECURITY DEFINER hijack to superuser, second-factor brute force, a lockout race, MFA enrolment rules, release runner isolation and webhook redelivery after pruning. | [security-testing.md](../testing/security-testing.md#internal-review-phase-7) |
+| 11 | **Docs.** Three ADRs (0022–0024); HA and incident response; configuration, deployment, backup, DR and monitoring; schema reference and migration log; threat model; security checklist; known limitations; milestones; READMEs. | `docs/` |
+
+### Verification results (executed 2026-11-27, all observed)
+
+PENDING-P7-VERIFICATION
+
+### Defects found and fixed during verification
+
+Found by two independent review passes (one of the API and auth layer, one
+of the Phase 7 changes), by close reading and by the tests. Each was
+reproduced first. Each has a regression test, and each test fails with its
+fix reverted (mutation check).
+
+- **SECURITY DEFINER hijack (critical).** `prune_usage_ledger` used
+  `search_path = pg_catalog, public`. PostgreSQL then searches the caller's
+  temporary schema first. The application role (which had TEMPORARY) could
+  shadow `usage_ledger` with a temporary table and a trigger, and become
+  superuser by calling the function. Reproduced against the original
+  function: "hijacked: running as routevpn".
+  - **Fix:** the table is schema-qualified, `pg_temp` is listed last, and
+    TEMPORARY is no longer granted to the application role.
+  - **Tests:** `TestPruneUsageLedgerCannotBeHijacked`, which grants
+    TEMPORARY on purpose, and `TestAppRolePrivileges`.
+- **Second-factor brute force.** With a known password, every login gave a
+  fresh challenge of 5 guesses; only a per-IP limit applied.
+  - **Fix:** `auth.mfa_failures.user`, 10 per hour per account.
+  - **Tests:** `TestMFAGuessesAreCappedPerAccount`,
+    `TestConcurrentMFAGuessesAreCapped` (30 concurrent guesses: exactly 10
+    checked).
+- **Login lockout race.** The per-account counter was checked before the
+  password and incremented after it.
+  - **Fix:** the attempt is reserved atomically before the check.
+  - **Test:** `TestConcurrentLoginFailuresAreCapped`: 40 concurrent wrong
+    passwords, 5 checked; 40 checked before the fix.
+- **MFA enrolment.** It needed only a session, and was allowed on
+  unverified accounts (pre-registration lockout of the address's owner).
+  Staff roles could sit on password-only accounts.
+  - **Fix:** enabling requires the password; enrolment requires a verified
+    address; a reset of a never-verified account drops its second factor;
+    roles with permissions require 2FA.
+  - **Tests:** `TestMFAEnrolmentNeedsVerifiedEmailAndPassword`,
+    `TestPasswordResetDropsSecondFactorOfUnverifiedAccount`,
+    `TestAssignRolesGuards`, the HTTP and e2e flows.
+- **Webhook redelivery after pruning.** Payment jobs were keyed on the
+  provider's event ID. Once retention pruned the processed event, its job
+  (kept 30 days) collided with the redelivery's job: `idempotency key
+  reused with a different payload`, so every retry got a 500.
+  - **Fix:** jobs are keyed on the event row.
+  - **Test:** `TestCheckoutWebhookAndFulfilment`.
+- **Role checks.** The production check missed replication, server-file
+  roles, `pg_*_all_data` and privileges reached through membership.
+  Provisioning could take over any existing role.
+  - **Fix:** one predicate for both checks; existing roles that own objects
+    or belong to other roles are refused.
+  - **Test:** `TestEnsureAppLogin` (7 cases).
+- **Default privileges cover only the migrating role.**
+  - **Fix:** `migrate up` fails when a table lacks grants.
+  - **Test:** `TestUpProvisionsTheApplicationRole`.
+- **Release workflow.**
+  - **Shared runners.** It ran on the pull-request runner pool and Docker
+    daemon. Now `RELEASE_RUNS_ON` (default GitHub-hosted), and the push
+    checks the scanned image ID.
+  - **Missing credentials.** The attest actions could not see the
+    job-local registry login. `DOCKER_CONFIG` is now exported to all later
+    steps.
+  - **Private repositories.** A redundant `git fetch` would fail on a
+    private repository; removed.
+  - **Mutable image tags.** Tool images were mutable tags; they are now
+    pinned by digest.
+- **restore.sh.**
+  - **Services left down.** An early failure left the services stopped;
+    a trap now restarts them.
+  - **Stop failures.** A failed stop was hidden; it is now checked.
+  - **Non-atomic swap.** The two renames were separate statements. Now
+    connections are blocked, then both renames run in one transaction.
+- **backup.sh.**
+  - **Permissions.** The directory was created before the umask; the
+    order is fixed.
+  - **Partial files.** A failure left them behind; they are now removed.
+  - **Concurrent runs.** They shared a counts file; it is now per run.
+- **Smaller fixes.**
+  - **Audit alert.** A restarted worker cleared it; it now has
+    `keep_firing_for`.
+  - **Non-ASCII passwords.** They are now refused for the application role,
+    whose verifier is computed without SASLprep.
+  - **Load tooling.** It now has a production guard, a private output
+    directory and a read-only binary, and status polls have their own
+    threshold.
+- **Found by the verification runs.**
+  - **Lint.** `golangci-lint` reported 10 issues in the new load harness
+    and test helper (unchecked closes, requests without a context,
+    gosec). They were fixed, or annotated with the reason where they are
+    test fixtures.
+  - **gitleaks.** It flagged the config tests' fake password
+    (`0123456789abcdef0123`) in a pushed commit. That exact value is
+    allowlisted in that one file, with a comment.
+  - **Dashboard check.** It failed on a freshly started stack: series need
+    a few scrapes. It now waits up to 3 minutes for queries that must have
+    data.
+  - **5xx-ratio panel.** It showed "No data" instead of 0 when there were
+    no 5xx responses; its numerator is now `… or vector(0)`.
+
+### Deviations from the plan
+
+- **"Deploy workflow" became a release workflow** (agreed). It builds,
+  scans, signs and pushes; deploying stays manual, because there is no
+  target environment to automate against.
+- **HA is a design, not a deployment.** It covers failover per component,
+  failure modes and prerequisites. Nothing here runs more than one replica
+  of a stateful component.
+- **The security review is internal.** It was a white-box review by
+  independent passes, with every finding reproduced. It is no substitute
+  for an external penetration test, which is not done.
+- **Staff onboarding changed.** A role with permissions now needs the
+  account's 2FA first, so new staff are invited, enrol, and then get their
+  roles.
+- **`POST /profile/2fa/enable` now requires `password`.** This is a
+  breaking change for API clients. The OpenAPI document and the reference
+  are updated.
+- **Not built:** PITR (WAL archiving), Sentinel, and a second gateway or
+  API replica in compose.
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#operations).
+- **The new workflows have not run.** `release.yml` and `dast.yml` need a
+  tag push and the ZAP image, which cannot be pulled here.
+  - Both pass actionlint.
+  - The release workflow's attestations, push and GitHub-hosted runner are
+    unexercised.
+- **No external penetration test**, and no CIS container benchmark.
+- **Load results come from one shared 4-CPU host:** 200 customers, 4
+  nodes, 3 minutes. They are not capacity claims, and there were no soak
+  tests.
+- **DR drill limits.** It covered a small database on one host. PITR is not
+  set up, so the RPO is the backup interval.
+- **PostgreSQL TLS was checked by hand,** with verify-full against a
+  TLS-only server, a missing CA, and `require` refused. Hostname-mismatch
+  rejection was not meaningfully tested.
+- **Accepted findings:**
+  - reseller invitations reveal registered addresses;
+  - the default `HTTP_TRUSTED_PROXIES` is broad;
+  - the per-account lockout can be abused to deny sign-in;
+  - someone who registers an address they don't own still knows the
+    password, if the owner clicks the verification link.
+- **Production readiness is not claimed.**

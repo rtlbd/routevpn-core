@@ -226,6 +226,19 @@ the root is described in [pki.md](pki.md).
 - **Retention.** The worker starts pruning old detail rows hourly; see the
   `RETENTION_*_DAYS` settings. Check that the defaults match your legal
   retention requirements **before** upgrading.
+- **API change: enabling 2FA needs the password.** `POST
+  /api/v1/profile/2fa/enable` now requires `password` as well as `code`.
+  Update clients before upgrading. Enrolment also needs a verified e-mail
+  address.
+- **Staff roles need 2FA.** Assigning a role that carries permissions to an
+  account without 2FA is refused (`409`). Staff already holding roles keep
+  them; check that every one of them has 2FA enabled:
+  ```sql
+  SELECT u.email FROM users u JOIN user_roles ur ON ur.user_id = u.id
+  JOIN role_permissions rp ON rp.role_id = ur.role_id
+  WHERE NOT EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+  GROUP BY u.email;
+  ```
 
 ## Rollback
 

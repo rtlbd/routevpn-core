@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestDashboardQueries runs every panel query of the committed Grafana
@@ -18,6 +19,10 @@ import (
 // PromQL; queries on metrics that the e2e run always produces must also
 // return data. With ROUTEVPN_E2E_GRAFANA_URL and _PASSWORD it also checks
 // that Grafana provisioned every dashboard.
+//
+// On a freshly started stack a series needs a few scrapes (15 s apart; rate
+// needs two samples) before it has data, so queries that must return data
+// are retried for up to ROUTEVPN_E2E_DASHBOARD_WAIT (default 3m).
 func TestDashboardQueries(t *testing.T) {
 	promURL := strings.TrimRight(os.Getenv("ROUTEVPN_E2E_PROMETHEUS_URL"), "/")
 	if promURL == "" {
@@ -45,6 +50,27 @@ func TestDashboardQueries(t *testing.T) {
 		Title  string   `json:"title"`
 		Panels []panelT `json:"panels"`
 	}
+	query := func(expr string) (int, string, int, error) {
+		resp, err := client.Get(promURL + "/api/v1/query?query=" + url.QueryEscape(expr))
+		if err != nil {
+			return 0, "", 0, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out struct {
+			Status string `json:"status"`
+			Error  string `json:"error"`
+			Data   struct {
+				Result []json.RawMessage `json:"result"`
+			} `json:"data"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		if out.Status != "success" {
+			return resp.StatusCode, out.Error, 0, nil
+		}
+		return resp.StatusCode, "", len(out.Data.Result), nil
+	}
+	type pending struct{ where, expr string }
+	var waiting []pending
 	uids := map[string]bool{}
 	queries := 0
 	for _, f := range files {
@@ -69,31 +95,41 @@ func TestDashboardQueries(t *testing.T) {
 			}
 			for _, tg := range p.Targets {
 				queries++
-				resp, err := client.Get(promURL + "/api/v1/query?query=" + url.QueryEscape(tg.Expr))
+				code, perr, n, err := query(tg.Expr)
 				if err != nil {
 					t.Fatal(err)
 				}
-				var out struct {
-					Status string `json:"status"`
-					Error  string `json:"error"`
-					Data   struct {
-						Result []json.RawMessage `json:"result"`
-					} `json:"data"`
-				}
-				_ = json.NewDecoder(resp.Body).Decode(&out)
-				resp.Body.Close()
-				if resp.StatusCode != http.StatusOK || out.Status != "success" {
-					t.Errorf("%s / %s: %q: %d %s", d.Title, p.Title, tg.Expr, resp.StatusCode, out.Error)
+				if code != http.StatusOK || perr != "" {
+					t.Errorf("%s / %s: %q: %d %s", d.Title, p.Title, tg.Expr, code, perr)
 					continue
 				}
 				for _, m := range mustHaveData {
-					if strings.Contains(tg.Expr, m) && len(out.Data.Result) == 0 {
-						t.Errorf("%s / %s: %q returned no data", d.Title, p.Title, tg.Expr)
+					if strings.Contains(tg.Expr, m) && n == 0 {
+						waiting = append(waiting, pending{d.Title + " / " + p.Title, tg.Expr})
 						break
 					}
 				}
 			}
 		}
+	}
+	wait := 3 * time.Minute
+	if v := os.Getenv("ROUTEVPN_E2E_DASHBOARD_WAIT"); v != "" {
+		if wait, err = time.ParseDuration(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for deadline := time.Now().Add(wait); len(waiting) > 0 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Second)
+		var still []pending
+		for _, q := range waiting {
+			if _, _, n, err := query(q.expr); err != nil || n == 0 {
+				still = append(still, q)
+			}
+		}
+		waiting = still
+	}
+	for _, q := range waiting {
+		t.Errorf("%s: %q returned no data within %s", q.where, q.expr, wait)
 	}
 	t.Logf("%d dashboards, %d queries", len(files), queries)
 

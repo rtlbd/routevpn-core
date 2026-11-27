@@ -190,7 +190,7 @@
             "type": "prometheus",
             "uid": "routevpn-prometheus"
           },
-          "expr": "sum(rate(routevpn_http_requests_total{code=~\"5..\"}[5m])) / clamp_min(sum(rate(routevpn_http_requests_total[5m])), 1e-9)",
+          "expr": "(sum(rate(routevpn_http_requests_total{code=~\"5..\"}[5m])) or vector(0)) / clamp_min(sum(rate(routevpn_http_requests_total[5m])), 1e-9)",
           "refId": "A",
           "range": false,
           "instant": true
