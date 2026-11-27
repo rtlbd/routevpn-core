@@ -66,6 +66,20 @@ Implemented in the service (not only in HTTP middleware):
   transaction with the target row locked.
 - Suspended and deleted accounts cannot edit their profile.
 
+## Lifecycle hooks
+
+Other modules register `users.LifecycleHook` implementations and run inside
+the same transaction as suspension and deletion: suspension queues removal
+of the account's VPN peers ([devices](devices.md#account-lifecycle));
+deletion revokes and anonymises its devices and cancels its subscription
+([subscriptions](subscriptions.md#account-lifecycle)). Hooks never write audit
+records (the deletion's own entry covers them), because `audit.Record` must be
+the last statement of a transaction.
+
+`CheckManage` (permission, no self-administration, hierarchy) is exported so
+the subscriptions and devices modules apply the same rule to a user's
+resources.
+
 ## API
 
 | Endpoint | Permission |
@@ -100,6 +114,6 @@ hierarchy) for every administrative operation. HTTP coverage in
 ## Not in Phase 2
 
 - Changing the e-mail address (needs re-verification of the new address).
-- Reseller scoping of user management (Phase 3 with the reseller module).
+- Reseller scoping of user management (Phase 6, with the reseller module).
 - A retention job that purges anonymised rows (not needed while rows hold no
   personal data).

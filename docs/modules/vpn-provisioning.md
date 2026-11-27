@@ -1,6 +1,10 @@
 # VPN Provisioning
 
-- **Status:** Planned (Phase 5). No code yet. The package boundary is reserved at `internal/provisioning, internal/vpn`.
+- **Status:** Planned (Phase 5). Phase 3 implemented only the producer side
+  of peer revocation: `vpn.revoke_peers` jobs on the `provisioning` queue,
+  enqueued in the same transaction as the change that requires them
+  (`internal/provisioning/outbox.go`, [devices.md](devices.md#revocation-outbox)).
+  The Phase 5 handler must treat targets without peers as done.
 - **Purpose:** Make each node's peer set match the database, reliably.
 
 This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.

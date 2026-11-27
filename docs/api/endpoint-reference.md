@@ -542,13 +542,32 @@ Reading an account (`GET /users`, `GET /users/{userID}`, `GET
 | DELETE | `/roles/{roleID}` | `roles:write` | 204 |
 | GET | `/permissions` | `roles:read` | 200 permission catalogue |
 | GET | `/audit-logs` | `audit:read` | 200 page of audit entries |
+| GET | `/plans` | `plans:read` | 200 plan list |
+| POST | `/plans` | `plans:write` | 201 plan, `Location` header |
+| GET | `/plans/{planID}` | `plans:read` | 200 plan |
+| PATCH | `/plans/{planID}` | `plans:write` | 200 plan |
+| GET | `/subscriptions` | `subscriptions:read` | 200 page of subscriptions |
+| POST | `/subscriptions` | `subscriptions:write` | 201 subscription, `Location` header |
+| GET | `/subscriptions/{subscriptionID}` | `subscriptions:read` | 200 subscription |
+| GET | `/subscriptions/{subscriptionID}/history` | `subscriptions:read` | 200 history |
+| POST | `/subscriptions/{subscriptionID}/extend` | `subscriptions:write` | 200 subscription |
+| POST | `/subscriptions/{subscriptionID}/suspend` | `subscriptions:write` | 200 subscription |
+| POST | `/subscriptions/{subscriptionID}/reactivate` | `subscriptions:write` | 200 subscription |
+| POST | `/subscriptions/{subscriptionID}/cancel` | `subscriptions:write` | 200 subscription |
+| POST | `/subscriptions/{subscriptionID}/withdraw-cancellation` | `subscriptions:write` | 200 subscription |
+| GET | `/users/{userID}/devices` | `devices:read` | 200 device list |
+| GET | `/devices/{deviceID}` | `devices:read` | 200 device |
+| POST | `/devices/{deviceID}/revoke` | `devices:revoke` | 200 device |
 
 This table is `adminRoutes()` in `internal/app/api/v1/routes.go`: an admin
-route cannot be mounted without a permission. Seeded system roles:
-`superadmin` (every permission), `admin` (every permission except
-`roles:write`), `support` (`users:read`, `sessions:read`, `sessions:revoke`),
-`reseller` and `customer` (no admin permissions). The admin endpoints have
-no application rate limits.
+route cannot be mounted without a permission. The rows from `/plans` on are
+the Phase 3 endpoints, documented in [Admin (Phase 3)](#admin-phase-3).
+Seeded system roles: `superadmin` (every permission), `admin` (every
+permission except `roles:write`), `support` (`users:read`,
+`sessions:read`, `sessions:revoke`, and since Phase 3 `plans:read`,
+`subscriptions:read`, `devices:read`, `devices:revoke`), `reseller` and
+`customer` (no admin permissions). The admin endpoints have no application
+rate limits.
 
 **Account object** (`data` of the user endpoints): `id`, `email`,
 `email_verified_at`, `status` (`pending_verification`, `active`,
@@ -726,20 +745,604 @@ Retry-After: 5
 Request IDs assigned by Nginx are 32 lowercase hex characters (`$request_id`).
 Quote the `request_id` when reporting a problem.
 
+## Phase 3 — plans, subscriptions and devices
+
+The public plan catalogue, the caller's subscriptions and devices, and the
+administration of plans, subscriptions and devices. The contract for every
+operation is in [openapi.yaml](openapi.yaml). Error codes:
+[error-codes.md](error-codes.md). Module designs:
+[plans](../modules/plans.md), [subscriptions](../modules/subscriptions.md),
+[devices](../modules/devices.md).
+
+### Common rules (Phase 3)
+
+Everything in the Phase 2 [common rules](#common-rules) applies (auth
+column, bearer checks, JSON bodies, `204` for actions without a result,
+`Cache-Control: no-store`). In addition:
+
+- **The API never accepts a private key.** A device is registered with its
+  **public** key only; the key pair is generated on the device and the
+  private key never leaves it. There is no field for a private key, so a
+  body that contains `private_key` (or any other unknown field) is rejected
+  with 422 `validation_failed` (`details[].field` is `private_key`, reason
+  `is not a recognised field`) and nothing is stored.
+- **Public key format.** `public_key` is a 32-byte X25519
+  (WireGuard/AmneziaWG) key in standard base64 with padding: exactly 44
+  characters, for example `t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=`
+  (what `wg pubkey` prints). Rejected with 422 `validation_failed` (field
+  `public_key`): any other length, non-strict base64, non-canonical
+  encodings, and low-order points (including all zeros). A public key can
+  be registered **once, ever**: reusing one that is or was registered (by
+  any account, on any device, including a rotated-out or revoked key)
+  returns 409 `conflict`; generate a new key pair.
+- **Idempotency-Key.** Exactly these endpoints honour it (`idempotentRoutes`
+  in `internal/app/api/v1/routes.go`): `POST /api/v1/devices`, `POST
+  /api/v1/devices/{deviceID}/keys`, `POST /api/v1/admin/plans`, `POST
+  /api/v1/admin/subscriptions`, `POST
+  /api/v1/admin/subscriptions/{subscriptionID}/extend`. Every other
+  endpoint ignores the header. Semantics (replay with
+  `Idempotent-Replayed: true`, 409 on reuse with a different body or while
+  in progress, 4xx replayed too, 24 h retention):
+  [api-conventions.md](api-conventions.md#idempotency).
+- **Snapshots.** A subscription copies the plan's `duration_days`,
+  `device_limit`, `bandwidth_limit_bytes`, `tier` and `allowed_regions` at
+  activation. Editing or archiving a plan never changes an existing
+  subscription.
+- **Rate limits.** Two endpoints have application limits, in addition to
+  the Nginx per-IP limits. They work like the Phase 2 limits: 429
+  `rate_limited` with `Retry-After`, and fail closed (503
+  `service_unavailable`, `Retry-After: 5`, request not processed) when
+  Valkey is unavailable. The limit is checked after body validation and
+  before the subscription, device-limit and ownership checks, so a request
+  refused with 403, 404 or 409 still counts; one refused with 400 or 422
+  does not.
+  A replayed Idempotency-Key response does not run the endpoint and does
+  not count.
+
+| Endpoint | Limit | Key |
+|---|---|---|
+| `POST /devices` | 10 per hour | account |
+| `POST /devices/{deviceID}/keys` | 10 per hour (separate from registration) | account |
+
+Paths in this table omit the `/api/v1` prefix. The admin endpoints of this
+phase have no application rate limits.
+
+**Subscription states.** `active` and `suspended` are *current*; an account
+has at most one current subscription. `expired` and `cancelled` are
+terminal.
+
+| Transition | From | To | How |
+|---|---|---|---|
+| grant | — | `active` | `POST /admin/subscriptions` (Phase 3 has admin grants only; payments and vouchers follow in Phase 6) |
+| extend | `active`, `suspended` | unchanged | `POST /admin/subscriptions/{id}/extend` |
+| suspend | `active` | `suspended` | `POST /admin/subscriptions/{id}/suspend` |
+| reactivate | `suspended` | `active`, or `expired` / `cancelled` if the period ended while suspended | `POST /admin/subscriptions/{id}/reactivate` |
+| schedule cancellation | `active`, `suspended` | unchanged, `cancel_at_period_end: true` | `POST /admin/subscriptions/{id}/cancel` with `at_period_end: true` |
+| withdraw cancellation | `active`, `suspended` with a scheduled cancellation | unchanged, `cancel_at_period_end: false` | `POST /admin/subscriptions/{id}/withdraw-cancellation` |
+| cancel now | `active`, `suspended` | `cancelled` (`end_reason: cancelled`) | `POST /admin/subscriptions/{id}/cancel` with `at_period_end: false` |
+| expire | `active`, `suspended` | `expired` (`end_reason: expired`), or `cancelled` (`end_reason: cancelled_at_period_end`) | automatically at `ends_at` (a background job, backed up by a periodic sweep) |
+| account deleted | `active`, `suspended` | `cancelled` (`end_reason: account_deleted`) | deleting the account |
+
+Any other transition returns 409 `conflict`. Suspending a subscription and
+ending one (cancel now, expiry, reactivation after the period ended,
+account deletion) queue removal of the user's VPN peers; they do not revoke
+the user's devices, which stay registered.
+
+### Plans (public catalogue)
+
+#### `GET /api/v1/plans` — the plan catalogue
+
+Auth: none. Returns the plans that are `active` **and** public, ordered by
+`sort_order`, then `name` (at most 500, not paginated). Archived and
+non-public plans are never listed here.
+
+Catalogue plan fields: `id`, `code`, `name`, `description`,
+`duration_days`, `device_limit`, `bandwidth_limit_bytes` (per period;
+`null` means unlimited; enforced from Phase 6), `tier`, `allowed_regions`
+(region codes such as `sg`, `us-east`; `[]` means every region),
+`prices` (`[{"currency":"BDT","amount_minor":30000}]`: ISO 4217 code and
+an integer amount in the currency's minor unit, sorted by currency). The
+admin-only fields (`status`, `public`, `sort_order`, timestamps) are not
+included.
+
+```http
+GET /api/v1/plans HTTP/1.1
+Host: api.routevpn.example
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+X-Request-ID: 4b6d8f0a2c3e5a7b9d1f2a4c6e8b0d1f
+
+{"data":[{"id":"0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b","code":"monthly","name":"Monthly","description":"30 days, up to 3 devices","duration_days":30,"device_limit":3,"bandwidth_limit_bytes":null,"tier":"standard","allowed_regions":[],"prices":[{"currency":"BDT","amount_minor":30000},{"currency":"USD","amount_minor":499}]},{"id":"0193b8a1-0c3f-7e21-8b4a-3d5e7f9a1b2c","code":"duo-sg","name":"Duo Singapore","description":"","duration_days":30,"device_limit":2,"bandwidth_limit_bytes":107374182400,"tier":"standard","allowed_regions":["sg"],"prices":[{"currency":"USD","amount_minor":399}]}],"meta":{"request_id":"4b6d8f0a2c3e5a7b9d1f2a4c6e8b0d1f"}}
+```
+
+### Subscriptions
+
+Both endpoints need a bearer token and return only the caller's own
+subscriptions.
+
+| Method and path | Success |
+|---|---|
+| `GET /api/v1/subscriptions` | 200 page of subscriptions |
+| `GET /api/v1/subscriptions/current` | 200 current subscription, or `data: null` |
+
+**Subscription object** (owner view): `id`, `status` (`active`,
+`suspended`, `expired`, `cancelled`), `plan` (`id`, `code`, `name` at
+activation), `duration_days`, `device_limit`, `bandwidth_limit_bytes`,
+`tier`, `allowed_regions` (the snapshot), `starts_at`, `ends_at`,
+`cancel_at_period_end`, `suspended_at`, `ended_at`, `end_reason`
+(`expired`, `cancelled`, `cancelled_at_period_end`, `account_deleted`, or
+`null`), `created_at`. The owner view **omits** the internal fields of the
+admin view: `granted_by`, `suspend_reason` (a suspended subscription shows
+`status` and `suspended_at`, never why), `source`, `user_id` and
+`updated_at` are not present at all, not even as `null`.
+
+#### `GET /api/v1/subscriptions` — the caller's subscriptions
+
+Every subscription of the account, current and ended, newest first.
+Query: `limit` (1–100, default 20), `cursor` (paginated like `GET
+/admin/users`). Errors: 401, 422 (bad `limit` or `cursor`).
+
+#### `GET /api/v1/subscriptions/current` — the current subscription
+
+Returns the `active` or `suspended` subscription with one extra field,
+`devices_used` (the account's active devices, to compare with
+`device_limit`). When there is no current subscription (never had one, or
+it expired or was cancelled), the response is still `200` with **`data:
+null`**; it is not a 404. A subscription whose `ends_at` has just passed
+can still show as `active` until the expiry job runs (normally within
+seconds); device registration already refuses it. Errors: 401.
+
+```http
+GET /api/v1/subscriptions/current HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193b8b1-7e3f-7a21-8c4d-1e2f3a4b5c6d","status":"active","plan":{"id":"0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b","code":"monthly","name":"Monthly"},"duration_days":30,"device_limit":3,"bandwidth_limit_bytes":null,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T10:10:05.204417Z","ends_at":"2026-12-27T10:10:05.204417Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T10:10:05.204417Z","devices_used":1},"meta":{"request_id":"5c7e9a1b3d4f6a8c0e2b3d5f7a9c1e2a"}}
+```
+
+Without a current subscription:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":null,"meta":{"request_id":"6d8f0b2c4e5a7b9d1f3a4c6e8b0d2f3b"}}
+```
+
+### Devices
+
+All device endpoints need a bearer token and act on the caller's own
+devices. Another account's device returns 404 `not_found`.
+
+| Method and path | Success | Idempotency-Key | Rate limit |
+|---|---|---|---|
+| `GET /api/v1/devices` | 200 device list | — | — |
+| `POST /api/v1/devices` | 201 device, `Location` header | yes | 10/hour/account |
+| `GET /api/v1/devices/{deviceID}` | 200 device | — | — |
+| `PATCH /api/v1/devices/{deviceID}` | 200 device | — | — |
+| `DELETE /api/v1/devices/{deviceID}` | 204 | — | — |
+| `POST /api/v1/devices/{deviceID}/keys` | 200 device | yes | 10/hour/account |
+
+**Device object**: `id`, `name`, `platform` (`android`, `ios`, `windows`,
+`macos`, `linux`), `app_version` (string or `null`), `status` (`active`,
+`revoked`), `public_key` (the current key in base64; `null` once the device
+is revoked), `key_id` and `key_created_at` (the current key; `null` once
+revoked), `last_seen_at` (always `null` until Phase 5 session telemetry),
+`revoked_at`, `revoked_reason` (`user`, `admin`, `account_deleted`, or
+`null`), `created_at`, `updated_at`.
+
+#### `GET /api/v1/devices` — the caller's devices
+
+Query: `status` = `active` (default), `revoked` or `all`. Newest first, at
+most 500, not paginated. Works without a subscription. Errors: 401, 422
+(bad `status`).
+
+#### `POST /api/v1/devices` — register a device
+
+Body: `name` (required, 1–64 characters after trimming, no control
+characters), `platform` (required, one of the platforms above),
+`app_version` (optional, 1–32 characters: letters, digits, `.`, `+`, `_`,
+`-`), `public_key` (required, see [public key
+format](#common-rules-phase-3)). No other field is accepted; in particular
+**never send the private key** (422).
+
+Requires an **active** subscription whose period has not ended: no
+subscription, a suspended one, or an ended one returns 403
+`subscription_required`. The account's active devices must be fewer than
+the subscription's `device_limit`, else 409 `device_limit_reached`
+(revoke a device first). The limit holds under concurrent requests (the
+subscription row is locked during registration).
+
+Success: 201 with the device and `Location: /api/v1/devices/{id}`.
+Errors: 400 `invalid_request` (malformed JSON, invalid `Idempotency-Key`
+header), 401, 403 `subscription_required`, 409 `device_limit_reached`,
+409 `conflict` (public key already registered; Idempotency-Key reused with
+a different body or still in progress), 415, 422 (field errors, unknown
+fields such as `private_key`), 429, 503.
+
+Send an `Idempotency-Key` (a new UUID per registration) so that a retry
+after a timeout or a dropped connection cannot register the device twice:
+
+```http
+POST /api/v1/devices HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+Idempotency-Key: 5b0e6c3a-8f1d-4e27-9a4c-2d7b1e9f0c35
+
+{"name":"Pixel 9","platform":"android","app_version":"1.4.2","public_key":"t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no="}
+```
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+Location: /api/v1/devices/0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e
+X-Request-ID: 7e9a1c3d5f6b8d0f2a4c5e7a9b1d3f4c
+
+{"data":{"id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","name":"Pixel 9","platform":"android","app_version":"1.4.2","status":"active","public_key":"t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=","key_id":"0193b8c2-2f4b-7c11-8a6f-4a5b6c7d8e9f","key_created_at":"2026-11-27T10:20:31.552907Z","last_seen_at":null,"revoked_at":null,"revoked_reason":null,"created_at":"2026-11-27T10:20:31.552907Z","updated_at":"2026-11-27T10:20:31.552907Z"},"meta":{"request_id":"7e9a1c3d5f6b8d0f2a4c5e7a9b1d3f4c"}}
+```
+
+The client did not receive that response and retries the identical request
+(same key, byte-identical body). The device is not registered again; the
+stored response is replayed. The body, including `meta.request_id`, is the
+original one; `X-Request-ID` is the retry's own ID:
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+Location: /api/v1/devices/0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e
+Idempotent-Replayed: true
+X-Request-ID: 8f0b2d4e6a7c9e1a3b5d6f8a0c2e4a5d
+
+{"data":{"id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","name":"Pixel 9","platform":"android","app_version":"1.4.2","status":"active","public_key":"t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=","key_id":"0193b8c2-2f4b-7c11-8a6f-4a5b6c7d8e9f","key_created_at":"2026-11-27T10:20:31.552907Z","last_seen_at":null,"revoked_at":null,"revoked_reason":null,"created_at":"2026-11-27T10:20:31.552907Z","updated_at":"2026-11-27T10:20:31.552907Z"},"meta":{"request_id":"7e9a1c3d5f6b8d0f2a4c5e7a9b1d3f4c"}}
+```
+
+The same key with a different body:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"conflict","message":"this Idempotency-Key was already used with a different request","request_id":"9a1c3e5f7b8d0a2c4e6f7b9d1a3c5e6f"}}
+```
+
+The subscription's device limit is reached (here 3 active devices on a
+3-device plan):
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"device_limit_reached","message":"the subscription's device limit (3) is reached; revoke a device first","request_id":"0b2d4f6a8c9e1b3d5f7a8c0e2b4d6f7a"}}
+```
+
+A 409 is stored like any other non-5xx response: retrying it with the same
+`Idempotency-Key` replays the same 409 even after a device was revoked.
+After changing state, send the registration with a **new** key.
+
+No active subscription (none, suspended, or ended):
+
+```http
+HTTP/1.1 403 Forbidden
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"subscription_required","message":"an active subscription is required","request_id":"1c3e5a7b9d0f2c4e6a8b9d1f3c5e7a8b"}}
+```
+
+A body with a private key:
+
+```http
+POST /api/v1/devices HTTP/1.1
+Content-Type: application/json
+
+{"name":"Pixel 9","platform":"android","public_key":"t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=","private_key":"<never send this>"}
+```
+
+```http
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"validation_failed","message":"request validation failed","request_id":"2d4f6b8c0e1a3d5f7b9c0e2a4d6f8b9c","details":[{"field":"private_key","reason":"is not a recognised field"}]}}
+```
+
+#### `GET /api/v1/devices/{deviceID}` — one device
+
+Returns the device, active or revoked. Errors: 400 (not a UUID), 401, 404
+(unknown or another account's device).
+
+#### `PATCH /api/v1/devices/{deviceID}` — rename a device or set its app version
+
+Body (at least one field): `name` (same rules as registration),
+`app_version` (same rules, or `null` to clear it). The platform and the key
+cannot be changed here. Success: 200 device. Errors: 400 `invalid_request`
+(`{}`: "nothing to update"), 401, 404, 409 `conflict` (the device is
+revoked), 415, 422.
+
+#### `DELETE /api/v1/devices/{deviceID}` — revoke a device
+
+Revokes the device and its current key (`revoked_reason: user`) and
+queues removal of its VPN peers. The device no longer counts against the
+device limit. The revoked key can never be registered again. Revoking an
+already revoked device also returns 204. No subscription is required.
+Success: 204. Errors: 400, 401, 404.
+
+#### `POST /api/v1/devices/{deviceID}/keys` — rotate the public key
+
+Body: `public_key` (required, a **new** client-generated public key; never
+the private key). The previous key is revoked and its VPN peers are queued
+for removal; the device keeps its ID, name and slot. No subscription is
+required, so a client can always replace a compromised key. Accepts
+`Idempotency-Key`. Rate limit: 10 per hour per account.
+
+Success: 200 device with the new `public_key`, `key_id` and
+`key_created_at`. Errors: 400 (not a UUID, malformed JSON, invalid
+`Idempotency-Key`), 401, 404, 409 `conflict` (the device is revoked; the
+key was already registered, including this device's own current or
+earlier key; Idempotency-Key reuse), 415, 422 (invalid key, unknown
+fields), 429, 503.
+
+```http
+POST /api/v1/devices/0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e/keys HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+Idempotency-Key: 0f6e2a8c-3b1d-4c59-8e7a-6d2b9f4c1a07
+
+{"public_key":"0RJ1r9aqdRT6TP6sR+yZkmv0S+XWLg+0PzX+iqb7cRk="}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","name":"Pixel 9","platform":"android","app_version":"1.4.2","status":"active","public_key":"0RJ1r9aqdRT6TP6sR+yZkmv0S+XWLg+0PzX+iqb7cRk=","key_id":"0193b8d4-6a1c-7d02-9b3e-5c7d9e1f2a3b","key_created_at":"2026-11-27T11:02:47.118204Z","last_seen_at":null,"revoked_at":null,"revoked_reason":null,"created_at":"2026-11-27T10:20:31.552907Z","updated_at":"2026-11-27T11:02:47.118204Z"},"meta":{"request_id":"3e5a7c9d1f2b4e6a8c0d1f3b5e7a9c0d"}}
+```
+
+### Admin (Phase 3)
+
+The [access requirements](#access-requirements) of the Phase 2 admin
+endpoints apply unchanged (bearer token, 2FA on the caller's account, then
+the permission). The permission of every route is in the [admin
+permission table](#admin). The **privilege hierarchy** (403 `forbidden`
+for the caller's own account, or an account holding a permission the
+caller lacks) also applies to every subscription change (grant, extend,
+suspend, reactivate, cancel, withdraw cancellation) and to device
+revocation, checked against the subscription's or device's owner. Reading
+needs only the permission. Plans belong to no account, so plan endpoints
+need only the permission. Of these endpoints, `POST /plans`, `POST
+/subscriptions` and `POST /subscriptions/{subscriptionID}/extend` accept
+`Idempotency-Key`.
+
+**Plan object** (admin): the catalogue fields plus `status` (`active`,
+`archived`), `public` (listed in the catalogue while active), `sort_order`,
+`archived_at`, `created_at`, `updated_at`.
+
+**Admin subscription object**: the owner's subscription object plus
+`user_id`, `source` (`admin` in Phase 3), `suspend_reason`, `granted_by`
+(the administrator's user ID, or `null`), `updated_at`.
+
+**Admin device object**: the device object plus `user_id` and `revoked_by`.
+
+#### Plans
+
+- `GET /plans`: every plan, including archived and non-public ones, in
+  catalogue order (at most 500, not paginated).
+- `POST /plans`: body `code` (required; lower-cased, then
+  `^[a-z0-9][a-z0-9-]{1,49}$`; cannot be changed later), `name` (required,
+  1–100 characters on one line), `duration_days` (required, 1–3660),
+  `device_limit` (required, 1–100), and optional `description` (at most
+  1000 characters), `public` (default `true`), `bandwidth_limit_bytes`
+  (positive integer, or `null`/absent for unlimited), `tier` (default
+  `standard`, `^[a-z][a-z0-9_-]{0,31}$`), `allowed_regions` (at most 50
+  region codes, lower-cased, sorted, duplicates removed), `sort_order`
+  (−1000 to 1000, default 0), `prices` (at most 20; `currency` is
+  upper-cased and must be ISO 4217 and unique, `amount_minor` 0 to
+  1 000 000 000 000). `status` cannot be set on creation (422). A new plan
+  is `active`. Success: 201 with `Location: /api/v1/admin/plans/{id}`.
+  Accepts `Idempotency-Key`. Errors: 400, 403, 409 `conflict` (a plan with
+  this code already exists), 415, 422.
+- `GET /plans/{planID}`: one plan. Errors: 400, 404.
+- `PATCH /plans/{planID}`: any of the create fields except `code`, plus
+  `status` (`archived` removes the plan from the catalogue and from new
+  grants and sets `archived_at`; `active` restores it).
+  `bandwidth_limit_bytes: null` makes the plan unlimited; `prices` replaces
+  the whole price list. Plans are never deleted. Existing subscriptions keep
+  their snapshot. Errors: 400 (`{}`: "nothing to update"), 404, 415, 422.
+
+```http
+POST /api/v1/admin/plans HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+Idempotency-Key: 3a7c1e9b-5d2f-4b80-a6c4-8e1f0d3b7a92
+
+{"code":"monthly","name":"Monthly","description":"30 days, up to 3 devices","duration_days":30,"device_limit":3,"prices":[{"currency":"usd","amount_minor":499},{"currency":"BDT","amount_minor":30000}]}
+```
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+Location: /api/v1/admin/plans/0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b
+
+{"data":{"id":"0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b","code":"monthly","name":"Monthly","description":"30 days, up to 3 devices","duration_days":30,"device_limit":3,"bandwidth_limit_bytes":null,"tier":"standard","allowed_regions":[],"prices":[{"currency":"BDT","amount_minor":30000},{"currency":"USD","amount_minor":499}],"status":"active","public":true,"sort_order":0,"archived_at":null,"created_at":"2026-11-27T09:58:12.630514Z","updated_at":"2026-11-27T09:58:12.630514Z"},"meta":{"request_id":"4f6b8d0e2a3c5f7b9d0e2c4a6f8b0d1e"}}
+```
+
+#### `GET /api/v1/admin/subscriptions` — list subscriptions
+
+Query (all optional): `user_id` (UUID), `status` (`active`, `suspended`,
+`expired`, `cancelled`), `limit` (1–100, default 20), `cursor`. Newest
+first, paginated like `GET /users`. Errors: 401, 403, 422 (bad `user_id`,
+`status`, `limit` or `cursor`).
+
+#### `POST /api/v1/admin/subscriptions` — grant a subscription
+
+Body: `user_id` (required, UUID), `plan_id` (required, UUID), `reason`
+(optional, at most 500 characters, no control characters; stored in the
+history). Activates the plan for the user **starting now**, ending after
+the plan's `duration_days`, with a snapshot of the plan's limits.
+Non-public plans can be granted; archived ones cannot. Accepts
+`Idempotency-Key`.
+
+Success: 201 with the admin subscription and `Location:
+/api/v1/admin/subscriptions/{id}`. Errors: 401, 403 (missing permission,
+own account, more privileged account), 404 (unknown user or plan), 409
+`conflict` (the user already has a current subscription: extend it
+instead; the plan is archived; the account is not `active`, i.e. e-mail
+not verified, suspended or deleted; Idempotency-Key reuse), 415, 422
+(`user_id` or `plan_id` not a UUID, invalid `reason`).
+
+```http
+POST /api/v1/admin/subscriptions HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+Idempotency-Key: c2d9e4f1-7a3b-4e86-9c05-1b8f6a2d3e74
+
+{"user_id":"0193b7e2-5c1a-7d40-8f2e-6a9b3c4d5e6f","plan_id":"0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b","reason":"launch promotion"}
+```
+
+```http
+HTTP/1.1 201 Created
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+Location: /api/v1/admin/subscriptions/0193b8b1-7e3f-7a21-8c4d-1e2f3a4b5c6d
+
+{"data":{"id":"0193b8b1-7e3f-7a21-8c4d-1e2f3a4b5c6d","status":"active","plan":{"id":"0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b","code":"monthly","name":"Monthly"},"duration_days":30,"device_limit":3,"bandwidth_limit_bytes":null,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T10:10:05.204417Z","ends_at":"2026-12-27T10:10:05.204417Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T10:10:05.204417Z","user_id":"0193b7e2-5c1a-7d40-8f2e-6a9b3c4d5e6f","source":"admin","suspend_reason":null,"granted_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","updated_at":"2026-11-27T10:10:05.204417Z"},"meta":{"request_id":"5a7c9e1f3b4d6a8c0e1f3b5d7a9c1e2f"}}
+```
+
+Granting again while that subscription is current:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"conflict","message":"the user already has a current subscription; extend it instead","request_id":"6b8d0f2a4c5e7b9d1f2a4c6e8b0d2f3a"}}
+```
+
+#### `GET /api/v1/admin/subscriptions/{subscriptionID}` and `/history`
+
+`GET /subscriptions/{subscriptionID}` returns the admin subscription.
+`GET /subscriptions/{subscriptionID}/history` returns every state change,
+oldest first (append-only, at most 1000, not paginated). Entry fields:
+`id`, `event` (`activated`, `extended`, `suspended`, `reactivated`,
+`cancellation_scheduled`, `cancellation_withdrawn`, `cancelled`,
+`expired`), `from_status` (`null` for `activated`), `to_status`,
+`ends_at_before` (set on extensions), `ends_at_after`, `actor_type`
+(`user` for an administrator, `system` for expiry and account deletion),
+`actor_id`, `reason`, `occurred_at`. Errors: 400, 401, 403, 404.
+
+#### `POST /api/v1/admin/subscriptions/{subscriptionID}/extend` — add time
+
+Body: `days` (required, 1–3660), `reason` (optional, at most 500
+characters). Adds `days` to the **later of now and the current `ends_at`**,
+so a subscription whose period has already run out does not get the lapsed
+time back. `active` and `suspended` subscriptions only. The expiry is
+rescheduled. Extending is not naturally idempotent (each call adds time),
+so send an `Idempotency-Key`.
+
+Success: 200 admin subscription. Errors: 400, 401, 403, 404, 409
+`conflict` (subscription expired or cancelled; Idempotency-Key reuse), 415,
+422 (`days` missing or out of range, invalid `reason`).
+
+```http
+POST /api/v1/admin/subscriptions/0193b8b1-7e3f-7a21-8c4d-1e2f3a4b5c6d/extend HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+Idempotency-Key: 8e4b2c7a-1f6d-4a39-b5e2-7c0d9a3f6b18
+
+{"days":30,"reason":"service credit for the outage on 2026-11-26"}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193b8b1-7e3f-7a21-8c4d-1e2f3a4b5c6d","status":"active","plan":{"id":"0193b8a0-4d2e-7f10-9a3b-2c4d6e8f0a1b","code":"monthly","name":"Monthly"},"duration_days":30,"device_limit":3,"bandwidth_limit_bytes":null,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T10:10:05.204417Z","ends_at":"2027-01-26T10:10:05.204417Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T10:10:05.204417Z","user_id":"0193b7e2-5c1a-7d40-8f2e-6a9b3c4d5e6f","source":"admin","suspend_reason":null,"granted_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","updated_at":"2026-11-27T11:30:44.907316Z"},"meta":{"request_id":"7c9e1a3b5d6f8a0c2e3a5c7e9b1d3f4b"}}
+```
+
+`duration_days` stays the plan's snapshot; only `ends_at` moves. The
+history gets an `extended` entry with `ends_at_before` and
+`ends_at_after`.
+
+#### `POST /api/v1/admin/subscriptions/{subscriptionID}/suspend` and `/reactivate`
+
+`suspend` body: `reason` (required, 1–500 characters, no control
+characters; visible to administrators only). `active` subscriptions only.
+Sets `suspended`, queues removal of the user's VPN peers; the period keeps
+running. While suspended, the user cannot register devices (403
+`subscription_required`) but can still list, rename, revoke and rotate
+keys.
+
+`reactivate` (no body): `suspended` subscriptions only. Returns the
+subscription to `active`; if the period ended while it was suspended, it
+ends instead (`expired`, or `cancelled` with `end_reason:
+cancelled_at_period_end` when a cancellation was scheduled). Check
+`status` in the response.
+
+Success: 200 admin subscription. Errors: 400, 401, 403, 404, 409
+`conflict` (wrong state), 415 and 422 (`suspend` only).
+
+#### `POST /api/v1/admin/subscriptions/{subscriptionID}/cancel` and `/withdraw-cancellation`
+
+`cancel` body: `at_period_end` (required, boolean), `reason` (optional, at
+most 500 characters). `true` schedules the end for `ends_at`
+(`cancel_at_period_end: true`; the subscription stays usable until then);
+`false` ends it now (`cancelled`, `end_reason: cancelled`) and queues
+removal of the user's VPN peers. Current subscriptions only.
+
+`withdraw-cancellation` (no body) clears a scheduled cancellation.
+
+Success: 200 admin subscription. Errors: 400, 401, 403, 404, 409
+`conflict` (subscription not current; `cancel` with `at_period_end: true`
+when a cancellation is already scheduled; `withdraw-cancellation` when none
+is scheduled), 415 and 422 (`cancel` only; `at_period_end` missing).
+
+#### Devices
+
+- `GET /users/{userID}/devices`: the user's devices as admin device objects.
+  Query `status` = `active`, `revoked` or `all`; the default here is
+  **every status**. Newest first, at most 500. Errors: 400, 401, 403, 404
+  (unknown user), 422 (bad `status`).
+- `GET /devices/{deviceID}`: one admin device object. Errors: 400, 401,
+  403, 404.
+- `POST /devices/{deviceID}/revoke` (no body): revokes the device and its
+  key (`revoked_reason: admin`, `revoked_by` set) and queues removal of its
+  VPN peers. Revoking an already revoked device returns it unchanged
+  (200). Not allowed on the caller's own devices or a more privileged
+  account's (403). Success: 200 admin device object. Errors: 400, 401,
+  403, 404.
+
 ## Planned endpoints
 
 Listed per module in `docs/modules/*.md` ("API surface"). Each gets full
 request and response examples here when implemented. The Phase 2 prefixes
 (`/api/v1/auth/`, `/api/v1/profile`, and the identity part of
-`/api/v1/admin/`) are documented above. There is no `/api/v1/users/`
+`/api/v1/admin/`) and the Phase 3 prefixes (`/api/v1/plans`,
+`/api/v1/subscriptions`, `/api/v1/devices`, and the plan, subscription and
+device part of `/api/v1/admin/`) are documented above. There is no `/api/v1/users/`
 prefix: the caller's account is `/api/v1/profile`, other accounts are
 under `/api/v1/admin/users`.
 
 | Prefix | Module | Phase |
 |---|---|---|
-| `/api/v1/admin/` (further admin surfaces) | admin surfaces of later modules | 3+ |
-| `/api/v1/plans/`, `/api/v1/subscriptions/` | plans, subscriptions | 3 |
-| `/api/v1/devices/` | devices | 3 |
+| `/api/v1/admin/` (further admin surfaces) | admin surfaces of later modules | 4+ |
 | `/api/v1/vpn/servers/` | nodes | 4 |
 | `/api/v1/vpn/connect/`, `/api/v1/vpn/disconnect/` | vpn-provisioning | 5 |
 | `/api/v1/vpn/sessions/` | sessions | 5 |

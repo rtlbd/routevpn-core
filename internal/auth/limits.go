@@ -35,10 +35,9 @@ type Limiter interface {
 	Reset(ctx context.Context, r ratelimit.Rule, key string) error
 }
 
-// RateLimitError reports a rejected request and when to retry.
-type RateLimitError struct{ RetryAfter time.Duration }
-
-func (e *RateLimitError) Error() string { return "auth: rate limited" }
+// RateLimitError reports a rejected request and when to retry. It is the
+// shared ratelimit.ExceededError, so every module reports limits the same way.
+type RateLimitError = ratelimit.ExceededError
 
 // ErrUnavailable reports that a dependency needed for a security control
 // (the rate limiter) is unavailable.

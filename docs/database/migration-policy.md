@@ -62,3 +62,8 @@ before it:
 | 00003 | identity | 2 | `users`, `user_profiles`, `user_sessions`, `refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`, `mfa_challenges`, `user_totp`, `user_recovery_codes` |
 | 00004 | rbac | 2 | `permissions`, `roles`, `role_permissions`, `user_roles`; seeds the permission catalogue and five system roles |
 | 00005 | audit_logs | 2 | `audit_logs` with append-only triggers |
+| 00006 | idempotency_keys | 3 | `idempotency_keys` (stored responses for `Idempotency-Key`, unique per principal, method, path and key) |
+| 00007 | plans | 3 | `plans`, `plan_prices`, `plan_regions_valid(text[])` |
+| 00008 | subscriptions | 3 | `subscriptions`, `subscription_history` with append-only triggers |
+| 00009 | devices | 3 | `devices`, `device_keys` |
+| 00010 | entitlement_permissions | 3 | seeds six `plans:*`, `subscriptions:*` and `devices:*` permissions and grants them to `superadmin`, `admin` and `support` |

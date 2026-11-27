@@ -33,6 +33,20 @@
 | Secrets in logs and audit | audit redaction test, password-not-in-audit checks in `auth` and HTTP tests, e2e log scans for passwords and query strings |
 | TOTP secret at rest | `TestSecretBox` (wrong key, wrong user, tampering) |
 
+## Entitlements (Phase 3, implemented)
+
+| Threat | Test |
+|---|---|
+| Device limit bypass by concurrency | `devices` `TestConcurrentRegistrationRespectsLimit` (12 concurrent, limit 3) |
+| Low-order, non-canonical, malformed or reused public keys | `TestParsePublicKey`, `TestRegistrationRules`, `TestRotateRevokeAndOwnership` |
+| Private key submitted | HTTP `TestEntitlementHTTPFlow`, e2e `TestSubscriptionAndDeviceLifecycle` (extra `private_key` field → 422) |
+| Horizontal access to another user's devices | `TestRotateRevokeAndOwnership` (404 for get, update, rotate, revoke) |
+| Self-granted or escalated subscriptions, admin hierarchy on devices | `subscriptions` `TestAuthorization`, `devices` `TestAdminRevocationAndHierarchy` |
+| Duplicate grants | `TestConcurrentGrantsYieldOneSubscription` (10 concurrent) |
+| Retried requests | `idempotency` tests: replay, mismatch, concurrency (8 concurrent, one execution), 5xx and panic release, expiry |
+| Access kept after suspension, expiry, deletion | revocation-job assertions in the subscriptions and devices tests; lifecycle hook tests |
+| Owner seeing internal fields | HTTP test asserts no `granted_by` or suspension reason in the owner view |
+
 ## Per phase (planned)
 - Phase 4: mTLS negative tests (wrong CA, expired cert, fingerprint/node
   mismatch, revoked cert).

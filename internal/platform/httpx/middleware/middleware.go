@@ -226,7 +226,7 @@ func SecurityHeaders(hsts bool) func(http.Handler) http.Handler {
 func CORS(allowed []string, log *slog.Logger) func(http.Handler) http.Handler {
 	allowedMethods := "GET, POST, PUT, PATCH, DELETE"
 	allowedHeaders := "Authorization, Content-Type, Idempotency-Key, X-Request-ID, X-Correlation-ID"
-	exposed := "X-Request-ID, X-Correlation-ID, Retry-After"
+	exposed := "X-Request-ID, X-Correlation-ID, Retry-After, Location, Idempotent-Replayed"
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			origin := r.Header.Get("Origin")

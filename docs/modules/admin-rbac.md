@@ -30,13 +30,19 @@
 | `sessions:read` | View a user's sessions |
 | `sessions:revoke` | Revoke a user's sessions |
 | `audit:read` | Read the audit log |
+| `plans:read` | View all plans, including archived and non-public ones |
+| `plans:write` | Create and edit plans and their prices |
+| `subscriptions:read` | View users' subscriptions and their history |
+| `subscriptions:write` | Grant, extend, suspend, reactivate and cancel subscriptions |
+| `devices:read` | View users' devices |
+| `devices:revoke` | Revoke users' devices |
 
 | System role | Permissions |
 |---|---|
 | `superadmin` | all |
 | `admin` | all except `roles:write` |
-| `support` | `users:read`, `sessions:read`, `sessions:revoke` |
-| `reseller` | none yet (Phase 3 adds reseller-scoped permissions) |
+| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke` |
+| `reseller` | none yet (Phase 6 adds reseller-scoped permissions) |
 | `customer` | none (customer features are authorised by ownership, not permissions) |
 
 New accounts get `customer`. The first `superadmin` is created with the admin
@@ -106,6 +112,6 @@ superadmin scenarios in `internal/app/api/identity_integration_test.go`.
 ## Not in Phase 2
 
 - Reseller scoping (resellers acting on their own customers) arrives with the
-  reseller module in Phase 3; the `reseller` role exists but grants nothing.
+  reseller module in Phase 6; the `reseller` role exists but grants nothing.
 - Database-level GRANT separation (application role without UPDATE/DELETE on
   `audit_logs`) is part of Phase 7 hardening; until then a trigger enforces it.

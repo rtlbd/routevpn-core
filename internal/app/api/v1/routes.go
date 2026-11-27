@@ -10,8 +10,12 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -22,7 +26,13 @@ type Deps struct {
 	Users *users.Service
 	Admin *admin.Service
 	// Audit reads the audit log (the database pool).
-	Audit audit.Querier
+	Audit         audit.Querier
+	Plans         *plans.Service
+	Subscriptions *subscriptions.Service
+	Devices       *devices.Service
+	// Idempotency stores Idempotency-Key records for the POST endpoints
+	// listed in idempotentRoutes.
+	Idempotency *idempotency.Store
 	// Now defaults to time.Now.
 	Now func() time.Time
 }
@@ -68,7 +78,47 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodDelete, "/roles/{roleID}", admin.PermRolesWrite, h.adminDeleteRole},
 		{http.MethodGet, "/permissions", admin.PermRolesRead, h.adminListPermissions},
 		{http.MethodGet, "/audit-logs", admin.PermAuditRead, h.adminListAudit},
+
+		{http.MethodGet, "/plans", admin.PermPlansRead, h.adminListPlans},
+		{http.MethodPost, "/plans", admin.PermPlansWrite, h.adminCreatePlan},
+		{http.MethodGet, "/plans/{planID}", admin.PermPlansRead, h.adminGetPlan},
+		{http.MethodPatch, "/plans/{planID}", admin.PermPlansWrite, h.adminUpdatePlan},
+
+		{http.MethodGet, "/subscriptions", admin.PermSubscriptionsRead, h.adminListSubscriptions},
+		{http.MethodPost, "/subscriptions", admin.PermSubscriptionsWrite, h.adminGrantSubscription},
+		{http.MethodGet, "/subscriptions/{subscriptionID}", admin.PermSubscriptionsRead, h.adminGetSubscription},
+		{http.MethodGet, "/subscriptions/{subscriptionID}/history", admin.PermSubscriptionsRead, h.adminSubscriptionHistory},
+		{http.MethodPost, "/subscriptions/{subscriptionID}/extend", admin.PermSubscriptionsWrite, h.adminExtendSubscription},
+		{http.MethodPost, "/subscriptions/{subscriptionID}/suspend", admin.PermSubscriptionsWrite, h.adminSuspendSubscription},
+		{http.MethodPost, "/subscriptions/{subscriptionID}/reactivate", admin.PermSubscriptionsWrite, h.adminReactivateSubscription},
+		{http.MethodPost, "/subscriptions/{subscriptionID}/cancel", admin.PermSubscriptionsWrite, h.adminCancelSubscription},
+		{http.MethodPost, "/subscriptions/{subscriptionID}/withdraw-cancellation", admin.PermSubscriptionsWrite, h.adminWithdrawCancellation},
+
+		{http.MethodGet, "/users/{userID}/devices", admin.PermDevicesRead, h.adminListUserDevices},
+		{http.MethodGet, "/devices/{deviceID}", admin.PermDevicesRead, h.adminGetDevice},
+		{http.MethodPost, "/devices/{deviceID}/revoke", admin.PermDevicesRevoke, h.adminRevokeDevice},
 	}
+}
+
+// idempotentRoutes are the endpoints that honour Idempotency-Key: every POST
+// that creates a resource or adds time or capacity. Keyed by method and full
+// route pattern.
+var idempotentRoutes = map[string]bool{
+	"POST /api/v1/devices":                                     true,
+	"POST /api/v1/devices/{deviceID}/keys":                     true,
+	"POST /api/v1/admin/plans":                                 true,
+	"POST /api/v1/admin/subscriptions":                         true,
+	"POST /api/v1/admin/subscriptions/{subscriptionID}/extend": true,
+}
+
+// IdempotentRoutes lists the endpoints that honour Idempotency-Key (for
+// tests and docs).
+func IdempotentRoutes() map[string]bool {
+	out := make(map[string]bool, len(idempotentRoutes))
+	for k, v := range idempotentRoutes {
+		out[k] = v
+	}
+	return out
 }
 
 // AdminRoutes lists the administrative endpoints (for tests and docs).
@@ -83,6 +133,14 @@ func Mount(r chi.Router, d Deps) {
 	}
 	h := &handlers{d}
 	requireAuth := RequireAuth(d.Auth, d.Log)
+	// idem applies the Idempotency-Key contract to a route listed in
+	// idempotentRoutes (pattern is the full route pattern).
+	idem := func(method, pattern string, hf http.HandlerFunc) http.Handler {
+		if !idempotentRoutes[method+" "+pattern] || d.Idempotency == nil {
+			return hf
+		}
+		return d.Idempotency.Middleware(d.Log)(hf)
+	}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Route("/auth", func(r chi.Router) {
@@ -110,12 +168,26 @@ func Mount(r chi.Router, d Deps) {
 			r.Post("/profile/2fa/enable", h.wrap(h.mfaEnable))
 			r.Post("/profile/2fa/disable", h.wrap(h.mfaDisable))
 			r.Post("/profile/2fa/recovery-codes", h.wrap(h.mfaRegenerate))
+
+			r.Get("/subscriptions", h.wrap(h.listSubscriptions))
+			r.Get("/subscriptions/current", h.wrap(h.currentSubscription))
+
+			r.Get("/devices", h.wrap(h.listDevices))
+			r.Method(http.MethodPost, "/devices", idem(http.MethodPost, "/api/v1/devices", h.wrap(h.registerDevice)))
+			r.Get("/devices/{deviceID}", h.wrap(h.getDevice))
+			r.Patch("/devices/{deviceID}", h.wrap(h.updateDevice))
+			r.Delete("/devices/{deviceID}", h.wrap(h.revokeDevice))
+			r.Method(http.MethodPost, "/devices/{deviceID}/keys", idem(http.MethodPost, "/api/v1/devices/{deviceID}/keys", h.wrap(h.rotateDeviceKey)))
 		})
+
+		// Public catalogue.
+		r.Get("/plans", h.wrap(h.catalogue))
 
 		r.Route("/admin", func(r chi.Router) {
 			r.Use(requireAuth, RequireMFA(d.Log))
 			for _, ar := range h.adminRoutes() {
-				r.With(RequirePermission(ar.Permission, d.Log)).Method(ar.Method, ar.Pattern, h.wrap(ar.handler))
+				r.With(RequirePermission(ar.Permission, d.Log)).Method(ar.Method, ar.Pattern,
+					idem(ar.Method, "/api/v1/admin"+ar.Pattern, h.wrap(ar.handler)))
 			}
 		})
 	})

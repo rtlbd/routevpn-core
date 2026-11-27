@@ -9,9 +9,9 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 )
 
-// Permissions. The catalogue below is the source of truth; migration 00004
-// seeds the same rows (TestCatalogueMatchesDatabase keeps them equal). New
-// permissions are added by a migration together with this list.
+// Permissions. The catalogue below is the source of truth; migrations 00004
+// and 00010 seed the same rows (TestCatalogueMatchesDatabase keeps them
+// equal). New permissions are added by a migration together with this list.
 const (
 	PermUsersRead      authctx.Permission = "users:read"
 	PermUsersCreate    authctx.Permission = "users:create"
@@ -24,6 +24,13 @@ const (
 	PermSessionsRead   authctx.Permission = "sessions:read"
 	PermSessionsRevoke authctx.Permission = "sessions:revoke"
 	PermAuditRead      authctx.Permission = "audit:read"
+
+	PermPlansRead          authctx.Permission = "plans:read"
+	PermPlansWrite         authctx.Permission = "plans:write"
+	PermSubscriptionsRead  authctx.Permission = "subscriptions:read"
+	PermSubscriptionsWrite authctx.Permission = "subscriptions:write"
+	PermDevicesRead        authctx.Permission = "devices:read"
+	PermDevicesRevoke      authctx.Permission = "devices:revoke"
 )
 
 // Definition describes one permission.
@@ -44,6 +51,12 @@ var catalogue = []Definition{
 	{PermSessionsRead, "View a user's sessions"},
 	{PermSessionsRevoke, "Revoke a user's sessions"},
 	{PermAuditRead, "View the audit log"},
+	{PermPlansRead, "View all plans, including archived and non-public ones"},
+	{PermPlansWrite, "Create and edit plans and their prices"},
+	{PermSubscriptionsRead, "View users' subscriptions and their history"},
+	{PermSubscriptionsWrite, "Grant, extend, suspend, reactivate and cancel subscriptions"},
+	{PermDevicesRead, "View users' devices"},
+	{PermDevicesRevoke, "Revoke users' devices"},
 }
 
 // Catalogue returns every permission definition.

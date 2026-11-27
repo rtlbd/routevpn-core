@@ -39,6 +39,12 @@ const (
 	CodeMFAEnrollmentRequired ErrorCode = "mfa_enrollment_required"
 )
 
+// Error codes added in Phase 3 (subscriptions and devices).
+const (
+	CodeSubscriptionRequired ErrorCode = "subscription_required"
+	CodeDeviceLimitReached   ErrorCode = "device_limit_reached"
+)
+
 // Error is an API error with an HTTP status and a client-safe message. The
 // optional cause is logged server-side and never serialised.
 type Error struct {

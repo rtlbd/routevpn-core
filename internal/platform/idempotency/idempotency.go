@@ -1,0 +1,339 @@
+// Package idempotency implements the Idempotency-Key contract for POST
+// endpoints (docs/api/api-conventions.md#idempotency, ADR-0015):
+//
+//   - the first request with a key runs, and its response (status, a few
+//     headers, body) is stored for 24 hours, scoped to (principal, method,
+//     path, key);
+//   - repeating it with the same body replays the stored response with
+//     "Idempotent-Replayed: true";
+//   - the same key with a different body, or while the first request is still
+//     running, gets 409 conflict;
+//   - 5xx responses are not stored, so the client can retry.
+//
+// The guiding rule is that an operation whose outcome is unknown is never run
+// a second time: a record that stays in_progress (for example because the
+// process crashed after the handler committed) blocks retries until it
+// expires rather than risking a duplicate side effect.
+package idempotency
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
+)
+
+// Header names.
+const (
+	HeaderKey      = "Idempotency-Key"
+	HeaderReplayed = "Idempotent-Replayed"
+)
+
+// TTL is how long a completed response is kept.
+const TTL = 24 * time.Hour
+
+// maxStoredBody and maxPathLength mirror the database CHECK constraints.
+const (
+	maxStoredBody = 1 << 20
+	maxPathLength = 512
+)
+
+// storedHeaders are the response headers replayed with a stored response.
+var storedHeaders = []string{"Content-Type", "Location"}
+
+// Store persists idempotency records in PostgreSQL.
+type Store struct {
+	pool *pgxpool.Pool
+	ttl  time.Duration
+}
+
+// NewStore returns a store using pool.
+func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, ttl: TTL} }
+
+// ValidKey reports whether k is an acceptable key: 8-200 printable ASCII
+// characters without spaces.
+func ValidKey(k string) bool {
+	if len(k) < 8 || len(k) > 200 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		if k[i] < 0x21 || k[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+type record struct {
+	ID          int64
+	Status      string
+	RequestHash []byte
+	RespStatus  *int
+	RespHeaders map[string]string
+	RespBody    []byte
+	Expired     bool
+}
+
+func requestHash(r *http.Request, body []byte) []byte {
+	h := sha256.New()
+	h.Write([]byte(r.URL.RawQuery))
+	h.Write([]byte{0})
+	h.Write(body)
+	return h.Sum(nil)
+}
+
+// claim inserts an in_progress record; it returns the new record ID, or the
+// existing record when the key is already taken.
+func (s *Store) claim(ctx context.Context, principal uuid.UUID, method, path, key string, hash []byte) (int64, *record, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		var id int64
+		err := s.pool.QueryRow(ctx, `
+			INSERT INTO idempotency_keys (principal_id, method, path, key, request_hash, expires_at)
+			VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6::float8))
+			ON CONFLICT (principal_id, method, path, key) DO NOTHING
+			RETURNING id`, principal, method, path, key, hash, s.ttl.Seconds()).Scan(&id)
+		if err == nil {
+			return id, nil, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil, fmt.Errorf("idempotency: claim: %w", err)
+		}
+		var rec record
+		var headers []byte
+		err = s.pool.QueryRow(ctx, `
+			SELECT id, status, request_hash, response_status, response_headers, response_body, expires_at <= now()
+			FROM idempotency_keys WHERE principal_id = $1 AND method = $2 AND path = $3 AND key = $4`,
+			principal, method, path, key).Scan(&rec.ID, &rec.Status, &rec.RequestHash, &rec.RespStatus, &headers, &rec.RespBody, &rec.Expired)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // deleted concurrently; try again
+		}
+		if err != nil {
+			return 0, nil, fmt.Errorf("idempotency: load: %w", err)
+		}
+		if rec.Expired {
+			if _, err := s.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE id = $1 AND expires_at <= now()`, rec.ID); err != nil {
+				return 0, nil, fmt.Errorf("idempotency: delete expired: %w", err)
+			}
+			continue
+		}
+		if len(headers) > 0 {
+			if err := json.Unmarshal(headers, &rec.RespHeaders); err != nil {
+				return 0, nil, fmt.Errorf("idempotency: decode headers: %w", err)
+			}
+		}
+		return 0, &rec, nil
+	}
+	return 0, nil, errors.New("idempotency: could not claim key")
+}
+
+func (s *Store) complete(ctx context.Context, id int64, status int, headers map[string]string, body []byte) error {
+	h, err := json.Marshal(headers)
+	if err != nil {
+		return err
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE idempotency_keys
+		SET status = 'completed', response_status = $2, response_headers = $3::jsonb, response_body = $4, completed_at = now()
+		WHERE id = $1 AND status = 'in_progress'`, id, status, string(h), body)
+	if err != nil {
+		return fmt.Errorf("idempotency: complete: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("idempotency: record vanished before completion")
+	}
+	return nil
+}
+
+func (s *Store) release(ctx context.Context, id int64) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE id = $1 AND status = 'in_progress'`, id)
+	return err
+}
+
+// DeleteExpired removes expired records in batches; it returns how many
+// were deleted.
+func (s *Store) DeleteExpired(ctx context.Context) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM idempotency_keys WHERE id IN (
+			SELECT id FROM idempotency_keys WHERE expires_at <= now() LIMIT 10000)`)
+	if err != nil {
+		return 0, fmt.Errorf("idempotency: delete expired: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// recorder buffers a response so it can be stored before it is sent.
+type recorder struct {
+	w      http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (r *recorder) Header() http.Header { return r.w.Header() }
+
+func (r *recorder) WriteHeader(code int) {
+	// Informational (1xx) responses are not forwarded: the stored status must
+	// be the final one. The API's handlers never send them.
+	if code < 200 {
+		return
+	}
+	if r.status == 0 {
+		r.status = code
+	}
+}
+
+func (r *recorder) Write(b []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	return r.body.Write(b)
+}
+
+func conflict(msg string) *httpx.Error {
+	return httpx.NewError(http.StatusConflict, httpx.CodeConflict, msg)
+}
+
+// Middleware enforces the contract on the routes it wraps. It must run after
+// authentication: records are scoped to the authenticated principal.
+// Requests without the header pass through unchanged.
+func (s *Store) Middleware(log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := r.Header.Get(HeaderKey)
+			if key == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !ValidKey(key) {
+				httpx.WriteError(w, r, log, httpx.ErrInvalidRequest("Idempotency-Key must be 8-200 printable ASCII characters without spaces"))
+				return
+			}
+			if len(r.URL.Path) > maxPathLength {
+				// Mirrors the database CHECK, which would otherwise make the
+				// completion fail and block the key.
+				httpx.WriteError(w, r, log, httpx.ErrInvalidRequest("request path too long for Idempotency-Key"))
+				return
+			}
+			p, ok := authctx.From(r.Context())
+			if !ok {
+				httpx.WriteError(w, r, log, httpx.NewError(http.StatusUnauthorized, httpx.CodeUnauthenticated, "missing, invalid or expired access token"))
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				var tooLarge *http.MaxBytesError
+				if errors.As(err, &tooLarge) {
+					httpx.WriteError(w, r, log, httpx.ErrPayloadTooLarge())
+					return
+				}
+				httpx.WriteError(w, r, log, httpx.ErrInvalidRequest("could not read request body"))
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			hash := requestHash(r, body)
+
+			id, existing, err := s.claim(r.Context(), p.UserID, r.Method, r.URL.Path, key, hash)
+			if err != nil {
+				httpx.WriteError(w, r, log, err)
+				return
+			}
+			if existing != nil {
+				switch {
+				case !bytes.Equal(existing.RequestHash, hash):
+					httpx.WriteError(w, r, log, conflict("this Idempotency-Key was already used with a different request"))
+				case existing.Status != "completed":
+					e := conflict("a request with this Idempotency-Key is still being processed, or its outcome is unknown")
+					e.RetryAfter = "1"
+					w.Header().Set("Retry-After", "1")
+					httpx.WriteError(w, r, log, e)
+				default:
+					for k, v := range existing.RespHeaders {
+						w.Header().Set(k, v)
+					}
+					w.Header().Set(HeaderReplayed, "true")
+					w.WriteHeader(*existing.RespStatus)
+					_, _ = w.Write(existing.RespBody)
+				}
+				return
+			}
+
+			rec := &recorder{w: w}
+			finished := false
+			// Post-handler bookkeeping must not depend on the client still
+			// being connected.
+			bg, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			defer func() {
+				if finished {
+					return
+				}
+				// The handler panicked: nothing was sent, so allow a retry.
+				if err := s.release(bg, id); err != nil {
+					log.ErrorContext(r.Context(), "idempotency: release after panic failed", slog.String("error", err.Error()))
+				}
+			}()
+			next.ServeHTTP(rec, r)
+			finished = true
+			if rec.status == 0 {
+				rec.status = http.StatusOK
+			}
+
+			switch {
+			case rec.status >= 500:
+				if err := s.release(bg, id); err != nil {
+					log.ErrorContext(r.Context(), "idempotency: release failed", slog.String("error", err.Error()))
+				}
+			case rec.body.Len() > maxStoredBody:
+				// Cannot be replayed: keep the key blocked rather than allowing
+				// a second execution.
+				log.WarnContext(r.Context(), "idempotency: response too large to store; key stays blocked until expiry")
+			default:
+				headers := map[string]string{}
+				for _, h := range storedHeaders {
+					if v := w.Header().Get(h); v != "" {
+						headers[h] = v
+					}
+				}
+				body := rec.body.Bytes()
+				if body == nil {
+					body = []byte{} // pgx encodes a nil slice as NULL; 204 has an empty body
+				}
+				if err := s.complete(bg, id, rec.status, headers, body); err != nil {
+					// The operation ran; leaving the record in_progress blocks
+					// retries (409) instead of risking a duplicate.
+					log.ErrorContext(r.Context(), "idempotency: storing the response failed", slog.String("error", err.Error()))
+				}
+			}
+			w.WriteHeader(rec.status)
+			_, _ = w.Write(rec.body.Bytes())
+		})
+	}
+}
+
+// CleanupTask returns the periodic task that deletes expired records.
+func (s *Store) CleanupTask(log *slog.Logger) periodic.Task {
+	return periodic.Task{
+		Name:     "idempotency_cleanup",
+		Interval: time.Hour,
+		Run: func(ctx context.Context) error {
+			n, err := s.DeleteExpired(ctx)
+			if n > 0 {
+				log.InfoContext(ctx, "deleted expired idempotency records", slog.Int64("count", n))
+			}
+			return err
+		},
+	}
+}

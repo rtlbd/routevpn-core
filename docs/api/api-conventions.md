@@ -18,7 +18,9 @@ The contract is in [openapi.yaml](openapi.yaml) (canonical:
 - JSON bodies only: `Content-Type: application/json`. Anything else returns
   415 `unsupported_media_type`.
 - Unknown fields return 422 `validation_failed` (prevents silent client
-  typos and mass assignment).
+  typos and mass assignment). This is also why a `private_key` field on the
+  device endpoints is rejected: the API never accepts a private key, only
+  client-generated public keys.
 - Bodies are limited by `HTTP_MAX_BODY_BYTES` (default 1 MiB, Nginx 1 MiB)
   and return 413 `payload_too_large`.
 - Each request has a server deadline (`HTTP_REQUEST_TIMEOUT`, default 20s).
@@ -69,7 +71,8 @@ encodes the sort key of the last row (base64url JSON, not signed). Clients
 must treat it as opaque and send it with the same filters. When
 `next_cursor` is absent, there are no more pages. An out-of-range `limit` or
 an invalid `cursor` returns 422 `validation_failed`. Small bounded lists
-(roles, permissions, sessions) are not paginated and have no `pagination`
+(roles, permissions, sessions, the plan catalogue and admin plan list,
+devices, subscription history) are not paginated and have no `pagination`
 in `meta`.
 
 ## Filtering and sorting
@@ -80,22 +83,63 @@ endpoint.
 
 ## Idempotency
 
-POST endpoints that create resources or trigger side effects (connect, payment
-checkout, voucher redemption) accept an `Idempotency-Key` header (8–200
-chars, UUID recommended):
+Implemented in Phase 3 (`internal/platform/idempotency`,
+[ADR-0015](../architecture/architecture-decisions/0015-idempotency-key-store.md)).
+POST endpoints that create a resource or add time or capacity accept an
+`Idempotency-Key` request header that makes a retry safe. Exactly these
+endpoints honour it (`idempotentRoutes` in
+`internal/app/api/v1/routes.go`):
 
-- The first request with a key is processed, and its status and body are
-  stored for 24h, keyed by (principal, route, key).
-- Repeating the request with the same key and body returns the stored
-  response.
-- Repeating with the same key and a different body returns 409 `conflict`.
-- A request still in progress with the same key returns 409 `conflict` with
-  `Retry-After`.
+| Endpoint | Operation |
+|---|---|
+| `POST /api/v1/devices` | register a device |
+| `POST /api/v1/devices/{deviceID}/keys` | rotate a device's public key |
+| `POST /api/v1/admin/plans` | create a plan |
+| `POST /api/v1/admin/subscriptions` | grant a subscription |
+| `POST /api/v1/admin/subscriptions/{subscriptionID}/extend` | extend a subscription |
 
-(Not implemented yet: no Phase 2 endpoint processes `Idempotency-Key`, and
-the header is ignored if sent. It arrives with the first endpoint that needs
-it. Records will be kept in PostgreSQL, not Valkey, because they
-guard against duplicate side effects.)
+Every other endpoint ignores the header. Requests without the header are
+processed normally, with no idempotency protection. Future endpoints with
+side effects (VPN connect, payment checkout, voucher redemption, Phases 5
+and 6) will join this list when they are implemented.
+
+Behaviour:
+
+- **Key format.** 8–200 printable ASCII characters without spaces. Anything
+  else returns 400 `invalid_request`, as does a key sent to a request path
+  longer than 512 bytes. Generate a fresh UUID (v4) for each
+  logical operation and reuse it **only** to retry that same operation.
+- **Scope.** A key is scoped to the authenticated principal, the method and
+  the request path (with the actual IDs), so the same key used by another
+  account or on another path is a different record.
+- **First request.** It runs, and its response (status, body, and the
+  `Content-Type` and `Location` headers) is stored for **24 hours**.
+- **Replay.** Repeating the request with the same key and the same body
+  (byte-identical, and the same query string) returns the stored response
+  with `Idempotent-Replayed: true`, without running the operation again.
+  The body is the original one, including its `meta.request_id`; the
+  `X-Request-ID` header is the retry's own. Only `Content-Type` and
+  `Location` are restored from the stored response.
+- **4xx responses are stored and replayed too.** Every non-5xx response is
+  kept, not only successes. A retry of a 409 `device_limit_reached` with the
+  same key returns the same 409 even if a device slot has been freed in the
+  meantime, and a replayed 422 stays a 422. After changing state or fixing
+  the request, send it with a **new** key.
+- **5xx responses are not stored**, so a retry with the same key runs the
+  request again.
+- **Different body.** The same key with a different body (or query string)
+  returns 409 `conflict` ("this Idempotency-Key was already used with a
+  different request").
+- **In progress or unknown outcome.** While the first request is still
+  running, or when the server could not record its outcome (for example the
+  process stopped after the operation committed), a request with the same
+  key returns 409 `conflict` with `Retry-After: 1`. The operation is never
+  run a second time while its outcome is unknown; such a key stays blocked
+  until it expires.
+- After 24 hours the record expires and the key can be used again as new.
+
+Records are kept in PostgreSQL, not Valkey, because they guard against
+duplicate side effects.
 
 ## Authentication and authorization
 
@@ -110,8 +154,8 @@ stays valid, so clients must branch on `error.code`
 caller's account (403 `mfa_enrollment_required`), and refuse with 403
 `forbidden` actions on the caller's own account or on an account holding
 permissions the caller lacks. Resources of other accounts that the caller
-may not see (e.g. another account's session) return 404 `not_found`, so
-their existence is not revealed.
+may not see (e.g. another account's session or device) return 404
+`not_found`, so their existence is not revealed.
 
 ## Rate limiting
 
@@ -120,7 +164,8 @@ their existence is not revealed.
 - Application: per-account, per-address and per-IP limits for sensitive
   endpoints in Valkey (Phase 2: registration, login, MFA verification,
   refresh, e-mail and reset tokens, password and 2FA changes, account
-  deletion; voucher redemption follows in Phase 6). They return the same 429
+  deletion; Phase 3: device registration and device key rotation, 10 per
+  hour per account each; voucher redemption follows in Phase 6). They return the same 429
   format with `Retry-After` in whole seconds (rounded up, at least 1). They
   fail closed: when Valkey is unavailable the request is refused with 503
   `service_unavailable` and `Retry-After: 5`. Limits per endpoint:
@@ -133,12 +178,16 @@ their existence is not revealed.
 | `X-Request-ID` | response | Always set. Assigned by Nginx (32 hex characters) or the API. Inbound values from clients are not trusted. |
 | `WWW-Authenticate` | response | On 401 `unauthenticated`: `Bearer realm="routevpn"` (with `error="invalid_token"` when a token was rejected) |
 | `X-Correlation-ID` | both | Optional inbound (validated). Propagated to jobs. |
-| `Idempotency-Key` | request | See above (not implemented yet) |
-| `Retry-After` | response | 429 and some 503 responses |
+| `Idempotency-Key` | request | Optional, on the POST endpoints listed in [Idempotency](#idempotency) (ignored elsewhere). 8–200 printable ASCII characters without spaces; use a new UUID per logical operation. |
+| `Idempotent-Replayed` | response | `true` when the response is a stored replay of an earlier request with the same `Idempotency-Key`. Absent otherwise. |
+| `Retry-After` | response | 429, some 503 responses, and 409 `conflict` while a request with the same `Idempotency-Key` is in progress (`1`) |
 | Security headers | response | `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Cache-Control: no-store`, COOP/CORP, `Permissions-Policy`, HSTS (Nginx TLS) |
 
 ## CORS
 
 Disabled by default. `HTTP_CORS_ALLOWED_ORIGINS` lists exact origins (no
 wildcard; `https` only in production). Credentials are never allowed.
+Allowed request headers include `Idempotency-Key`; exposed response headers
+are `X-Request-ID`, `X-Correlation-ID`, `Retry-After`, `Location` and
+`Idempotent-Replayed`.
 Preflight from a non-listed origin returns 403.

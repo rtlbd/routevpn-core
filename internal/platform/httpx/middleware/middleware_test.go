@@ -209,6 +209,9 @@ func TestCORS(t *testing.T) {
 	if rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 		t.Fatal("credentials must never be allowed")
 	}
+	if exp := rec.Header().Get("Access-Control-Expose-Headers"); !strings.Contains(exp, "Idempotent-Replayed") || !strings.Contains(exp, "Location") {
+		t.Fatalf("exposed headers: %q", exp)
+	}
 
 	// Disallowed simple request: no CORS headers (browser blocks the read).
 	r = httptest.NewRequest(http.MethodGet, "/", nil)

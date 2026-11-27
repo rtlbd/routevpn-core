@@ -19,6 +19,8 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/cache"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
@@ -26,9 +28,11 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/health"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx/middleware"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/server"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/migrations"
@@ -158,9 +162,10 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	adminSvc := admin.NewService(pool)
 	rbac := adminSvc.Repo()
 	usersSvc := users.NewService(pool, rbac, auth.Repository{}, rbac)
+	limiter := ratelimit.New(vk, reg)
 	authSvc, err := auth.NewService(auth.Config{
 		Pool: pool, Hasher: hasher, Tokens: tokens, SecretBox: box,
-		Limiter:     ratelimit.New(vk, reg),
+		Limiter:     limiter,
 		Permissions: rbac, Roles: rbac, Accounts: usersSvc,
 		RefreshTTL: cfg.Auth.RefreshTokenTTL, SessionMaxAge: cfg.Auth.SessionMaxAge,
 		TOTPIssuer: cfg.Auth.TOTPIssuer, DefaultRole: admin.RoleCustomer, Log: log, Registerer: reg,
@@ -170,7 +175,15 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	}
 	log.Info("access token signing key loaded", slog.String("kid", tokens.KeyID()),
 		slog.Int("previous_keys", len(cfg.Auth.PreviousPublicKeys)))
-	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool}, nil
+	plansSvc := plans.NewService(pool)
+	subsSvc := subscriptions.NewService(pool, usersSvc, log, reg)
+	devicesSvc := devices.NewService(pool, usersSvc, limiter, reg)
+	// Account suspension and deletion revoke VPN access and end the
+	// subscription in the same transaction.
+	usersSvc.AddLifecycleHook(subsSvc)
+	usersSvc.AddLifecycleHook(devicesSvc)
+	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
+		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Idempotency: idempotency.NewStore(pool)}, nil
 }
 
 // runServers serves public and ops until ctx is cancelled or one fails, then

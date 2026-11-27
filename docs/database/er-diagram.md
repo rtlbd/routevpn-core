@@ -188,12 +188,139 @@ outlive the users they refer to (users are anonymised, not hard-deleted). The
 table is append-only (UPDATE, DELETE and TRUNCATE are rejected by triggers)
 and hash-chained through `prev_hash`/`hash`.
 
+## Implemented (Phase 3: plans, subscriptions, devices, idempotency)
+
+Migrations `00006_idempotency_keys`, `00007_plans`, `00008_subscriptions`,
+`00009_devices` (`00010_entitlement_permissions` only seeds permissions).
+Relationship labels give the FK column and its `ON DELETE` rule; `users` is
+the Phase 2 table above. Columns, constraints and indexes:
+[schema-reference.md](schema-reference.md#00006_idempotency_keys).
+
+```mermaid
+erDiagram
+  users ||--o{ idempotency_keys : "principal_id, CASCADE"
+  plans ||--o{ plan_prices : "plan_id, CASCADE"
+  plans ||--o{ subscriptions : "plan_id, RESTRICT"
+  users ||--o{ subscriptions : "user_id, RESTRICT (one current)"
+  users |o--o{ subscriptions : "granted_by, SET NULL"
+  subscriptions ||--o{ subscription_history : "subscription_id, RESTRICT"
+  users ||--o{ devices : "user_id, RESTRICT"
+  users |o--o{ devices : "revoked_by, SET NULL"
+  devices ||--o{ device_keys : "device_id, RESTRICT (one active)"
+  users {
+    uuid id PK
+  }
+  idempotency_keys {
+    bigint id PK
+    uuid principal_id FK "unique with method, path, key"
+    text method "POST|PUT|PATCH|DELETE"
+    text path
+    text key "8-200 printable ASCII"
+    bytea request_hash "32 bytes"
+    text status "in_progress|completed"
+    int response_status "200-499, never 5xx"
+    jsonb response_headers
+    bytea response_body "max 1 MiB"
+    timestamptz created_at
+    timestamptz completed_at
+    timestamptz expires_at
+  }
+  plans {
+    uuid id PK
+    text code UK
+    text name
+    text description
+    text status "active|archived"
+    boolean public
+    int duration_days "1-3660"
+    int device_limit "1-100"
+    bigint bandwidth_limit_bytes "NULL = unlimited"
+    text tier
+    text_array allowed_regions "empty = every region"
+    int sort_order
+    timestamptz archived_at
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  plan_prices {
+    uuid plan_id PK, FK
+    text currency PK "ISO 4217"
+    bigint amount_minor "minor units"
+  }
+  subscriptions {
+    uuid id PK
+    uuid user_id FK "one active or suspended per user"
+    uuid plan_id FK
+    text status "active|suspended|expired|cancelled"
+    text source "admin"
+    text plan_code "snapshot"
+    text plan_name "snapshot"
+    int duration_days "snapshot"
+    int device_limit "snapshot"
+    bigint bandwidth_limit_bytes "snapshot"
+    text tier "snapshot"
+    text_array allowed_regions "snapshot"
+    timestamptz starts_at
+    timestamptz ends_at
+    boolean cancel_at_period_end
+    timestamptz suspended_at
+    text suspend_reason
+    timestamptz ended_at
+    text end_reason
+    uuid granted_by FK "nullable"
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  subscription_history {
+    bigint id PK
+    uuid subscription_id FK
+    text event
+    text from_status
+    text to_status
+    timestamptz ends_at_before
+    timestamptz ends_at_after
+    text actor_type "user|system"
+    uuid actor_id "no FK"
+    text reason
+    timestamptz occurred_at
+  }
+  devices {
+    uuid id PK
+    uuid user_id FK
+    text name
+    text platform "android|ios|windows|macos|linux"
+    text app_version
+    text status "active|revoked"
+    timestamptz revoked_at
+    text revoked_reason "user|admin|account_deleted"
+    uuid revoked_by FK "nullable"
+    timestamptz last_seen_at
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  device_keys {
+    uuid id PK
+    uuid device_id FK "one active per device"
+    bytea public_key UK "32 bytes, never reused"
+    timestamptz created_at
+    timestamptz revoked_at "NULL = active"
+    text revoked_reason "rotated|device_revoked"
+  }
+```
+
+`allowed_regions` is `text[]` (written `text_array` because Mermaid types
+cannot contain brackets). `subscription_history.actor_id` declares no foreign
+key. `subscription_history` is append-only (UPDATE, DELETE and TRUNCATE are
+rejected by triggers). `device_keys.public_key` is unique across all rows,
+including revoked ones.
+
 ## Planned domain model
 
 **Design only.** Columns are finalised in each phase's migration, and the
-diagram is updated in the same change. Phase 2 entities are implemented (see
-above); the implemented model adds token, MFA and recovery-code tables, and
-`audit_logs.actor_id` has no foreign key.
+diagram is updated in the same change. Phase 2 and Phase 3 entities are
+implemented (see above); the implemented model adds token, MFA and
+recovery-code tables, `plan_prices` and `idempotency_keys`, and
+`audit_logs.actor_id` and `subscription_history.actor_id` have no foreign key.
 
 ```mermaid
 erDiagram
@@ -236,7 +363,7 @@ erDiagram
 | Entity group | Phase | Module doc |
 |---|---|---|
 | users, user_profiles, user_sessions, refresh_tokens, roles, permissions, role_permissions, audit_logs (**implemented**, with email_verification_tokens, password_reset_tokens, mfa_challenges, user_totp, user_recovery_codes, user_roles) | 2 | auth, users, admin-rbac, audit-logs |
-| plans, subscriptions, subscription_history, devices, device_keys | 3 | plans, subscriptions, devices |
+| plans, subscriptions, subscription_history, devices, device_keys (**implemented**, with plan_prices, idempotency_keys) | 3 | plans, subscriptions, devices |
 | vpn_nodes, vpn_node_health, vpn_node_capacity | 4 | nodes |
 | ip_pools, ip_allocations, vpn_allocations, vpn_peers, provisioning_jobs, provisioning_events, vpn_sessions | 5 | ipam, vpn-provisioning, sessions |
 | usage_snapshots, usage_ledger, payments, transactions, invoices, resellers, reseller_wallets, reseller_transactions, voucher_batches, vouchers, voucher_redemptions, notifications | 6 | usage, payments, billing, reseller, vouchers, notifications |

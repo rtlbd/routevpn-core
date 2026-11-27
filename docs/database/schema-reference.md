@@ -493,3 +493,379 @@ Seeded rows: none.
 
 Down: drops `audit_logs` (with its triggers), then the function
 `audit_logs_reject_change()`.
+
+---
+
+## 00006_idempotency_keys
+
+File: `migrations/00006_idempotency_keys.sql`. Design:
+[api-conventions](../api/api-conventions.md#idempotency),
+[ADR-0015](../architecture/architecture-decisions/0015-idempotency-key-store.md).
+
+### `idempotency_keys`
+
+One row per (principal, method, path, key). The first request inserts the row
+as `in_progress`; on completion the response (status, selected headers, body)
+is stored and replayed for repeats until `expires_at` (the application sets
+24 hours). Kept in PostgreSQL, not Valkey, because the rows guard against
+duplicate side effects. Written by `internal/platform/idempotency`.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint identity | no | | PK |
+| `principal_id` | uuid | no | | FK → `users(id)` **ON DELETE CASCADE** |
+| `method` | text | no | | `POST`, `PUT`, `PATCH`, `DELETE` |
+| `path` | text | no | | Request path, 1…512 chars |
+| `key` | text | no | | The `Idempotency-Key` header: 8…200 printable ASCII characters without spaces (`^[\x21-\x7e]{8,200}$`) |
+| `request_hash` | bytea | no | | Exactly 32 bytes (SHA-256 of the query string and body, computed by the application) |
+| `status` | text | no | `'in_progress'` | `in_progress`, `completed` |
+| `response_status` | integer | yes | | 200…499. 5xx responses are never stored, so a retry can succeed. |
+| `response_headers` | jsonb | yes | | Must be an object |
+| `response_body` | bytea | yes | | ≤ 1048576 bytes (1 MiB) |
+| `created_at` | timestamptz | no | `now()` | |
+| `completed_at` | timestamptz | yes | | |
+| `expires_at` | timestamptz | no | | `> created_at` |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `idempotency_keys_method_valid` | Method enum |
+| `idempotency_keys_path_length` | `length(path)` 1…512 |
+| `idempotency_keys_key_format` | `key ~ '^[\x21-\x7e]{8,200}$'` |
+| `idempotency_keys_hash_length` | `octet_length(request_hash) = 32` |
+| `idempotency_keys_status_valid` | Status enum |
+| `idempotency_keys_completed_consistency` | `completed` ⇔ (`response_status`, `response_body`, `response_headers` and `completed_at` all NOT NULL) |
+| `idempotency_keys_response_status_range` | `response_status IS NULL OR` 200…499 |
+| `idempotency_keys_response_headers_object` | `jsonb_typeof = 'object'` when set |
+| `idempotency_keys_response_body_size` | `octet_length(response_body) <= 1048576` when set |
+| `idempotency_keys_expiry_after_creation` | `expires_at > created_at` |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `idempotency_keys_pkey` | `(id)` | completion, release |
+| `idempotency_keys_scope_uq` | UNIQUE `(principal_id, method, path, key)` | claim (`ON CONFLICT … DO NOTHING`), lookup; also the FK cascade from `users` |
+| `idempotency_keys_expires_idx` | `(expires_at)` | expiry cleanup |
+
+Triggers: none. Seeded rows: none.
+
+Down: drops `idempotency_keys`.
+
+---
+
+## 00007_plans
+
+File: `migrations/00007_plans.sql`. Design: [plans](../modules/plans.md).
+
+A plan defines what a subscription grants. Plans are archived, not deleted,
+once referenced (`subscriptions.plan_id` is `ON DELETE RESTRICT`, migration
+00008). Subscriptions snapshot the plan's limits at activation, so editing a
+plan never changes existing contracts. Money is stored as integer minor units
+(`bigint`) with an ISO 4217 code.
+
+### Function `plan_regions_valid(regions text[]) → boolean`
+
+`LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE`. True when the array has at most
+50 elements, contains no NULL element, and every element matches
+`^[a-z]{2}(-[a-z0-9]{1,16})?$` (e.g. `sg`, `us-east`); an empty array is
+valid, and has no duplicate elements. Used by `plans_regions_valid` and
+`subscriptions_regions_valid` (00008). The application also de-duplicates and
+sorts before writing.
+
+### `plans`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. |
+| `code` | text | no | | `^[a-z0-9][a-z0-9-]{1,49}$` (2…50 chars). Unique. |
+| `name` | text | no | | 1…100 chars |
+| `description` | text | no | `''` | ≤ 1000 chars |
+| `status` | text | no | `'active'` | `active`, `archived` |
+| `public` | boolean | no | `true` | Listed in the public catalogue |
+| `duration_days` | integer | no | | 1…3660 |
+| `device_limit` | integer | no | | 1…100 |
+| `bandwidth_limit_bytes` | bigint | yes | | NULL = unlimited; otherwise > 0. Applies per subscription term. |
+| `tier` | text | no | `'standard'` | `^[a-z][a-z0-9_-]{0,31}$` |
+| `allowed_regions` | text[] | no | `'{}'` | Empty = every region. `plan_regions_valid(allowed_regions)`. |
+| `sort_order` | integer | no | 0 | −1000…1000 |
+| `archived_at` | timestamptz | yes | | Set exactly when `status = 'archived'` |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | `updated_at` maintained by trigger `plans_set_updated_at` |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `plans_code_format` | Code format above |
+| `plans_name_length` | `length(name)` 1…100 |
+| `plans_description_length` | `length(description) <= 1000` |
+| `plans_status_valid` | Status enum |
+| `plans_archived_consistency` | `archived` ⇔ `archived_at IS NOT NULL` |
+| `plans_duration_range` | `duration_days` 1…3660 |
+| `plans_device_limit_range` | `device_limit` 1…100 |
+| `plans_bandwidth_positive` | `bandwidth_limit_bytes IS NULL OR > 0` |
+| `plans_tier_format` | Tier format above |
+| `plans_regions_valid` | `plan_regions_valid(allowed_regions)` |
+| `plans_sort_order_range` | `sort_order` −1000…1000 |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `plans_pkey` | `(id)` | lookups |
+| `plans_code_uq` | UNIQUE `(code)` | uniqueness (mapped to "code taken" by the application) |
+| `plans_catalogue_idx` | `(sort_order, name, id) WHERE status = 'active' AND public` | public catalogue (same order as the query) |
+
+### `plan_prices`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `plan_id` | uuid | no | | FK → `plans(id)` **ON DELETE CASCADE** |
+| `currency` | text | no | | ISO 4217 code, `^[A-Z]{3}$` |
+| `amount_minor` | bigint | no | | Integer minor units (cents, paisa), 0…1000000000000 |
+
+PK `(plan_id, currency)` (one price per currency; its index also serves
+lookups by `plan_id`). Constraints: `plan_prices_currency_format`,
+`plan_prices_amount_range` (rules above).
+
+Triggers: `plans_set_updated_at` (`BEFORE UPDATE … FOR EACH ROW EXECUTE FUNCTION set_updated_at()`).
+
+Seeded rows: none.
+
+Down: drops `plan_prices`, `plans`, then the function `plan_regions_valid(text[])`.
+
+---
+
+## 00008_subscriptions
+
+File: `migrations/00008_subscriptions.sql`. Design: [subscriptions](../modules/subscriptions.md).
+
+A subscription is an entitlement to VPN service for a period. Its status is
+derived only from server-side records, never from client input. At most one
+current (`active` or `suspended`) subscription exists per user. Every state
+change appends a row to `subscription_history` in the same transaction.
+
+### `subscriptions`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. |
+| `user_id` | uuid | no | | FK → `users(id)` **ON DELETE RESTRICT** |
+| `plan_id` | uuid | no | | FK → `plans(id)` **ON DELETE RESTRICT** (a referenced plan cannot be deleted) |
+| `status` | text | no | | `active`, `suspended`, `expired`, `cancelled` |
+| `source` | text | no | | Only `admin` for now (payments and vouchers add theirs in Phase 6) |
+| `plan_code` | text | no | | Snapshot of `plans.code` at activation |
+| `plan_name` | text | no | | Snapshot of `plans.name` |
+| `duration_days` | integer | no | | Snapshot. 1…3660. |
+| `device_limit` | integer | no | | Snapshot. 1…100. |
+| `bandwidth_limit_bytes` | bigint | yes | | Snapshot. NULL = unlimited; otherwise > 0. |
+| `tier` | text | no | | Snapshot (no format CHECK here) |
+| `allowed_regions` | text[] | no | | Snapshot (no default). `plan_regions_valid(allowed_regions)`. |
+| `starts_at` | timestamptz | no | | |
+| `ends_at` | timestamptz | no | | `> starts_at`. Moved by extensions. |
+| `cancel_at_period_end` | boolean | no | `false` | Cancellation scheduled for `ends_at` |
+| `suspended_at` | timestamptz | yes | | Set exactly when `status = 'suspended'` |
+| `suspend_reason` | text | yes | | Set exactly when `suspended_at` is set. 1…500 chars. |
+| `ended_at` | timestamptz | yes | | Set exactly when `status` is `expired` or `cancelled` |
+| `end_reason` | text | yes | | Set exactly when `ended_at` is set. `expired`, `cancelled`, `cancelled_at_period_end`, `account_deleted`. |
+| `granted_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | `updated_at` maintained by trigger `subscriptions_set_updated_at` |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `subscriptions_status_valid` | Status enum |
+| `subscriptions_source_valid` | `source IN ('admin')` |
+| `subscriptions_period_valid` | `ends_at > starts_at` |
+| `subscriptions_device_limit_range` | `device_limit` 1…100 |
+| `subscriptions_duration_range` | `duration_days` 1…3660 |
+| `subscriptions_bandwidth_positive` | `bandwidth_limit_bytes IS NULL OR > 0` |
+| `subscriptions_regions_valid` | `plan_regions_valid(allowed_regions)` |
+| `subscriptions_suspended_consistency` | `suspended` ⇔ `suspended_at IS NOT NULL`, and `suspended_at` and `suspend_reason` both NULL or both set |
+| `subscriptions_ended_consistency` | (`expired` or `cancelled`) ⇔ `ended_at IS NOT NULL`, and `ended_at` and `end_reason` both NULL or both set |
+| `subscriptions_end_reason_valid` | End-reason enum |
+| `subscriptions_end_reason_matches_status` | `expired` ⇒ `end_reason = 'expired'`; `cancelled` ⇒ `end_reason IN ('cancelled', 'cancelled_at_period_end', 'account_deleted')` |
+| `subscriptions_plan_code_format` | Snapshot `plan_code ~ '^[a-z0-9][a-z0-9-]{1,49}$'` (same rule as `plans.code`) |
+| `subscriptions_plan_name_length` | Snapshot `plan_name` 1…100 characters |
+| `subscriptions_tier_format` | Snapshot `tier ~ '^[a-z][a-z0-9_-]{0,31}$'` (same rule as `plans.tier`) |
+| `subscriptions_suspend_reason_length` | `suspend_reason IS NULL OR length` 1…500 |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `subscriptions_pkey` | `(id)` | lookups, `FOR UPDATE` locking |
+| `subscriptions_one_current_per_user_uq` | UNIQUE `(user_id) WHERE status IN ('active', 'suspended')` | invariant: at most one current subscription per user (violation mapped to "already has a current subscription"); current-subscription lookup |
+| `subscriptions_user_idx` | `(user_id, created_at DESC, id DESC)` | a user's subscriptions, newest first; FK from `users` |
+| `subscriptions_list_idx` | `(created_at DESC, id DESC)` | admin listing, newest first |
+| `subscriptions_due_idx` | `(ends_at) WHERE status IN ('active', 'suspended')` | expiry sweep |
+| `subscriptions_plan_idx` | `(plan_id)` | FK `RESTRICT` check on plan deletion |
+| `subscriptions_granted_by_idx` | `(granted_by) WHERE granted_by IS NOT NULL` | FK `ON DELETE SET NULL` |
+
+### `subscription_history`
+
+Append-only log of state changes.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint identity | no | | PK. Event order. |
+| `subscription_id` | uuid | no | | FK → `subscriptions(id)` **ON DELETE RESTRICT** |
+| `event` | text | no | | `activated`, `extended`, `suspended`, `reactivated`, `cancellation_scheduled`, `cancellation_withdrawn`, `cancelled`, `expired` |
+| `from_status` | text | yes | | Subscription status enum; NULL for activation |
+| `to_status` | text | no | | Subscription status enum |
+| `ends_at_before` | timestamptz | yes | | |
+| `ends_at_after` | timestamptz | no | | |
+| `actor_type` | text | no | | `user`, `system` |
+| `actor_id` | uuid | yes | | Set exactly when `actor_type = 'user'`. **No foreign key**, as in `audit_logs`: history records who acted and must not depend on the actor's account row. |
+| `reason` | text | yes | | 1…500 chars |
+| `occurred_at` | timestamptz | no | `now()` | |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `subscription_history_event_valid` | Event enum |
+| `subscription_history_status_valid` | `to_status` in the status enum; `from_status` NULL or in the status enum |
+| `subscription_history_actor_valid` | `actor_type IN ('user', 'system')` and `actor_type = 'user'` ⇔ `actor_id IS NOT NULL` |
+| `subscription_history_reason_length` | `reason IS NULL OR length` 1…500 |
+
+Indexes: `subscription_history_subscription_idx` `(subscription_id, id)` (a
+subscription's history in order; FK from `subscriptions`).
+
+Triggers:
+
+| Name | Table | Fires | Effect |
+|---|---|---|---|
+| `subscriptions_set_updated_at` | `subscriptions` | `BEFORE UPDATE … FOR EACH ROW` | `set_updated_at()` |
+| `subscription_history_no_update_delete` | `subscription_history` | `BEFORE UPDATE OR DELETE … FOR EACH ROW` | Raises `subscription_history is append-only: <op> is not allowed` with SQLSTATE `42501` (`insufficient_privilege`) |
+| `subscription_history_no_truncate` | `subscription_history` | `BEFORE TRUNCATE … FOR EACH STATEMENT` | Same |
+
+The two append-only triggers call the trigger function
+`subscription_history_reject_change()` (plpgsql), created by this migration.
+
+Seeded rows: none.
+
+Down: drops `subscription_history` (with its triggers), the function
+`subscription_history_reject_change()`, then `subscriptions`.
+
+---
+
+## 00009_devices
+
+File: `migrations/00009_devices.sql`. Design: [devices](../modules/devices.md),
+[ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md).
+
+The Core stores only client-generated public keys: 32-byte canonical X25519
+u-coordinates, validated in `internal/devices` (the database checks only the
+length). A public key is never reused, not even after revocation. A device has
+at most one active key.
+
+### `devices`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. |
+| `user_id` | uuid | no | | FK → `users(id)` **ON DELETE RESTRICT** |
+| `name` | text | no | | 1…64 chars |
+| `platform` | text | no | | `android`, `ios`, `windows`, `macos`, `linux` |
+| `app_version` | text | yes | | `^[0-9A-Za-z.+_-]{1,32}$` |
+| `status` | text | no | `'active'` | `active`, `revoked` |
+| `revoked_at` | timestamptz | yes | | Set exactly when `status = 'revoked'` |
+| `revoked_reason` | text | yes | | Set exactly when `revoked_at` is set. `user`, `admin`, `account_deleted`. |
+| `revoked_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `last_seen_at` | timestamptz | yes | | |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | `updated_at` maintained by trigger `devices_set_updated_at` |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `devices_name_length` | `length(name)` 1…64 |
+| `devices_platform_valid` | Platform enum |
+| `devices_app_version_format` | `app_version IS NULL` or the format above |
+| `devices_status_valid` | Status enum |
+| `devices_revoked_consistency` | `revoked` ⇔ `revoked_at IS NOT NULL`, and `revoked_at` and `revoked_reason` both NULL or both set |
+| `devices_revoked_reason_valid` | Reason enum |
+| `devices_revoked_by_only_when_revoked` | `revoked_by IS NULL OR status = 'revoked'` |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `devices_pkey` | `(id)` | lookups, `FOR UPDATE` locking |
+| `devices_user_active_idx` | `(user_id) WHERE status = 'active'` | counting a user's active devices (device limit) |
+| `devices_user_idx` | `(user_id, created_at DESC, id DESC)` | a user's devices, newest first; FK from `users` |
+| `devices_revoked_by_idx` | `(revoked_by) WHERE revoked_by IS NOT NULL` | FK `ON DELETE SET NULL` |
+
+### `device_keys`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. |
+| `device_id` | uuid | no | | FK → `devices(id)` **ON DELETE RESTRICT** |
+| `public_key` | bytea | no | | Exactly 32 bytes. Unique across all rows, revoked or not. |
+| `created_at` | timestamptz | no | `now()` | |
+| `revoked_at` | timestamptz | yes | | NULL = the device's active key |
+| `revoked_reason` | text | yes | | Set exactly when `revoked_at` is set. `rotated`, `device_revoked`. |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `device_keys_public_key_length` | `octet_length(public_key) = 32` |
+| `device_keys_revoked_consistency` | `revoked_at` and `revoked_reason` both NULL or both set |
+| `device_keys_revoked_reason_valid` | Reason enum |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `device_keys_pkey` | `(id)` | lookups |
+| `device_keys_public_key_uq` | UNIQUE `(public_key)`, **not partial** | a key is unique forever: a revoked key is never accepted again (violation mapped to "key already registered") |
+| `device_keys_one_active_per_device_uq` | UNIQUE `(device_id) WHERE revoked_at IS NULL` | invariant: at most one active key per device; active-key join |
+| `device_keys_device_idx` | `(device_id, created_at DESC)` | a device's keys, newest first; FK from `devices` |
+
+Triggers: `devices_set_updated_at` (`BEFORE UPDATE … FOR EACH ROW EXECUTE FUNCTION set_updated_at()`).
+`device_keys` has no `updated_at`.
+
+Seeded rows: none.
+
+Down: drops `device_keys`, then `devices`.
+
+---
+
+## 00010_entitlement_permissions
+
+File: `migrations/00010_entitlement_permissions.sql`. Design:
+[admin-rbac](../modules/admin-rbac.md), [plans](../modules/plans.md),
+[subscriptions](../modules/subscriptions.md), [devices](../modules/devices.md).
+
+No schema change. Extends the permission catalogue seeded in 00004 (kept equal
+to `internal/admin/permissions.go` by `TestCatalogueMatchesDatabase`) and
+grants the new permissions to system roles.
+
+Seeded permissions (6, 17 in total):
+
+| Permission | Description |
+|---|---|
+| `plans:read` | View all plans, including archived and non-public ones |
+| `plans:write` | Create and edit plans and their prices |
+| `subscriptions:read` | View users' subscriptions and their history |
+| `subscriptions:write` | Grant, extend, suspend, reactivate and cancel subscriptions |
+| `devices:read` | View users' devices |
+| `devices:revoke` | Revoke users' devices |
+
+Grants (`role_permissions`):
+
+| Role | Receives |
+|---|---|
+| `superadmin` | all six |
+| `admin` | all six |
+| `support` | `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke` |
+| `reseller`, `customer` | none |
+
+Down: deletes the `role_permissions` rows for the six permissions first (the
+FK from `role_permissions.permission` is `ON DELETE RESTRICT`), then the six
+`permissions` rows.

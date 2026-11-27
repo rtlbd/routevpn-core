@@ -1,29 +1,45 @@
 # Known Limitations
 
-Kept current at the end of each phase. As of **Phase 2**:
+Kept current at the end of each phase. As of **Phase 3**:
 
 ## Functional scope
 
-- Implemented: authentication, users, RBAC, audit logging (Phase 2) and the
-  foundation (Phase 1). Subscriptions, devices, nodes, provisioning, usage,
-  billing, payments, resellers, vouchers and notifications are designed
-  (module docs) but **not implemented**; their packages contain only `doc.go`.
-- The worker runs the authentication e-mail jobs and the hourly `auth_cleanup`
-  task. ProvisionPeer, RevokePeer, ReconcileNode, CollectUsage,
-  ExpireSubscription and ProcessPayment arrive with their modules.
+- Implemented: foundation (Phase 1); authentication, users, RBAC, audit log
+  (Phase 2); plans, subscriptions, devices, Idempotency-Key (Phase 3). Nodes,
+  provisioning, usage, billing, payments, resellers, vouchers and
+  notifications are designed (module docs) but **not implemented**.
+- The worker runs the authentication e-mail jobs, `subscriptions.expire`,
+  and the periodic tasks `auth_cleanup`, `subscription_expiry_sweep` and
+  `idempotency_cleanup`. ProvisionPeer, RevokePeer, ReconcileNode,
+  CollectUsage and ProcessPayment arrive with their modules.
 - The gRPC Agent contract is a design document. No `.proto` file, no gRPC
   server, no mTLS yet (Phase 4).
 
+## Entitlements (Phase 3)
+
+- **No VPN access exists yet**, so nothing is enforced on nodes:
+  `vpn.revoke_peers` jobs wait on the `provisioning` queue for the Phase 5
+  handlers (excluded from the job-backlog alert until then).
+- Subscriptions are activated only by administrators. Payments, vouchers,
+  customer self-service renewal and expiry reminders are Phase 6. No plan
+  changes (upgrade/downgrade) of a current subscription; no future start dates.
+- Bandwidth limits, tiers and regions are stored and snapshotted but not
+  enforced (usage ledger: Phase 6; node selection: Phase 5).
+- `devices.last_seen_at` is not tracked yet (session telemetry, Phase 5).
+- Device listings return at most 500 devices; subscription history at most
+  1000 entries (far above realistic sizes).
+- Idempotency-Key covers the endpoints listed in
+  [api-conventions.md](../api/api-conventions.md#idempotency), not the Phase 2
+  endpoints. A crash between a handler's commit and storing its response
+  blocks that key for 24 hours (accepted risk A8).
+
 ## Identity (Phase 2)
 
-- **`Idempotency-Key` is not implemented** for any endpoint yet (the header is
-  declared in OpenAPI for later use). It arrives with the first endpoints that
-  create billable state (Phase 3).
 - Changing the e-mail address is not supported (needs verification of the new
   address).
 - Invitations create a `customer`; other roles are assigned in a second call
   (`PUT /admin/users/{id}/roles`).
-- Reseller scoping is not implemented; the `reseller` role grants nothing yet.
+- Reseller scoping is not implemented (Phase 6); the `reseller` role grants nothing yet.
 - Audit chain verification is a CLI command (`admin audit-verify`), not a
   scheduled worker task; schedule it externally. The chain does not protect
   against a database superuser rewriting it end to end.

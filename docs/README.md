@@ -34,15 +34,15 @@ Status legend used throughout: **Implemented** (code and tests exist),
 |---|---|
 | [auth.md](modules/auth.md) | **Implemented** (Phase 2) |
 | [users.md](modules/users.md) | **Implemented** (Phase 2) |
-| [admin-rbac.md](modules/admin-rbac.md) | **Implemented** (Phase 2; reseller scoping in Phase 3) |
+| [admin-rbac.md](modules/admin-rbac.md) | **Implemented** (Phase 2; reseller scoping in Phase 6) |
 | [audit-logs.md](modules/audit-logs.md) | **Implemented** (Phase 2) |
-| [plans.md](modules/plans.md) | Planned (Phase 3) |
-| [subscriptions.md](modules/subscriptions.md) | Planned (Phase 3) |
-| [devices.md](modules/devices.md) | Planned (Phase 3) |
+| [plans.md](modules/plans.md) | **Implemented** (Phase 3) |
+| [subscriptions.md](modules/subscriptions.md) | **Implemented** (Phase 3; payment and voucher activation in Phase 6) |
+| [devices.md](modules/devices.md) | **Implemented** (Phase 3; last-seen tracking in Phase 5) |
 | [nodes.md](modules/nodes.md) | Planned (Phase 4) |
 | [scheduler.md](modules/scheduler.md) | Planned (Phase 5) |
 | [ipam.md](modules/ipam.md) | Planned (Phase 5) |
-| [vpn-provisioning.md](modules/vpn-provisioning.md) | Planned (Phase 5) |
+| [vpn-provisioning.md](modules/vpn-provisioning.md) | Planned (Phase 5); revocation outbox (producer side) implemented in Phase 3 |
 | [sessions.md](modules/sessions.md) | Planned (Phase 5) |
 | [usage.md](modules/usage.md) | Planned (Phase 6) |
 | [billing.md](modules/billing.md) | Planned (Phase 6) |

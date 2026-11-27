@@ -190,6 +190,12 @@ func (r response) errCode() string {
 
 func (s *stack) do(method, path, token string, body any) response {
 	s.t.Helper()
+	return s.doH(method, path, token, body, nil)
+}
+
+// doH is do with extra request headers.
+func (s *stack) doH(method, path, token string, body any, headers map[string]string) response {
+	s.t.Helper()
 	var rd *bytes.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -205,6 +211,9 @@ func (s *stack) do(method, path, token string, body any) response {
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
 	s.h.ServeHTTP(rec, req)

@@ -10,16 +10,20 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/health"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/mail"
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
 
@@ -31,14 +35,20 @@ type Handlers struct {
 	// Mailer sends the authentication e-mails (verification, password
 	// reset, invitation, account-exists notice).
 	Mailer *auth.Mailer
+	// Subscriptions expires subscriptions at the end of their period.
+	Subscriptions *subscriptions.Service
 }
 
-// RegisterHandlers registers every job handler.
+// RegisterHandlers registers every job handler. vpn.revoke_peers jobs (queue
+// "provisioning") have no handler until Phase 5 and wait durably.
 func RegisterHandlers(reg *queue.Registry, h Handlers) error {
-	if h.Mailer == nil {
-		return errors.New("worker: auth mailer is required")
+	if h.Mailer == nil || h.Subscriptions == nil {
+		return errors.New("worker: auth mailer and subscriptions service are required")
 	}
-	return h.Mailer.Register(reg)
+	if err := h.Mailer.Register(reg); err != nil {
+		return err
+	}
+	return h.Subscriptions.Register(reg)
 }
 
 // NewMailer builds the SMTP sender and the auth mailer from configuration.
@@ -95,10 +105,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	registry := queue.NewRegistry()
-	if err := RegisterHandlers(registry, Handlers{Mailer: mailer}); err != nil {
+	rbac := admin.Repository{}
+	subsSvc := subscriptions.NewService(pool, users.NewService(pool, rbac, auth.Repository{}, rbac), log, reg)
+	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc}); err != nil {
 		return err
 	}
-	tasks, err := periodic.New(pool, []periodic.Task{auth.CleanupTask(pool, log)}, log, reg)
+	tasks, err := periodic.New(pool, []periodic.Task{
+		auth.CleanupTask(pool, log),
+		subsSvc.SweepTask(log),
+		idempotency.NewStore(pool).CleanupTask(log),
+	}, log, reg)
 	if err != nil {
 		return err
 	}

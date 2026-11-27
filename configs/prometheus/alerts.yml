@@ -33,7 +33,10 @@ groups:
           summary: "Jobs of kind {{ $labels.kind }} are being dead-lettered"
 
       - alert: RouteVPNJobBacklog
-        expr: max by (queue) (routevpn_jobs_oldest_ready_age_seconds) > 600
+        # The "provisioning" queue has no consumer until Phase 5: its
+        # vpn.revoke_peers jobs wait there by design (docs/modules/devices.md).
+        # Remove the exclusion when the provisioning handlers ship.
+        expr: max by (queue) (routevpn_jobs_oldest_ready_age_seconds{queue!="provisioning"}) > 600
         for: 10m
         labels: { severity: warning }
         annotations:
