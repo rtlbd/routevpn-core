@@ -22,7 +22,18 @@ hosts must not build images.
     (`actions/attest-build-provenance`, `actions/attest-sbom`).
 - **The token.** Only the workflow's `GITHUB_TOKEN` is used, with
   `packages: write`, `attestations: write` and `id-token: write` on that job
-  only, in a job-local Docker configuration that is removed afterwards.
+  only, in a job-local Docker configuration (`DOCKER_CONFIG`, also used by
+  the attest actions to push) that is removed afterwards.
+- **An isolated runner.** The job runs on `RELEASE_RUNS_ON`, by default
+  `["ubuntu-latest"]`: a fresh GitHub-hosted VM per run.
+  - It must never share runners or a Docker daemon with pull-request jobs.
+    Code from a pull request could then re-tag the image between the scan
+    and the push, or read the job's token (Phase 7 review).
+  - The push step also checks that the tag still points to the image ID
+    that was built and scanned.
+- **Pinned images.** Trivy, ZAP and k6 are pinned by digest as well as by
+  tag. The compose service images are pinned by tag only (see known
+  limitations).
 - **Pinned Actions.** Every workflow pins its Actions to commit SHAs (with
   the tag in a comment). Dependabot (`github-actions`) proposes updates.
 - **Deploying.** A deployment verifies the image with `gh attestation
@@ -38,6 +49,9 @@ hosts must not build images.
   workflow run.
 - **Not yet exercised.** The release workflow has passed actionlint, but
   has not run from this environment: it needs a tag push on GitHub.
+- **Repository settings to make.** Protect `v*` tags with a ruleset (only
+  maintainers may create them), so that a release always means a reviewed
+  commit on `main`.
 
 ## Alternatives considered
 

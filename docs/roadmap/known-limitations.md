@@ -169,13 +169,31 @@ Kept current at the end of each phase. As of **Phase 7**:
 - Changing the e-mail address is not supported (needs verification of the new
   address).
 - Invitations create a `customer`; other roles are assigned in a second call
-  (`PUT /admin/users/{id}/roles`).
+  (`PUT /admin/users/{id}/roles`), after the invitee has enrolled 2FA
+  (Phase 7: roles with permissions need it).
 - Reseller scoping is by the reseller record (Phase 6); the `reseller` role grants nothing.
-- Audit chain verification is a CLI command (`admin audit-verify`), not a
-  scheduled worker task; schedule it externally. The chain does not protect
-  against a database superuser rewriting it end to end.
-- Lockout is a fixed 15-minute window per address (no progressive delay, no
-  CAPTCHA). Fixed windows allow up to twice a limit across a window boundary.
+- The audit chain is verified daily by the worker (Phase 7) and on demand
+  with `admin audit-verify`. The chain does not protect against a database
+  superuser rewriting it end to end.
+- **Lockout can be abused.** It is a fixed 15-minute window per address,
+  with no progressive delay and no CAPTCHA, and it counts every attempt.
+  Anyone who knows an address can keep its owner from signing in with a
+  password (the per-account limit's price; reset links still work).
+  Second-factor guesses are limited to 10 per hour per account, which can
+  likewise delay its owner's sign-in. Fixed windows allow up to twice a
+  limit across a window boundary.
+- **Reseller invitations reveal registered addresses.** A reseller inviting
+  an existing address gets `409`. This is limited to 50 invitations per hour
+  per reseller; resellers are vetted partners.
+- **`HTTP_TRUSTED_PROXIES` defaults to every private range** in compose.
+  Anything that can reach the API container directly could then set
+  `X-Forwarded-For`. In production, narrow it to the edge's address or
+  subnet.
+- **Pre-registration.** Anyone can register an address they do not own.
+  The account cannot enrol 2FA until verified, and a reset by the owner
+  removes anything set up before verification. But if the owner clicks the
+  verification link in an e-mail they did not ask for, the registrant
+  still knows the password. The e-mail says to ignore it.
 - Small timing differences remain on `forgot-password` and on registration of
   an existing address (threat model A4).
 - Since Phase 6, password changes and resets and turning 2FA on or off are

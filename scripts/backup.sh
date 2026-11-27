@@ -21,8 +21,8 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 out=${1:-/var/backups/routevpn}
+umask 077 # the directory too, when it is created here
 mkdir -p "$out"
-umask 077
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
 psql_owner() { dc exec -T postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At "$@"' -- "$@"; }
@@ -30,6 +30,19 @@ psql_owner() { dc exec -T postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGR
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 base="$out/routevpn-$ts"
 start=$(date +%s)
+# Per run, so two concurrent backups cannot mix up their counts.
+counts_file="/tmp/backup-counts-$ts-$$.json"
+file=
+complete=
+cleanup() {
+  [ -n "$complete" ] && return
+  # A failed run leaves no partial dump or metadata behind.
+  [ -n "$file" ] && rm -f "$file"
+  rm -f "$base.json"
+  dc exec -T -e COUNTS_FILE="$counts_file" postgres sh -c 'rm -f "$COUNTS_FILE"' >/dev/null 2>&1 || true
+  echo "backup: failed; no backup was written" >&2
+}
+trap cleanup EXIT
 
 # One consistent point in time: a session inside the postgres container
 # opens a REPEATABLE READ transaction and exports its snapshot; the row
@@ -42,7 +55,7 @@ count_sql="SELECT json_build_object('schema_version', (SELECT max(version_id) FR
   'audit_logs', (SELECT count(*) FROM audit_logs), 'transactions', (SELECT count(*) FROM transactions),
   'usage_ledger', (SELECT count(*) FROM usage_ledger), 'jobs', (SELECT count(*) FROM jobs)));"
 snapshot_dump() {
-  dc exec -T -e COUNT_SQL="$count_sql" postgres sh -c '
+  dc exec -T -e COUNT_SQL="$count_sql" -e COUNTS_FILE="$counts_file" postgres sh -c '
     set -eu
     d=$(mktemp -d /tmp/backup.XXXXXX)
     mkfifo "$d/in" "$d/out"
@@ -57,7 +70,7 @@ snapshot_dump() {
     printf "%s\n" "COMMIT;" >&3
     exec 3>&-
     wait
-    printf "%s" "$counts" > /tmp/backup-counts.json
+    printf "%s" "$counts" > "$COUNTS_FILE"
     rm -rf "$d"
   '
 }
@@ -71,7 +84,7 @@ else
   snapshot_dump > "$file"
   echo "backup: WARNING: the dump is not encrypted; set BACKUP_AGE_RECIPIENT before it leaves this host" >&2
 fi
-info=$(dc exec -T postgres sh -c 'cat /tmp/backup-counts.json && rm -f /tmp/backup-counts.json')
+info=$(dc exec -T -e COUNTS_FILE="$counts_file" postgres sh -c 'cat "$COUNTS_FILE" && rm -f "$COUNTS_FILE"')
 version=$(printf '%s' "$info" | sed -n 's/.*"schema_version" *: *\([0-9]*\).*/\1/p')
 counts=$(printf '%s' "$info" | sed -n 's/.*"row_counts" *: *\({[^}]*}\).*/\1/p')
 [ -n "$version" ] && [ -n "$counts" ] || { echo "backup: could not read the snapshot metadata" >&2; exit 1; }
@@ -89,4 +102,5 @@ cat > "$base.json" <<EOF
 {"file": "$(basename "$file")", "sha256": "$sum", "bytes": $size, "created_at": "$ts", "seconds": $elapsed,
  "schema_version": $version, "encrypted": $([ -n "${BACKUP_AGE_RECIPIENT:-}" ] && echo true || echo false), "row_counts": $counts}
 EOF
+complete=1
 echo "backup: wrote $file ($size bytes, schema $version, ${elapsed}s)"

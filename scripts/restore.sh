@@ -9,14 +9,22 @@
 #   2. stop the services that use the database (api, worker, nodegw, nginx);
 #   3. restore into a scratch database, routevpn_restore, and compare its row
 #      counts with the metadata;
-#   4. swap: the current database is renamed routevpn_pre_restore_<ts> (kept
-#      for inspection; drop it by hand), routevpn_restore becomes the database;
+#   4. swap, in one transaction with connections to the database blocked:
+#      the current database is renamed routevpn_pre_restore_<ts> (kept for
+#      inspection, with connections disabled; drop it by hand),
+#      routevpn_restore becomes the database;
 #   5. run migrate (re-provisions the application role, applies newer
 #      migrations), start the stack and verify the audit chain.
 #
 # Afterwards: reconcile every node, and re-apply revocations made after the
 # backup (see the procedure). Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES,
 # AGE_IDENTITY_FILE (to decrypt a .dump.age).
+#
+# If a step before the swap fails, the current database is untouched and the
+# stopped services are started again. The SHA-256 check detects corruption,
+# not tampering: whoever can replace the backup can replace its metadata, and
+# restoring runs the archive's SQL as the database owner. Keep backups where
+# only operators can write (docs/operations/backup-restore.md).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -49,8 +57,31 @@ reader() {
   esac
 }
 
+swapped=
+on_exit() {
+  status=$?
+  [ "$status" -eq 0 ] && return
+  if [ -z "$swapped" ]; then
+    echo "restore: failed before the swap; database '$dbname' is unchanged. Starting the services again." >&2
+    dc up -d >/dev/null 2>&1 || echo "restore: could not start the services; run: docker compose up -d" >&2
+  else
+    echo "restore: failed after the swap. The previous database is routevpn_pre_restore_$ts." >&2
+    echo "  To go back: ALTER DATABASE \"$dbname\" RENAME TO routevpn_failed_restore;" >&2
+    echo "              ALTER DATABASE routevpn_pre_restore_$ts RENAME TO \"$dbname\";" >&2
+    echo "              ALTER DATABASE \"$dbname\" ALLOW_CONNECTIONS true;  then: docker compose up -d" >&2
+  fi
+}
+trap on_exit EXIT
+
 echo "restore: stopping api, worker, nodegw, nginx"
-dc stop api worker nodegw nginx >/dev/null 2>&1 || true
+dc stop api worker nodegw nginx
+running=$(dc ps --status running --services)
+for svc in api worker nodegw nginx; do
+  if grep -qx "$svc" <<<"$running"; then
+    echo "restore: $svc is still running" >&2
+    exit 1
+  fi
+done
 dc up -d --wait postgres >/dev/null
 
 # The application group role is cluster-wide: a fresh cluster lacks it, and
@@ -69,12 +100,19 @@ done
 echo "restore: row counts match the backup"
 
 ts=$(date -u +%Y%m%dt%H%M%Sz) # lower case: unquoted names are folded
+# No new connections, then end the remaining ones, then both renames in one
+# transaction: either both happen or neither does.
+psql_owner -c "ALTER DATABASE \"$dbname\" ALLOW_CONNECTIONS false" >/dev/null
 psql_owner -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$dbname' AND pid <> pg_backend_pid()" >/dev/null
-psql_owner -c "ALTER DATABASE \"$dbname\" RENAME TO routevpn_pre_restore_$ts" \
-  -c "ALTER DATABASE routevpn_restore RENAME TO \"$dbname\""
+if ! psql_owner -1 -c "ALTER DATABASE \"$dbname\" RENAME TO routevpn_pre_restore_$ts" \
+  -c "ALTER DATABASE routevpn_restore RENAME TO \"$dbname\""; then
+  psql_owner -c "ALTER DATABASE \"$dbname\" ALLOW_CONNECTIONS true" >/dev/null || true
+  exit 1
+fi
+swapped=1
 # Database-level privileges are not part of a pg_dump archive (00020).
 psql_owner -c "REVOKE CONNECT, TEMPORARY ON DATABASE \"$dbname\" FROM PUBLIC" \
-  -c "GRANT CONNECT, TEMPORARY ON DATABASE \"$dbname\" TO routevpn_app"
+  -c "GRANT CONNECT ON DATABASE \"$dbname\" TO routevpn_app"
 echo "restore: swapped; the previous database is routevpn_pre_restore_$ts"
 
 dc run --rm migrate >/dev/null

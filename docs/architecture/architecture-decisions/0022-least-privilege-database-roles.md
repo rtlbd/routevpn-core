@@ -32,8 +32,11 @@ disable them.
    - **only SELECT** on `goose_db_version`;
    - no DDL, no TRUNCATE, no TRIGGER or REFERENCES privileges, no CREATE on
      the schema;
-   - CONNECT on the database is revoked from PUBLIC, when the migrating role
-     owns the database;
+   - CONNECT and TEMPORARY on the database are revoked from PUBLIC, and
+     CONNECT alone is granted to `routevpn_app`, when the migrating role owns
+     the database. The services never use temporary tables. A role that can
+     create them can shadow tables inside SECURITY DEFINER functions (see
+     Consequences);
    - default privileges give later tables the same row access.
      `TestAppRolePrivileges` pins every table's privileges, so a new
      append-only table that forgets its REVOKE fails the build.
@@ -42,11 +45,24 @@ disable them.
    on every deploy.
    - The password is sent as a SCRAM-SHA-256 verifier computed by
      `migrate`, so the plaintext never reaches the server or its logs.
-   - `migrate` refuses to turn a superuser, a role with
-     CREATEROLE/CREATEDB/replication/BYPASSRLS, or itself into the
-     application role.
-4. **Enforcement at startup.** A service connected as a superuser, or as a
-   role that owns the schema or can create roles or databases:
+   - `migrate` refuses to turn into the application role:
+     - itself;
+     - a role that has, directly or through membership, superuser,
+       CREATEROLE, CREATEDB, replication or BYPASSRLS rights;
+     - a member of `pg_read_server_files`, `pg_write_server_files`,
+       `pg_execute_server_program`, `pg_read_all_data` or
+       `pg_write_all_data`;
+     - an existing role that owns objects or belongs to any role but
+       `routevpn_app`.
+   - The password must be printable ASCII: the verifier is computed without
+     SASLprep.
+   - `migrate up` then fails if any table is not readable by
+     `routevpn_app`. Default privileges apply only to tables created by the
+     role that ran 00020, so a migration run as another role would leave
+     the services without access.
+4. **Enforcement at startup.** Some services connect as a role that the
+   provisioning rules above would refuse, or as one that owns schema
+   objects. Such a service:
    - is **refused in production**, unless
      `DATABASE_ALLOW_PRIVILEGED_ROLE=true`;
    - only logs a warning elsewhere.
@@ -71,7 +87,18 @@ disable them.
   database-level CONNECT grant, which pg_dump does not dump.
 - **The usage-ledger prune.** It needs DELETE on an append-only table, so
   it goes through a SECURITY DEFINER function
-  ([ADR-0023](0023-data-retention.md)).
+  ([ADR-0023](0023-data-retention.md)). Such a function runs with the
+  owner's rights, so it must not resolve names through anything the caller
+  controls.
+  - It schema-qualifies its table and lists `pg_temp` last in its
+    `search_path`. PostgreSQL otherwise searches the caller's temporary
+    schema first.
+  - The Phase 7 review showed the earlier version could be hijacked: a
+    temporary `usage_ledger` with a trigger made the application role a
+    superuser.
+  - `TestPruneUsageLedgerCannotBeHijacked` pins the fix, with TEMPORARY
+    deliberately granted. Future SECURITY DEFINER functions follow the same
+    rules.
 
 ## Alternatives considered
 

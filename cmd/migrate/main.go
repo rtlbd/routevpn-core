@@ -29,6 +29,7 @@ import (
 	"os/signal"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -119,6 +120,14 @@ func provisionAppRole(ctx context.Context, cfg config.Config, log *slog.Logger) 
 	defer func() { _ = conn.Close(context.Background()) }()
 	if err := database.EnsureAppLogin(ctx, conn, cfg.Database.AppUser, cfg.Database.AppPassword.Reveal()); err != nil {
 		return err
+	}
+	missing, err := database.TablesWithoutAppAccess(ctx, conn)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("tables without grants for %s: %s (run migrations as the role that owns the schema, or grant them as in migration 00020)",
+			database.AppGroupRole, strings.Join(missing, ", "))
 	}
 	log.Info("application role ready", slog.String("role", cfg.Database.AppUser), slog.String("group", database.AppGroupRole))
 	return nil

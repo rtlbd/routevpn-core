@@ -520,7 +520,8 @@ paths:
         Generates a TOTP secret (SHA-1, 6 digits, 30 seconds) and returns it
         once, as text and as an `otpauth://` URI for a QR code. Replaces an
         unfinished setup. Rate limit: 10 per 15 minutes per account (shared
-        by all two-factor management operations).
+        by all two-factor management operations). `409 conflict` while the
+        e-mail address is unverified.
       responses:
         "200":
           description: Secret to add to an authenticator app.
@@ -543,18 +544,27 @@ paths:
       operationId: enableMfa
       summary: Confirm two-factor enrolment
       description: |
-        Confirms the setup with a current authenticator code and returns 10
-        single-use recovery codes, shown only once. Signs out every other
-        session of the account.
+        Confirms the setup with the account password and a current
+        authenticator code, and returns 10 single-use recovery codes, shown
+        only once. The password is required so that a stolen session cannot
+        bind another authenticator to the account. Signs out every other
+        session of the account. `409 conflict` while the e-mail address is
+        unverified, or without a pending setup.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/CodeRequest" }
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, code]
+              properties:
+                password: { type: string, maxLength: 1024 }
+                code: { type: string, maxLength: 32 }
       responses:
         "200": { $ref: "#/components/responses/RecoveryCodes" }
         "400": { $ref: "#/components/responses/BadRequest" }
-        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidMFACode" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
@@ -805,7 +815,9 @@ paths:
       description: |
         Permission: `roles:assign`. You must hold every permission the account
         has now and every permission of the new role set, and you cannot change
-        your own roles. `[]` removes every role.
+        your own roles. `[]` removes every role. A role set that carries any
+        permission needs the account to have two-factor authentication enabled
+        (`409 conflict` otherwise), so a staff account is never password-only.
       requestBody:
         required: true
         content:

@@ -226,6 +226,9 @@ func Load(src Source, component Component) (Config, error) {
 			l.errorf("DATABASE_APP_USER: must be a lower-case PostgreSQL role name (letters, digits, underscores; at most 63)")
 		case len(c.Database.AppPassword.Reveal()) < 16:
 			l.errorf("DATABASE_APP_PASSWORD: required with DATABASE_APP_USER, at least 16 characters")
+		case !printableASCII(c.Database.AppPassword.Reveal()):
+			// The role's SCRAM verifier is computed without SASLprep.
+			l.errorf("DATABASE_APP_PASSWORD: must be printable ASCII without spaces (e.g. openssl rand -hex 24)")
 		}
 	} else {
 		c.Database.AllowPrivilegedRole = l.boolean("DATABASE_ALLOW_PRIVILEGED_ROLE", false)
@@ -418,6 +421,15 @@ func validRoleName(name string) bool {
 	}
 	for i, r := range name {
 		if !(r == '_' || (r >= 'a' && r <= 'z') || (i > 0 && r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
 			return false
 		}
 	}

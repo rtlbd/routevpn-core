@@ -94,7 +94,15 @@ CLI ([installation.md](../operations/installation.md#first-administrator)).
      currently holds;
    - **no escalation:** a role can only be created, edited, deleted or
      assigned by an actor holding every permission involved (before and after
-     the change).
+     the change);
+   - **staff accounts have 2FA first** (Phase 7): a role set that carries any
+     permission can only be assigned to an account with two-factor
+     authentication enabled (`409 conflict` otherwise). A staff account is
+     therefore never password-only. Otherwise whoever first enrolled an
+     authenticator with its password would own it. The `customer` and
+     `reseller` roles carry no permissions and are not affected. The
+     superadmin created by `admin create-superadmin` enrols at first sign-in,
+     before the admin endpoints admit it.
 
 These rules make horizontal and vertical escalation impossible through the
 API: a `support` agent cannot touch an `admin`, an `admin` cannot grant

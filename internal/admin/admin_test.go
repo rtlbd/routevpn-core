@@ -77,6 +77,16 @@ func (f *fixture) user(email string, roles ...string) (*users.User, *authctx.Pri
 	return u, f.principal(u.ID)
 }
 
+// enrolMFA marks two-factor authentication as enabled for id (the secret is
+// a placeholder: these tests never verify codes).
+func (f *fixture) enrolMFA(id uuid.UUID) {
+	f.t.Helper()
+	if _, err := f.db.Exec(context.Background(), `INSERT INTO user_totp (user_id, secret_ciphertext, enabled_at)
+		VALUES ($1, decode(repeat('00', 48), 'hex'), now())`, id); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *fixture) principal(id uuid.UUID) *authctx.Principal {
 	perms, err := f.repo.UserPermissions(context.Background(), f.db, id)
 	if err != nil {
@@ -127,6 +137,7 @@ func TestRoleManagement(t *testing.T) {
 	}
 	// In-use roles cannot be deleted.
 	target, _ := f.user("t@example.com")
+	f.enrolMFA(target.ID)
 	if _, err := f.svc.AssignRoles(ctx, super, target.ID, []string{"auditor"}); err != nil {
 		t.Fatal(err)
 	}
@@ -190,6 +201,18 @@ func TestAssignRolesGuards(t *testing.T) {
 	if _, err := f.svc.AssignRoles(ctx, sup, cust.ID, []string{admin.RoleSupport}); !errors.Is(err, admin.ErrForbidden) {
 		t.Fatalf("support lacks roles:assign: %v", err)
 	}
+	// Roles with permissions need the target's second factor; roles without
+	// permissions (customer) and removing roles do not.
+	if _, err := f.svc.AssignRoles(ctx, adm, cust.ID, []string{admin.RoleCustomer, admin.RoleSupport}); !errors.Is(err, admin.ErrTargetMFARequired) {
+		t.Fatalf("staff role to an account without 2FA: %v", err)
+	}
+	if got, err := f.svc.AssignRoles(ctx, adm, cust.ID, []string{admin.RoleCustomer}); err != nil || !slices.Equal(got, []string{admin.RoleCustomer}) {
+		t.Fatalf("customer role without 2FA: %v %v", got, err)
+	}
+	if p := f.principal(cust.ID); len(p.Permissions) != 0 {
+		t.Fatalf("refused assignment left permissions: %v", p.Permissions)
+	}
+	f.enrolMFA(cust.ID)
 	got, err := f.svc.AssignRoles(ctx, adm, cust.ID, []string{admin.RoleCustomer, admin.RoleSupport})
 	if err != nil || !slices.Equal(got, []string{admin.RoleCustomer, admin.RoleSupport}) {
 		t.Fatalf("admin assigns support: %v %v", got, err)
@@ -220,7 +243,7 @@ func TestAssignRolesGuards(t *testing.T) {
 		t.Fatalf("support permissions not effective: %v", p.Permissions)
 	}
 	entries, _, err := audit.List(ctx, f.db, audit.Filter{Action: "admin.roles_assigned", Limit: 10})
-	if err != nil || len(entries) != 1 {
+	if err != nil || len(entries) != 2 { // customer only, then customer and support
 		t.Fatalf("audit: %d %v", len(entries), err)
 	}
 }

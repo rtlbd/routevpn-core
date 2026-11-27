@@ -22,6 +22,11 @@ var (
 	ErrEscalation = errors.New("admin: you cannot grant or manage permissions you do not hold")
 	// ErrSelfAction: changing one's own roles is not allowed.
 	ErrSelfAction = errors.New("admin: you cannot change your own roles")
+	// ErrTargetMFARequired refuses roles that carry permissions to an account
+	// without two-factor authentication: a staff account must never be
+	// password-only, or whoever first enrols an authenticator with its
+	// password would own it.
+	ErrTargetMFARequired = errors.New("admin: the user must enable two-factor authentication first")
 )
 
 // Service implements role management and assignment.
@@ -193,6 +198,16 @@ func (s *Service) AssignRoles(ctx context.Context, actor *authctx.Principal, tar
 		}
 		if !actor.HasAll(next) {
 			return ErrEscalation
+		}
+		if len(next) > 0 {
+			var mfa bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_totp WHERE user_id = $1 AND enabled_at IS NOT NULL)`,
+				target).Scan(&mfa); err != nil {
+				return err
+			}
+			if !mfa {
+				return ErrTargetMFARequired
+			}
 		}
 		before, err := s.repo.UserRoles(ctx, tx, target)
 		if err != nil {

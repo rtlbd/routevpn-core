@@ -3,9 +3,13 @@
 # attestations, Sigstore-signed). Deployment pulls the image by digest and
 # stays a manual, documented step (docs/operations/deployment.md).
 #
-# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
-# defaults to ["self-hosted","docker-runner"]. Only the workflow's
-# GITHUB_TOKEN is used (packages: write, attestations: write, id-token: write).
+# Runners: `runs-on` reads the repository variable RELEASE_RUNS_ON (JSON
+# array) and defaults to ["ubuntu-latest"], a fresh GitHub-hosted VM per run.
+# Never point it at runners that also run pull-request jobs: code from a pull
+# request could then re-tag the image between the scan and the push, or read
+# this job's token (docs/operations/deployment.md#releases). Only the
+# workflow's GITHUB_TOKEN is used (packages: write, attestations: write,
+# id-token: write).
 
 name: release
 
@@ -23,7 +27,7 @@ concurrency:
 jobs:
   release:
     name: Build, scan, push and attest the image
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -38,13 +42,18 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Check the tag
-        # Releases come from main only.
+        # Releases come from main only. fetch-depth: 0 fetched every branch.
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
-          git fetch --no-tags origin main
+          git rev-parse --verify -q origin/main >/dev/null || { echo "origin/main was not fetched"; exit 1; }
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "$TAG is not on main"; exit 1; }
-      - name: Image name
-        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+      - name: Image name and job-local Docker configuration
+        # DOCKER_CONFIG goes to every later step, the attest actions
+        # included (they push with these credentials), and is removed at the end.
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/docker-config"
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: Build image
         run: |
           docker build \
@@ -52,6 +61,7 @@ jobs:
             --build-arg COMMIT="$GITHUB_SHA" \
             --build-arg BUILD_TIME="$(git show -s --format=%cI "$GITHUB_SHA")" \
             -t "$IMAGE:$TAG" .
+          echo "IMAGE_ID=$(docker image inspect "$IMAGE:$TAG" --format '{{.Id}}')" >> "$GITHUB_ENV"
       - name: Verify image runs as non-root and reports its version
         run: |
           [ "$(docker image inspect "$IMAGE:$TAG" --format '{{.Config.User}}')" = "nonroot:nonroot" ]
@@ -59,14 +69,14 @@ jobs:
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
-            aquasec/trivy:0.76.2 image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
             --scanners vuln --no-progress \
             --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
             "$IMAGE:$TAG"
       - name: SBOM (SPDX)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
-            aquasec/trivy:0.76.2 image --format spdx-json --no-progress \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --format spdx-json --no-progress \
             --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
             "$IMAGE:$TAG" > sbom.spdx.json
           test -s sbom.spdx.json
@@ -74,9 +84,8 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # A job-local Docker configuration, so the token never stays on the runner.
-          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
-          mkdir -p "$DOCKER_CONFIG"
+          # Push exactly the image that was built and scanned.
+          [ "$(docker image inspect "$IMAGE:$TAG" --format '{{.Id}}')" = "$IMAGE_ID" ] || { echo "image changed after the scan"; exit 1; }
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$TAG"
           digest=$(docker image inspect "$IMAGE:$TAG" --format '{{join .RepoDigests "\n"}}' | grep "^$IMAGE@" | cut -d@ -f2)

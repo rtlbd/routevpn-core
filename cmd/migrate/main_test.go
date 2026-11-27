@@ -135,6 +135,23 @@ func TestUpProvisionsTheApplicationRole(t *testing.T) {
 	if code := run([]string{"up"}, &stdout, &stderr); code != 0 {
 		t.Fatalf("second migrate up: %d %s", code, stderr.String())
 	}
+	// A table the application role cannot read (as when a migration runs as
+	// another role) fails the run instead of failing the services later.
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, `CREATE TABLE stray (id int); REVOKE ALL ON stray FROM routevpn_app`); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := run([]string{"up"}, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "tables without grants for routevpn_app: stray") {
+		t.Fatalf("missing grants: code %d %s", code, stderr.String())
+	}
+	if _, err := admin.Exec(ctx, `DROP TABLE stray`); err != nil {
+		t.Fatal(err)
+	}
+	_ = admin.Close(ctx)
 	// A password that is too short is a configuration error.
 	t.Setenv("DATABASE_APP_PASSWORD", "short")
 	if code := run([]string{"up"}, &stdout, &stderr); code != 2 {

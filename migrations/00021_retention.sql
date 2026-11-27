@@ -39,9 +39,14 @@ CREATE TRIGGER usage_ledger_no_update_delete
 -- Deletes at most max_rows ledger rows recorded before cutoff, oldest first,
 -- and returns how many. Runs with the owner's rights; the cutoff must be at
 -- least 90 days in the past.
+--
+-- SECURITY DEFINER hygiene: the table is schema-qualified and pg_temp is
+-- listed last in search_path. Otherwise PostgreSQL searches the caller's
+-- temporary schema first, and a caller's temporary "usage_ledger" with a
+-- trigger would run the caller's code with the owner's rights.
 -- +goose StatementBegin
 CREATE FUNCTION prune_usage_ledger(cutoff timestamptz, max_rows integer) RETURNS bigint
-LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public AS $$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
     n bigint;
 BEGIN
@@ -53,8 +58,8 @@ BEGIN
         RAISE EXCEPTION 'max_rows must be 1-100000' USING ERRCODE = 'invalid_parameter_value';
     END IF;
     PERFORM set_config('routevpn.usage_ledger_prune', 'on', true);
-    DELETE FROM usage_ledger WHERE id IN (
-        SELECT id FROM usage_ledger WHERE recorded_at < cutoff ORDER BY recorded_at, id LIMIT max_rows);
+    DELETE FROM public.usage_ledger WHERE id IN (
+        SELECT id FROM public.usage_ledger WHERE recorded_at < cutoff ORDER BY recorded_at, id LIMIT max_rows);
     GET DIAGNOSTICS n = ROW_COUNT;
     PERFORM set_config('routevpn.usage_ledger_prune', 'off', true);
     RETURN n;

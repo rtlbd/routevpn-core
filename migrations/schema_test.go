@@ -430,6 +430,7 @@ func TestAppRolePrivileges(t *testing.T) {
 		`DELETE FROM goose_db_version`,
 		`CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
 		`CREATE ROLE intruder`,
+		`CREATE TEMP TABLE intruder (id int)`,
 	} {
 		_, err := pool.Exec(ctx, q)
 		var pgErr *pgconn.PgError
@@ -455,3 +456,59 @@ func TestAppRolePrivileges(t *testing.T) {
 		t.Fatalf("read the schema version: %v", err)
 	}
 }
+
+// TestPruneUsageLedgerCannotBeHijacked: prune_usage_ledger runs with the
+// owner's rights, so nothing the caller controls may change what it touches.
+// PostgreSQL searches the caller's temporary schema first unless search_path
+// lists pg_temp explicitly; a temporary "usage_ledger" with a trigger would
+// then run the caller's code as the owner (found in the Phase 7 review).
+// The application role cannot create temporary tables at all; this test
+// grants it that right to prove the function is safe on its own.
+func TestPruneUsageLedgerCannotBeHijacked(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	owner := dbtest.OwnerPool(t, dsn)
+	ctx := context.Background()
+
+	var temp bool
+	if err := pool.QueryRow(ctx, `SELECT has_database_privilege(current_user, current_database(), 'TEMPORARY')`).Scan(&temp); err != nil || temp {
+		t.Fatalf("the application role may create temporary tables: %v %v", temp, err)
+	}
+	var db string
+	if err := owner.QueryRow(ctx, `SELECT current_database()`).Scan(&db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Exec(ctx, `GRANT TEMPORARY ON DATABASE `+pgxIdent(db)+` TO `+dbtest.AppUser); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx) // temporary objects live in one session
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	for _, q := range []string{
+		`CREATE TEMP TABLE usage_ledger (id bigint, recorded_at timestamptz)`,
+		`INSERT INTO pg_temp.usage_ledger VALUES (1, now() - interval '200 days')`,
+		`CREATE FUNCTION pg_temp.hijack() RETURNS trigger LANGUAGE plpgsql AS
+			'BEGIN RAISE EXCEPTION ''hijacked: running as %'', current_user; END'`,
+		`CREATE TRIGGER hijack BEFORE DELETE ON pg_temp.usage_ledger FOR EACH ROW EXECUTE FUNCTION pg_temp.hijack()`,
+	} {
+		if _, err := conn.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	var n int64
+	if err := conn.QueryRow(ctx, `SELECT prune_usage_ledger(now() - interval '100 days', 10)`).Scan(&n); err != nil {
+		t.Fatalf("prune ran the caller's code: %v", err)
+	}
+	var left int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_temp.usage_ledger`).Scan(&left); err != nil || left != 1 {
+		t.Fatalf("the temporary table was touched: %d %v", left, err)
+	}
+	var cfg []string
+	if err := owner.QueryRow(ctx, `SELECT proconfig FROM pg_proc WHERE proname = 'prune_usage_ledger'`).Scan(&cfg); err != nil ||
+		len(cfg) != 1 || !strings.HasSuffix(cfg[0], ", pg_temp") {
+		t.Fatalf("search_path of prune_usage_ledger: %v %v", cfg, err)
+	}
+}
+
+func pgxIdent(s string) string { return `"` + strings.ReplaceAll(s, `"`, `""`) + `"` }

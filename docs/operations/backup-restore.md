@@ -29,6 +29,9 @@ The script writes, for one point in time:
 snapshot**: a session exports a REPEATABLE READ snapshot, and `pg_dump
 --snapshot` dumps exactly it. The counts therefore describe the dump, with
 no downtime. An unencrypted archive is also checked with `pg_restore --list`.
+A failed run removes its partial files and reports that no backup was
+written. Files and a newly created directory are private to the user
+(umask 077).
 
 What else to do with the files:
 - Copy them to a different failure domain, such as object storage with
@@ -57,13 +60,32 @@ The script:
 4. **Restores into a scratch database.** It creates the `routevpn_app`
    group role if the cluster lacks it (a fresh cluster), restores into
    `routevpn_restore`, and compares the row counts with the metadata.
-5. **Swaps the databases.** The current database becomes
-   `routevpn_pre_restore_<utc>`, which is kept for inspection: drop it by
-   hand later. The restored one takes its name, and database-level CONNECT
-   is limited to `routevpn_app` again, because pg_dump does not dump it.
+5. **Swaps the databases.** It blocks new connections to the current
+   database and ends the remaining ones. Then, **in one transaction**, the
+   current database becomes `routevpn_pre_restore_<utc>`, and the restored
+   one takes its name.
+   - The old database is kept for inspection with connections disabled:
+     drop it by hand later, or re-enable connections to read it.
+   - Database-level CONNECT is limited to `routevpn_app` again, because
+     pg_dump does not dump it.
 6. **Starts everything again.** It runs `migrate`, which re-provisions the
    application role and applies newer migrations, starts the stack, and
    runs `admin audit-verify`.
+
+**On failure.** Before the swap, nothing has changed, and the script starts
+the stopped services again. It also refuses to continue if a service is
+still running after the stop. A failure after the swap prints the exact
+commands to put the previous database back.
+
+**Integrity, not authenticity.** The SHA-256 in the metadata detects
+corruption, not tampering: whoever can replace a backup can replace its
+metadata too, and age encryption to a public recipient is not signed.
+Restoring runs the archive's SQL as the database owner, so a tampered
+backup is code execution in the database.
+- Keep backups where only operators can write, for example object storage
+  with object lock.
+- Keep a copy of the checksums elsewhere (or sign the metadata) and compare
+  before restoring.
 
 After restoring to an earlier point in time, node state may be ahead of the
 database. Reconciliation converges nodes back to the database state:

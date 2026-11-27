@@ -117,9 +117,63 @@
 | Audit tampering found late | `audit` `TestVerifyInBatchesAndTask`: tampering in a later batch is found, and the daily task's gauge drops to 0 |
 | Database traffic intercepted | Production refuses an `sslmode` that does not verify the server (config tests); `verify-full` was checked by hand against a TLS-only PostgreSQL |
 | Valkey password on a command line, or dangerous Valkey commands | Verified by hand: the password is not in `ps`; `FLUSHALL` returns `NOPERM`; unauthenticated clients are refused. The application works, as the e2e suite with the rate limiter passed. |
-| Backups altered or inconsistent | Drill: a tampered backup was refused; counts come from the dump's own snapshot ([backup-restore.md](../operations/backup-restore.md#testing)) |
+| A SECURITY DEFINER function hijacked through the caller's temporary schema | `migrations` `TestPruneUsageLedgerCannotBeHijacked`, with TEMPORARY granted on purpose; `TestAppRolePrivileges` checks the application role cannot create temporary tables |
+| A privileged role taken over as the application role (server file access, `pg_*_all_data`, replication, membership in a privileged role, a role owning objects) | `database` `TestEnsureAppLogin` (each case refused; CheckRole flags the privileged ones); `migrate` `TestUpProvisionsTheApplicationRole` (tables without grants fail the run) |
+| Brute-forcing the second factor with a known password, over many challenges and addresses | `auth` `TestMFAGuessesAreCappedPerAccount`, `TestConcurrentMFAGuessesAreCapped` (30 concurrent guesses: exactly 10 checked) |
+| Bypassing the login lockout with concurrent requests | `auth` `TestConcurrentLoginFailuresAreCapped` (40 concurrent wrong passwords from 40 addresses: exactly 5 checked) |
+| Binding an attacker's authenticator with a stolen session, or to a pre-registered unverified account | `auth` `TestMFAEnrolmentNeedsVerifiedEmailAndPassword`, `TestPasswordResetDropsSecondFactorOfUnverifiedAccount`; HTTP and e2e: enable without the password is `401 invalid_credentials` |
+| Staff roles on a password-only account | `admin` `TestAssignRolesGuards`; HTTP `TestAdminHTTPRequiresMFAAndPermissions` (`409` until 2FA is enabled) |
+| Backups altered or inconsistent | Drill: a tampered backup was refused; counts come from the dump's own snapshot ([backup-restore.md](../operations/backup-restore.md#testing)). The checksum detects corruption only; see the integrity note there. |
 | Supply chain | Actions pinned to commit SHAs; the release image is Trivy-gated with signed provenance and SBOM (`release.yml`, not run yet) |
 | Web vulnerabilities through the edge | `dast.yml`: OWASP ZAP API scan seeded with the OpenAPI document, weekly; high-risk alerts fail the run. **Not run yet** (ZAP's image cannot be pulled in the development environment). |
+
+### Internal review (Phase 7)
+
+Two white-box reviews ran on 2026-11-27: one of the whole API and auth
+layer, and one of the Phase 7 changes. Every finding below was reproduced
+first, with a probe test or SQL against the test database. Each fix has a
+regression test, and each test was checked to fail with the fix reverted.
+
+| # | Finding | Severity | Fix |
+|---|---|---|---|
+| 1 | `prune_usage_ledger` (SECURITY DEFINER) resolved `usage_ledger` through the caller's temporary schema. As the application role: a temporary table with a trigger, then `SELECT prune_usage_ledger(...)`, made the role **superuser**. Reproduced: "running as routevpn". | **Critical** | Schema-qualified table, `search_path = pg_catalog, public, pg_temp`; TEMPORARY no longer granted to `routevpn_app` (00020, `restore.sh`) |
+| 2 | No per-account limit on second-factor guesses: with a known password, each login gave a fresh challenge of 5 guesses; only a per-IP limit applied (200 guesses for one account, none limited). | High | `auth.mfa_failures.user`, 10 per hour, reserved before the check, also blocking new challenges |
+| 3 | The per-account login lockout was checked before the password and counted after it, so concurrent attempts all passed (60 concurrent wrong passwords, all checked; the limit is 5). | Medium | The attempt is counted atomically before the check; success resets |
+| 4 | Pre-registration hijack: anyone could register an address, enrol an authenticator on the unverified account, and lock the address's owner out after the owner reset the password. | Medium | Enrolment needs a verified address; a reset of a never-verified account deletes its second factor |
+| 5 | MFA enrolment needed only a session: a stolen session could bind the attacker's authenticator (and sign out the owner); staff roles could sit on password-only accounts. | Medium | Enable requires the password; roles with permissions require the account's 2FA first |
+| 6 | Release job on the pull-request runner pool and Docker daemon: a pull request could re-tag the image between scan and push, or read the job's token. | High | `RELEASE_RUNS_ON`, default GitHub-hosted (fresh VM); the push checks the scanned image ID |
+| 7 | The attest actions could not see the job-local registry login (`DOCKER_CONFIG` was set inside one step only). | High (release would fail) | `DOCKER_CONFIG` exported to every later step |
+| 8 | Pruned payment events broke webhook redelivery: the new event's job collided with the old job's idempotency key, and every retry got a 500. | Medium | The job is keyed on the event row |
+| 9 | `restore.sh`: services left stopped after an early failure; a failed stop hidden; non-atomic renames. | Medium | Trap restarts services before the swap; stop verified; connections blocked and both renames in one transaction |
+| 10 | The production role check missed replication, server-file roles, `pg_*_all_data` and privileges reached through membership; provisioning could take over any existing role. | Medium | One predicate for both checks, including membership; existing roles owning objects or in other roles are refused |
+| 11 | Tool images (Trivy, ZAP, k6) pinned by tag only; Trivy runs with the Docker socket. | Medium | Pinned by digest |
+| 12 | Minor: redundant `git fetch` in the release (fails on private repositories); default privileges only cover the migrating role; non-ASCII application passwords; `backup.sh` directory mode, partial files and a shared counts file; a restarted worker clearing the audit alert; load tooling with no production guard, a world-writable directory, and status polls mixed into the read threshold. | Low | Each fixed (see the Phase 7 report) |
+
+**Accepted, documented** ([known-limitations.md](../roadmap/known-limitations.md)):
+- **Reseller invitations reveal whether an address is registered.** This
+  is limited to 50 per hour per reseller.
+- **The default `HTTP_TRUSTED_PROXIES` trusts every private range.**
+  Narrow it to the edge in production.
+- **The lockout can be abused.** Anyone can lock an address out of password
+  sign-in for 15 minutes; that is the price of the per-account limit.
+
+**Checked and found sound** (summary):
+- **Tokens.** Access tokens are EdDSA only, and the session, status and
+  permissions are re-read on every request. Refresh rotation detects reuse.
+  Reset and verify tokens are single-use hashes.
+- **No account enumeration.** Register, forgot and login answer the same
+  way whether or not the account exists.
+- **No cross-account access.** Every customer endpoint is scoped to the
+  caller (foreign IDs give 404). Every admin route declares its permission
+  and applies the hierarchy checks, and reseller actions check the
+  reseller-customer link.
+- **Node gateway.** TLS 1.3 with the certificate pinned per node and
+  re-checked on streams.
+- **Money.** Amounts come from the server. Webhooks are re-verified with
+  the provider, and wallet and refund updates run under row locks.
+- **Idempotency** is scoped to the principal.
+- **SQL** is parameterised, input decoding is strict, logs are redacted,
+  and the edge headers are in place.
 
 ## Not done
 

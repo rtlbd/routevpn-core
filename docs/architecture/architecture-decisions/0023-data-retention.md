@@ -58,8 +58,12 @@ the application role may not delete from it
   small and index-backed, with an index on each table's time column
   (migration 00021).
 - **Late webhook redeliveries.** A provider redelivering an event older
-  than the window is processed again. The payment is already settled, so
-  this is harmless (`already_processed`).
+  than the window is stored as a new event and processed again. The payment
+  is already settled, so this is harmless (`already_processed`). Its job is
+  keyed on the stored event row, not the provider's event ID. The Phase 7
+  review found that, with the provider's ID as the key, the old job (kept
+  for `WORKER_JOB_RETENTION`, 30 days) collided with the new one and failed
+  every redelivery with a 500 (`TestCheckoutWebhookAndFulfilment`).
 - **Late usage reports.** A report for a peer whose old ledger rows are
   gone is unaffected: deltas use `usage_counters`, which is not pruned.
 - **Partitioning** is unnecessary at current volumes, and remains the next

@@ -60,8 +60,10 @@ func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg p
 			{table: "notifications", days: cfg.NotificationsDays,
 				query: `DELETE FROM notifications WHERE id IN (SELECT id FROM notifications
 					WHERE status <> 'pending' AND created_at < $1 ORDER BY created_at LIMIT $2)`},
-			// Only processed events; a provider redelivering a pruned event
-			// is processed again, and finds the payment already settled.
+			// Only processed events. A provider redelivering a pruned event
+			// creates a new event and job (keyed on the event row); processing
+			// it again finds the payment already settled and changes nothing
+			// (TestCheckoutWebhookAndFulfilment).
 			{table: "payment_events", days: cfg.PaymentEventsDays,
 				query: `DELETE FROM payment_events WHERE id IN (SELECT id FROM payment_events
 					WHERE processed_at IS NOT NULL AND processed_at < $1 ORDER BY processed_at LIMIT $2)`},

@@ -1664,7 +1664,8 @@ File: `migrations/00020_app_role.sql`. No tables change. Design:
   `routevpn_app` if it is missing; this needs CREATEROLE. The login role
   the services use is created by `migrate up` (`DATABASE_APP_USER`).
 - **Database access.** CONNECT and TEMPORARY on the database are revoked
-  from PUBLIC and granted to `routevpn_app`, when the migrating role owns
+  from PUBLIC, and CONNECT alone is granted to `routevpn_app` (no temporary
+  tables, see 00021), when the migrating role owns
   the database (otherwise a notice, and no change). PUBLIC has no CREATE on
   the `public` schema; `routevpn_app` gets USAGE.
 

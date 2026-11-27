@@ -380,8 +380,10 @@ func TestAdminHTTPRequiresMFAAndPermissions(t *testing.T) {
 		if !strings.HasPrefix(r.data()["otpauth_uri"].(string), "otpauth://totp/") {
 			t.Fatalf("setup: %v", r.data())
 		}
-		s.expect(s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": "000000"}), 401, "invalid_mfa_code")
-		r = s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": totpNow(t, secret, time.Now())})
+		s.expect(s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": "000000"}), 422, "validation_failed")
+		s.expect(s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": "wrong passphrase!!", "code": totpNow(t, secret, time.Now())}), 401, "invalid_credentials")
+		s.expect(s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": pw, "code": "000000"}), 401, "invalid_mfa_code")
+		r = s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": pw, "code": totpNow(t, secret, time.Now())})
 		s.expect(r, 200, "")
 		if n := len(r.data()["recovery_codes"].([]any)); n != 10 {
 			t.Fatalf("%d recovery codes", n)
@@ -429,6 +431,11 @@ func TestAdminHTTPRequiresMFAAndPermissions(t *testing.T) {
 	s.expect(r, 201, "")
 	roleID := r.data()["id"].(string)
 	s.expect(s.do("POST", "/api/v1/admin/roles", bossAccess, map[string]any{"name": "bad", "permissions": []string{"nodes:destroy"}}), 422, "validation_failed")
+	// Roles with permissions need the account's second factor first.
+	s.expect(s.do("PUT", "/api/v1/admin/users/"+custID+"/roles", bossAccess, map[string]any{"roles": []string{"customer", "auditor"}}), 409, "conflict")
+	if _, err := s.pool.Exec(ctx, `INSERT INTO user_totp (user_id, secret_ciphertext, enabled_at) VALUES ($1, decode(repeat('00', 48), 'hex'), now())`, custID); err != nil {
+		t.Fatal(err)
+	}
 	r = s.do("PUT", "/api/v1/admin/users/"+custID+"/roles", bossAccess, map[string]any{"roles": []string{"customer", "auditor"}})
 	s.expect(r, 200, "")
 	if n := len(r.data()["roles"].([]any)); n != 2 {
@@ -508,7 +515,7 @@ func TestRemainingHandlersOverHTTP(t *testing.T) {
 	s.expect(s.do("DELETE", "/api/v1/profile/sessions/"+second["session_id"].(string), access, nil), 404, "not_found")
 
 	setup := s.do("POST", "/api/v1/profile/2fa/setup", access, nil).data()
-	codes := s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": totpNow(t, setup["secret"].(string), time.Now())}).data()["recovery_codes"].([]any)
+	codes := s.do("POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": pw, "code": totpNow(t, setup["secret"].(string), time.Now())}).data()["recovery_codes"].([]any)
 	s.expect(s.do("POST", "/api/v1/profile/2fa/recovery-codes", access, map[string]string{"code": codes[0].(string)}), 401, "invalid_mfa_code")
 	s.expect(s.do("POST", "/api/v1/profile/2fa/recovery-codes", access, map[string]string{}), 422, "validation_failed")
 	s.expect(s.do("POST", "/api/v1/profile/2fa/disable", access, map[string]string{"password": "wrong passphrase!!", "code": codes[0].(string)}), 401, "invalid_credentials")
@@ -529,7 +536,7 @@ func TestRemainingHandlersOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	setup = s.do("POST", "/api/v1/profile/2fa/setup", bossAccess, nil).data()
-	s.expect(s.do("POST", "/api/v1/profile/2fa/enable", bossAccess, map[string]string{"code": totpNow(t, setup["secret"].(string), time.Now())}), 200, "")
+	s.expect(s.do("POST", "/api/v1/profile/2fa/enable", bossAccess, map[string]string{"password": pw, "code": totpNow(t, setup["secret"].(string), time.Now())}), 200, "")
 	_, custAccess, _ := s.signUp("cust2")
 	custID := s.do("GET", "/api/v1/profile", custAccess, nil).data()["id"].(string)
 

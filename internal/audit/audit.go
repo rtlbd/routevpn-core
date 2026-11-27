@@ -502,7 +502,10 @@ func VerifyTask(db Querier, log *slog.Logger, reg prometheus.Registerer) (period
 			}
 		}
 	}
-	intact.Set(1) // unknown until the first run; the timestamp tells them apart
+	// Unknown until the first run, which starts at once; the timestamp tells
+	// the two apart, and the alert keeps firing across a restart
+	// (keep_firing_for).
+	intact.Set(1)
 	return periodic.Task{Name: "audit_chain_verify", Interval: 24 * time.Hour, Run: func(ctx context.Context) error {
 		res, err := Verify(ctx, db)
 		if err != nil {

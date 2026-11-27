@@ -245,7 +245,9 @@ func adminSession(t *testing.T) (string, []any) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		enabled := must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": auth.TOTPCode(secret, time.Now())}), 200, "").data()
+		// Enrolment needs the password as well as a session.
+		must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": "not the password", "code": auth.TOTPCode(secret, time.Now())}), 401, "invalid_credentials")
+		enabled := must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": password, "code": auth.TOTPCode(secret, time.Now())}), 200, "").data()
 		recovery := enabled["recovery_codes"].([]any)
 		if len(recovery) != 10 {
 			t.Fatalf("recovery codes: %v", enabled)

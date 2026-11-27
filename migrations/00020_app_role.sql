@@ -37,7 +37,10 @@ BEGIN
                AND (pg_has_role(current_user, d.datdba, 'MEMBER')
                     OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))) THEN
         EXECUTE format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
-        EXECUTE format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO routevpn_app', current_database());
+        -- CONNECT only: the services never need temporary tables, and a role
+        -- that can create them can shadow tables inside functions that run
+        -- with more rights (00021).
+        EXECUTE format('GRANT CONNECT ON DATABASE %I TO routevpn_app', current_database());
     ELSE
         RAISE NOTICE 'not the database owner: CONNECT for PUBLIC left unchanged';
     END IF;
@@ -79,7 +82,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM pg_database d WHERE d.datname = current_database()
                AND (pg_has_role(current_user, d.datdba, 'MEMBER')
                     OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))) THEN
-        EXECUTE format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM routevpn_app', current_database());
+        EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM routevpn_app', current_database());
         EXECUTE format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO PUBLIC', current_database());
     END IF;
 END

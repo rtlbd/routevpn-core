@@ -425,11 +425,13 @@ func TestApplicationRoleSettings(t *testing.T) {
 		t.Fatalf("app role from a secret file: %+v %v", cfg.Database, err)
 	}
 	for name, extra := range map[string]map[string]string{
-		"upper case":     {"DATABASE_APP_USER": "Routevpn", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
-		"group role":     {"DATABASE_APP_USER": "routevpn_app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
-		"leading digit":  {"DATABASE_APP_USER": "1app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
-		"short password": {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "short"},
-		"password only":  {"DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"upper case":          {"DATABASE_APP_USER": "Routevpn", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"group role":          {"DATABASE_APP_USER": "routevpn_app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"leading digit":       {"DATABASE_APP_USER": "1app", "DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
+		"short password":      {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "short"},
+		"non-ASCII password":  {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "pässwörd-0123456789"},
+		"password with space": {"DATABASE_APP_USER": "routevpn_app_user", "DATABASE_APP_PASSWORD": "pass word 0123456789"},
+		"password only":       {"DATABASE_APP_PASSWORD": "0123456789abcdef0123"},
 	} {
 		if _, err := load(ComponentMigrate, extra, nil); err == nil {
 			t.Errorf("%s: accepted", name)

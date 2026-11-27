@@ -85,7 +85,7 @@ func NewDatabase(t testing.TB) string {
 // created on first use.
 const (
 	AppUser     = "routevpn_test_app"
-	appPassword = "routevpn-test-app-password"
+	appPassword = "routevpn-test-app-password" //nolint:gosec // test-only role on the throwaway test cluster
 )
 
 var (

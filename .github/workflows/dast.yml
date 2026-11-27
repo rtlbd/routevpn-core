@@ -56,7 +56,7 @@ jobs:
           cp configs/zap/rules.tsv zap/rules.tsv
           cp api/openapi/openapi.yaml zap/openapi.yaml
           docker run --rm --network "${COMPOSE_PROJECT_NAME}_edge" -v "$PWD/zap:/zap/wrk" \
-            ghcr.io/zaproxy/zaproxy:2.17.0 zap-api-scan.py \
+            ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af zap-api-scan.py \
             -t /zap/wrk/openapi.yaml -f openapi -O http://nginx:8080 \
             -c rules.tsv -r report.html -J report.json -I
       - name: Fail on high-risk alerts

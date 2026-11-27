@@ -191,7 +191,10 @@ groups:
       - alert: RouteVPNAuditChainBroken
         # The daily verification found a modified, removed or reordered
         # audit record. Treat as a security incident (docs/operations/incident-response.md).
+        # A restarted worker reports 1 until its first verification (run at
+        # start-up); keep_firing_for keeps the alert from resolving meanwhile.
         expr: min(routevpn_audit_chain_intact) == 0
+        keep_firing_for: 6h
         labels: { severity: critical }
         annotations:
           summary: "The audit log hash chain is broken; run `admin audit-verify` and start incident response"

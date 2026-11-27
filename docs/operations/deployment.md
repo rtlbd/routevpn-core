@@ -21,6 +21,11 @@
   - The run's summary shows the digest to deploy.
   - Before deploying, verify the image:
     `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`.
+  - **Runner.** It runs on the repository variable `RELEASE_RUNS_ON`,
+    default `["ubuntu-latest"]` (GitHub-hosted, fresh per run). Point it
+    only at a dedicated, ephemeral runner that never runs pull-request
+    jobs.
+  - Protect `v*` tags with a repository ruleset.
   - The workflow has not run yet: it needs a tag push on GitHub.
 
 ## CI vs. deployment

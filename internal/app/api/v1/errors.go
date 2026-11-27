@@ -96,6 +96,10 @@ func apiError(err error) error {
 		return conflict("two-factor authentication is not enabled")
 	case errors.Is(err, auth.ErrMFANotPending):
 		return conflict("start two-factor setup first")
+	case errors.Is(err, auth.ErrEmailNotVerified):
+		return conflict("verify your e-mail address before enabling two-factor authentication")
+	case errors.Is(err, admin.ErrTargetMFARequired):
+		return conflict("the user must enable two-factor authentication before receiving roles with permissions")
 	case errors.Is(err, auth.ErrSamePassword):
 		return validation("new_password", "must differ from the current password")
 	case errors.Is(err, auth.ErrSessionNotFound):

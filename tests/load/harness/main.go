@@ -125,7 +125,7 @@ func (a api) call(method, path, token, ip string, body any) (reply, error) {
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, a.base+path, rd)
+	req, err := http.NewRequestWithContext(context.Background(), method, a.base+path, rd)
 	if err != nil {
 		return reply{}, err
 	}
@@ -142,7 +142,7 @@ func (a api) call(method, path, token, ip string, body any) (reply, error) {
 	if err != nil {
 		return reply{}, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	out := reply{status: resp.StatusCode}
 	b, _ := io.ReadAll(resp.Body)
 	if len(b) > 0 {
@@ -215,7 +215,7 @@ func adminLogin(a api, st *State) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := a.must(200, "POST", "/api/v1/profile/2fa/enable", access, "10.254.0.1", map[string]string{"code": code}); err != nil {
+	if _, err := a.must(200, "POST", "/api/v1/profile/2fa/enable", access, "10.254.0.1", map[string]string{"password": password, "code": code}); err != nil {
 		return "", err
 	}
 	return access, nil
@@ -223,28 +223,36 @@ func adminLogin(a api, st *State) (string, error) {
 
 var mailToken = regexp.MustCompile(`token=([A-Za-z0-9_-]{43})`)
 
+func get(u string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
+}
+
 // mailTokenFor polls Mailpit for the newest message to addr with subject.
 func mailTokenFor(mailpit, addr, subject string) (string, error) {
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		resp, err := client.Get(mailpit + "/api/v1/search?query=" + url.QueryEscape("to:"+addr))
+		resp, err := get(mailpit + "/api/v1/search?query=" + url.QueryEscape("to:"+addr))
 		if err == nil {
 			var list struct {
 				Messages []struct{ ID, Subject string } `json:"messages"`
 			}
 			_ = json.NewDecoder(resp.Body).Decode(&list)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			for _, m := range list.Messages {
 				if !strings.Contains(m.Subject, subject) {
 					continue
 				}
-				r, err := client.Get(mailpit + "/api/v1/message/" + url.PathEscape(m.ID))
+				r, err := get(mailpit + "/api/v1/message/" + url.PathEscape(m.ID))
 				if err != nil {
 					return "", err
 				}
 				var msg struct{ Text string }
 				_ = json.NewDecoder(r.Body).Decode(&msg)
-				r.Body.Close()
+				_ = r.Body.Close()
 				if g := mailToken.FindStringSubmatch(msg.Text); g != nil {
 					return g[1], nil
 				}
@@ -270,8 +278,23 @@ func prepare(args []string) error {
 	parallel := fs.Int("parallel", 8, "concurrent customer registrations")
 	statePath := fs.String("state", "state.json", "state file to write")
 	_ = fs.Parse(args)
+	// Test tooling only: it enables 2FA on the given superadmin, keeps its
+	// secret in the state file, and creates a public plan, nodes and
+	// customers. Refuse unless the operator says this is a test stack, and
+	// check for the test mail catcher before changing anything.
+	if os.Getenv("LOAD_TEST_NOT_PRODUCTION") != "yes" {
+		return errors.New("refusing to run: set LOAD_TEST_NOT_PRODUCTION=yes to confirm the target is a disposable test stack")
+	}
 	a := api{base: env("LOAD_API_URL", "http://api:8080")}
 	mailpit := env("LOAD_MAILPIT_URL", "http://mailpit:8025")
+	resp, err := get(mailpit + "/api/v1/info")
+	if err != nil {
+		return fmt.Errorf("the Mailpit test mail catcher is not reachable at %s (a test stack has one): %w", mailpit, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("the Mailpit test mail catcher at %s answered %d", mailpit, resp.StatusCode)
+	}
 	st := &State{Password: "load-test-" + randHex(8), Region: "ld-" + randHex(2)}
 	if old, err := os.ReadFile(*statePath); err == nil {
 		var prev State
@@ -340,7 +363,7 @@ func prepare(args []string) error {
 		return err
 	}
 	log.Printf("%d customers ready in %s", *users, time.Since(start).Round(time.Second))
-	b, _ := json.MarshalIndent(st, "", "  ")
+	b, _ := json.MarshalIndent(st, "", "  ") //nolint:gosec // the load customers' shared test password belongs in the state file (mode 0600)
 	return os.WriteFile(*statePath, b, 0o600)
 }
 

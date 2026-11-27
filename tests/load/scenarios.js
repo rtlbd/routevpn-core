@@ -52,6 +52,8 @@ export const options = {
     'http_req_duration{kind:read}': ['p(95)<300'],
     'http_req_duration{kind:write}': ['p(95)<500'],
     'http_req_duration{kind:auth}': ['p(95)<1500'],
+    // Status polling during the connect storm, kept apart from the reads.
+    'http_req_duration{kind:poll}': ['p(95)<300'],
     connect_activation_ms: ['p(95)<10000'],
     connect_not_active: ['count==0'],
     checks: ['rate>0.999'],
@@ -122,7 +124,7 @@ export function connect(data) {
   }
   const id = r.json('data.id');
   for (let n = 0; n < 120; n++) {
-    const c = http.get(`${API}/api/v1/vpn/connections/${id}`, { headers: h, tags: { kind: 'read', name: 'GET /vpn/connections/{id}' } });
+    const c = http.get(`${API}/api/v1/vpn/connections/${id}`, { headers: h, tags: { kind: 'poll', name: 'GET /vpn/connections/{id}' } });
     if (c.status === 200 && c.json('data.status') === 'active') {
       activation.add(Date.now() - start);
       check(c, { 'configuration without private key': (x) => !x.body.includes('PrivateKey') });
