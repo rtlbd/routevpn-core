@@ -33,9 +33,11 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/server"
+	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vpn"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
 
@@ -189,8 +191,11 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
+	vpnSvc := vpn.NewService(pool, scheduler.New(), limiter, usersSvc, vpn.ClientSettings{
+		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
+	})
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
-		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc,
+		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Idempotency: idempotency.NewStore(pool)}, nil
 }
 

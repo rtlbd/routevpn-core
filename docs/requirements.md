@@ -15,12 +15,12 @@ Status reflects the current implementation.
 | FR-RBAC-1 | Roles, permissions, resource-level authorization, admin activity tracking | 2 | **Implemented** (reseller scoping in Phase 6) |
 | FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | **Implemented** (bandwidth enforcement with the usage ledger, Phase 6) |
 | FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** for admin grants (payment and voucher activation in Phase 6) |
-| FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | **Implemented** (last-seen tracking from session telemetry in Phase 5) |
-| FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | **Implemented** (states recorded; scheduling by them in Phase 5) |
-| FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | Planned |
-| FR-IPAM-1 | Per-node IPv4 pools (IPv6-ready) with duplicate-free allocation | 5 | Planned |
-| FR-PROV-1 | Asynchronous, idempotent peer provisioning with reconciliation | 5 | Planned |
-| FR-SESS-1 | Session state derived from engine handshake telemetry | 5 | Planned |
+| FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | **Implemented** (last-seen tracking from session telemetry, Phase 5) |
+| FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | **Implemented** (states enforced by the scheduler since Phase 5) |
+| FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | **Implemented** (property-tested) |
+| FR-IPAM-1 | Per-node IPv4 pools (IPv6-ready) with duplicate-free allocation | 5 | **Implemented** (IPv4; IPv6 pools not yet) |
+| FR-PROV-1 | Asynchronous, idempotent peer provisioning with reconciliation | 5 | **Implemented** in the Core, tested against test Agents; the real Agent and 3x-ui adapter are a separate repository |
+| FR-SESS-1 | Session state derived from engine handshake telemetry | 5 | **Implemented** |
 | FR-USE-1 | Usage ledger that tolerates counter resets and node restarts | 6 | Planned |
 | FR-PAY-1 | Payment provider adapter with server-side verification | 6 | Planned |
 | FR-RES-1 | Reseller accounts, wallets, transactions, commissions | 6 | Planned |

@@ -8,16 +8,19 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
 func errInvalidCredentials() *httpx.Error {
@@ -152,6 +155,35 @@ func apiError(err error) error {
 		return conflict("a node with this name already exists")
 	case errors.Is(err, nodes.ErrNotEnrolled):
 		return conflict("the node must complete enrolment before it can be enabled")
+	case errors.Is(err, vpn.ErrSubscriptionRequired):
+		return httpx.NewError(http.StatusForbidden, httpx.CodeSubscriptionRequired, "an active subscription is required")
+	case errors.Is(err, vpn.ErrDeviceNotFound), errors.Is(err, vpn.ErrPeerNotFound), errors.Is(err, vpn.ErrNodeNotFound),
+		errors.Is(err, ipam.ErrNoPool):
+		return httpx.ErrNotFound()
+	case errors.Is(err, vpn.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, vpn.ErrAccountInactive):
+		return httpx.NewError(http.StatusForbidden, httpx.CodeAccountSuspended, "the account must be active to connect")
+	case errors.Is(err, vpn.ErrDeviceRevoked):
+		return conflict("the device is revoked or has no active key")
+	case errors.Is(err, vpn.ErrRegionNotAllowed):
+		return forbidden("the region is not included in your plan")
+	case errors.Is(err, vpn.ErrInvalidRegion):
+		return validation("region_code", "must look like 'sg' or 'us-east'")
+	case errors.Is(err, vpn.ErrNoServer):
+		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodeNoServerAvailable, "no VPN server is available right now; retry later")
+		e.RetryAfter = "30"
+		return e
+	case errors.Is(err, vpn.ErrEngineUnknown):
+		// Only reachable if a node lost its engine report after a peer was
+		// placed on it; the client retries like any unavailable server.
+		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodeNoServerAvailable, "the VPN server is not ready; retry later")
+		e.RetryAfter = "30"
+		return e
+	case errors.Is(err, ipam.ErrInvalidPrefix):
+		return validation("cidr", strings.TrimPrefix(err.Error(), "ipam: invalid pool prefix: "))
+	case errors.Is(err, ipam.ErrPoolInUse):
+		return conflict("the pool has live connections; it cannot be changed")
 	case errors.Is(err, admin.ErrInvalidRole):
 		// Field-level role errors are *users.ValidationError and are mapped
 		// above; this is only the bare "missing name" case.

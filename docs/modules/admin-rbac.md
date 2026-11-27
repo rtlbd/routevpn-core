@@ -39,12 +39,14 @@
 | `nodes:read` | View VPN nodes, their certificates and health (Phase 4) |
 | `nodes:write` | Create and edit VPN nodes and change their administrative state (Phase 4) |
 | `nodes:enrol` | Issue node enrolment tokens and revoke node certificates (Phase 4) |
+| `peers:read` | View VPN peers (connections), their history and VPN sessions (Phase 5) |
+| `peers:revoke` | Revoke a user's VPN peer (Phase 5; also needs the right to manage the owner) |
 
 | System role | Permissions |
 |---|---|
 | `superadmin` | all |
 | `admin` | all except `roles:write` |
-| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read` |
+| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read`, `peers:read`, `peers:revoke` |
 | `reseller` | none yet (Phase 6 adds reseller-scoped permissions) |
 | `customer` | none (customer features are authorised by ownership, not permissions) |
 

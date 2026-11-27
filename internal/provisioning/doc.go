@@ -1,12 +1,14 @@
-// Package provisioning — Peer provisioning: explicit state machine, durable
-// provisioning jobs, idempotent EnsurePeer/RevokePeer commands to node
-// Agents, retries and reconciliation.
+// Package provisioning makes each node's peer set match the database.
 //
-// Status: PARTIAL. Phase 3 implements only the producer side of peer
-// revocation (outbox.go): domain modules enqueue vpn.revoke_peers jobs in the
-// same transaction as the change that requires them. The consumer (Agent
-// commands, reconciliation) arrives in Phase 5
-// (docs/roadmap/implementation-plan.md).
+//   - outbox.go: producers enqueue vpn.revoke_peers and vpn.reconcile_node
+//     jobs in the same transaction as the change that requires them.
+//   - commands.go: the Agent command mailbox between workers and the node
+//     gateway (agent_commands).
+//   - peers.go, jobs.go: the peer state machine (provisioning → active →
+//     revoking → revoked, or failed) and the idempotent job handlers
+//     vpn.provision_peer, vpn.revoke_peer, vpn.revoke_peers and
+//     vpn.reconcile_node. Every command carries the peer's generation, so
+//     retries and reordering are safe and revocation always wins.
 //
-// Design: docs/modules/vpn-provisioning.md
+// Design: docs/modules/vpn-provisioning.md, docs/architecture/control-plane.md.
 package provisioning

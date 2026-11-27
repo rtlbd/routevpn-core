@@ -21,6 +21,8 @@ STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GITLEAKS_VERSION ?= v8.30.1
 BUF_VERSION ?= v1.75.0
+# Released contract that api/proto must stay compatible with (buf breaking).
+BUF_AGAINST ?= refs/remotes/origin/main
 
 # Integration test dependencies (started by `make deps-up`, matching compose.yaml).
 TEST_DB_URL     ?= postgres://$${POSTGRES_USER:-routevpn}:$${POSTGRES_PASSWORD}@127.0.0.1:$${POSTGRES_HOST_PORT:-5432}/$${POSTGRES_DB:-routevpn}?sslmode=disable
@@ -63,8 +65,9 @@ proto: ## Lint api/proto and regenerate the committed Go code (buf, pinned)
 	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate
 
 .PHONY: proto-check
-proto-check: ## Fail if api/proto is not lint-clean or the generated code is stale
+proto-check: ## Fail if api/proto is not lint-clean, breaks the released contract, or the generated code is stale
 	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) lint
+	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) breaking --against '.git#ref=$(BUF_AGAINST),subdir=api/proto'
 	$(GO) run github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION) generate
 	@if [ -n "$$(git status --porcelain -- api/gen)" ]; then \
 	  echo "generated code is out of date; run make proto and commit api/gen"; git status --porcelain -- api/gen; exit 1; fi

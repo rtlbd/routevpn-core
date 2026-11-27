@@ -1,4 +1,4 @@
-# Baseline alerts for the Phase 1-4 components. Thresholds are starting points and
+# Baseline alerts for the Phase 1-5 components. Thresholds are starting points and
 # must be tuned with production data (docs/operations/monitoring.md).
 groups:
   - name: routevpn-foundation
@@ -33,10 +33,7 @@ groups:
           summary: "Jobs of kind {{ $labels.kind }} are being dead-lettered"
 
       - alert: RouteVPNJobBacklog
-        # The "provisioning" queue has no consumer until Phase 5: its
-        # vpn.revoke_peers jobs wait there by design (docs/modules/devices.md).
-        # Remove the exclusion when the provisioning handlers ship.
-        expr: max by (queue) (routevpn_jobs_oldest_ready_age_seconds{queue!="provisioning"}) > 600
+        expr: max by (queue) (routevpn_jobs_oldest_ready_age_seconds) > 600
         for: 10m
         labels: { severity: warning }
         annotations:
@@ -115,3 +112,30 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Repeated rejected node enrolments (token reuse or guessing)"
+  - name: routevpn-provisioning
+    rules:
+      - alert: RouteVPNPeerProvisioningFailures
+        # Peers end "failed" when the Agent rejects them or retries run out.
+        expr: sum(increase(routevpn_vpn_peer_transitions_total{status="failed"}[15m])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "VPN peers are failing to provision (see vpn_peers.last_error and the worker log)"
+      - alert: RouteVPNAgentCommandsRejected
+        # INVALID_ARGUMENT from an Agent: a Core/Agent contract mismatch.
+        expr: sum by (kind) (increase(routevpn_vpn_agent_commands_total{outcome="rejected"}[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Agents reject {{ $labels.kind }} commands as invalid"
+      - alert: RouteVPNAgentCommandTimeouts
+        expr: sum(increase(routevpn_vpn_agent_commands_total{outcome="timeout"}[15m])) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: "Agent commands time out (stream delivery or Agent stalls)"
+      - alert: RouteVPNNoAgentStreams
+        # Enabled nodes exist but no gateway holds an Agent stream: no peer
+        # can be provisioned or revoked.
+        expr: sum(routevpn_nodegw_streams) == 0 and sum(routevpn_nodes{admin_state="enabled"}) > 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "No Agent has an open Connect stream although nodes are enabled"

@@ -123,7 +123,7 @@ func TestSystemRolesSeeded(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM permissions`).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"superadmin": total, "admin": total - 1, "support": 8, "reseller": 0, "customer": 0}
+	want := map[string]int{"superadmin": total, "admin": total - 1, "support": 10, "reseller": 0, "customer": 0}
 	for name, n := range want {
 		if got[name] != n {
 			t.Errorf("role %s has %d permissions, want %d", name, got[name], n)

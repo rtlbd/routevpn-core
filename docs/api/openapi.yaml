@@ -55,6 +55,11 @@ tags:
     description: |
       The caller's devices and their public keys. The client generates its key
       pair; the private key never leaves the device and is never accepted.
+  - name: VPN
+    description: |
+      Connecting devices to VPN servers: the server list, connections with
+      their client configuration (never a private key), and sessions from
+      server telemetry.
   - name: Admin
     description: |
       Administrative management of users, roles, sessions, the audit log,
@@ -1941,6 +1946,377 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/vpn/servers:
+    get:
+      tags: [VPN]
+      operationId: listVPNServers
+      summary: Regions with an available server
+      description: |
+        Regions that currently have at least one eligible server (enrolled,
+        enabled, healthy, connected, below capacity). No addresses or node
+        identities are returned. `allowed` tells whether the caller's active
+        subscription includes the region (false without a subscription).
+      responses:
+        "200":
+          description: The regions, sorted by code.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/VPNServer" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/vpn/connect:
+    post:
+      tags: [VPN]
+      operationId: vpnConnect
+      summary: Connect a device
+      description: |
+        Returns the device's connection, creating one if it has none: the
+        Core chooses a server (sticky to the device's previous one when it is
+        still eligible), allocates a tunnel address and provisions the peer
+        on the server asynchronously. The response is `201` with status
+        `provisioning` for a new connection and `200` for an existing one;
+        poll `GET /api/v1/vpn/connections/{connectionID}` until it is
+        `active` to get the configuration. Requesting another region, or
+        connecting after a key rotation, moves the device (the old connection
+        is revoked). Requires an active subscription and an active device.
+        Accepts `Idempotency-Key`. Rate limit: 60 per hour per account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [device_id]
+              properties:
+                device_id: { type: string, format: uuid }
+                region_code:
+                  type: string
+                  pattern: "^[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?$"
+                  description: Optional region (lower-cased). Must be included in the plan when the plan restricts regions.
+      responses:
+        "200": { $ref: "#/components/responses/VPNConnectionReplayable" }
+        "201":
+          description: A new connection was created (status provisioning).
+          headers:
+            Location: { description: URL of the connection., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VPNConnectionEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403":
+          description: |
+            `subscription_required` (no active subscription), `account_suspended`
+            (account not active) or `forbidden` (region not in the plan).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/NoServerAvailable" }
+
+  /api/v1/vpn/disconnect:
+    post:
+      tags: [VPN]
+      operationId: vpnDisconnect
+      summary: Disconnect a device
+      description: |
+        Revokes the device's connection; the peer is removed from the server
+        asynchronously. Disconnecting a device without a connection succeeds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [device_id]
+              properties:
+                device_id: { type: string, format: uuid }
+      responses:
+        "204": { description: Disconnected (or nothing to disconnect). }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/vpn/connections:
+    get:
+      tags: [VPN]
+      operationId: listVPNConnections
+      summary: The caller's connections
+      description: "Live connections (provisioning, active, revoking) by default; `status=all` includes ended ones. Newest first, at most 100. Without configuration."
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [live, all], default: live }
+      responses:
+        "200":
+          description: The connections.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/VPNConnection" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/vpn/connections/{connectionID}:
+    parameters:
+      - { $ref: "#/components/parameters/ConnectionID" }
+    get:
+      tags: [VPN]
+      operationId: getVPNConnection
+      summary: One connection with its configuration
+      description: |
+        `config` is present only while the connection is `active`. It never
+        contains a private key: the app inserts the device's own key.
+        Another account's connection is `404`.
+      responses:
+        "200":
+          description: The connection.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VPNConnectionEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/NoServerAvailable" }
+
+  /api/v1/vpn/sessions:
+    get:
+      tags: [VPN]
+      operationId: listVPNSessions
+      summary: The caller's recent VPN sessions
+      description: "Sessions come from server handshake telemetry, never from client reports. Newest first, at most 50."
+      responses:
+        "200":
+          description: The sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/VPNSession" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/admin/nodes/{nodeID}/ip-pool:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetNodeIPPool
+      summary: A node's tunnel address pool
+      description: "Permission: `nodes:read`."
+      responses:
+        "200": { $ref: "#/components/responses/IPPool" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Admin]
+      operationId: adminSetNodeIPPool
+      summary: Set a node's tunnel address pool
+      description: |
+        Permission: `nodes:write`. Creates the node's IPv4 pool or changes its
+        prefix (only while no live connection uses it). The prefix must be a
+        private range (10/8, 172.16/12, 192.168/16, 100.64/10), /16 to /29,
+        and match the tunnel subnet of the node's engine; its first host is
+        the node's own address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cidr]
+              properties:
+                cidr: { type: string, example: "10.8.0.0/22" }
+      responses:
+        "200": { $ref: "#/components/responses/IPPool" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/reconcile:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminReconcileNode
+      summary: Reconcile a node now
+      description: "Permission: `nodes:write`. Queues a full reconciliation of the node's peers (also runs every 15 minutes). No request body."
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [node_id, queued]
+                    properties:
+                      node_id: { type: string, format: uuid }
+                      queued: { type: boolean }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/peers:
+    get:
+      tags: [Admin]
+      operationId: adminListPeers
+      summary: List VPN peers
+      description: "Permission: `peers:read`. Newest first, at most `limit` (default and maximum 500)."
+      parameters:
+        - { name: user_id, in: query, schema: { type: string, format: uuid } }
+        - { name: device_id, in: query, schema: { type: string, format: uuid } }
+        - { name: node_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [all, live], default: all } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      responses:
+        "200":
+          description: The peers.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminPeer" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/peers/{peerID}:
+    parameters:
+      - { $ref: "#/components/parameters/PeerID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetPeer
+      summary: A VPN peer with its history
+      description: "Permission: `peers:read`."
+      responses:
+        "200":
+          description: The peer and its events (oldest first, at most 200).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                      - { $ref: "#/components/schemas/AdminPeer" }
+                      - type: object
+                        required: [events]
+                        properties:
+                          events:
+                            type: array
+                            items: { $ref: "#/components/schemas/PeerEvent" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/peers/{peerID}/revoke:
+    parameters:
+      - { $ref: "#/components/parameters/PeerID" }
+    post:
+      tags: [Admin]
+      operationId: adminRevokePeer
+      summary: Revoke a VPN peer
+      description: |
+        Permission: `peers:revoke`. Not allowed on your own peers or those of
+        a more privileged account. The peer is removed from its server
+        asynchronously. Revoking a peer that is not live returns it
+        unchanged. No request body.
+      responses:
+        "200":
+          description: The peer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminPeer" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/vpn-sessions:
+    get:
+      tags: [Admin]
+      operationId: adminListVPNSessions
+      summary: List VPN sessions
+      description: "Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200)."
+      parameters:
+        - { name: user_id, in: query, schema: { type: string, format: uuid } }
+        - { name: device_id, in: query, schema: { type: string, format: uuid } }
+        - { name: node_id, in: query, schema: { type: string, format: uuid } }
+        - { name: connection_id, in: query, schema: { type: string, format: uuid } }
+        - { name: open, in: query, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
+      responses:
+        "200":
+          description: The sessions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminVPNSession" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2045,6 +2421,16 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    ConnectionID:
+      name: connectionID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PeerID:
+      name: peerID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
 
   schemas:
     ProbeResult:
@@ -2106,6 +2492,7 @@ components:
         - mfa_enrollment_required
         - subscription_required
         - device_limit_reached
+        - no_server_available
 
     FieldError:
       type: object
@@ -2735,7 +3122,7 @@ components:
         region_code: { type: string, pattern: "^[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?$", description: "Region code such as sg or us-east; lower-cased." }
         public_host: { type: string, maxLength: 253, description: DNS name or IP address clients connect to. }
         vpn_port: { type: integer, minimum: 1, maximum: 65535 }
-        max_peers: { type: integer, minimum: 1, maximum: 100000 }
+        max_peers: { type: integer, minimum: 1, maximum: 20000 }
         bandwidth_mbps: { type: integer, minimum: 1, maximum: 1000000 }
     NodeCreate:
       allOf:
@@ -2770,7 +3157,7 @@ components:
     Node:
       type: object
       additionalProperties: false
-      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, created_by, created_at, updated_at]
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, engine, created_by, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -2797,9 +3184,36 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/NodeHeartbeat" }
             - { type: "null" }
+        engine:
+          description: The VPN engine the node's Agent last reported; null until it reports one.
+          oneOf:
+            - { $ref: "#/components/schemas/NodeEngine" }
+            - { type: "null" }
         created_by: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    NodeEngine:
+      type: object
+      additionalProperties: false
+      required: [kind, server_public_key, listen_port, ipv4_subnet, params, reported_at]
+      properties:
+        kind: { type: string, enum: [amneziawg] }
+        server_public_key: { type: string, format: byte, description: The engine's public key (base64, 32 bytes). }
+        listen_port: { type: integer, minimum: 1, maximum: 65535 }
+        ipv4_subnet:
+          type: string
+          description: The engine's IPv4 tunnel subnet. The node receives peers only while its IP pool equals it.
+        params:
+          type: array
+          description: Client-relevant engine parameters in configuration-file order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, value]
+            properties:
+              key: { type: string }
+              value: { type: string }
+        reported_at: { type: string, format: date-time }
     NodeEnvelope:
       type: object
       required: [data]
@@ -2834,6 +3248,148 @@ components:
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"], enum: [admin, superseded, re_enrolled, null] }
         revoked_by: { type: [string, "null"], format: uuid }
+
+    PeerStatus:
+      type: string
+      enum: [provisioning, active, revoking, revoked, failed]
+      description: |
+        `provisioning` until the server confirms the peer, `active` once it
+        is configured there (not the same as connected: see sessions),
+        `revoking` until the server confirms removal, then `revoked`.
+        `failed` when provisioning was rejected or kept failing.
+    ClientConfig:
+      type: object
+      additionalProperties: false
+      required: [address, dns, mtu, obfuscation, server_public_key, endpoint, allowed_ips, persistent_keepalive, text]
+      description: The tunnel configuration without the private key (the app adds the device's own key).
+      properties:
+        address: { type: string, example: "10.8.0.2/32" }
+        dns: { type: array, items: { type: string } }
+        mtu: { type: integer }
+        obfuscation:
+          type: array
+          description: AmneziaWG obfuscation parameters of the server, in configuration-file order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, value]
+            properties:
+              key: { type: string }
+              value: { type: string }
+        server_public_key: { type: string, description: The server's public key (standard base64). }
+        endpoint: { type: string, example: "sg-1.vpn.example.net:51820" }
+        allowed_ips: { type: array, items: { type: string } }
+        persistent_keepalive: { type: integer }
+        text: { type: string, description: The same configuration as an AmneziaWG/wg-quick file without the PrivateKey line. }
+    VPNConnection:
+      type: object
+      additionalProperties: false
+      required: [id, device_id, status, address, created_at, activated_at, revoked_at, config]
+      properties:
+        id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/PeerStatus" }
+        address: { type: string }
+        server:
+          type: object
+          additionalProperties: false
+          required: [region_code, country_code, city]
+          properties:
+            region_code: { type: string }
+            country_code: { type: string }
+            city: { type: string }
+        created_at: { type: string, format: date-time }
+        activated_at: { type: [string, "null"], format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+        config:
+          oneOf:
+            - { $ref: "#/components/schemas/ClientConfig" }
+            - { type: "null" }
+    VPNConnectionEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/VPNConnection" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    VPNServer:
+      type: object
+      additionalProperties: false
+      required: [region_code, country_code, cities, load, allowed]
+      properties:
+        region_code: { type: string }
+        country_code: { type: string }
+        cities: { type: array, items: { type: string } }
+        load: { type: string, enum: [low, medium, high] }
+        allowed: { type: boolean }
+    VPNSession:
+      type: object
+      additionalProperties: false
+      required: [id, connection_id, device_id, status, started_at, last_handshake_at, ended_at, end_reason]
+      properties:
+        id: { type: string, format: uuid }
+        connection_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        status: { type: string, enum: [connected, idle, disconnected], description: "connected: handshake within 3 minutes; idle: within 10 minutes." }
+        started_at: { type: string, format: date-time }
+        last_handshake_at: { type: string, format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+        end_reason: { type: [string, "null"], enum: [timeout, peer_revoked, null] }
+    AdminVPNSession:
+      allOf:
+        - { $ref: "#/components/schemas/VPNSession" }
+        - type: object
+          required: [user_id, node_id]
+          properties:
+            user_id: { type: string, format: uuid }
+            node_id: { type: string, format: uuid }
+    AdminPeer:
+      type: object
+      additionalProperties: false
+      required: [id, user_id, device_id, device_key_id, node_id, address, status, generation, applied_generation, revoke_reason, last_error, created_at, updated_at, activated_at, revoke_requested_at, revoked_at]
+      properties:
+        id: { type: string, format: uuid }
+        user_id: { type: string, format: uuid }
+        device_id: { type: string, format: uuid }
+        device_key_id: { type: string, format: uuid }
+        node_id: { type: string, format: uuid }
+        address: { type: string }
+        status: { $ref: "#/components/schemas/PeerStatus" }
+        generation: { type: integer, minimum: 1 }
+        applied_generation: { type: integer, minimum: 0 }
+        revoke_reason:
+          type: [string, "null"]
+          enum: [disconnected, moved, admin, device_revoked, key_rotated, subscription_suspended, subscription_ended, account_suspended, account_deleted, null]
+        last_error: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        activated_at: { type: [string, "null"], format: date-time }
+        revoke_requested_at: { type: [string, "null"], format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+    PeerEvent:
+      type: object
+      additionalProperties: false
+      required: [event, from_status, to_status, generation, detail, created_at]
+      properties:
+        event: { type: string, enum: [requested, activated, revoke_requested, revoked, failed, command_failed, reconciled] }
+        from_status: { type: [string, "null"] }
+        to_status: { type: string }
+        generation: { type: integer }
+        detail: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+    IPPool:
+      type: object
+      additionalProperties: false
+      required: [node_id, cidr, family, server_address, size, live, quarantined, created_at, updated_at]
+      properties:
+        node_id: { type: string, format: uuid }
+        cidr: { type: string }
+        family: { type: integer, enum: [4] }
+        server_address: { type: string, description: The node's own tunnel address (first host). }
+        size: { type: integer, description: Addresses available to peers. }
+        live: { type: integer, description: Addresses held by live peers. }
+        quarantined: { type: integer, description: Released addresses not reusable for 24 hours. }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
 
   responses:
     BadRequest:
@@ -3117,4 +3673,29 @@ components:
               data:
                 type: array
                 items: { $ref: "#/components/schemas/Node" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    VPNConnectionReplayable:
+      description: The device's existing connection (or a replay of an earlier request with the same Idempotency-Key).
+      headers:
+        Location: { description: URL of the connection., schema: { type: string } }
+        Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/VPNConnectionEnvelope" }
+    NoServerAvailable:
+      description: No eligible server for the request right now, or the connection's server is not ready (`no_server_available`); retry after `Retry-After`.
+      headers:
+        Retry-After: { $ref: "#/components/headers/Retry-After" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    IPPool:
+      description: The pool and its usage.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/IPPool" }
               meta: { $ref: "#/components/schemas/Meta" }

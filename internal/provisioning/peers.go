@@ -1,0 +1,288 @@
+package provisioning
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/netip"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+)
+
+// PeerStatus is the state of a peer (docs/architecture/control-plane.md).
+type PeerStatus string
+
+// Peer statuses.
+const (
+	PeerProvisioning PeerStatus = "provisioning"
+	PeerActive       PeerStatus = "active"
+	PeerRevoking     PeerStatus = "revoking"
+	PeerRevoked      PeerStatus = "revoked"
+	PeerFailed       PeerStatus = "failed"
+)
+
+// Live reports whether a peer of this status counts as present on its node
+// (it holds its address and the node's capacity).
+func (s PeerStatus) Live() bool {
+	return s == PeerProvisioning || s == PeerActive || s == PeerRevoking
+}
+
+// Peer revocation reasons, beyond the outbox reasons (device_revoked,
+// key_rotated, subscription_suspended, subscription_ended,
+// account_suspended, account_deleted).
+const (
+	RevokeDisconnected = "disconnected"
+	RevokeMoved        = "moved"
+	RevokeAdmin        = "admin"
+)
+
+// Job kinds handled by this package.
+const (
+	KindProvisionPeer = "vpn.provision_peer"
+	KindRevokePeer    = "vpn.revoke_peer"
+)
+
+// ErrPeerNotFound is returned for an unknown peer.
+var ErrPeerNotFound = errors.New("provisioning: peer not found")
+
+// Peer is one device key configured on one node.
+type Peer struct {
+	ID                uuid.UUID
+	UserID            uuid.UUID
+	DeviceID          uuid.UUID
+	DeviceKeyID       uuid.UUID
+	NodeID            uuid.UUID
+	PoolID            uuid.UUID
+	Address           netip.Prefix
+	Status            PeerStatus
+	Generation        int64
+	AppliedGeneration int64
+	RevokeReason      *string
+	LastError         *string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
+	ActivatedAt       *time.Time
+	RevokeRequestedAt *time.Time
+	RevokedAt         *time.Time
+	// PublicKey is the client's public key (from device_keys).
+	PublicKey []byte
+}
+
+const peerColumns = `p.id, p.user_id, p.device_id, p.device_key_id, p.node_id, p.pool_id, p.address, p.status,
+	p.generation, p.applied_generation, p.revoke_reason, p.last_error, p.created_at, p.updated_at,
+	p.activated_at, p.revoke_requested_at, p.revoked_at, k.public_key`
+
+const peerFrom = ` FROM vpn_peers p JOIN device_keys k ON k.id = p.device_key_id`
+
+// scanPeer scans a row selected with peerColumns and peerFrom.
+func scanPeer(row pgx.Row) (*Peer, error) {
+	var p Peer
+	err := row.Scan(&p.ID, &p.UserID, &p.DeviceID, &p.DeviceKeyID, &p.NodeID, &p.PoolID, &p.Address, &p.Status,
+		&p.Generation, &p.AppliedGeneration, &p.RevokeReason, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
+		&p.ActivatedAt, &p.RevokeRequestedAt, &p.RevokedAt, &p.PublicKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrPeerNotFound
+	}
+	return &p, err
+}
+
+// GetPeer reads a peer; forUpdate locks its row.
+func GetPeer(ctx context.Context, db database.DBTX, id uuid.UUID, forUpdate bool) (*Peer, error) {
+	q := `SELECT ` + peerColumns + peerFrom + ` WHERE p.id = $1`
+	if forUpdate {
+		q += ` FOR UPDATE OF p`
+	}
+	return scanPeer(db.QueryRow(ctx, q, id))
+}
+
+// LivePeerForDevice returns the device's provisioning or active peer.
+func LivePeerForDevice(ctx context.Context, db database.DBTX, deviceID uuid.UUID, forUpdate bool) (*Peer, error) {
+	q := `SELECT ` + peerColumns + peerFrom + ` WHERE p.device_id = $1 AND p.status IN ('provisioning', 'active')`
+	if forUpdate {
+		q += ` FOR UPDATE OF p`
+	}
+	return scanPeer(db.QueryRow(ctx, q, deviceID))
+}
+
+// PeerFilter narrows ListPeers. Zero values match everything.
+type PeerFilter struct {
+	UserID   uuid.UUID
+	DeviceID uuid.UUID
+	NodeID   uuid.UUID
+	LiveOnly bool
+	Limit    int
+}
+
+// MaxPeersListed bounds ListPeers.
+const MaxPeersListed = 500
+
+// ListPeers returns peers, newest first.
+func ListPeers(ctx context.Context, db database.DBTX, f PeerFilter) ([]*Peer, error) {
+	if f.Limit <= 0 || f.Limit > MaxPeersListed {
+		f.Limit = MaxPeersListed
+	}
+	rows, err := db.Query(ctx, `SELECT `+peerColumns+peerFrom+`
+		WHERE ($1 = '00000000-0000-0000-0000-000000000000'::uuid OR p.user_id = $1)
+		  AND ($2 = '00000000-0000-0000-0000-000000000000'::uuid OR p.device_id = $2)
+		  AND ($3 = '00000000-0000-0000-0000-000000000000'::uuid OR p.node_id = $3)
+		  AND (NOT $4 OR p.status IN ('provisioning', 'active', 'revoking'))
+		ORDER BY p.created_at DESC, p.id DESC LIMIT $5`, f.UserID, f.DeviceID, f.NodeID, f.LiveOnly, f.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Peer{}
+	for rows.Next() {
+		p, err := scanPeer(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// PeerEvent is one entry of a peer's history.
+type PeerEvent struct {
+	Event      string
+	FromStatus *string
+	ToStatus   string
+	Generation int64
+	Detail     *string
+	CreatedAt  time.Time
+}
+
+// PeerEvents returns a peer's history, oldest first (at most 200 entries).
+func PeerEvents(ctx context.Context, db database.DBTX, peerID uuid.UUID) ([]PeerEvent, error) {
+	rows, err := db.Query(ctx, `SELECT event, from_status, to_status, generation, detail, created_at
+		FROM vpn_peer_events WHERE peer_id = $1 ORDER BY id LIMIT 200`, peerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PeerEvent{}
+	for rows.Next() {
+		var e PeerEvent
+		if err := rows.Scan(&e.Event, &e.FromStatus, &e.ToStatus, &e.Generation, &e.Detail, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func recordEvent(ctx context.Context, db database.DBTX, peerID uuid.UUID, event string, from *PeerStatus, to PeerStatus, gen int64, detail string) error {
+	var fromS, det *string
+	if from != nil {
+		s := string(*from)
+		fromS = &s
+	}
+	if detail != "" {
+		detail = truncateUTF8(detail, maxDetail)
+		det = &detail
+	}
+	_, err := db.Exec(ctx, `INSERT INTO vpn_peer_events (peer_id, event, from_status, to_status, generation, detail)
+		VALUES ($1, $2, $3, $4, $5, $6)`, peerID, event, fromS, string(to), gen, det)
+	return err
+}
+
+func peerJobKey(peerID uuid.UUID, gen int64) string {
+	return fmt.Sprintf("peer:%s:gen:%d", peerID, gen)
+}
+
+type peerJob struct {
+	PeerID     uuid.UUID `json:"peer_id"`
+	Generation int64     `json:"generation"`
+}
+
+// EnqueueProvisionPeer queues the EnsurePeer job for a peer generation.
+func EnqueueProvisionPeer(ctx context.Context, db database.DBTX, peerID uuid.UUID, gen int64) error {
+	_, err := queue.Enqueue(ctx, db, queue.EnqueueParams{
+		Kind: KindProvisionPeer, Queue: Queue, Payload: peerJob{peerID, gen},
+		Priority: 40, MaxAttempts: 30, Timeout: 2 * time.Minute, IdempotencyKey: peerJobKey(peerID, gen),
+	})
+	return err
+}
+
+// EnqueueRevokePeer queues the RevokePeer job for a peer generation.
+func EnqueueRevokePeer(ctx context.Context, db database.DBTX, peerID uuid.UUID, gen int64) error {
+	_, err := queue.Enqueue(ctx, db, queue.EnqueueParams{
+		Kind: KindRevokePeer, Queue: Queue, Payload: peerJob{peerID, gen},
+		Priority: 50, MaxAttempts: 100, Timeout: 2 * time.Minute, IdempotencyKey: peerJobKey(peerID, gen),
+	})
+	return err
+}
+
+// NewPeer describes a peer to create.
+type NewPeer struct {
+	UserID      uuid.UUID
+	DeviceID    uuid.UUID
+	DeviceKeyID uuid.UUID
+	NodeID      uuid.UUID
+	PoolID      uuid.UUID
+	Address     netip.Prefix
+}
+
+// CreatePeer inserts a peer in state provisioning and queues its
+// provisioning, in tx. The caller has locked the node (scheduler.Lock) and
+// allocated the address (ipam.Allocate) in the same transaction.
+func CreatePeer(ctx context.Context, tx pgx.Tx, n NewPeer) (*Peer, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO vpn_peers (id, user_id, device_id, device_key_id, node_id, pool_id, address)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, n.UserID, n.DeviceID, n.DeviceKeyID, n.NodeID, n.PoolID, n.Address); err != nil {
+		return nil, err
+	}
+	if err := recordEvent(ctx, tx, id, "requested", nil, PeerProvisioning, 1, ""); err != nil {
+		return nil, err
+	}
+	if err := EnqueueProvisionPeer(ctx, tx, id, 1); err != nil {
+		return nil, err
+	}
+	return GetPeer(ctx, tx, id, false)
+}
+
+// RequestRevoke moves a provisioning or active peer to revoking with a new
+// generation and queues its removal, in tx. It reports false if the peer
+// was not live (already revoking, revoked or failed).
+func RequestRevoke(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, reason string) (bool, error) {
+	var from PeerStatus
+	var gen int64
+	err := tx.QueryRow(ctx, `
+		UPDATE vpn_peers p SET status = 'revoking', generation = p.generation + 1, revoke_requested_at = now(), revoke_reason = $2
+		FROM (SELECT id, status FROM vpn_peers WHERE id = $1 FOR UPDATE) old
+		WHERE p.id = old.id AND old.status IN ('provisioning', 'active')
+		RETURNING old.status, p.generation`, peerID, reason).Scan(&from, &gen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := recordEvent(ctx, tx, peerID, "revoke_requested", &from, PeerRevoking, gen, reason); err != nil {
+		return false, err
+	}
+	return true, EnqueueRevokePeer(ctx, tx, peerID, gen)
+}
+
+// maxDetail bounds stored error and event details (database CHECKs).
+const maxDetail = 500
+
+// truncateUTF8 cuts s to at most n bytes without splitting a character.
+func truncateUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}

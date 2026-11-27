@@ -793,3 +793,62 @@ func TestNewServiceValidatesOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestHeartbeatStoresEngine(t *testing.T) {
+	f := newFixture(t)
+	n := f.node("sg-1")
+	e, _ := f.enrol(n.ID)
+	id := f.identity(e.Cert.Cert)
+	key := make([]byte, 32)
+	key[0] = 7
+	report := func() *nodes.EngineReport {
+		return &nodes.EngineReport{Kind: nodes.EngineAmneziaWG, ServerPublicKey: key, ListenPort: 51820, IPv4Subnet: "10.8.1.0/24",
+			Params: map[string]string{"Jc": "04", "Jmin": "40", "Jmax": "70", "S1": "15", "S2": "35", "I1": "<r 32>"}}
+	}
+	in := okBeat()
+	in.Engine = report()
+	if _, err := f.svc.Heartbeat(f.ctx, id, in); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.AdminGet(f.ctx, f.boss, n.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng := got.Engine
+	if eng == nil || eng.Kind != nodes.EngineAmneziaWG || eng.ListenPort != 51820 || eng.IPv4Subnet.String() != "10.8.1.0/24" ||
+		eng.ServerPublicKey[0] != 7 || len(eng.Params) != 6 || eng.Params[0] != (nodes.EngineParam{Key: "Jc", Value: "4"}) ||
+		eng.Params[5] != (nodes.EngineParam{Key: "I1", Value: "<r 32>"}) {
+		t.Fatalf("engine: %+v", eng)
+	}
+	if direct, err := nodes.GetEngine(f.ctx, f.pool, n.ID); err != nil || direct == nil || direct.IPv4Subnet != eng.IPv4Subnet {
+		t.Fatalf("GetEngine: %+v %v", direct, err)
+	}
+
+	// An invalid engine rejects the whole heartbeat and keeps the stored one.
+	beats := f.count(`SELECT count(*) FROM vpn_node_heartbeats WHERE node_id = $1`, n.ID)
+	bad := okBeat()
+	bad.Engine = report()
+	bad.Engine.Params["S2"] = "71" // S1+56
+	bad.Engine.ListenPort = 51999
+	if _, err := f.svc.Heartbeat(f.ctx, id, bad); !errors.Is(err, nodes.ErrInvalidHeartbeat) {
+		t.Fatalf("invalid engine: %v", err)
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_heartbeats WHERE node_id = $1`, n.ID) != beats ||
+		f.count(`SELECT listen_port FROM vpn_node_engines WHERE node_id = $1`, n.ID) != 51820 {
+		t.Fatal("rejected heartbeat was recorded")
+	}
+
+	// A new report replaces the old one; a heartbeat without one keeps it.
+	in.Engine = report()
+	in.Engine.ListenPort = 443
+	in.Engine.IPv4Subnet = "10.9.0.0/16"
+	if _, err := f.svc.Heartbeat(f.ctx, id, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Heartbeat(f.ctx, id, okBeat()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.svc.AdminGet(f.ctx, f.boss, n.ID); got.Engine == nil || got.Engine.ListenPort != 443 || got.Engine.IPv4Subnet.String() != "10.9.0.0/16" {
+		t.Fatalf("engine after update: %+v", got.Engine)
+	}
+}

@@ -35,6 +35,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -103,6 +104,8 @@ type harness struct {
 	addr    string
 	boss    *authctx.Principal
 	reg     *prometheus.Registry
+	gw      *Gateway
+	stop    context.CancelFunc
 }
 
 func startGateway(t *testing.T) *harness {
@@ -119,11 +122,16 @@ func startGateway(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	lim := &fakeLimiter{}
-	g, _, err := New(Options{Addr: "127.0.0.1:0", CertFile: p.certFile, KeyFile: p.keyFile, ClientCAs: roots,
-		Nodes: svc, Limiter: lim, Log: logger.Discard(), Registerer: reg})
+	sess, err := sessions.NewService(pool, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
+	g, _, err := New(Options{Addr: "127.0.0.1:0", CertFile: p.certFile, KeyFile: p.keyFile, ClientCAs: roots,
+		Nodes: svc, Limiter: lim, Log: logger.Discard(), Registerer: reg, Pool: pool, Sessions: sess, ID: "gw-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.hub.refreshEvery = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- g.Serve(ctx, 5*time.Second) }()
@@ -142,7 +150,7 @@ func startGateway(t *testing.T) *harness {
 	}
 	perms, _ := admin.Repository{}.UserPermissions(context.Background(), pool, u.ID)
 	return &harness{t: t, ctx: context.Background(), pool: pool, pki: p, svc: svc, limiter: lim, addr: g.Addr().String(),
-		boss: &authctx.Principal{UserID: u.ID, Permissions: perms}, reg: reg}
+		boss: &authctx.Principal{UserID: u.ID, Permissions: perms}, reg: reg, gw: g, stop: cancel}
 }
 
 // client dials the gateway, presenting cert (if not nil) as the client
@@ -271,6 +279,20 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	bad.EngineStatus = agentv1.EngineStatus_ENGINE_STATUS_UNSPECIFIED
 	_, err = agent.Heartbeat(ctx, bad)
 	wantCode(t, err, codes.InvalidArgument)
+	// Engine info is validated and stored.
+	withEngine := beat()
+	withEngine.Engine = &agentv1.EngineInfo{Kind: "amneziawg", ServerPublicKey: make([]byte, 32), ListenPort: 51820, Ipv4Subnet: "10.8.1.0/24",
+		Params: map[string]string{"Jc": "4", "Jmin": "40", "Jmax": "70", "S1": "15", "S2": "71"}}
+	_, err = agent.Heartbeat(ctx, withEngine)
+	wantCode(t, err, codes.InvalidArgument) // S1+56 == S2
+	withEngine.Engine.Params["S2"] = "35"
+	if _, err := agent.Heartbeat(ctx, withEngine); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := nodes.GetEngine(ctx, h.pool, nodeID); err != nil || e == nil || e.ListenPort != 51820 ||
+		e.IPv4Subnet.String() != "10.8.1.0/24" || len(e.Params) != 5 {
+		t.Fatalf("stored engine: %+v %v", e, err)
+	}
 	down := beat()
 	down.EngineStatus = agentv1.EngineStatus_ENGINE_STATUS_DOWN
 	if r, err := agent.Heartbeat(ctx, down); err != nil || r.GetHealth() != agentv1.HealthState_HEALTH_STATE_UNHEALTHY {
@@ -290,7 +312,7 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	_, err = agent.Heartbeat(ctx, beat())
 	wantCode(t, err, codes.Unauthenticated)
 
-	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 2 {
+	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 3 {
 		t.Fatalf("heartbeat OK count: %v", v)
 	}
 }

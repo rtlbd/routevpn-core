@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"net/http"
 	"strconv"
@@ -57,6 +58,7 @@ type nodeView struct {
 	AgentVersion            *string               `json:"agent_version"`
 	Capabilities            []string              `json:"capabilities"`
 	LatestHeartbeat         *heartbeatView        `json:"latest_heartbeat"`
+	Engine                  *engineView           `json:"engine"`
 	CreatedBy               *uuid.UUID            `json:"created_by"`
 	CreatedAt               time.Time             `json:"created_at"`
 	UpdatedAt               time.Time             `json:"updated_at"`
@@ -75,7 +77,30 @@ func newNodeView(n *nodes.Node) nodeView {
 		hv := newHeartbeatView(*n.Latest)
 		v.LatestHeartbeat = &hv
 	}
+	if e := n.Engine; e != nil {
+		ev := &engineView{Kind: e.Kind, ServerPublicKey: base64.StdEncoding.EncodeToString(e.ServerPublicKey), ListenPort: e.ListenPort,
+			IPv4Subnet: e.IPv4Subnet.String(), Params: []engineParamView{}, ReportedAt: e.ReportedAt}
+		for _, p := range e.Params {
+			ev.Params = append(ev.Params, engineParamView{p.Key, p.Value})
+		}
+		v.Engine = ev
+	}
 	return v
+}
+
+type engineParamView struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+// engineView is the VPN engine a node's Agent reported.
+type engineView struct {
+	Kind            string            `json:"kind"`
+	ServerPublicKey string            `json:"server_public_key"`
+	ListenPort      int               `json:"listen_port"`
+	IPv4Subnet      string            `json:"ipv4_subnet"`
+	Params          []engineParamView `json:"params"`
+	ReportedAt      time.Time         `json:"reported_at"`
 }
 
 type nodeCertificateView struct {

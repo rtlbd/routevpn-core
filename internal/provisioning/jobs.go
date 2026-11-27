@@ -1,0 +1,485 @@
+package provisioning
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
+)
+
+// Executor sends a command to a node and waits for the result (*Mailbox;
+// tests substitute their own).
+type Executor interface {
+	Execute(ctx context.Context, nodeID uuid.UUID, kind string, msg *agentv1.ConnectResponse) (*agentv1.CommandResult, error)
+}
+
+// Provisioner runs the provisioning jobs in the worker.
+type Provisioner struct {
+	pool        *pgxpool.Pool
+	exec        Executor
+	log         *slog.Logger
+	transitions *prometheus.CounterVec
+	commands    *prometheus.CounterVec
+}
+
+// NewProvisioner returns a Provisioner; reg may be nil.
+func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg prometheus.Registerer) (*Provisioner, error) {
+	p := &Provisioner{pool: pool, exec: exec, log: log,
+		transitions: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_transitions_total",
+			Help: "VPN peer status changes made by provisioning jobs, by new status."}, []string{"status"}),
+		commands: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "agent_commands_total",
+			Help: "Agent commands by kind and outcome (ok, rejected, failed, offline, timeout, error)."}, []string{"kind", "outcome"}),
+	}
+	if reg != nil {
+		for _, c := range []prometheus.Collector{p.transitions, p.commands} {
+			if err := reg.Register(c); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return p, nil
+}
+
+func (p *Provisioner) handlers() map[string]queue.HandlerFunc {
+	return map[string]queue.HandlerFunc{
+		KindProvisionPeer: p.handleProvision,
+		KindRevokePeer:    p.handleRevoke,
+		KindRevokePeers:   p.handleRevokePeers,
+		KindReconcileNode: p.handleReconcile,
+	}
+}
+
+// Register adds the handlers for the provisioning queue.
+func (p *Provisioner) Register(reg *queue.Registry) error {
+	for kind, h := range p.handlers() {
+		if err := reg.Register(kind, h); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Handle runs one job of a provisioning kind (tests and tools; the worker
+// uses Register).
+func (p *Provisioner) Handle(ctx context.Context, job *queue.Job) error {
+	h, ok := p.handlers()[job.Kind]
+	if !ok {
+		return fmt.Errorf("provisioning: no handler for %q", job.Kind)
+	}
+	return h(ctx, job)
+}
+
+func protoPeer(peer *Peer) *agentv1.Peer {
+	return &agentv1.Peer{PeerId: peer.ID.String(), PublicKey: peer.PublicKey,
+		AllowedIps: []string{peer.Address.String()}, Generation: uint64(peer.Generation)} //nolint:gosec // generation >= 1 (CHECK)
+}
+
+// execute runs a command and classifies the outcome. A nil error means the
+// Agent answered (res may be non-OK).
+func (p *Provisioner) execute(ctx context.Context, nodeID uuid.UUID, kind string, msg *agentv1.ConnectResponse) (*agentv1.CommandResult, error) {
+	res, err := p.exec.Execute(ctx, nodeID, kind, msg)
+	switch {
+	case errors.Is(err, ErrNodeOffline):
+		p.commands.WithLabelValues(kind, "offline").Inc()
+		// The Agent reconnects on its own; check again in a while.
+		return nil, queue.RetryAfter(err, 30*time.Second)
+	case errors.Is(err, ErrCommandTimeout):
+		p.commands.WithLabelValues(kind, "timeout").Inc()
+		return nil, err
+	case err != nil:
+		p.commands.WithLabelValues(kind, "error").Inc()
+		return nil, err
+	}
+	switch res.GetStatus() {
+	case agentv1.CommandStatus_COMMAND_STATUS_OK:
+		p.commands.WithLabelValues(kind, "ok").Inc()
+	case agentv1.CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT:
+		p.commands.WithLabelValues(kind, "rejected").Inc()
+	default:
+		p.commands.WithLabelValues(kind, "failed").Inc()
+	}
+	return res, nil
+}
+
+func commandError(res *agentv1.CommandResult) error {
+	return fmt.Errorf("agent: %s: %s", res.GetStatus(), res.GetMessage())
+}
+
+func (p *Provisioner) noteError(ctx context.Context, peerID uuid.UUID, gen int64, status PeerStatus, cause error) {
+	msg := truncateUTF8(cause.Error(), maxDetail)
+	_ = pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET last_error = $3 WHERE id = $1 AND generation = $2`, peerID, gen, msg)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		return recordEvent(ctx, tx, peerID, "command_failed", &status, status, gen, msg)
+	})
+}
+
+// handleProvision sends EnsurePeer and activates the peer on success.
+func (p *Provisioner) handleProvision(ctx context.Context, job *queue.Job) error {
+	var pl peerJob
+	if err := job.DecodePayload(&pl); err != nil {
+		return err
+	}
+	peer, err := GetPeer(ctx, p.pool, pl.PeerID, false)
+	if errors.Is(err, ErrPeerNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if peer.Status != PeerProvisioning || peer.Generation != pl.Generation {
+		return nil // superseded (revoked, moved, or a newer generation)
+	}
+	res, err := p.execute(ctx, peer.NodeID, CommandEnsurePeer, &agentv1.ConnectResponse{
+		Command: &agentv1.ConnectResponse_EnsurePeer{EnsurePeer: &agentv1.EnsurePeer{Peer: protoPeer(peer)}},
+	})
+	if err != nil {
+		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, err)
+		return p.failIfExhausted(ctx, job, peer, err)
+	}
+	switch res.GetStatus() {
+	case agentv1.CommandStatus_COMMAND_STATUS_OK:
+	case agentv1.CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT:
+		cause := commandError(res)
+		if err := p.markFailed(ctx, peer, cause.Error()); err != nil {
+			return err
+		}
+		return queue.Permanent(cause)
+	default:
+		cause := commandError(res)
+		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, cause)
+		return p.failIfExhausted(ctx, job, peer, cause)
+	}
+	applied := int64(res.GetEnsurePeer().GetAppliedGeneration()) //nolint:gosec // compared below
+	if applied < peer.Generation {
+		cause := fmt.Errorf("agent applied generation %d, want %d", applied, peer.Generation)
+		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, cause)
+		return p.failIfExhausted(ctx, job, peer, cause)
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'active', activated_at = now(), applied_generation = $2, last_error = NULL
+			WHERE id = $1 AND status = 'provisioning' AND generation = $2`, peer.ID, peer.Generation)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			// Revoked while EnsurePeer was in flight. The revoke job removes
+			// the peer; a reconciliation also removes it should this
+			// EnsurePeer reach the Agent after the RevokePeer.
+			return EnqueueReconcileNodeDebounced(ctx, tx, peer.NodeID, ReconcileNodeSuperseded, ReconcileDebounce)
+		}
+		p.transitions.WithLabelValues(string(PeerActive)).Inc()
+		from := PeerProvisioning
+		return recordEvent(ctx, tx, peer.ID, "activated", &from, PeerActive, peer.Generation, "")
+	})
+}
+
+// failIfExhausted marks the peer failed on the job's last attempt (the
+// address stays quarantined; reconciliation removes any partial state).
+func (p *Provisioner) failIfExhausted(ctx context.Context, job *queue.Job, peer *Peer, cause error) error {
+	if job.Attempt < job.MaxAttempts {
+		return cause
+	}
+	if err := p.markFailed(ctx, peer, cause.Error()); err != nil {
+		return err
+	}
+	return queue.Permanent(cause)
+}
+
+func (p *Provisioner) markFailed(ctx context.Context, peer *Peer, reason string) error {
+	reason = truncateUTF8(reason, maxDetail)
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'failed', last_error = $3
+			WHERE id = $1 AND status = 'provisioning' AND generation = $2`, peer.ID, peer.Generation, reason)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		p.transitions.WithLabelValues(string(PeerFailed)).Inc()
+		p.log.WarnContext(ctx, "peer provisioning failed", slog.String("peer_id", peer.ID.String()),
+			slog.String("node_id", peer.NodeID.String()), slog.String("error", reason))
+		from := PeerProvisioning
+		return recordEvent(ctx, tx, peer.ID, "failed", &from, PeerFailed, peer.Generation, reason)
+	})
+}
+
+// handleRevoke sends RevokePeer and marks the peer revoked on success.
+func (p *Provisioner) handleRevoke(ctx context.Context, job *queue.Job) error {
+	var pl peerJob
+	if err := job.DecodePayload(&pl); err != nil {
+		return err
+	}
+	peer, err := GetPeer(ctx, p.pool, pl.PeerID, false)
+	if errors.Is(err, ErrPeerNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if peer.Status != PeerRevoking || peer.Generation != pl.Generation {
+		return nil
+	}
+	res, err := p.execute(ctx, peer.NodeID, CommandRevokePeer, &agentv1.ConnectResponse{
+		Command: &agentv1.ConnectResponse_RevokePeer{RevokePeer: &agentv1.RevokePeer{
+			PeerId: peer.ID.String(), Generation: uint64(peer.Generation)}}, //nolint:gosec // generation >= 1
+	})
+	if err != nil {
+		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, err)
+		return err
+	}
+	if res.GetStatus() != agentv1.CommandStatus_COMMAND_STATUS_OK {
+		cause := commandError(res)
+		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, cause)
+		if res.GetStatus() == agentv1.CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT {
+			// The peer stays revoking; reconciliation removes it.
+			return queue.Permanent(cause)
+		}
+		return cause
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		return p.markRevoked(ctx, tx, peer.ID, peer.Generation, "")
+	})
+}
+
+func (p *Provisioner) markRevoked(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, gen int64, detail string) error {
+	tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'revoked', revoked_at = now(), applied_generation = $2, last_error = NULL
+		WHERE id = $1 AND status = 'revoking' AND generation = $2`, peerID, gen)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if err := sessions.CloseForPeer(ctx, tx, peerID); err != nil {
+		return err
+	}
+	p.transitions.WithLabelValues(string(PeerRevoked)).Inc()
+	from := PeerRevoking
+	return recordEvent(ctx, tx, peerID, "revoked", &from, PeerRevoked, gen, detail)
+}
+
+// handleRevokePeers fans a user-, device- or key-level revocation out to
+// that target's live peers created before the request. Targets without
+// peers (everything queued before Phase 5) are done at once.
+func (p *Provisioner) handleRevokePeers(ctx context.Context, job *queue.Job) error {
+	var r RevokePeers
+	if err := job.DecodePayload(&r); err != nil {
+		return err
+	}
+	if err := r.validate(); err != nil {
+		return queue.Permanent(err)
+	}
+	col, target := "", uuid.Nil
+	switch {
+	case r.UserID != nil:
+		col, target = "user_id", *r.UserID
+	case r.DeviceID != nil:
+		col, target = "device_id", *r.DeviceID
+	default:
+		col, target = "device_key_id", *r.DeviceKeyID
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM vpn_peers WHERE `+col+` = $1
+			AND status IN ('provisioning', 'active') AND created_at <= $2 ORDER BY id FOR UPDATE`, target, r.RequestedAt)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if _, err := RequestRevoke(ctx, tx, id, r.Reason); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// handleReconcile sends the node's full desired peer set and applies the
+// result: provisioning peers the Agent applied become active, revoking
+// peers of the snapshot become revoked.
+func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error {
+	var r ReconcileNode
+	if err := job.DecodePayload(&r); err != nil {
+		return err
+	}
+	rows, err := p.pool.Query(ctx, `SELECT `+peerColumns+peerFrom+`
+		WHERE p.node_id = $1 AND p.status IN ('provisioning', 'active', 'revoking') ORDER BY p.id`, r.NodeID)
+	if err != nil {
+		return err
+	}
+	var desired []*agentv1.Peer
+	var snap []*Peer // every peer of the snapshot, in ID order
+	for rows.Next() {
+		peer, err := scanPeer(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		snap = append(snap, peer)
+		if peer.Status != PeerRevoking {
+			desired = append(desired, protoPeer(peer))
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	snapshot, err := uuid.NewV7()
+	if err != nil {
+		return err
+	}
+	res, err := p.execute(ctx, r.NodeID, CommandReconcile, &agentv1.ConnectResponse{
+		Command: &agentv1.ConnectResponse_Reconcile{Reconcile: &agentv1.Reconcile{Desired: desired, SnapshotId: snapshot.String()}},
+	})
+	if errors.Is(err, ErrMessageTooLarge) {
+		return queue.Permanent(err)
+	}
+	if errors.Is(err, ErrNodeOffline) {
+		// Nothing to repair now: the Agent's next stream queues a
+		// reconciliation (agent_connected).
+		p.log.InfoContext(ctx, "node offline; reconciliation skipped", slog.String("node_id", r.NodeID.String()), slog.String("reason", r.Reason))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if res.GetStatus() != agentv1.CommandStatus_COMMAND_STATUS_OK {
+		cause := commandError(res)
+		if res.GetStatus() == agentv1.CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT {
+			return queue.Permanent(cause)
+		}
+		return cause
+	}
+	rec := res.GetReconcile()
+	applied := map[string]uint64{}
+	for _, a := range rec.GetApplied() {
+		applied[a.GetPeerId()] = a.GetGeneration()
+	}
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		// One pass in ID order, so peer rows are locked in the same order
+		// as by every other multi-peer transaction (no deadlocks).
+		for _, peer := range snap {
+			switch peer.Status {
+			case PeerProvisioning:
+				gen, ok := applied[peer.ID.String()]
+				if !ok || int64(gen) < peer.Generation { //nolint:gosec // compare only
+					continue
+				}
+				tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'active', activated_at = now(), applied_generation = $2, last_error = NULL
+					WHERE id = $1 AND status = 'provisioning' AND generation = $2`, peer.ID, peer.Generation)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() == 1 {
+					p.transitions.WithLabelValues(string(PeerActive)).Inc()
+					from := PeerProvisioning
+					if err := recordEvent(ctx, tx, peer.ID, "reconciled", &from, PeerActive, peer.Generation, "snapshot "+snapshot.String()); err != nil {
+						return err
+					}
+				}
+			case PeerRevoking:
+				// Absent from the desired set, so the Agent removed it (or
+				// it was already gone).
+				if err := p.markRevoked(ctx, tx, peer.ID, peer.Generation, "reconciled, snapshot "+snapshot.String()); err != nil {
+					return err
+				}
+			case PeerActive, PeerRevoked, PeerFailed:
+				// Active peers need no change; the snapshot holds no final ones.
+			}
+		}
+		if err := p.followUpIfSuperseded(ctx, tx, r.NodeID, desired); err != nil {
+			return err
+		}
+		p.log.InfoContext(ctx, "node reconciled", slog.String("node_id", r.NodeID.String()), slog.String("reason", r.Reason),
+			slog.Int("desired", len(desired)), slog.Uint64("created", uint64(rec.GetCreated())),
+			slog.Uint64("updated", uint64(rec.GetUpdated())), slog.Uint64("removed", uint64(rec.GetRemoved())))
+		return nil
+	})
+}
+
+// ReconcileDebounce bounds event-driven reconciliations (stream events,
+// stream opens, superseded snapshots) to one per node, reason and window.
+const ReconcileDebounce = 10 * time.Second
+
+// followUpIfSuperseded queues another reconciliation when the node's
+// desired set changed after the snapshot was taken: a peer revoked
+// meanwhile could have been re-added by the snapshot (if the Agent lacked
+// its tombstone), and a peer created meanwhile could have been removed.
+func (p *Provisioner) followUpIfSuperseded(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, desired []*agentv1.Peer) error {
+	ids := make([]uuid.UUID, 0, len(desired))
+	gens := make([]int64, 0, len(desired))
+	for _, d := range desired {
+		id, err := uuid.Parse(d.GetPeerId())
+		if err != nil {
+			return err
+		}
+		ids = append(ids, id)
+		gens = append(gens, int64(d.GetGeneration())) //nolint:gosec // generation >= 1 (CHECK)
+	}
+	var changed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		         SELECT 1 FROM unnest($2::uuid[], $3::bigint[]) AS d(id, gen)
+		         LEFT JOIN vpn_peers v ON v.id = d.id
+		         WHERE v.id IS NULL OR v.status NOT IN ('provisioning', 'active') OR v.generation <> d.gen)
+		    OR EXISTS (
+		         SELECT 1 FROM vpn_peers v
+		         WHERE v.node_id = $1 AND v.status IN ('provisioning', 'active') AND v.id <> ALL($2::uuid[]))`,
+		nodeID, ids, gens).Scan(&changed); err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return EnqueueReconcileNodeDebounced(ctx, tx, nodeID, ReconcileNodeSuperseded, ReconcileDebounce)
+}
+
+// ReconcileInterval is how often every connected node is reconciled.
+const ReconcileInterval = 15 * time.Minute
+
+// ScheduleReconciles queues a periodic reconciliation for every node with
+// an open stream and the peer capability (once per interval per node).
+func ScheduleReconciles(ctx context.Context, db *pgxpool.Pool, now time.Time) (int, error) {
+	rows, err := db.Query(ctx, `SELECT s.node_id FROM vpn_node_status s
+		WHERE s.stream_seen_at > now() - make_interval(secs => $1) AND 'peers.v1' = ANY(s.capabilities)`, StreamFreshness.Seconds())
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, err
+	}
+	bucket := now.UTC().Truncate(ReconcileInterval)
+	for _, id := range ids {
+		if err := EnqueueReconcileNode(ctx, db, ReconcileNode{NodeID: id, Reason: ReconcileNodePeriodic, RequestedAt: bucket}); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
+}
+
+// Tasks are the periodic provisioning tasks for the worker.
+func (p *Provisioner) Tasks() []periodic.Task {
+	return []periodic.Task{
+		{Name: "vpn_reconcile_schedule", Interval: time.Minute, Run: func(ctx context.Context) error {
+			_, err := ScheduleReconciles(ctx, p.pool, time.Now())
+			return err
+		}},
+		{Name: "agent_command_prune", Interval: time.Hour, Run: func(ctx context.Context) error {
+			_, err := PruneCommands(ctx, p.pool, 24*time.Hour)
+			return err
+		}},
+	}
+}

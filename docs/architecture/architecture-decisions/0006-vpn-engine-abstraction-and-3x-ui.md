@@ -1,8 +1,8 @@
 # ADR-0006: VPN engine abstraction; 3x-ui behind the Agent
 
-- **Status:** Accepted. 3x-ui AWG compatibility is **pending verification**
-  (Phase 5 gate).
-- **Date:** 2026-11-24
+- **Status:** Accepted. The Phase 5 verification gate was run against
+  **3x-ui v3.10.0** on 2026-11-27. Results and open items are below.
+- **Date:** 2026-11-24, amended 2026-11-27 with the gate results.
 
 ## Context
 
@@ -12,36 +12,138 @@ API must never be exposed to clients or the internet.
 
 ## Decision
 
-- The Core domain talks to an engine-neutral interface (`EnsurePeer`,
-  `RevokePeer`, `GetPeer`, `ListPeers`, `GetStatistics`). It is implemented
-  in the Core by a gRPC client to the node Agent.
-- The **Agent** runs on each node. It implements the gRPC service and holds a
-  `VPNEngine` interface whose first implementation is a **3x-ui adapter**
-  over 3x-ui's local HTTP API, bound to `127.0.0.1`.
-- 3x-ui's own database is node-local runtime state. The Core never reads it
-  as business data, and reconciliation always treats the Core as
-  authoritative.
+- **The Core is engine-neutral.** It sends engine-neutral commands to the
+  node Agent over the Agent's `Connect` stream:
+  - `EnsurePeer`, `RevokePeer` and `Reconcile`;
+  - commands are carried through the command mailbox
+    ([ADR-0019](0019-agent-command-mailbox.md));
+  - the commands are listed in [command-reference.md](../../grpc/command-reference.md).
+- **The Agent hides 3x-ui.** It runs on each node and holds a `VPNEngine`
+  interface. The first implementation is a **3x-ui adapter** over 3x-ui's
+  local HTTP API, bound to `127.0.0.1`. The adapter is built in the separate
+  `routevpn-agent` repository; it is not in this repository.
+- **The Core is authoritative.** 3x-ui's own database is node-local runtime
+  state. The Core never reads it as business data, and reconciliation
+  always treats the Core as authoritative.
+- **Reported engine info.** The Agent reports in every heartbeat
+  (`EngineInfo`):
+  - the engine kind;
+  - the server public key;
+  - the listen port;
+  - the IPv4 tunnel subnet;
+  - the client-relevant AmneziaWG parameters.
 
-## Verification status (as of 2026-11-24)
+  The Core validates them with the rules verified below
+  (`internal/nodes/amneziawg.go`) and builds client configurations from
+  them.
+- **Supported parameters.** The Core accepts only the AmneziaWG
+  1.x/2.x client parameters:
+  - `Jc`, `Jmin`, `Jmax`;
+  - `S1` to `S4`;
+  - `H1` to `H4`;
+  - `I1` to `I5`.
 
-- Upstream 3x-ui (MHSanaei/3x-ui) **v3.7.0** release notes list "native
-  AmneziaWG protocol support" (PR #6105). It runs outside Xray, because Xray
-  has no AmneziaWG inbound. Follow-up commits add AWG DKMS module installation
-  and IPv6 support.
-- **Not yet verified by us:** the endpoint list, authentication method,
-  request and response schemas, idempotency, traffic counter semantics, and
-  handshake telemetry availability. Phase 5 begins with the checklist in
-  [control-plane.md](../control-plane.md#3x-ui-and-amneziawg-compatibility--verification-gate).
-  Results, and the pinned version and checksum, will be appended to this ADR
-  before adapter code is merged.
+  The 3x-ui "3.1" fields are rejected: `headerProtectionKey`,
+  `contentPaddingAddition`, the rekey and timeout ranges, `randomTrailers`
+  and `disableCookies`. Their client-side support is not verified (see
+  below). So an Agent must configure the inbound with these fields blank or
+  false. That set completed a real handshake in the gate.
+- **Subnet match.** A node receives peers only while its Core IP pool
+  equals the engine's subnet. 3x-ui silently replaces addresses outside the
+  inbound subnet (finding 5.4 below).
+
+## Verification results (3x-ui v3.10.0, 2026-11-27)
+
+**Method.**
+- The official release tarball ran in two Debian 13 containers with
+  `NET_ADMIN` and `/dev/net/tun`:
+  - node A was the server;
+  - node B was a client using 3x-ui's own AmneziaWG outbound.
+- All panel calls went to `127.0.0.1` inside the container.
+- Source references are to tag v3.10.0 (commit `74c3cc38821c`).
+- "Verified" means observed in that run. "Not verified" says why.
+
+| # | Item | Result |
+|---|---|---|
+| 1 | Pin | **Verified.** Release tarball sha256 `b647a3e7d6695600bdd18cbfd34959991be09d4b1ad1e05efa790c0cf69ca40d`. `x-ui -v` = 3.10.0. The binary's `vcs.revision` equals the tag commit. Xray 26.10.10; embedded amneziawg-go v3.1.20260828. |
+| 2 | Binding | **Verified.** `x-ui setting -listenIP 127.0.0.1` binds the panel and API to loopback only. The subscription server listens on `0.0.0.0:2096` **by default**. It must be disabled (`subEnable=false`) or bound to loopback (`subListen`); both were observed. The Xray API, metrics and per-inbound SOCKS relays are loopback-only. The AmneziaWG UDP port binds `0.0.0.0` unless the inbound sets `listen`. IPv6 binding: **not verified** (no IPv6 in the containers). |
+| 3 | Authentication | **Verified.** The Agent should use a Bearer API token (`x-ui setting -getApiToken -tokenName … -tokenScope admin`, or the token API). Token requests skip CSRF. **Admin** scope is required: the `node-sync` scope gets 403 on the handshake and traffic endpoints. Session login also works, with a CSRF token on every POST. Login limiter: 5 failures per 5 minutes. There is no general API rate limit. |
+| 4 | Inbound and parameters | **Verified.** The inbound is created with `POST /panel/api/inbounds/add` (protocol `amneziawg`). Parameters belong to the inbound, so one interface is shared by all its peers. The engine runs in userspace (gVisor netstack, no TUN, no kernel module). **An inbound with no enabled peer does not listen at all.** The validation rules are listed in "Parameter rules" below; every rule was exercised against the panel. |
+| 5 | Peers | **Verified.** Public-key-only peers work: `privateKey` stays empty in the API and the database, and a real handshake succeeded. Details are in "Peer findings" below. |
+| 6 | Idempotency | **Verified, with caveats.** Every response is HTTP 200; only `success` tells the outcome. Re-adding an existing client is `success:false` "email already in use", unless the same `subId` is sent, which makes it a no-op success. Deleting or updating a missing client is `success:false`. Several invalid inputs are accepted silently (see the peer findings and the poison pill below). |
+| 7 | Counters and handshakes | **Verified.** Handshakes and live byte counters come only from `POST /panel/api/server/amneziawglogs/:count` (admin scope). Handshake times are unix milliseconds with 1 s resolution; 0 means never. They count wire bytes and are held in memory only. They **reset for every peer of the inbound** on any peer-set change, any parameter change, or a process restart. Persistent per-client payload counters come from `GET /panel/api/clients/traffic/:email`; Xray updates them every 5 s and they survive restarts. |
+| 8 | Real handshake | **Verified with 3x-ui as the client.** 20 MB passed through the tunnel with both the generated 2.x/3.1 set and a 1.x-style set; the origin saw node A's address. With the official AmneziaVPN or AmneziaWG clients or `amneziawg-tools`: **not verified**, because they cannot be installed in this environment (restricted egress, no kernel module). |
+| 9 | Release notes | **Not verified.** The GitHub repository was not reachable from the verification environment. In-source comments name the fixes relevant here: per-tick IpcSet session teardown, duplicate e-mails on retried adds (#5770), and SOCKS account hot-swap. |
+
+### Parameter rules (as enforced by 3x-ui v3.10.0 and by the Core)
+
+- `Jc`, `Jmin`, `Jmax` are unsigned 32-bit integers, and `Jmin <= Jmax`.
+- Padding sizes:
+  - `S1` is at most 1552, `S2` at most 1608, `S3` at most 1636 and `S4`
+    at most 32.
+  - `S1 + 56 != S2`.
+- `H1` to `H4`:
+  - each is a value or a `low-high` range within 0..4294967295;
+  - the four must not overlap;
+  - an absent `Hn` counts as the engine default `n`.
+- `I1` to `I5`:
+  - each is a chain of `<tag …>` elements;
+  - the allowed tags are `b`, `t`, `r`, `rc`, `rd`, `d`, `ds` and `dz`.
+
+The Core is stricter than 3x-ui in these places:
+- `Jc`, `Jmin`, `Jmax`, `S1` and `S2` are required.
+- Values are canonicalised (`04` becomes `4`).
+- An empty `I` value must be omitted.
+- `I` values are at most 1024 characters, printable ASCII only, without
+  `<`, `>` (inside a tag) or `#`. `#` would start a comment in a
+  configuration file.
+
+### Peer findings that bind the Agent design
+
+1. **Always send the public key.** If a client is added with no key at all,
+   3x-ui generates a private key, stores it and returns it.
+2. **One malformed key or PSK freezes the whole inbound** (the poison pill).
+   The API accepts it, but every later reconcile of that inbound fails, so
+   no add or delete takes effect until it is removed. The Core only ever
+   sends 32-byte keys (`device_keys`, CHECK). The Agent must still check
+   them before calling 3x-ui, and should alert on `reconcile failed` events.
+3. **Duplicate public keys are not detected.** 3x-ui merges them into one
+   device peer. The Core prevents this: device keys are globally unique
+   (`device_keys_public_key_uq`), and the Agent should check too.
+4. **Address placement.**
+   - Addresses outside the inbound subnet are **silently replaced** on add
+     and ignored on update, with `success:true`. The Agent must read back
+     `tunnelAllowedIPs` and fail the command if it differs.
+   - The Core refuses to place peers on a node whose pool differs from the
+     reported subnet.
+   - Addresses inside the subnet are honoured; overlaps are rejected.
+   - 3x-ui would allocate from `.2` itself. The Core always assigns the
+     address, so this default is not relied on.
+5. **Updates replace the whole client.** An update is a full replace:
+   omitting `enable` disables the client, and an empty PSK does not clear it.
+6. **Every peer-set change resets all sessions on the inbound.** 3x-ui uses
+   `replace_peers`. The measured client outage was 0–28 s, plus an Xray
+   restart within 30 s.
+   - This is a property of 3x-ui v3.10.0 that the Core cannot fix.
+   - The Agent should batch changes; the bulk endpoints exist but were
+     **not verified**.
+   - See [known-limitations.md](../../roadmap/known-limitations.md).
+7. **Per-client limits remove the peer.** 3x-ui's own `totalGB` and
+   `expiryTime` limits remove the peer when reached. The Agent must keep
+   both at 0; the Core enforces entitlements.
 
 ## Consequences
 
 - Replacing 3x-ui (for example with direct `awg` management) changes only
   the Agent adapter.
-- If 3x-ui turns out not to expose per-peer handshake or traffic data, the
-  Agent will read it from `awg show` directly while still using 3x-ui for
-  configuration.
+- The Agent reports handshakes from `amneziawglogs`. That is the only
+  source, because the userspace engine has no kernel interface for
+  `awg show`.
+- Counter resets on peer changes are expected. The `counter_epoch` field
+  in the protocol exists for this. Usage accounting (a later phase) must
+  bill from the persistent Xray counters, not the live device counters.
+- The 3.1 obfuscation fields stay off until a 3.1-capable official client
+  is verified. Enabling them needs a new gate run and a Core change.
 
 ## Alternatives considered
 

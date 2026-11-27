@@ -60,12 +60,15 @@ type server struct {
 	limiter ratelimit.Hitter
 	log     *slog.Logger
 	metrics *metrics
+	hub     *hub
 }
 
 type metrics struct {
-	requests *prometheus.CounterVec
-	duration *prometheus.HistogramVec
-	expiry   *prometheus.GaugeVec
+	requests       *prometheus.CounterVec
+	duration       *prometheus.HistogramVec
+	expiry         *prometheus.GaugeVec
+	streams        prometheus.Gauge
+	streamMessages *prometheus.CounterVec
 }
 
 func newMetrics(reg prometheus.Registerer) (*metrics, error) {
@@ -84,7 +87,15 @@ func newMetrics(reg prometheus.Registerer) (*metrics, error) {
 			Help: "Expiry (Unix time) of the gateway's server certificate, the issuing CA and the trust anchors.",
 		}, []string{"certificate"}),
 	}
-	for _, c := range []prometheus.Collector{m.requests, m.duration, m.expiry} {
+	m.streams = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Subsystem: "nodegw", Name: "streams",
+		Help: "Agent Connect streams open on this gateway.",
+	})
+	m.streamMessages = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "routevpn", Subsystem: "nodegw", Name: "stream_messages_total",
+		Help: "Messages received on Agent streams, by type.",
+	}, []string{"type"})
+	for _, c := range []prometheus.Collector{m.requests, m.duration, m.expiry, m.streams, m.streamMessages} {
 		if err := reg.Register(c); err != nil {
 			return nil, err
 		}
@@ -284,7 +295,13 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 	if m == nil {
 		return nil, status.Error(codes.InvalidArgument, "metrics are required")
 	}
+	var engine *nodes.EngineReport
+	if e := req.GetEngine(); e != nil {
+		engine = &nodes.EngineReport{Kind: e.GetKind(), ServerPublicKey: e.GetServerPublicKey(), ListenPort: e.GetListenPort(),
+			IPv4Subnet: e.GetIpv4Subnet(), Params: e.GetParams()}
+	}
 	r, err := s.nodes.Heartbeat(ctx, identityFrom(ctx), nodes.HeartbeatInput{
+		Engine:           engine,
 		AgentVersion:     req.GetAgentVersion(),
 		Capabilities:     req.GetCapabilities(),
 		EngineStatus:     engineStatus[req.GetEngineStatus()],

@@ -35,7 +35,7 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T9 | API | Horizontal or vertical privilege escalation (E) | Per-request permissions from the DB. Every admin route declared with a permission (router-walking test). Service-level checks: no self-administration, target's permissions must be a subset of the actor's, no granting of unheld permissions. Staff endpoints require 2FA. Reseller scoping in Phase 6. | **M** (tested), P6 (reseller) |
 | T10 | Client → API | Forged payment or subscription status (T) | Status derived only from verified provider webhooks or API lookups. Client input ignored. | P6 |
 | T11 | Core ↔ Agent | Rogue node / node impersonation (S) | TLS 1.3 with node-unique client certificates from a private PKI; keys generated on the node. Every call maps the certificate fingerprint to its database row and requires it to be unrevoked, unexpired and bound to the node named in its SAN (mismatch audited). Single-use, 1-hour, hashed enrolment tokens; reuse audited; 10 enrolments per minute per address. | **M** (tested, incl. e2e) |
-| T12 | Core ↔ Agent | Compromised node escalates (E) | A node certificate authenticates only that node; the Agent API offers only enrolment, renewal of its own certificate and its own heartbeats. Nodes cannot change their administrative state. Phase 5 commands and events will be validated against that node's peers. | **M** (Phase 4 surface), P5 (commands) |
+| T12 | Core ↔ Agent | Compromised node escalates (E) | A node certificate authenticates only that node; the Agent API offers only enrolment, renewal of its own certificate and its own heartbeats. Nodes cannot change their administrative state. Phase 5: a node can complete only commands addressed to it, and report handshakes only for its own `provisioning`/`active` peers (others are ignored and counted). Engine info is strictly validated, and the client configuration is rendered only from validated values. A node never receives another node's peers. | **M** (tested) |
 | T13 | Node | 3x-ui panel exposed (I/E) | Bound to localhost. Credentials stay node-local. The Agent is the only client. Firewall guidance. | P5 |
 | T14 | Data | Client private key exposure (I) | Never received or stored (ADR-0007): registration accepts only a public key; a `private_key` field is rejected (strict decoding); logs redact such keys. | **M** (tested) |
 | T15 | Data | Audit tampering (T/R) | UPDATE/DELETE/TRUNCATE triggers, SHA-256 hash chain, `admin audit-verify`. Separate DB grants in Phase 7; a superuser can still rewrite the chain (anchor hashes externally if that matters). | **M** (tested), P7 (grants) |
@@ -57,7 +57,10 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T32 | Core ↔ Agent | Enrolment token leakage (I/S) | Shown once; stored as SHA-256; never in logs, audit metadata or the Idempotency-Key store (endpoint deliberately not idempotent; CI scans logs for the token prefix); expires in 1 hour; a new token revokes the previous one. | **M** (tested) |
 | T33 | Core ↔ Agent | Downgrade or MITM of the Agent connection (T/I) | TLS 1.3 only (TLS 1.2 refused, tested); Agents pin the RouteVPN root; server certificate restricted to server auth and node certificates to client auth (tested both ways). | **M** (tested) |
 | T34 | Internet → node gateway | DoS on the gRPC port (D) | 4 MiB messages, 64 streams per connection, 10 s handshake and call deadlines, keepalive enforcement, enrolment rate limit; firewall restricted to node addresses. | **M** (limits), host firewall (operator) |
-| T29 | Data | Access retained after suspension, expiry or revocation (E) | Revocation jobs enqueued in the same transaction as the change (outbox); expiry scheduled per subscription plus a sweep. Peer removal itself ships in Phase 5. | **M** (outbox), P5 (enforcement on nodes) |
+| T29 | Data | Access retained after suspension, expiry or revocation (E) | Revocation jobs enqueued in the same transaction as the change (outbox); expiry scheduled per subscription plus a sweep. Phase 5 removes peers from nodes. Revocation bumps the peer generation, so an in-flight provisioning cannot re-activate it. Connect re-checks account, subscription, device and key under row locks. The key is read after the device lock, so a key rotated concurrently cannot connect. Revocation times use the database clock. Reconciliation repairs nodes that missed commands, including superseded snapshots. | **M** (tested in the Core; Agent tombstones are the Agent's obligation) |
+| T35 | Client → API | Client-supplied VPN state (T) | Connection and session state are never taken from the client. Provisioning success comes from the Agent's result, and sessions only from handshake telemetry. The client chooses only a device and an optional region, both authorised. | **M** |
+| T36 | Core → client | Private key exposure in client configurations (I) | The Core never receives a client private key (ADR-0007). The configuration has no `PrivateKey` line (tested, including e2e). Commands carry only public keys. | **M** (tested) |
+| T37 | Node → Core | A malicious node floods telemetry or events (D) | 1000 handshakes per message, 4 MiB messages, per-node debounced reconciliations (one per 10 s per reason); malformed messages are ignored. | **M** (bounded); no per-node event rate limit yet |
 
 ## Residual and accepted risks
 
@@ -77,8 +80,11 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
   a window boundary. Acceptable for brute-force protection at these limits.
 - **A6:** Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every authenticator (users
   fall back to recovery codes). Back it up with the database credentials.
-- **A7:** Until Phase 5 nothing is provisioned on nodes, so revocations are
-  only recorded (queued). There is no VPN access to remove yet.
+- **A7:** Revocation reaches a node only while its Agent is connected. A
+  node that is offline keeps its peers until it reconnects; the
+  reconciliation queued on reconnect then removes them. An attacker who
+  cuts a node off from the Core therefore keeps revoked peers working on
+  that node. Disable or firewall such a node.
 - **A8:** A crash between a handler's commit and storing its idempotent
   response blocks that key for 24 hours (409) instead of re-executing; the
   client must check state and use a new key.
@@ -86,8 +92,12 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
   it. Behind NAT or Docker's userland proxy (connections to a published port
   from the same host) all callers share one address and one limit.
 - **A10:** A node's health is what its Agent reports plus heartbeat timing;
-  a compromised Agent can claim to be healthy. Phase 5 adds independent
-  signals (command results, reconciliation drift).
+  a compromised Agent can claim to be healthy. Command results and
+  reconciliation give some independent signal, but a compromised Agent can
+  forge those too. Independent probing is Phase 7.
+- **A11:** Correct revocation relies on the Agent honouring generations and
+  tombstones. The Core limits the damage of an Agent that does not:
+  follow-up reconciliation, plus periodic reconciliation every 15 minutes.
 
 Review this model at the start of each phase and whenever a new trust
 boundary appears.

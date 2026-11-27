@@ -64,6 +64,19 @@ change as any variable.**
 The `VALKEY_*` variables are also loaded by the node gateway, with the same
 defaults and rules (`VALKEY_PASSWORD` is required in production there too).
 
+### VPN client configuration (API, Phase 5)
+
+Deployment-wide values of the configuration handed to clients
+([vpn-provisioning.md](../modules/vpn-provisioning.md#client-configuration)).
+The engine parameters (server key, obfuscation) come from each node's
+Agent, not from here.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `VPN_CLIENT_DNS` | `1.1.1.1,1.0.0.1` | 1–4 comma-separated IPv4 addresses | DNS servers inside the tunnel. IPv6 addresses are rejected: tunnels are IPv4-only. |
+| `VPN_CLIENT_MTU` | `1280` | 1280–1420 | Client interface MTU. 1280 is safe on every path; raise it only with measurements. |
+| `VPN_CLIENT_KEEPALIVE` | `25` | 0–120 seconds | `PersistentKeepalive`; 0 disables it. Keeps NAT mappings open on mobile networks. |
+
 ## Authentication (API)
 
 Loaded by `cmd/api` only. There are no production-only rules in this section;
@@ -130,7 +143,7 @@ re-hashed with the current ones at the user's next successful login.
 | Variable | Default | Range | Description |
 |---|---|---|---|
 | `WORKER_ID` | `<hostname>-<pid>` | 1–200 chars | Lease owner identity. Must be unique per running worker. |
-| `WORKER_QUEUES` | `default` | comma-separated queue names | Queues this worker claims from |
+| `WORKER_QUEUES` | `default,provisioning` | comma-separated queue names | Queues this worker claims from. `provisioning` carries the `vpn.*` jobs (Phase 5); a deployment can run dedicated provisioning workers by giving the others `default` only. |
 | `WORKER_CONCURRENCY` | `8` | 1–512 | Max concurrent job attempts |
 | `WORKER_POLL_INTERVAL` | `1s` | 50ms–1m | Idle poll interval. A full batch re-polls immediately. |
 | `WORKER_LEASE_GRACE` | `30s` | 1s–1h | Added to each job's timeout to form its lease |

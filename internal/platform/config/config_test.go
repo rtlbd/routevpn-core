@@ -76,7 +76,7 @@ func TestLoadDefaultsWorker(t *testing.T) {
 	if c.Worker.Concurrency != 8 || c.Worker.ID == "" {
 		t.Errorf("worker defaults wrong: %+v", c.Worker)
 	}
-	if len(c.Worker.Queues) != 1 || c.Worker.Queues[0] != "default" {
+	if len(c.Worker.Queues) != 2 || c.Worker.Queues[0] != "default" || c.Worker.Queues[1] != "provisioning" {
 		t.Errorf("Queues = %v", c.Worker.Queues)
 	}
 	if c.HTTP.Addr != "" {
@@ -347,5 +347,47 @@ func TestLoadNodeGateway(t *testing.T) {
 	// The API does not need the gateway's settings.
 	if _, err := Load(testSource(t, baseEnv(), nil), ComponentAPI); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestVPNClientSettings(t *testing.T) {
+	c, err := Load(testSource(t, baseEnv(), nil), ComponentAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.VPNClient.MTU != 1280 || c.VPNClient.PersistentKeepalive != 25 || len(c.VPNClient.DNS) != 2 ||
+		c.VPNClient.DNS[0].String() != "1.1.1.1" || c.VPNClient.DNS[1].String() != "1.0.0.1" {
+		t.Fatalf("defaults: %+v", c.VPNClient)
+	}
+	env := baseEnv()
+	env["VPN_CLIENT_MTU"] = "1420"
+	env["VPN_CLIENT_KEEPALIVE"] = "0"
+	env["VPN_CLIENT_DNS"] = "9.9.9.9, 149.112.112.112"
+	if c, err = Load(testSource(t, env, nil), ComponentAPI); err != nil {
+		t.Fatal(err)
+	}
+	if c.VPNClient.MTU != 1420 || c.VPNClient.PersistentKeepalive != 0 || len(c.VPNClient.DNS) != 2 || c.VPNClient.DNS[1].String() != "149.112.112.112" {
+		t.Fatalf("custom: %+v", c.VPNClient)
+	}
+	for name, kv := range map[string][2]string{
+		"mtu too small":     {"VPN_CLIENT_MTU", "1279"},
+		"mtu too large":     {"VPN_CLIENT_MTU", "1421"},
+		"keepalive too big": {"VPN_CLIENT_KEEPALIVE", "121"},
+		"dns not an ip":     {"VPN_CLIENT_DNS", "dns.example"},
+		"dns ipv6":          {"VPN_CLIENT_DNS", "2606:4700:4700::1111"},
+		"dns unspecified":   {"VPN_CLIENT_DNS", "0.0.0.0"},
+		"too many dns":      {"VPN_CLIENT_DNS", "1.1.1.1,1.0.0.1,8.8.8.8,8.8.4.4,9.9.9.9"},
+	} {
+		env := baseEnv()
+		env[kv[0]] = kv[1]
+		if _, err := Load(testSource(t, env, nil), ComponentAPI); err == nil || !strings.Contains(err.Error(), kv[0]) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// Only the API reads these settings.
+	env = baseEnv()
+	env["VPN_CLIENT_MTU"] = "1"
+	if _, err := Load(testSource(t, env, nil), ComponentWorker); err != nil {
+		t.Fatalf("worker: %v", err)
 	}
 }

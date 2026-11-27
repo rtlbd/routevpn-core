@@ -1,32 +1,62 @@
 # Agent Command Reference
 
-- **Status:** Design (Phase 5). Not part of the v1 contract yet: Phase 4
-  implements enrolment, renewal and heartbeats ([agent-protocol.md](agent-protocol.md));
-  these commands arrive with the `Connect` stream. Every command is **idempotent**. The Agent
-  stores the last applied `generation` per peer locally and treats
-  duplicate `command_id`s as replays (returning the cached result for 10 min).
+- **Status:** Implemented on the Core side (Phase 5).
+- **Transport.** Commands are sent on the `Connect` stream
+  ([agent-protocol.md](agent-protocol.md#connection-model)) as
+  `ConnectResponse` messages, each with:
+  - `command_id`: a UUID;
+  - `deadline`: the Core stops waiting after it, 20 s after sending;
+  - exactly one command.
+- **Results.** The Agent answers each command with one `CommandResult` with
+  the same `command_id`, applying commands in the order it receives them.
+- **Idempotency.** Every command is idempotent:
+  - the Agent stores the last applied `generation` per peer, plus
+    tombstones for revoked peers;
+  - it treats a repeated `command_id` as a replay and returns the cached
+    result, for at least 10 minutes.
 
-| Command | Input | Agent behaviour | Result | Idempotency |
-|---|---|---|---|---|
-| `EnsurePeer` | `Peer{peer_id, public_key, allowed_ips, generation}` | If `generation` < last applied: no-op, report current. Else create the peer in the engine if missing, or update it if it differs. | `applied_generation`, `engine_peer_ref` | Repeating gives the same end state |
-| `RevokePeer` | `peer_id, generation` | Remove the peer if present and `generation` ≥ last applied. Record a tombstone so a late `EnsurePeer` with a lower generation cannot resurrect it. | `revoked: bool` (false = already absent) | Deleting a missing peer is success |
-| `GetPeer` | `peer_id` | Read from the engine | `Peer` + `PeerStats` or `not_found` | read-only |
-| `ListPeers` | page token | Enumerate engine peers managed by RouteVPN (tagged/prefixed in 3x-ui) | `[]Peer`, next page | read-only |
-| `GetStatistics` | optional peer filter | Read cumulative counters and latest handshake per peer, plus node metrics | `[]PeerStats`, `NodeStats{cpu, mem, rx/tx, peers}` | read-only |
-| `Reconcile` | `desired: []Peer` (full set) and `snapshot_id` | Diff against the engine: create missing, update changed, remove RouteVPN-managed extras. Never touches unmanaged peers. | counts (created, updated, removed), errors | Converges to the desired set |
+| Command | Input | Agent behaviour | Result |
+|---|---|---|---|
+| `EnsurePeer` | `Peer{peer_id, public_key (32 bytes), allowed_ips (one /32), generation}` | If `generation` is below the last applied, or not above a tombstone: no-op, report the current state. Otherwise create the peer in the engine, or update it if it differs. With 3x-ui: read back the assigned address and fail if it differs ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#peer-findings-that-bind-the-agent-design)). | `applied_generation` |
+| `RevokePeer` | `peer_id`, `generation` | Remove the peer if present. Record a tombstone with `generation`, so a late `EnsurePeer` or `Reconcile` with a lower generation cannot re-add it. Removing an absent peer succeeds. | `removed` (false = already absent) |
+| `Reconcile` | `desired` (the node's full set: `provisioning` and `active` peers) and `snapshot_id` | Make the RouteVPN-managed peers equal to `desired`: create missing, update changed, remove extras. Skip desired peers whose generation is not above a tombstone. Never touch peers RouteVPN does not manage. | `created`, `updated`, `removed`, `applied[]` (every applied peer with its generation) |
 
-## Error model
+The Core's use of each result is described in
+[vpn-provisioning.md](../modules/vpn-provisioning.md#jobs-queue-provisioning).
 
-Results carry a status: `OK`, `INVALID_ARGUMENT` (permanent, so the Core
-dead-letters the job), `UNAVAILABLE` (engine or 3x-ui down, retry with
-backoff), `FAILED_PRECONDITION` (for example node draining), or `INTERNAL`.
-The Core maps these to `queue.Permanent` or a retryable error.
+`GetPeer`, `ListPeers` and `GetStatistics`, from the original design, are
+**not part of v1**:
+- The Core does not need to read engine state; it sends the full desired
+  set instead.
+- Telemetry arrives as events.
+
+They can be added later as additive commands.
+
+## Result status
+
+| Status | Meaning | Core behaviour |
+|---|---|---|
+| `OK` | Applied | Advances the peer (`active` or `revoked`) |
+| `INVALID_ARGUMENT` | The command is malformed | Permanent. A provisioning peer becomes `failed`; a revoking peer is left to reconciliation. Counted as `rejected`, and it raises an alert. |
+| `UNAVAILABLE` | Engine or 3x-ui down | Retry with backoff |
+| `FAILED_PRECONDITION` | The node cannot apply it now (for example the engine is not set up) | Retry with backoff |
+| `INTERNAL` | Agent error | Retry with backoff |
+
+`message` carries a short detail for non-`OK` results: at most 500
+characters and no secrets. It is stored in `vpn_peers.last_error`.
 
 ## Events (Agent → Core)
 
-| Event | Meaning |
-|---|---|
-| `peer_handshake` | latest-handshake advanced for a peer (session telemetry) |
-| `peer_drift` | the engine has a peer the Agent did not expect, or lacks one it applied |
-| `engine_restarted` | counters reset (new `counter_epoch`). The Core schedules ReconcileNode. |
-| `health` | degraded/healthy transitions between heartbeats |
+| Event | Meaning | Core behaviour |
+|---|---|---|
+| `PeerHandshakes` | Peers whose latest handshake advanced, at most 1000 per message, with cumulative counters and `counter_epoch` | Opens or extends sessions ([sessions.md](../modules/sessions.md)). Counters are not stored yet. |
+| `EngineRestarted` | The engine restarted: counters reset, peers may be missing | Queues a reconciliation (`engine_restarted`) |
+| `PeerDrift` | Managed peers differ from what the Agent last applied | Queues a reconciliation (`peer_drift`) |
+
+**Debouncing.** Event-driven reconciliations are debounced per node and
+reason: one per 10 s window, run at the end of the window.
+
+**Rejected messages.** A malformed, empty or oversized message is logged
+(`agent message rejected`), counted (`unknown` for an empty message) and
+ignored; the stream stays open. The same applies to a result for a command
+that was not addressed to the node, or is no longer open.

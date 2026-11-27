@@ -38,12 +38,12 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [audit-logs.md](modules/audit-logs.md) | **Implemented** (Phase 2) |
 | [plans.md](modules/plans.md) | **Implemented** (Phase 3) |
 | [subscriptions.md](modules/subscriptions.md) | **Implemented** (Phase 3; payment and voucher activation in Phase 6) |
-| [devices.md](modules/devices.md) | **Implemented** (Phase 3; last-seen tracking in Phase 5) |
-| [nodes.md](modules/nodes.md) | **Implemented** (Phase 4; client server list and AmneziaWG parameters in Phase 5) |
-| [scheduler.md](modules/scheduler.md) | Planned (Phase 5) |
-| [ipam.md](modules/ipam.md) | Planned (Phase 5) |
-| [vpn-provisioning.md](modules/vpn-provisioning.md) | Planned (Phase 5); revocation and reconciliation outbox (producer side) implemented in Phases 3–4 |
-| [sessions.md](modules/sessions.md) | Planned (Phase 5) |
+| [devices.md](modules/devices.md) | **Implemented** (Phase 3; last-seen tracking Phase 5) |
+| [nodes.md](modules/nodes.md) | **Implemented** (Phase 4; server list and engine info Phase 5) |
+| [scheduler.md](modules/scheduler.md) | **Implemented** (Phase 5) |
+| [ipam.md](modules/ipam.md) | **Implemented** (Phase 5) |
+| [vpn-provisioning.md](modules/vpn-provisioning.md) | **Implemented** (Phase 5) |
+| [sessions.md](modules/sessions.md) | **Implemented** (Phase 5) |
 | [usage.md](modules/usage.md) | Planned (Phase 6) |
 | [billing.md](modules/billing.md) | Planned (Phase 6) |
 | [payments.md](modules/payments.md) | Planned (Phase 6) |

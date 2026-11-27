@@ -67,6 +67,23 @@
 | Misconfigured issuing CA (root online, wrong key, foreign chain) | `pki` `TestLoadIssuingCA`, `nodegw` `TestIssuerMustChainToTrustBundle`, `TestRunStartsAndStopsCleanly` |
 | Node admin endpoints without permission | `TestAdminRoutesDeclarePermissions`, `nodes` `TestCreateUpdateStateAndAuthorization`, `TestNodeHTTPFlow` |
 
+## VPN provisioning (Phase 5, implemented)
+
+| Threat | Test |
+|---|---|
+| A private key in a client configuration | `vpn` `TestConnectProvisionDisconnect`, HTTP `TestVPNHTTPFlow`, e2e `TestVPNConnectThroughAgent` (no `PrivateKey` line) |
+| Another account's connection | `TestVPNHTTPFlow` (404), `vpn` `TestConnectRules` (foreign device) |
+| Connecting without a subscription, with a suspended account, a revoked device or a region outside the plan | `TestConnectRules`, `TestVPNHTTPFlow` |
+| A key rotated while connect waits for the device lock | `TestConnectUsesKeyRotatedWhileWaiting` (fails without the fix) |
+| Revocation racing provisioning or a stale snapshot | `TestRevocationFanoutMoveAndOrdering`, `TestReconcileSnapshotSuperseded`, `TestActivationSupersededQueuesReconcile` |
+| A node answering another node's command | `provisioning` `TestMailboxOfflineTimeoutAndForeignResults` |
+| A node reporting another node's (or a revoked) peer | `TestSessionsFromHandshakes`, `TestHandshakeDuringRevocationOpensNoSession` |
+| A stale gateway delivering commands after the Agent moved | `TestClaimRequiresTheStreamMarker`, `nodegw` `TestSupersededStreamIsClosed` |
+| Malformed or hostile engine parameters (config injection) | `nodes` `TestValidateAmneziaWGParamsRejects` (newline, `#`, unknown tags, overlaps), `TestEngineReportValidate`, `nodegw` `TestEnrolHeartbeatRenewRevoke` |
+| Overbooking a node, or scheduling an ineligible one | `TestConcurrentConnectsRespectCapacity`, `scheduler` `TestPickNeverReturnsIneligible` (3000 random fleets), `TestConnectRules` (every condition through the database) |
+| Duplicate tunnel addresses | `ipam` tests (20 concurrent allocations), `vpn_peers_live_address_uq` |
+| Admin VPN endpoints without permission | `TestAdminRoutesDeclarePermissions`, `TestVPNHTTPFlow` (support cannot set pools or reconcile), `TestAdminOperations` |
+
 ## Per phase (planned)
 - Phase 6: forged and replayed payment webhooks, voucher brute force and
   race tests.

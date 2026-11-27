@@ -30,6 +30,68 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// CommandStatus is the outcome of a command.
+type CommandStatus int32
+
+const (
+	CommandStatus_COMMAND_STATUS_UNSPECIFIED CommandStatus = 0
+	CommandStatus_COMMAND_STATUS_OK          CommandStatus = 1
+	// Permanent: the command is malformed; the Core does not retry it.
+	CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT CommandStatus = 2
+	// Transient: the engine is unavailable; the Core retries with backoff.
+	CommandStatus_COMMAND_STATUS_UNAVAILABLE CommandStatus = 3
+	// The node cannot apply it now (for example the engine is not set up).
+	CommandStatus_COMMAND_STATUS_FAILED_PRECONDITION CommandStatus = 4
+	CommandStatus_COMMAND_STATUS_INTERNAL            CommandStatus = 5
+)
+
+// Enum value maps for CommandStatus.
+var (
+	CommandStatus_name = map[int32]string{
+		0: "COMMAND_STATUS_UNSPECIFIED",
+		1: "COMMAND_STATUS_OK",
+		2: "COMMAND_STATUS_INVALID_ARGUMENT",
+		3: "COMMAND_STATUS_UNAVAILABLE",
+		4: "COMMAND_STATUS_FAILED_PRECONDITION",
+		5: "COMMAND_STATUS_INTERNAL",
+	}
+	CommandStatus_value = map[string]int32{
+		"COMMAND_STATUS_UNSPECIFIED":         0,
+		"COMMAND_STATUS_OK":                  1,
+		"COMMAND_STATUS_INVALID_ARGUMENT":    2,
+		"COMMAND_STATUS_UNAVAILABLE":         3,
+		"COMMAND_STATUS_FAILED_PRECONDITION": 4,
+		"COMMAND_STATUS_INTERNAL":            5,
+	}
+)
+
+func (x CommandStatus) Enum() *CommandStatus {
+	p := new(CommandStatus)
+	*p = x
+	return p
+}
+
+func (x CommandStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_routevpn_agent_v1_agent_proto_enumTypes[0].Descriptor()
+}
+
+func (CommandStatus) Type() protoreflect.EnumType {
+	return &file_routevpn_agent_v1_agent_proto_enumTypes[0]
+}
+
+func (x CommandStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandStatus.Descriptor instead.
+func (CommandStatus) EnumDescriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+}
+
 // EngineStatus is the Agent's view of the local VPN engine.
 type EngineStatus int32
 
@@ -70,11 +132,11 @@ func (x EngineStatus) String() string {
 }
 
 func (EngineStatus) Descriptor() protoreflect.EnumDescriptor {
-	return file_routevpn_agent_v1_agent_proto_enumTypes[0].Descriptor()
+	return file_routevpn_agent_v1_agent_proto_enumTypes[1].Descriptor()
 }
 
 func (EngineStatus) Type() protoreflect.EnumType {
-	return &file_routevpn_agent_v1_agent_proto_enumTypes[0]
+	return &file_routevpn_agent_v1_agent_proto_enumTypes[1]
 }
 
 func (x EngineStatus) Number() protoreflect.EnumNumber {
@@ -83,7 +145,7 @@ func (x EngineStatus) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use EngineStatus.Descriptor instead.
 func (EngineStatus) EnumDescriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{1}
 }
 
 // AdminState is the operator-controlled state of a node.
@@ -130,11 +192,11 @@ func (x AdminState) String() string {
 }
 
 func (AdminState) Descriptor() protoreflect.EnumDescriptor {
-	return file_routevpn_agent_v1_agent_proto_enumTypes[1].Descriptor()
+	return file_routevpn_agent_v1_agent_proto_enumTypes[2].Descriptor()
 }
 
 func (AdminState) Type() protoreflect.EnumType {
-	return &file_routevpn_agent_v1_agent_proto_enumTypes[1]
+	return &file_routevpn_agent_v1_agent_proto_enumTypes[2]
 }
 
 func (x AdminState) Number() protoreflect.EnumNumber {
@@ -143,7 +205,7 @@ func (x AdminState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use AdminState.Descriptor instead.
 func (AdminState) EnumDescriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{2}
 }
 
 // HealthState is the Core's view of a node's health.
@@ -185,11 +247,11 @@ func (x HealthState) String() string {
 }
 
 func (HealthState) Descriptor() protoreflect.EnumDescriptor {
-	return file_routevpn_agent_v1_agent_proto_enumTypes[2].Descriptor()
+	return file_routevpn_agent_v1_agent_proto_enumTypes[3].Descriptor()
 }
 
 func (HealthState) Type() protoreflect.EnumType {
-	return &file_routevpn_agent_v1_agent_proto_enumTypes[2]
+	return &file_routevpn_agent_v1_agent_proto_enumTypes[3]
 }
 
 func (x HealthState) Number() protoreflect.EnumNumber {
@@ -198,7 +260,1091 @@ func (x HealthState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use HealthState.Descriptor instead.
 func (HealthState) EnumDescriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{3}
+}
+
+// ConnectRequest is a message from the Agent on the Connect stream.
+type ConnectRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Body:
+	//
+	//	*ConnectRequest_Result
+	//	*ConnectRequest_Event
+	Body          isConnectRequest_Body `protobuf_oneof:"body"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConnectRequest) Reset() {
+	*x = ConnectRequest{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[0]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConnectRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConnectRequest) ProtoMessage() {}
+
+func (x *ConnectRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[0]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConnectRequest.ProtoReflect.Descriptor instead.
+func (*ConnectRequest) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *ConnectRequest) GetBody() isConnectRequest_Body {
+	if x != nil {
+		return x.Body
+	}
+	return nil
+}
+
+func (x *ConnectRequest) GetResult() *CommandResult {
+	if x != nil {
+		if x, ok := x.Body.(*ConnectRequest_Result); ok {
+			return x.Result
+		}
+	}
+	return nil
+}
+
+func (x *ConnectRequest) GetEvent() *Event {
+	if x != nil {
+		if x, ok := x.Body.(*ConnectRequest_Event); ok {
+			return x.Event
+		}
+	}
+	return nil
+}
+
+type isConnectRequest_Body interface {
+	isConnectRequest_Body()
+}
+
+type ConnectRequest_Result struct {
+	Result *CommandResult `protobuf:"bytes,1,opt,name=result,proto3,oneof"`
+}
+
+type ConnectRequest_Event struct {
+	Event *Event `protobuf:"bytes,2,opt,name=event,proto3,oneof"`
+}
+
+func (*ConnectRequest_Result) isConnectRequest_Body() {}
+
+func (*ConnectRequest_Event) isConnectRequest_Body() {}
+
+// ConnectResponse is a command from the Core on the Connect stream.
+type ConnectResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// UUID. Agents treat a repeated command_id as a replay and return the
+	// cached result (for at least 10 minutes).
+	CommandId string `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	// The Core stops waiting for the result after this time.
+	Deadline *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=deadline,proto3" json:"deadline,omitempty"`
+	// Types that are valid to be assigned to Command:
+	//
+	//	*ConnectResponse_EnsurePeer
+	//	*ConnectResponse_RevokePeer
+	//	*ConnectResponse_Reconcile
+	Command       isConnectResponse_Command `protobuf_oneof:"command"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ConnectResponse) Reset() {
+	*x = ConnectResponse{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ConnectResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ConnectResponse) ProtoMessage() {}
+
+func (x *ConnectResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ConnectResponse.ProtoReflect.Descriptor instead.
+func (*ConnectResponse) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *ConnectResponse) GetCommandId() string {
+	if x != nil {
+		return x.CommandId
+	}
+	return ""
+}
+
+func (x *ConnectResponse) GetDeadline() *timestamppb.Timestamp {
+	if x != nil {
+		return x.Deadline
+	}
+	return nil
+}
+
+func (x *ConnectResponse) GetCommand() isConnectResponse_Command {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *ConnectResponse) GetEnsurePeer() *EnsurePeer {
+	if x != nil {
+		if x, ok := x.Command.(*ConnectResponse_EnsurePeer); ok {
+			return x.EnsurePeer
+		}
+	}
+	return nil
+}
+
+func (x *ConnectResponse) GetRevokePeer() *RevokePeer {
+	if x != nil {
+		if x, ok := x.Command.(*ConnectResponse_RevokePeer); ok {
+			return x.RevokePeer
+		}
+	}
+	return nil
+}
+
+func (x *ConnectResponse) GetReconcile() *Reconcile {
+	if x != nil {
+		if x, ok := x.Command.(*ConnectResponse_Reconcile); ok {
+			return x.Reconcile
+		}
+	}
+	return nil
+}
+
+type isConnectResponse_Command interface {
+	isConnectResponse_Command()
+}
+
+type ConnectResponse_EnsurePeer struct {
+	EnsurePeer *EnsurePeer `protobuf:"bytes,10,opt,name=ensure_peer,json=ensurePeer,proto3,oneof"`
+}
+
+type ConnectResponse_RevokePeer struct {
+	RevokePeer *RevokePeer `protobuf:"bytes,11,opt,name=revoke_peer,json=revokePeer,proto3,oneof"`
+}
+
+type ConnectResponse_Reconcile struct {
+	Reconcile *Reconcile `protobuf:"bytes,12,opt,name=reconcile,proto3,oneof"`
+}
+
+func (*ConnectResponse_EnsurePeer) isConnectResponse_Command() {}
+
+func (*ConnectResponse_RevokePeer) isConnectResponse_Command() {}
+
+func (*ConnectResponse_Reconcile) isConnectResponse_Command() {}
+
+// Peer is the desired state of one VPN peer on the node.
+type Peer struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Core UUID of the peer; the Agent maps it to the engine's client ID.
+	PeerId string `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	// The client's public key, 32 bytes. Never a private key.
+	PublicKey []byte `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
+	// The client's tunnel addresses (CIDRs, /32 for IPv4).
+	AllowedIps []string `protobuf:"bytes,3,rep,name=allowed_ips,json=allowedIps,proto3" json:"allowed_ips,omitempty"`
+	// Increases with every change of the peer's desired state. The Agent
+	// ignores commands with a lower generation than the last it applied.
+	Generation    uint64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Peer) Reset() {
+	*x = Peer{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Peer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Peer) ProtoMessage() {}
+
+func (x *Peer) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Peer.ProtoReflect.Descriptor instead.
+func (*Peer) Descriptor() ([]byte, []int) {
 	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Peer) GetPeerId() string {
+	if x != nil {
+		return x.PeerId
+	}
+	return ""
+}
+
+func (x *Peer) GetPublicKey() []byte {
+	if x != nil {
+		return x.PublicKey
+	}
+	return nil
+}
+
+func (x *Peer) GetAllowedIps() []string {
+	if x != nil {
+		return x.AllowedIps
+	}
+	return nil
+}
+
+func (x *Peer) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+// EnsurePeer creates the peer, or updates it if it differs. Idempotent.
+type EnsurePeer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Peer          *Peer                  `protobuf:"bytes,1,opt,name=peer,proto3" json:"peer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EnsurePeer) Reset() {
+	*x = EnsurePeer{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnsurePeer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnsurePeer) ProtoMessage() {}
+
+func (x *EnsurePeer) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnsurePeer.ProtoReflect.Descriptor instead.
+func (*EnsurePeer) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *EnsurePeer) GetPeer() *Peer {
+	if x != nil {
+		return x.Peer
+	}
+	return nil
+}
+
+// RevokePeer removes the peer if present. Removing an absent peer succeeds.
+// The Agent keeps a tombstone so a late EnsurePeer with a lower generation
+// cannot recreate it.
+type RevokePeer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PeerId        string                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Generation    uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokePeer) Reset() {
+	*x = RevokePeer{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokePeer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokePeer) ProtoMessage() {}
+
+func (x *RevokePeer) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokePeer.ProtoReflect.Descriptor instead.
+func (*RevokePeer) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RevokePeer) GetPeerId() string {
+	if x != nil {
+		return x.PeerId
+	}
+	return ""
+}
+
+func (x *RevokePeer) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+// Reconcile makes the node's RouteVPN-managed peers equal to `desired`:
+// create missing, update changed, remove extras. Peers not managed by
+// RouteVPN are never touched. A desired peer whose generation is not above
+// a tombstone the Agent holds for it is not applied (it was revoked after
+// the snapshot was taken). The Agent applies commands in the order it
+// receives them.
+type Reconcile struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Desired []*Peer                `protobuf:"bytes,1,rep,name=desired,proto3" json:"desired,omitempty"`
+	// Identifies this snapshot in logs and results.
+	SnapshotId    string `protobuf:"bytes,2,opt,name=snapshot_id,json=snapshotId,proto3" json:"snapshot_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Reconcile) Reset() {
+	*x = Reconcile{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Reconcile) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Reconcile) ProtoMessage() {}
+
+func (x *Reconcile) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Reconcile.ProtoReflect.Descriptor instead.
+func (*Reconcile) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *Reconcile) GetDesired() []*Peer {
+	if x != nil {
+		return x.Desired
+	}
+	return nil
+}
+
+func (x *Reconcile) GetSnapshotId() string {
+	if x != nil {
+		return x.SnapshotId
+	}
+	return ""
+}
+
+// CommandResult answers one command.
+type CommandResult struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	CommandId string                 `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
+	Status    CommandStatus          `protobuf:"varint,2,opt,name=status,proto3,enum=routevpn.agent.v1.CommandStatus" json:"status,omitempty"`
+	// Short detail for non-OK results (at most 500 characters, no secrets).
+	Message string `protobuf:"bytes,3,opt,name=message,proto3" json:"message,omitempty"`
+	// Types that are valid to be assigned to Result:
+	//
+	//	*CommandResult_EnsurePeer
+	//	*CommandResult_RevokePeer
+	//	*CommandResult_Reconcile
+	Result        isCommandResult_Result `protobuf_oneof:"result"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CommandResult) Reset() {
+	*x = CommandResult{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CommandResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CommandResult) ProtoMessage() {}
+
+func (x *CommandResult) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CommandResult.ProtoReflect.Descriptor instead.
+func (*CommandResult) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *CommandResult) GetCommandId() string {
+	if x != nil {
+		return x.CommandId
+	}
+	return ""
+}
+
+func (x *CommandResult) GetStatus() CommandStatus {
+	if x != nil {
+		return x.Status
+	}
+	return CommandStatus_COMMAND_STATUS_UNSPECIFIED
+}
+
+func (x *CommandResult) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
+func (x *CommandResult) GetResult() isCommandResult_Result {
+	if x != nil {
+		return x.Result
+	}
+	return nil
+}
+
+func (x *CommandResult) GetEnsurePeer() *EnsurePeerResult {
+	if x != nil {
+		if x, ok := x.Result.(*CommandResult_EnsurePeer); ok {
+			return x.EnsurePeer
+		}
+	}
+	return nil
+}
+
+func (x *CommandResult) GetRevokePeer() *RevokePeerResult {
+	if x != nil {
+		if x, ok := x.Result.(*CommandResult_RevokePeer); ok {
+			return x.RevokePeer
+		}
+	}
+	return nil
+}
+
+func (x *CommandResult) GetReconcile() *ReconcileResult {
+	if x != nil {
+		if x, ok := x.Result.(*CommandResult_Reconcile); ok {
+			return x.Reconcile
+		}
+	}
+	return nil
+}
+
+type isCommandResult_Result interface {
+	isCommandResult_Result()
+}
+
+type CommandResult_EnsurePeer struct {
+	EnsurePeer *EnsurePeerResult `protobuf:"bytes,10,opt,name=ensure_peer,json=ensurePeer,proto3,oneof"`
+}
+
+type CommandResult_RevokePeer struct {
+	RevokePeer *RevokePeerResult `protobuf:"bytes,11,opt,name=revoke_peer,json=revokePeer,proto3,oneof"`
+}
+
+type CommandResult_Reconcile struct {
+	Reconcile *ReconcileResult `protobuf:"bytes,12,opt,name=reconcile,proto3,oneof"`
+}
+
+func (*CommandResult_EnsurePeer) isCommandResult_Result() {}
+
+func (*CommandResult_RevokePeer) isCommandResult_Result() {}
+
+func (*CommandResult_Reconcile) isCommandResult_Result() {}
+
+type EnsurePeerResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The generation now applied (higher than requested if a newer command
+	// was applied first).
+	AppliedGeneration uint64 `protobuf:"varint,1,opt,name=applied_generation,json=appliedGeneration,proto3" json:"applied_generation,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *EnsurePeerResult) Reset() {
+	*x = EnsurePeerResult{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EnsurePeerResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EnsurePeerResult) ProtoMessage() {}
+
+func (x *EnsurePeerResult) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EnsurePeerResult.ProtoReflect.Descriptor instead.
+func (*EnsurePeerResult) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *EnsurePeerResult) GetAppliedGeneration() uint64 {
+	if x != nil {
+		return x.AppliedGeneration
+	}
+	return 0
+}
+
+type RevokePeerResult struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// False when the peer was already absent.
+	Removed       bool `protobuf:"varint,1,opt,name=removed,proto3" json:"removed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokePeerResult) Reset() {
+	*x = RevokePeerResult{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokePeerResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokePeerResult) ProtoMessage() {}
+
+func (x *RevokePeerResult) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokePeerResult.ProtoReflect.Descriptor instead.
+func (*RevokePeerResult) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *RevokePeerResult) GetRemoved() bool {
+	if x != nil {
+		return x.Removed
+	}
+	return false
+}
+
+type ReconcileResult struct {
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	Created uint32                 `protobuf:"varint,1,opt,name=created,proto3" json:"created,omitempty"`
+	Updated uint32                 `protobuf:"varint,2,opt,name=updated,proto3" json:"updated,omitempty"`
+	Removed uint32                 `protobuf:"varint,3,opt,name=removed,proto3" json:"removed,omitempty"`
+	// Every peer in `desired` with the generation now applied.
+	Applied       []*AppliedPeer `protobuf:"bytes,4,rep,name=applied,proto3" json:"applied,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ReconcileResult) Reset() {
+	*x = ReconcileResult{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ReconcileResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ReconcileResult) ProtoMessage() {}
+
+func (x *ReconcileResult) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ReconcileResult.ProtoReflect.Descriptor instead.
+func (*ReconcileResult) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *ReconcileResult) GetCreated() uint32 {
+	if x != nil {
+		return x.Created
+	}
+	return 0
+}
+
+func (x *ReconcileResult) GetUpdated() uint32 {
+	if x != nil {
+		return x.Updated
+	}
+	return 0
+}
+
+func (x *ReconcileResult) GetRemoved() uint32 {
+	if x != nil {
+		return x.Removed
+	}
+	return 0
+}
+
+func (x *ReconcileResult) GetApplied() []*AppliedPeer {
+	if x != nil {
+		return x.Applied
+	}
+	return nil
+}
+
+type AppliedPeer struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PeerId        string                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Generation    uint64                 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AppliedPeer) Reset() {
+	*x = AppliedPeer{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AppliedPeer) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AppliedPeer) ProtoMessage() {}
+
+func (x *AppliedPeer) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AppliedPeer.ProtoReflect.Descriptor instead.
+func (*AppliedPeer) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *AppliedPeer) GetPeerId() string {
+	if x != nil {
+		return x.PeerId
+	}
+	return ""
+}
+
+func (x *AppliedPeer) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+// Event is something the Agent observed.
+type Event struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Event:
+	//
+	//	*Event_PeerHandshakes
+	//	*Event_EngineRestarted
+	//	*Event_PeerDrift
+	Event         isEvent_Event `protobuf_oneof:"event"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Event) Reset() {
+	*x = Event{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Event) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Event) ProtoMessage() {}
+
+func (x *Event) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Event.ProtoReflect.Descriptor instead.
+func (*Event) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *Event) GetEvent() isEvent_Event {
+	if x != nil {
+		return x.Event
+	}
+	return nil
+}
+
+func (x *Event) GetPeerHandshakes() *PeerHandshakes {
+	if x != nil {
+		if x, ok := x.Event.(*Event_PeerHandshakes); ok {
+			return x.PeerHandshakes
+		}
+	}
+	return nil
+}
+
+func (x *Event) GetEngineRestarted() *EngineRestarted {
+	if x != nil {
+		if x, ok := x.Event.(*Event_EngineRestarted); ok {
+			return x.EngineRestarted
+		}
+	}
+	return nil
+}
+
+func (x *Event) GetPeerDrift() *PeerDrift {
+	if x != nil {
+		if x, ok := x.Event.(*Event_PeerDrift); ok {
+			return x.PeerDrift
+		}
+	}
+	return nil
+}
+
+type isEvent_Event interface {
+	isEvent_Event()
+}
+
+type Event_PeerHandshakes struct {
+	PeerHandshakes *PeerHandshakes `protobuf:"bytes,1,opt,name=peer_handshakes,json=peerHandshakes,proto3,oneof"`
+}
+
+type Event_EngineRestarted struct {
+	EngineRestarted *EngineRestarted `protobuf:"bytes,2,opt,name=engine_restarted,json=engineRestarted,proto3,oneof"`
+}
+
+type Event_PeerDrift struct {
+	PeerDrift *PeerDrift `protobuf:"bytes,3,opt,name=peer_drift,json=peerDrift,proto3,oneof"`
+}
+
+func (*Event_PeerHandshakes) isEvent_Event() {}
+
+func (*Event_EngineRestarted) isEvent_Event() {}
+
+func (*Event_PeerDrift) isEvent_Event() {}
+
+// PeerHandshakes reports peers whose latest handshake advanced since the
+// last report (session telemetry), at most 1000 per message.
+type PeerHandshakes struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Handshakes    []*PeerHandshake       `protobuf:"bytes,1,rep,name=handshakes,proto3" json:"handshakes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerHandshakes) Reset() {
+	*x = PeerHandshakes{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerHandshakes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerHandshakes) ProtoMessage() {}
+
+func (x *PeerHandshakes) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerHandshakes.ProtoReflect.Descriptor instead.
+func (*PeerHandshakes) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *PeerHandshakes) GetHandshakes() []*PeerHandshake {
+	if x != nil {
+		return x.Handshakes
+	}
+	return nil
+}
+
+type PeerHandshake struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	PeerId          string                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	LatestHandshake *timestamppb.Timestamp `protobuf:"bytes,2,opt,name=latest_handshake,json=latestHandshake,proto3" json:"latest_handshake,omitempty"`
+	// Cumulative engine counters since `counter_epoch` began.
+	RxBytes       uint64 `protobuf:"varint,3,opt,name=rx_bytes,json=rxBytes,proto3" json:"rx_bytes,omitempty"`
+	TxBytes       uint64 `protobuf:"varint,4,opt,name=tx_bytes,json=txBytes,proto3" json:"tx_bytes,omitempty"`
+	CounterEpoch  string `protobuf:"bytes,5,opt,name=counter_epoch,json=counterEpoch,proto3" json:"counter_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerHandshake) Reset() {
+	*x = PeerHandshake{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerHandshake) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerHandshake) ProtoMessage() {}
+
+func (x *PeerHandshake) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerHandshake.ProtoReflect.Descriptor instead.
+func (*PeerHandshake) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *PeerHandshake) GetPeerId() string {
+	if x != nil {
+		return x.PeerId
+	}
+	return ""
+}
+
+func (x *PeerHandshake) GetLatestHandshake() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LatestHandshake
+	}
+	return nil
+}
+
+func (x *PeerHandshake) GetRxBytes() uint64 {
+	if x != nil {
+		return x.RxBytes
+	}
+	return 0
+}
+
+func (x *PeerHandshake) GetTxBytes() uint64 {
+	if x != nil {
+		return x.TxBytes
+	}
+	return 0
+}
+
+func (x *PeerHandshake) GetCounterEpoch() string {
+	if x != nil {
+		return x.CounterEpoch
+	}
+	return ""
+}
+
+// EngineRestarted reports that the engine restarted (counters reset, peers
+// may be missing). The Core schedules a reconciliation.
+type EngineRestarted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CounterEpoch  string                 `protobuf:"bytes,1,opt,name=counter_epoch,json=counterEpoch,proto3" json:"counter_epoch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EngineRestarted) Reset() {
+	*x = EngineRestarted{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EngineRestarted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EngineRestarted) ProtoMessage() {}
+
+func (x *EngineRestarted) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EngineRestarted.ProtoReflect.Descriptor instead.
+func (*EngineRestarted) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *EngineRestarted) GetCounterEpoch() string {
+	if x != nil {
+		return x.CounterEpoch
+	}
+	return ""
+}
+
+// PeerDrift reports RouteVPN-managed peers that differ from what the Agent
+// last applied. The Core schedules a reconciliation.
+type PeerDrift struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PeerIds       []string               `protobuf:"bytes,1,rep,name=peer_ids,json=peerIds,proto3" json:"peer_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PeerDrift) Reset() {
+	*x = PeerDrift{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PeerDrift) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PeerDrift) ProtoMessage() {}
+
+func (x *PeerDrift) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PeerDrift.ProtoReflect.Descriptor instead.
+func (*PeerDrift) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *PeerDrift) GetPeerIds() []string {
+	if x != nil {
+		return x.PeerIds
+	}
+	return nil
 }
 
 type RegisterNodeRequest struct {
@@ -219,7 +1365,7 @@ type RegisterNodeRequest struct {
 
 func (x *RegisterNodeRequest) Reset() {
 	*x = RegisterNodeRequest{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[0]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -231,7 +1377,7 @@ func (x *RegisterNodeRequest) String() string {
 func (*RegisterNodeRequest) ProtoMessage() {}
 
 func (x *RegisterNodeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[0]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -244,7 +1390,7 @@ func (x *RegisterNodeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterNodeRequest.ProtoReflect.Descriptor instead.
 func (*RegisterNodeRequest) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{0}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RegisterNodeRequest) GetEnrolmentToken() string {
@@ -290,7 +1436,7 @@ type RegisterNodeResponse struct {
 
 func (x *RegisterNodeResponse) Reset() {
 	*x = RegisterNodeResponse{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[1]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -302,7 +1448,7 @@ func (x *RegisterNodeResponse) String() string {
 func (*RegisterNodeResponse) ProtoMessage() {}
 
 func (x *RegisterNodeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[1]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -315,7 +1461,7 @@ func (x *RegisterNodeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterNodeResponse.ProtoReflect.Descriptor instead.
 func (*RegisterNodeResponse) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{1}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *RegisterNodeResponse) GetNodeId() string {
@@ -350,7 +1496,7 @@ type RenewCertificateRequest struct {
 
 func (x *RenewCertificateRequest) Reset() {
 	*x = RenewCertificateRequest{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[2]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -362,7 +1508,7 @@ func (x *RenewCertificateRequest) String() string {
 func (*RenewCertificateRequest) ProtoMessage() {}
 
 func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[2]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -375,7 +1521,7 @@ func (x *RenewCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewCertificateRequest.ProtoReflect.Descriptor instead.
 func (*RenewCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *RenewCertificateRequest) GetCsrDer() []byte {
@@ -394,7 +1540,7 @@ type RenewCertificateResponse struct {
 
 func (x *RenewCertificateResponse) Reset() {
 	*x = RenewCertificateResponse{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[3]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -406,7 +1552,7 @@ func (x *RenewCertificateResponse) String() string {
 func (*RenewCertificateResponse) ProtoMessage() {}
 
 func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[3]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -419,7 +1565,7 @@ func (x *RenewCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewCertificateResponse.ProtoReflect.Descriptor instead.
 func (*RenewCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RenewCertificateResponse) GetCertificate() *IssuedCertificate {
@@ -446,7 +1592,7 @@ type IssuedCertificate struct {
 
 func (x *IssuedCertificate) Reset() {
 	*x = IssuedCertificate{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[4]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -458,7 +1604,7 @@ func (x *IssuedCertificate) String() string {
 func (*IssuedCertificate) ProtoMessage() {}
 
 func (x *IssuedCertificate) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[4]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -471,7 +1617,7 @@ func (x *IssuedCertificate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssuedCertificate.ProtoReflect.Descriptor instead.
 func (*IssuedCertificate) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *IssuedCertificate) GetCertificateDer() []byte {
@@ -511,13 +1657,16 @@ type HeartbeatRequest struct {
 	EngineMessage string       `protobuf:"bytes,3,opt,name=engine_message,json=engineMessage,proto3" json:"engine_message,omitempty"`
 	Metrics       *NodeMetrics `protobuf:"bytes,4,opt,name=metrics,proto3" json:"metrics,omitempty"`
 	Capabilities  []string     `protobuf:"bytes,5,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// The engine's client-facing configuration. Required before the node
+	// receives peers; send it in every heartbeat (it may change).
+	Engine        *EngineInfo `protobuf:"bytes,6,opt,name=engine,proto3" json:"engine,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartbeatRequest) Reset() {
 	*x = HeartbeatRequest{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[5]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -529,7 +1678,7 @@ func (x *HeartbeatRequest) String() string {
 func (*HeartbeatRequest) ProtoMessage() {}
 
 func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[5]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -542,7 +1691,7 @@ func (x *HeartbeatRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatRequest.ProtoReflect.Descriptor instead.
 func (*HeartbeatRequest) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *HeartbeatRequest) GetAgentVersion() string {
@@ -580,6 +1729,99 @@ func (x *HeartbeatRequest) GetCapabilities() []string {
 	return nil
 }
 
+func (x *HeartbeatRequest) GetEngine() *EngineInfo {
+	if x != nil {
+		return x.Engine
+	}
+	return nil
+}
+
+// EngineInfo describes the VPN engine clients connect to.
+type EngineInfo struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Engine kind; "amneziawg" is the only one supported.
+	Kind string `protobuf:"bytes,1,opt,name=kind,proto3" json:"kind,omitempty"`
+	// The server's public key (32 bytes).
+	ServerPublicKey []byte `protobuf:"bytes,2,opt,name=server_public_key,json=serverPublicKey,proto3" json:"server_public_key,omitempty"`
+	// The UDP port the engine listens on.
+	ListenPort uint32 `protobuf:"varint,3,opt,name=listen_port,json=listenPort,proto3" json:"listen_port,omitempty"`
+	// Client-relevant engine parameters by configuration-file key (for
+	// AmneziaWG the obfuscation parameters, e.g. "Jc" -> "4"). The Core
+	// validates keys and values for the kind.
+	Params map[string]string `protobuf:"bytes,4,rep,name=params,proto3" json:"params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// The engine's IPv4 tunnel subnet in CIDR form, e.g. "10.8.1.0/24". The
+	// Core places peers on the node only while its address pool equals this
+	// subnet (3x-ui silently replaces addresses outside it).
+	Ipv4Subnet    string `protobuf:"bytes,5,opt,name=ipv4_subnet,json=ipv4Subnet,proto3" json:"ipv4_subnet,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EngineInfo) Reset() {
+	*x = EngineInfo{}
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EngineInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EngineInfo) ProtoMessage() {}
+
+func (x *EngineInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EngineInfo.ProtoReflect.Descriptor instead.
+func (*EngineInfo) Descriptor() ([]byte, []int) {
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *EngineInfo) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *EngineInfo) GetServerPublicKey() []byte {
+	if x != nil {
+		return x.ServerPublicKey
+	}
+	return nil
+}
+
+func (x *EngineInfo) GetListenPort() uint32 {
+	if x != nil {
+		return x.ListenPort
+	}
+	return 0
+}
+
+func (x *EngineInfo) GetParams() map[string]string {
+	if x != nil {
+		return x.Params
+	}
+	return nil
+}
+
+func (x *EngineInfo) GetIpv4Subnet() string {
+	if x != nil {
+		return x.Ipv4Subnet
+	}
+	return ""
+}
+
 // NodeMetrics is a point-in-time sample of node resource use.
 type NodeMetrics struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -599,7 +1841,7 @@ type NodeMetrics struct {
 
 func (x *NodeMetrics) Reset() {
 	*x = NodeMetrics{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[6]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -611,7 +1853,7 @@ func (x *NodeMetrics) String() string {
 func (*NodeMetrics) ProtoMessage() {}
 
 func (x *NodeMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[6]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -624,7 +1866,7 @@ func (x *NodeMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeMetrics.ProtoReflect.Descriptor instead.
 func (*NodeMetrics) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *NodeMetrics) GetCpuPercent() float64 {
@@ -690,7 +1932,7 @@ type HeartbeatResponse struct {
 
 func (x *HeartbeatResponse) Reset() {
 	*x = HeartbeatResponse{}
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -702,7 +1944,7 @@ func (x *HeartbeatResponse) String() string {
 func (*HeartbeatResponse) ProtoMessage() {}
 
 func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[7]
+	mi := &file_routevpn_agent_v1_agent_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -715,7 +1957,7 @@ func (x *HeartbeatResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatResponse.ProtoReflect.Descriptor instead.
 func (*HeartbeatResponse) Descriptor() ([]byte, []int) {
-	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_routevpn_agent_v1_agent_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *HeartbeatResponse) GetServerTime() *timestamppb.Timestamp {
@@ -757,7 +1999,90 @@ var File_routevpn_agent_v1_agent_proto protoreflect.FileDescriptor
 
 const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"\n" +
-	"\x1droutevpn/agent/v1/agent.proto\x12\x11routevpn.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa0\x01\n" +
+	"\x1droutevpn/agent/v1/agent.proto\x12\x11routevpn.agent.v1\x1a\x1egoogle/protobuf/duration.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x86\x01\n" +
+	"\x0eConnectRequest\x12:\n" +
+	"\x06result\x18\x01 \x01(\v2 .routevpn.agent.v1.CommandResultH\x00R\x06result\x120\n" +
+	"\x05event\x18\x02 \x01(\v2\x18.routevpn.agent.v1.EventH\x00R\x05eventB\x06\n" +
+	"\x04body\"\xb5\x02\n" +
+	"\x0fConnectResponse\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x01 \x01(\tR\tcommandId\x126\n" +
+	"\bdeadline\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12@\n" +
+	"\vensure_peer\x18\n" +
+	" \x01(\v2\x1d.routevpn.agent.v1.EnsurePeerH\x00R\n" +
+	"ensurePeer\x12@\n" +
+	"\vrevoke_peer\x18\v \x01(\v2\x1d.routevpn.agent.v1.RevokePeerH\x00R\n" +
+	"revokePeer\x12<\n" +
+	"\treconcile\x18\f \x01(\v2\x1c.routevpn.agent.v1.ReconcileH\x00R\treconcileB\t\n" +
+	"\acommand\"\x7f\n" +
+	"\x04Peer\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12\x1d\n" +
+	"\n" +
+	"public_key\x18\x02 \x01(\fR\tpublicKey\x12\x1f\n" +
+	"\vallowed_ips\x18\x03 \x03(\tR\n" +
+	"allowedIps\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x04 \x01(\x04R\n" +
+	"generation\"9\n" +
+	"\n" +
+	"EnsurePeer\x12+\n" +
+	"\x04peer\x18\x01 \x01(\v2\x17.routevpn.agent.v1.PeerR\x04peer\"E\n" +
+	"\n" +
+	"RevokePeer\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\"_\n" +
+	"\tReconcile\x121\n" +
+	"\adesired\x18\x01 \x03(\v2\x17.routevpn.agent.v1.PeerR\adesired\x12\x1f\n" +
+	"\vsnapshot_id\x18\x02 \x01(\tR\n" +
+	"snapshotId\"\xe0\x02\n" +
+	"\rCommandResult\x12\x1d\n" +
+	"\n" +
+	"command_id\x18\x01 \x01(\tR\tcommandId\x128\n" +
+	"\x06status\x18\x02 \x01(\x0e2 .routevpn.agent.v1.CommandStatusR\x06status\x12\x18\n" +
+	"\amessage\x18\x03 \x01(\tR\amessage\x12F\n" +
+	"\vensure_peer\x18\n" +
+	" \x01(\v2#.routevpn.agent.v1.EnsurePeerResultH\x00R\n" +
+	"ensurePeer\x12F\n" +
+	"\vrevoke_peer\x18\v \x01(\v2#.routevpn.agent.v1.RevokePeerResultH\x00R\n" +
+	"revokePeer\x12B\n" +
+	"\treconcile\x18\f \x01(\v2\".routevpn.agent.v1.ReconcileResultH\x00R\treconcileB\b\n" +
+	"\x06result\"A\n" +
+	"\x10EnsurePeerResult\x12-\n" +
+	"\x12applied_generation\x18\x01 \x01(\x04R\x11appliedGeneration\",\n" +
+	"\x10RevokePeerResult\x12\x18\n" +
+	"\aremoved\x18\x01 \x01(\bR\aremoved\"\x99\x01\n" +
+	"\x0fReconcileResult\x12\x18\n" +
+	"\acreated\x18\x01 \x01(\rR\acreated\x12\x18\n" +
+	"\aupdated\x18\x02 \x01(\rR\aupdated\x12\x18\n" +
+	"\aremoved\x18\x03 \x01(\rR\aremoved\x128\n" +
+	"\aapplied\x18\x04 \x03(\v2\x1e.routevpn.agent.v1.AppliedPeerR\aapplied\"F\n" +
+	"\vAppliedPeer\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\"\xee\x01\n" +
+	"\x05Event\x12L\n" +
+	"\x0fpeer_handshakes\x18\x01 \x01(\v2!.routevpn.agent.v1.PeerHandshakesH\x00R\x0epeerHandshakes\x12O\n" +
+	"\x10engine_restarted\x18\x02 \x01(\v2\".routevpn.agent.v1.EngineRestartedH\x00R\x0fengineRestarted\x12=\n" +
+	"\n" +
+	"peer_drift\x18\x03 \x01(\v2\x1c.routevpn.agent.v1.PeerDriftH\x00R\tpeerDriftB\a\n" +
+	"\x05event\"R\n" +
+	"\x0ePeerHandshakes\x12@\n" +
+	"\n" +
+	"handshakes\x18\x01 \x03(\v2 .routevpn.agent.v1.PeerHandshakeR\n" +
+	"handshakes\"\xca\x01\n" +
+	"\rPeerHandshake\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12E\n" +
+	"\x10latest_handshake\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x0flatestHandshake\x12\x19\n" +
+	"\brx_bytes\x18\x03 \x01(\x04R\arxBytes\x12\x19\n" +
+	"\btx_bytes\x18\x04 \x01(\x04R\atxBytes\x12#\n" +
+	"\rcounter_epoch\x18\x05 \x01(\tR\fcounterEpoch\"6\n" +
+	"\x0fEngineRestarted\x12#\n" +
+	"\rcounter_epoch\x18\x01 \x01(\tR\fcounterEpoch\"&\n" +
+	"\tPeerDrift\x12\x19\n" +
+	"\bpeer_ids\x18\x01 \x03(\tR\apeerIds\"\xa0\x01\n" +
 	"\x13RegisterNodeRequest\x12'\n" +
 	"\x0fenrolment_token\x18\x01 \x01(\tR\x0eenrolmentToken\x12\x17\n" +
 	"\acsr_der\x18\x02 \x01(\fR\x06csrDer\x12#\n" +
@@ -776,13 +2101,26 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"\tchain_der\x18\x02 \x03(\fR\bchainDer\x127\n" +
 	"\tnot_after\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12;\n" +
 	"\vrenew_after\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"renewAfter\"\x82\x02\n" +
+	"renewAfter\"\xb9\x02\n" +
 	"\x10HeartbeatRequest\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12D\n" +
 	"\rengine_status\x18\x02 \x01(\x0e2\x1f.routevpn.agent.v1.EngineStatusR\fengineStatus\x12%\n" +
 	"\x0eengine_message\x18\x03 \x01(\tR\rengineMessage\x128\n" +
 	"\ametrics\x18\x04 \x01(\v2\x1e.routevpn.agent.v1.NodeMetricsR\ametrics\x12\"\n" +
-	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\"\xb0\x02\n" +
+	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\x125\n" +
+	"\x06engine\x18\x06 \x01(\v2\x1d.routevpn.agent.v1.EngineInfoR\x06engine\"\x8c\x02\n" +
+	"\n" +
+	"EngineInfo\x12\x12\n" +
+	"\x04kind\x18\x01 \x01(\tR\x04kind\x12*\n" +
+	"\x11server_public_key\x18\x02 \x01(\fR\x0fserverPublicKey\x12\x1f\n" +
+	"\vlisten_port\x18\x03 \x01(\rR\n" +
+	"listenPort\x12A\n" +
+	"\x06params\x18\x04 \x03(\v2).routevpn.agent.v1.EngineInfo.ParamsEntryR\x06params\x12\x1f\n" +
+	"\vipv4_subnet\x18\x05 \x01(\tR\n" +
+	"ipv4Subnet\x1a9\n" +
+	"\vParamsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb0\x02\n" +
 	"\vNodeMetrics\x12\x1f\n" +
 	"\vcpu_percent\x18\x01 \x01(\x01R\n" +
 	"cpuPercent\x12*\n" +
@@ -799,7 +2137,14 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"\vadmin_state\x18\x03 \x01(\x0e2\x1d.routevpn.agent.v1.AdminStateR\n" +
 	"adminState\x126\n" +
 	"\x06health\x18\x04 \x01(\x0e2\x1e.routevpn.agent.v1.HealthStateR\x06health\x12R\n" +
-	"\x17certificate_renew_after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x15certificateRenewAfter*w\n" +
+	"\x17certificate_renew_after\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\x15certificateRenewAfter*\xd0\x01\n" +
+	"\rCommandStatus\x12\x1e\n" +
+	"\x1aCOMMAND_STATUS_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11COMMAND_STATUS_OK\x10\x01\x12#\n" +
+	"\x1fCOMMAND_STATUS_INVALID_ARGUMENT\x10\x02\x12\x1e\n" +
+	"\x1aCOMMAND_STATUS_UNAVAILABLE\x10\x03\x12&\n" +
+	"\"COMMAND_STATUS_FAILED_PRECONDITION\x10\x04\x12\x1b\n" +
+	"\x17COMMAND_STATUS_INTERNAL\x10\x05*w\n" +
 	"\fEngineStatus\x12\x1d\n" +
 	"\x19ENGINE_STATUS_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10ENGINE_STATUS_OK\x10\x01\x12\x1a\n" +
@@ -816,11 +2161,12 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"\x18HEALTH_STATE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14HEALTH_STATE_UNKNOWN\x10\x01\x12\x18\n" +
 	"\x14HEALTH_STATE_HEALTHY\x10\x02\x12\x1a\n" +
-	"\x16HEALTH_STATE_UNHEALTHY\x10\x032\xb4\x02\n" +
+	"\x16HEALTH_STATE_UNHEALTHY\x10\x032\x8a\x03\n" +
 	"\fAgentService\x12_\n" +
 	"\fRegisterNode\x12&.routevpn.agent.v1.RegisterNodeRequest\x1a'.routevpn.agent.v1.RegisterNodeResponse\x12k\n" +
 	"\x10RenewCertificate\x12*.routevpn.agent.v1.RenewCertificateRequest\x1a+.routevpn.agent.v1.RenewCertificateResponse\x12V\n" +
-	"\tHeartbeat\x12#.routevpn.agent.v1.HeartbeatRequest\x1a$.routevpn.agent.v1.HeartbeatResponseBEZCgithub.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1;agentv1b\x06proto3"
+	"\tHeartbeat\x12#.routevpn.agent.v1.HeartbeatRequest\x1a$.routevpn.agent.v1.HeartbeatResponse\x12T\n" +
+	"\aConnect\x12!.routevpn.agent.v1.ConnectRequest\x1a\".routevpn.agent.v1.ConnectResponse(\x010\x01BEZCgithub.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1;agentv1b\x06proto3"
 
 var (
 	file_routevpn_agent_v1_agent_proto_rawDescOnce sync.Once
@@ -834,47 +2180,88 @@ func file_routevpn_agent_v1_agent_proto_rawDescGZIP() []byte {
 	return file_routevpn_agent_v1_agent_proto_rawDescData
 }
 
-var file_routevpn_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_routevpn_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_routevpn_agent_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_routevpn_agent_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_routevpn_agent_v1_agent_proto_goTypes = []any{
-	(EngineStatus)(0),                // 0: routevpn.agent.v1.EngineStatus
-	(AdminState)(0),                  // 1: routevpn.agent.v1.AdminState
-	(HealthState)(0),                 // 2: routevpn.agent.v1.HealthState
-	(*RegisterNodeRequest)(nil),      // 3: routevpn.agent.v1.RegisterNodeRequest
-	(*RegisterNodeResponse)(nil),     // 4: routevpn.agent.v1.RegisterNodeResponse
-	(*RenewCertificateRequest)(nil),  // 5: routevpn.agent.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil), // 6: routevpn.agent.v1.RenewCertificateResponse
-	(*IssuedCertificate)(nil),        // 7: routevpn.agent.v1.IssuedCertificate
-	(*HeartbeatRequest)(nil),         // 8: routevpn.agent.v1.HeartbeatRequest
-	(*NodeMetrics)(nil),              // 9: routevpn.agent.v1.NodeMetrics
-	(*HeartbeatResponse)(nil),        // 10: routevpn.agent.v1.HeartbeatResponse
-	(*durationpb.Duration)(nil),      // 11: google.protobuf.Duration
-	(*timestamppb.Timestamp)(nil),    // 12: google.protobuf.Timestamp
+	(CommandStatus)(0),               // 0: routevpn.agent.v1.CommandStatus
+	(EngineStatus)(0),                // 1: routevpn.agent.v1.EngineStatus
+	(AdminState)(0),                  // 2: routevpn.agent.v1.AdminState
+	(HealthState)(0),                 // 3: routevpn.agent.v1.HealthState
+	(*ConnectRequest)(nil),           // 4: routevpn.agent.v1.ConnectRequest
+	(*ConnectResponse)(nil),          // 5: routevpn.agent.v1.ConnectResponse
+	(*Peer)(nil),                     // 6: routevpn.agent.v1.Peer
+	(*EnsurePeer)(nil),               // 7: routevpn.agent.v1.EnsurePeer
+	(*RevokePeer)(nil),               // 8: routevpn.agent.v1.RevokePeer
+	(*Reconcile)(nil),                // 9: routevpn.agent.v1.Reconcile
+	(*CommandResult)(nil),            // 10: routevpn.agent.v1.CommandResult
+	(*EnsurePeerResult)(nil),         // 11: routevpn.agent.v1.EnsurePeerResult
+	(*RevokePeerResult)(nil),         // 12: routevpn.agent.v1.RevokePeerResult
+	(*ReconcileResult)(nil),          // 13: routevpn.agent.v1.ReconcileResult
+	(*AppliedPeer)(nil),              // 14: routevpn.agent.v1.AppliedPeer
+	(*Event)(nil),                    // 15: routevpn.agent.v1.Event
+	(*PeerHandshakes)(nil),           // 16: routevpn.agent.v1.PeerHandshakes
+	(*PeerHandshake)(nil),            // 17: routevpn.agent.v1.PeerHandshake
+	(*EngineRestarted)(nil),          // 18: routevpn.agent.v1.EngineRestarted
+	(*PeerDrift)(nil),                // 19: routevpn.agent.v1.PeerDrift
+	(*RegisterNodeRequest)(nil),      // 20: routevpn.agent.v1.RegisterNodeRequest
+	(*RegisterNodeResponse)(nil),     // 21: routevpn.agent.v1.RegisterNodeResponse
+	(*RenewCertificateRequest)(nil),  // 22: routevpn.agent.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil), // 23: routevpn.agent.v1.RenewCertificateResponse
+	(*IssuedCertificate)(nil),        // 24: routevpn.agent.v1.IssuedCertificate
+	(*HeartbeatRequest)(nil),         // 25: routevpn.agent.v1.HeartbeatRequest
+	(*EngineInfo)(nil),               // 26: routevpn.agent.v1.EngineInfo
+	(*NodeMetrics)(nil),              // 27: routevpn.agent.v1.NodeMetrics
+	(*HeartbeatResponse)(nil),        // 28: routevpn.agent.v1.HeartbeatResponse
+	nil,                              // 29: routevpn.agent.v1.EngineInfo.ParamsEntry
+	(*timestamppb.Timestamp)(nil),    // 30: google.protobuf.Timestamp
+	(*durationpb.Duration)(nil),      // 31: google.protobuf.Duration
 }
 var file_routevpn_agent_v1_agent_proto_depIdxs = []int32{
-	7,  // 0: routevpn.agent.v1.RegisterNodeResponse.certificate:type_name -> routevpn.agent.v1.IssuedCertificate
-	11, // 1: routevpn.agent.v1.RegisterNodeResponse.heartbeat_interval:type_name -> google.protobuf.Duration
-	7,  // 2: routevpn.agent.v1.RenewCertificateResponse.certificate:type_name -> routevpn.agent.v1.IssuedCertificate
-	12, // 3: routevpn.agent.v1.IssuedCertificate.not_after:type_name -> google.protobuf.Timestamp
-	12, // 4: routevpn.agent.v1.IssuedCertificate.renew_after:type_name -> google.protobuf.Timestamp
-	0,  // 5: routevpn.agent.v1.HeartbeatRequest.engine_status:type_name -> routevpn.agent.v1.EngineStatus
-	9,  // 6: routevpn.agent.v1.HeartbeatRequest.metrics:type_name -> routevpn.agent.v1.NodeMetrics
-	12, // 7: routevpn.agent.v1.HeartbeatResponse.server_time:type_name -> google.protobuf.Timestamp
-	11, // 8: routevpn.agent.v1.HeartbeatResponse.heartbeat_interval:type_name -> google.protobuf.Duration
-	1,  // 9: routevpn.agent.v1.HeartbeatResponse.admin_state:type_name -> routevpn.agent.v1.AdminState
-	2,  // 10: routevpn.agent.v1.HeartbeatResponse.health:type_name -> routevpn.agent.v1.HealthState
-	12, // 11: routevpn.agent.v1.HeartbeatResponse.certificate_renew_after:type_name -> google.protobuf.Timestamp
-	3,  // 12: routevpn.agent.v1.AgentService.RegisterNode:input_type -> routevpn.agent.v1.RegisterNodeRequest
-	5,  // 13: routevpn.agent.v1.AgentService.RenewCertificate:input_type -> routevpn.agent.v1.RenewCertificateRequest
-	8,  // 14: routevpn.agent.v1.AgentService.Heartbeat:input_type -> routevpn.agent.v1.HeartbeatRequest
-	4,  // 15: routevpn.agent.v1.AgentService.RegisterNode:output_type -> routevpn.agent.v1.RegisterNodeResponse
-	6,  // 16: routevpn.agent.v1.AgentService.RenewCertificate:output_type -> routevpn.agent.v1.RenewCertificateResponse
-	10, // 17: routevpn.agent.v1.AgentService.Heartbeat:output_type -> routevpn.agent.v1.HeartbeatResponse
-	15, // [15:18] is the sub-list for method output_type
-	12, // [12:15] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	10, // 0: routevpn.agent.v1.ConnectRequest.result:type_name -> routevpn.agent.v1.CommandResult
+	15, // 1: routevpn.agent.v1.ConnectRequest.event:type_name -> routevpn.agent.v1.Event
+	30, // 2: routevpn.agent.v1.ConnectResponse.deadline:type_name -> google.protobuf.Timestamp
+	7,  // 3: routevpn.agent.v1.ConnectResponse.ensure_peer:type_name -> routevpn.agent.v1.EnsurePeer
+	8,  // 4: routevpn.agent.v1.ConnectResponse.revoke_peer:type_name -> routevpn.agent.v1.RevokePeer
+	9,  // 5: routevpn.agent.v1.ConnectResponse.reconcile:type_name -> routevpn.agent.v1.Reconcile
+	6,  // 6: routevpn.agent.v1.EnsurePeer.peer:type_name -> routevpn.agent.v1.Peer
+	6,  // 7: routevpn.agent.v1.Reconcile.desired:type_name -> routevpn.agent.v1.Peer
+	0,  // 8: routevpn.agent.v1.CommandResult.status:type_name -> routevpn.agent.v1.CommandStatus
+	11, // 9: routevpn.agent.v1.CommandResult.ensure_peer:type_name -> routevpn.agent.v1.EnsurePeerResult
+	12, // 10: routevpn.agent.v1.CommandResult.revoke_peer:type_name -> routevpn.agent.v1.RevokePeerResult
+	13, // 11: routevpn.agent.v1.CommandResult.reconcile:type_name -> routevpn.agent.v1.ReconcileResult
+	14, // 12: routevpn.agent.v1.ReconcileResult.applied:type_name -> routevpn.agent.v1.AppliedPeer
+	16, // 13: routevpn.agent.v1.Event.peer_handshakes:type_name -> routevpn.agent.v1.PeerHandshakes
+	18, // 14: routevpn.agent.v1.Event.engine_restarted:type_name -> routevpn.agent.v1.EngineRestarted
+	19, // 15: routevpn.agent.v1.Event.peer_drift:type_name -> routevpn.agent.v1.PeerDrift
+	17, // 16: routevpn.agent.v1.PeerHandshakes.handshakes:type_name -> routevpn.agent.v1.PeerHandshake
+	30, // 17: routevpn.agent.v1.PeerHandshake.latest_handshake:type_name -> google.protobuf.Timestamp
+	24, // 18: routevpn.agent.v1.RegisterNodeResponse.certificate:type_name -> routevpn.agent.v1.IssuedCertificate
+	31, // 19: routevpn.agent.v1.RegisterNodeResponse.heartbeat_interval:type_name -> google.protobuf.Duration
+	24, // 20: routevpn.agent.v1.RenewCertificateResponse.certificate:type_name -> routevpn.agent.v1.IssuedCertificate
+	30, // 21: routevpn.agent.v1.IssuedCertificate.not_after:type_name -> google.protobuf.Timestamp
+	30, // 22: routevpn.agent.v1.IssuedCertificate.renew_after:type_name -> google.protobuf.Timestamp
+	1,  // 23: routevpn.agent.v1.HeartbeatRequest.engine_status:type_name -> routevpn.agent.v1.EngineStatus
+	27, // 24: routevpn.agent.v1.HeartbeatRequest.metrics:type_name -> routevpn.agent.v1.NodeMetrics
+	26, // 25: routevpn.agent.v1.HeartbeatRequest.engine:type_name -> routevpn.agent.v1.EngineInfo
+	29, // 26: routevpn.agent.v1.EngineInfo.params:type_name -> routevpn.agent.v1.EngineInfo.ParamsEntry
+	30, // 27: routevpn.agent.v1.HeartbeatResponse.server_time:type_name -> google.protobuf.Timestamp
+	31, // 28: routevpn.agent.v1.HeartbeatResponse.heartbeat_interval:type_name -> google.protobuf.Duration
+	2,  // 29: routevpn.agent.v1.HeartbeatResponse.admin_state:type_name -> routevpn.agent.v1.AdminState
+	3,  // 30: routevpn.agent.v1.HeartbeatResponse.health:type_name -> routevpn.agent.v1.HealthState
+	30, // 31: routevpn.agent.v1.HeartbeatResponse.certificate_renew_after:type_name -> google.protobuf.Timestamp
+	20, // 32: routevpn.agent.v1.AgentService.RegisterNode:input_type -> routevpn.agent.v1.RegisterNodeRequest
+	22, // 33: routevpn.agent.v1.AgentService.RenewCertificate:input_type -> routevpn.agent.v1.RenewCertificateRequest
+	25, // 34: routevpn.agent.v1.AgentService.Heartbeat:input_type -> routevpn.agent.v1.HeartbeatRequest
+	4,  // 35: routevpn.agent.v1.AgentService.Connect:input_type -> routevpn.agent.v1.ConnectRequest
+	21, // 36: routevpn.agent.v1.AgentService.RegisterNode:output_type -> routevpn.agent.v1.RegisterNodeResponse
+	23, // 37: routevpn.agent.v1.AgentService.RenewCertificate:output_type -> routevpn.agent.v1.RenewCertificateResponse
+	28, // 38: routevpn.agent.v1.AgentService.Heartbeat:output_type -> routevpn.agent.v1.HeartbeatResponse
+	5,  // 39: routevpn.agent.v1.AgentService.Connect:output_type -> routevpn.agent.v1.ConnectResponse
+	36, // [36:40] is the sub-list for method output_type
+	32, // [32:36] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_routevpn_agent_v1_agent_proto_init() }
@@ -882,13 +2269,32 @@ func file_routevpn_agent_v1_agent_proto_init() {
 	if File_routevpn_agent_v1_agent_proto != nil {
 		return
 	}
+	file_routevpn_agent_v1_agent_proto_msgTypes[0].OneofWrappers = []any{
+		(*ConnectRequest_Result)(nil),
+		(*ConnectRequest_Event)(nil),
+	}
+	file_routevpn_agent_v1_agent_proto_msgTypes[1].OneofWrappers = []any{
+		(*ConnectResponse_EnsurePeer)(nil),
+		(*ConnectResponse_RevokePeer)(nil),
+		(*ConnectResponse_Reconcile)(nil),
+	}
+	file_routevpn_agent_v1_agent_proto_msgTypes[6].OneofWrappers = []any{
+		(*CommandResult_EnsurePeer)(nil),
+		(*CommandResult_RevokePeer)(nil),
+		(*CommandResult_Reconcile)(nil),
+	}
+	file_routevpn_agent_v1_agent_proto_msgTypes[11].OneofWrappers = []any{
+		(*Event_PeerHandshakes)(nil),
+		(*Event_EngineRestarted)(nil),
+		(*Event_PeerDrift)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_routevpn_agent_v1_agent_proto_rawDesc), len(file_routevpn_agent_v1_agent_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   8,
+			NumEnums:      4,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

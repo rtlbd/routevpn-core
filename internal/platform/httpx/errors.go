@@ -43,6 +43,7 @@ const (
 const (
 	CodeSubscriptionRequired ErrorCode = "subscription_required"
 	CodeDeviceLimitReached   ErrorCode = "device_limit_reached"
+	CodeNoServerAvailable    ErrorCode = "no_server_available"
 )
 
 // Error is an API error with an HTTP status and a client-safe message. The

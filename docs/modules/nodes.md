@@ -24,11 +24,21 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 
 Nodes are never deleted (no endpoint); disable them instead.
 
-**Deviation from the plan:** AmneziaWG obfuscation parameters (Jc, Jmin,
-Jmax, S1, S2, H1–H4) are not stored yet. Published constraints differ between
-sources and AmneziaWG 2.0 changed their meaning (header ranges, S3/S4), so
-they are added in Phase 5 after the 3x-ui/AmneziaWG verification gate
-([control-plane.md](../architecture/control-plane.md#3x-ui-and-amneziawg-compatibility--verification-gate)).
+**Engine info (Phase 5).** The Agent reports its VPN engine in heartbeats.
+This is stored in `vpn_node_engines` and shown as `engine` in the admin
+node view:
+- the kind;
+- the server public key;
+- the listen port;
+- the IPv4 tunnel subnet;
+- the AmneziaWG parameters.
+
+The parameters are reported by the node, not entered by operators, so the
+values clients receive always match the engine. Their validation follows
+what 3x-ui v3.10.0 enforces, verified in
+[ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md);
+the protocol side is in [agent-protocol.md](../grpc/agent-protocol.md#engine-info-heartbeatrequestengine).
+The node's address pool is set separately ([ipam.md](ipam.md)).
 
 ## States
 
@@ -44,7 +54,7 @@ stateDiagram-v2
 
 **Administrative state** (operator only; nodes cannot change it):
 
-| State | Meaning (enforced by the scheduler in Phase 5) |
+| State | Meaning (enforced by the scheduler, [scheduler.md](scheduler.md)) |
 |---|---|
 | `disabled` | Default for new nodes. No new peers. |
 | `enabled` | Receives new peers. Only an enrolled node can be enabled (`409 conflict` otherwise; also a database CHECK). |
@@ -75,9 +85,8 @@ stateDiagram-v2
 - Recovery from `unhealthy` needs 3 consecutive good heartbeats and queues a
   `vpn.reconcile_node` job (reason `node_recovered`) on the `provisioning`
   queue in the same transaction. Re-enrolment of an enrolled node queues one
-  with reason `node_re_enrolled`. The Phase 5 handler compares the node's
-  peers with the database; until then the jobs wait durably (the job-backlog
-  alert excludes this queue).
+  with reason `node_re_enrolled`. The handler sends the node's full desired
+  peer set ([vpn-provisioning.md](vpn-provisioning.md#reconciliation)).
 - A node that never sent a heartbeat stays `unknown`.
 - `health_changed_at` records the last change of health or reason.
 
@@ -132,8 +141,9 @@ stateDiagram-v2
 `support` holds `nodes:read`; `admin` and `superadmin` hold all three.
 Details: [endpoint-reference.md](../api/endpoint-reference.md).
 
-**Not in Phase 4:** the client-facing server list (`GET /api/v1/vpn/servers`)
-comes with provisioning and node selection in Phase 5.
+The client-facing server list is `GET /api/v1/vpn/servers` (Phase 5). It
+shows regions, countries, cities and a load band (`low`, `medium`,
+`high`), never hosts or node IDs.
 
 ## Agent API (node gateway)
 
