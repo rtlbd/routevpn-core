@@ -837,7 +837,29 @@ Scope as agreed:
 
 ### Verification results (executed 2026-11-27, all observed)
 
-PENDING-P7-VERIFICATION
+| Check | Command | Result |
+|---|---|---|
+| Formatting, modules, vet | `make fmt-check tidy-check vet` (vet incl. `-tags e2e`) | **pass**. Three unformatted files from the review fixes were found, then formatted. |
+| Static analysis | `make staticcheck`; staticcheck v0.8.2 `-tags e2e ./tests/...` | **pass** |
+| Lint | `make golangci-lint` (v2.15.0) | **pass**, 0 issues, after fixing 10 in the new load harness and test helper |
+| Dependency CVEs | `make vuln` | **pass**: "No vulnerabilities found." |
+| Protocol | `make proto-check` (breaking check against `origin/main`) | **pass**; no protocol change |
+| Tests | `go test -race -count=1 -coverpkg=./... ./...` against PostgreSQL + Valkey, **as the application role** | **pass**: 336 top-level tests (plus 95 subtests) passed, 0 failed, **0 skipped**. Statement coverage is 76.2% overall, 78.2% without the load harness (a tool with no tests). Packages: audit 86.7%, database 85.3%, retention 83.3%, admin 81.9%, migrate 79.6%, auth 79.3%, payments 77.5%. |
+| Flakiness | auth, admin, migrations, payments, database, migrate, audit and api with `-race -count=3`; the new concurrency and hijack tests with `-race -count=10` | **pass** |
+| Mutation checks | Each fix reverted on its own | **Every one fails without its fix.** Original prune function: "hijacked: running as routevpn". TEMPORARY grant restored: two tests fail. Login check-then-count: 40 of 40 passwords checked. No per-account MFA limit: 30 of 30 codes checked. Each check removed: enrolment while pending, enable without the password, the reset dropping MFA, staff roles without 2FA, the membership predicate (3 roles missed), the foreign-role check, and the payment job key ("idempotency key reused with a different payload"). |
+| Migrations | `TestMigrationsUpDownUpAndSchemaChecker`, `TestAppRolePrivileges`, `TestPruneUsageLedgerCannotBeHijacked`, `make migrate-validate` | **pass** |
+| OpenAPI | `TestOpenAPICoversRoutes`, `TestOpenAPIErrorCodesMatchCatalogue`; `docs/api` copy identical | **pass** (136 operations; no new error code) |
+| Prometheus, Compose, workflows, scripts | `promtool check rules` (v3.16.0); `make compose-config`; `actionlint` v1.7.12; shellcheck v0.11.0 on the four scripts | **pass**: 28 rules. shellcheck reports only SC2016, for the variables that deliberately expand inside the container. |
+| Secrets | `make gitleaks` (v8.30.1), full history | **pass**, after allowlisting the config tests' fake password (see the defects) |
+| Stack startup | `docker compose --profile observability up -d --build --wait` from empty volumes, from the unmodified Dockerfile | **pass** in 35 s; every service healthy; the image is 149 MB |
+| E2E | `make e2e` with a CLI-created superadmin, Prometheus and Grafana | **pass**, 12/12. Covers enrolment refused without the password, and `TestDashboardQueries`: 4 dashboards, 49 queries, all valid. Those that must have data had it, and Grafana provisioned all four dashboards. |
+| Audit chain | `admin audit-verify` after e2e | **pass**: "audit log intact: 73 entries verified" |
+| Log hygiene | All container logs scanned for the admin password, the test password, `rvn_enrol_`, `PRIVATE KEY`, `PrivateKey` and `?token=`; plus a query-string probe (`?token=…&password=…`) | **pass**: 0 occurrences. **0 ERROR lines.** One 5xx, the deliberate checkout 503, logged as a warning. The service connections used `routevpn_app_user` (26) only. |
+| Load test | `tests/load/run.sh` on the same fresh stack | **every threshold passed**: 10 232 requests, 0 failed; reads p95 3.0 ms; writes p95 230 ms; auth p95 94 ms; connect storm 200/200, activation p95 2.3 s; pool peak 10 %; 0 5xx; usage accounting exact ([load-testing.md](../testing/load-testing.md#results-2026-11-27-phase-7)) |
+| DR drill | `scripts/backup.sh` and `scripts/restore.sh`, scripted: backups, a failed restore, a same-cluster restore, host loss | **pass**, after fixing a bug the drill found. Failure before the swap left the database unchanged and restarted the services. Same-cluster restore 23 s; host loss 31 s to healthy. Fingerprints identical, and a customer could sign in ([backup-restore.md](../operations/backup-restore.md#testing)). |
+| Upgrade note SQL | The staff-without-2FA query, on live data and with one admin's TOTP removed in a rolled-back transaction | **pass**: empty, then that admin |
+| Docs links | Relative links and anchors in every Markdown file | **pass** |
+| Image CVEs | Trivy | **not run** locally (no vulnerability database here); CI runs it |
 
 ### Defects found and fixed during verification
 
@@ -921,6 +943,14 @@ fix reverted (mutation check).
   - **Load tooling.** It now has a production guard, a private output
     directory and a read-only binary, and status polls have their own
     threshold.
+- **Backup name collision (found by the DR drill).** Two backups started
+  in the same second (plain, then encrypted) shared a name: the second
+  overwrote the first's metadata. The new failure cleanup would also have
+  deleted the other run's file.
+  - **Fix:** names are reserved atomically (noclobber), the second run
+    refuses, and cleanup removes only the files a run created.
+  - **Test:** 4 concurrent trials, one run winning each time, with intact,
+    matching files.
 - **Found by the verification runs.**
   - **Lint.** `golangci-lint` reported 10 issues in the new load harness
     and test helper (unchecked closes, requests without a context,

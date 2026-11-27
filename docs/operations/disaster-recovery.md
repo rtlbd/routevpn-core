@@ -1,6 +1,6 @@
 # Disaster Recovery
 
-**Status:** procedures defined. The host-loss restore was **drilled in Phase 7** ([backup-restore.md](backup-restore.md#testing)): 28.6 s on the single-host stack. PITR and failover have not been drilled. HA design: [high-availability.md](../architecture/high-availability.md).
+**Status:** procedures defined. The host-loss restore was **drilled in Phase 7** ([backup-restore.md](backup-restore.md#testing)): 28.6 s, then 31 s when repeated with the final scripts, on the single-host stack. PITR and failover have not been drilled. HA design: [high-availability.md](../architecture/high-availability.md).
 
 ## Failure scenarios
 
@@ -31,7 +31,7 @@
 
 ## Objectives
 
-- **RTO ≤ 1 hour** for host loss. The restore itself took 28.6 s in the
-  drill; provisioning a host and restoring secrets add to that.
+- **RTO ≤ 1 hour** for host loss. The restore itself took 28.6 s and 31 s in
+  the two drills; provisioning a host and restoring secrets add to that.
 - **RPO ≤ 5 minutes** needs WAL archiving, which is **not set up**. With the
   daily `scripts/backup.sh`, the RPO is up to 24 hours.

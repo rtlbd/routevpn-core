@@ -117,6 +117,18 @@ while the worker was running.
 | Same-cluster restore over a running stack (plain backup) | 23 s; checksum, counts and audit chain verified; databases swapped |
 | Tampered backup (one byte appended) | Refused at the checksum step; the running stack was untouched |
 
+**Repeated on 2026-11-27 with the final scripts**, after the security
+review. The stack was fresh, holding the data of the e2e suite and a load
+run: 209 users, 201 peers, 1 840 audit records and 2 880 usage-ledger
+rows.
+
+| Step | Result |
+|---|---|
+| Two backups started in the same second | Found a bug: they shared a name, and the second overwrote the first's metadata. Fixed: names are reserved atomically, and the second run refuses, leaving the first intact (4 trials). |
+| Restore failing before the swap (metadata row count altered) | Refused at the count check ("users has 209 rows, the backup had 1"). The services were started again, and the database fingerprint was unchanged. |
+| Same-cluster restore (plain) | **23 s**; counts, swap and audit chain (1 840 records) verified; fingerprint identical |
+| Host loss (all containers and volumes deleted; encrypted backup) | **31 s** from deletion until every service was healthy. Fingerprint identical; a load-test customer signed in through Nginx (200). The 26 service connections use `routevpn_app_user`; PUBLIC has no CONNECT and the application role no TEMPORARY. |
+
 These times are for a small database on one host. Larger databases scale
 roughly with the dump size; repeat the drill with production-sized data.
 **PITR (WAL archiving) has not been set up or drilled**, so the 5-minute

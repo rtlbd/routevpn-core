@@ -45,4 +45,4 @@ Status reflects the current implementation.
 | NFR-MNT-1 | Versioned, reversible SQL migrations validated in CI | **Implemented** |
 | NFR-MNT-2 | OpenAPI 3.1 contract kept in sync with the router | **Implemented** (enforced by test) |
 | NFR-PERF-1 | Load-tested capacity targets | **Partly**: k6 scenarios with agreed thresholds pass on a single shared host ([load-testing.md](testing/load-testing.md)). There are no capacity claims at production scale. |
-| NFR-HA-1 | High availability and documented disaster recovery | **Partly**: the restore was drilled (28.6 s for host loss). The HA design is documented ([high-availability.md](architecture/high-availability.md)), not deployed; PITR is not set up. |
+| NFR-HA-1 | High availability and documented disaster recovery | **Partly**: the restore was drilled twice (host loss: 28.6 s, then 31 s with the final scripts). The HA design is documented ([high-availability.md](architecture/high-availability.md)), not deployed; PITR is not set up. |

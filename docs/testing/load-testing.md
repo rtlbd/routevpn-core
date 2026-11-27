@@ -21,12 +21,18 @@ production.
 
 ```bash
 printf '%s' "$PW" | docker compose run --rm -T admin create-superadmin --email load-admin@example.com
-LOAD_ADMIN_EMAIL=load-admin@example.com LOAD_ADMIN_PASSWORD="$PW" tests/load/run.sh /tmp/load
+LOAD_TEST_NOT_PRODUCTION=yes LOAD_ADMIN_EMAIL=load-admin@example.com LOAD_ADMIN_PASSWORD="$PW" tests/load/run.sh /tmp/load
 ```
 
 It creates customers, nodes and the admin's 2FA, and keeps the admin's TOTP
 secret in `state.json`, so run it again with the same output directory.
+
 **Never run it against production.**
+- It refuses to start without `LOAD_TEST_NOT_PRODUCTION=yes`.
+- `prepare` checks for the stack's Mailpit before changing anything.
+- The containers run as the invoking user, with the output directory
+  private (umask 077) and the harness binary mounted read-only.
+- Setup tokens last 15 minutes: keep `DURATION` at 12 minutes or less.
 
 ## Scenarios
 
@@ -34,7 +40,7 @@ secret in `state.json`, so run it again with the same output directory.
 |---|---|---|
 | `reads` | 40 requests/s for 3 min, round-robin over profile, subscription, devices, plans, usage, notifications, servers, connections | read latency |
 | `auth` | 3 login + refresh pairs/s for 3 min | Argon2id-bound latency |
-| `connect` | **Connect storm**: all 200 devices connect within seconds, 30 s in; each polls until `active` | connect latency; time to an active configuration (scheduler, IPAM, provisioning queue, Agent round trip) |
+| `connect` | **Connect storm**: all 200 devices connect within seconds, 30 s in; each polls (tag `kind:poll`) until `active` | connect latency; time to an active configuration (scheduler, IPAM, provisioning queue, Agent round trip) |
 | usage ingest | 4 nodes report `PeerUsage` for every peer every 10 s for the whole run | ingest correctness under concurrent load |
 
 ## Thresholds (agreed for Phase 7)
@@ -42,7 +48,7 @@ secret in `state.json`, so run it again with the same output directory.
 | Measure | Threshold |
 |---|---|
 | Error rate (non-2xx) | < 0.1 % |
-| p95, reads | < 300 ms |
+| p95, reads (and, separately, connect status polls) | < 300 ms |
 | p95, writes and connect | < 500 ms |
 | p95, login and refresh | < 1.5 s |
 | Connections that never became active | 0 (activation p95 < 10 s) |
@@ -51,23 +57,26 @@ secret in `state.json`, so run it again with the same output directory.
 
 ## Results (2026-11-27, Phase 7)
 
-The setup: 200 customers, 4 nodes (250 peers each), and the stack built from
-the repository Dockerfile. Argon2id ran with its defaults (64 MiB, t=3,
-p=2), and the API had `AUTH_PASSWORD_HASH_CONCURRENCY=4`.
+The setup: 200 customers, 4 nodes (250 peers each), and a stack built from
+the repository Dockerfile from empty volumes. Argon2id ran with its
+defaults (64 MiB, t=3, p=2), and the API had
+`AUTH_PASSWORD_HASH_CONCURRENCY=4`. This is the final run, after the
+security fixes. Status polls are measured apart from reads; an earlier run
+mixed them in, with reads p95 6.0 ms.
 
 | Measure | Result | |
 |---|---|---|
-| Requests | 10 186, **0 failed** | pass |
-| Reads, p95 / p99 | **6.0 ms** / 15.4 ms | pass |
-| Writes and connect, p95 / p99 | **263 ms** / 306 ms | pass |
-| Login and refresh, p95 / p99 | **99 ms** / 115 ms | pass |
-| Connect storm | 200/200 active; activation p50 1.6 s, **p95 2.6 s**, max 2.9 s | pass |
+| Requests | 10 232, **0 failed** | pass |
+| Reads, p95 / p99 | **3.0 ms** / 8.3 ms | pass |
+| Connect status polls, p95 / p99 | **11.9 ms** / 39.8 ms | pass |
+| Writes and connect, p95 / p99 | **230 ms** / 259 ms | pass |
+| Login and refresh, p95 / p99 | **94 ms** / 107 ms | pass |
+| Connect storm | 200/200 active; activation p50 1.8 s, **p95 2.3 s**, max 2.8 s | pass |
 | Checks | 8 683/8 683 | pass |
-| Database pool, peak (Prometheus, 15 s scrapes) | **5 %** (1 of 20 connections) | pass |
-| Oldest ready job, peak | 0.64 s; no failed or dead jobs | pass |
+| Database pool, peak (Prometheus, 15 s scrapes) | **10 %** (2 of 20 connections, api) | pass |
+| Oldest ready job, peak | 0 s (at the 15 s samples); 420 jobs succeeded in the window, none failed or dead | pass |
 | 5xx responses | 0 | pass |
-| Usage accounting | All 200 peers' ledger sums equal their last reported counters; daily totals equal the ledger; no samples ignored | correct |
-| Agents | About 52 commands per node; every peer ended active | — |
+| Usage accounting | All 200 peers' ledger sums equal their last reported counters (2 880 ledger rows); daily totals equal the ledger; no samples ignored | correct |
 
 **Limits of this evidence:**
 - **One host.** The load generator, the harness, the stack and its

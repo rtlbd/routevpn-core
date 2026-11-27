@@ -70,8 +70,8 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 
 - **A1:** Single-host deployment is a single point of failure. The HA
   design ([high-availability.md](../architecture/high-availability.md)) is
-  not deployed. A host loss is recovered from backup (drilled: 28.6 s
-  restore, RPO up to a day without WAL archiving).
+  not deployed. A host loss is recovered from backup (drilled: 28.6 s and 31 s
+  restores, RPO up to a day without WAL archiving).
 - **A2:** In-container PostgreSQL and Valkey traffic is plaintext on a
   private Docker network (`DATABASE_ALLOW_INSECURE=true` must be set
   explicitly in production). Since Phase 7, a remote database must use
