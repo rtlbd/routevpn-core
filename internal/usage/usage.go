@@ -113,6 +113,8 @@ func NewService(pool *pgxpool.Pool, log *slog.Logger, reg prometheus.Registerer)
 	return s, nil
 }
 
+type dailyKey struct{ user, device uuid.UUID }
+
 type termDelta struct {
 	subID  uuid.UUID
 	userID uuid.UUID
@@ -153,6 +155,7 @@ func (s *Service) Record(ctx context.Context, nodeID uuid.UUID, samples []Sample
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		accepted, rxTotal, txTotal = 0, 0, 0
 		terms := map[uuid.UUID]*termDelta{}
+		daily := map[dailyKey]*[2]int64{}
 		for _, id := range ids {
 			sm := latest[id]
 			var userID, deviceID uuid.UUID
@@ -164,6 +167,40 @@ func (s *Service) Record(ctx context.Context, nodeID uuid.UUID, samples []Sample
 			if err != nil {
 				return err
 			}
+			// Before writing anything, lock the peer's rows in the global
+			// order user → subscription → device → peer used by vpn.Connect,
+			// Disconnect and administrative actions. KEY SHARE is what the
+			// foreign-key checks of the inserts below would take anyway;
+			// taking it explicitly, in this order, keeps those checks from
+			// locking the peer or device first (deadlocks otherwise, see
+			// TestUsageLockOrderAgainstOtherTransactions). KEY SHARE on the
+			// subscription also serialises with vpn.Connect, which holds it
+			// FOR UPDATE while it checks the limit: Connect either sees a
+			// limit reached here, or its peer exists before the revocation
+			// below is requested and is revoked with the others.
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE`, userID); err != nil {
+				return err
+			}
+			var td termDelta
+			// The term index is clamped at 0: a subscription committed after
+			// this transaction's start has starts_at > now().
+			err = tx.QueryRow(ctx, `SELECT id, term, bandwidth_limit_bytes, plan_name,
+				    starts_at + make_interval(days => duration_days * (term + 1))
+				FROM (SELECT id, bandwidth_limit_bytes, plan_name, starts_at, duration_days,
+				             GREATEST(0, floor(extract(epoch FROM now() - starts_at) / (duration_days * 86400.0)))::int AS term
+				      FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'suspended') FOR KEY SHARE) s`, userID).
+				Scan(&td.subID, &td.term, &td.limit, &td.plan, &td.ends)
+			hasSub := err == nil
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id = $1 FOR KEY SHARE`, deviceID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM vpn_peers WHERE id = $1 FOR KEY SHARE`, id); err != nil {
+				return err
+			}
+
 			rx, txb, reset, ok, err := s.delta(ctx, tx, sm)
 			if err != nil {
 				return err
@@ -176,31 +213,7 @@ func (s *Service) Record(ctx context.Context, nodeID uuid.UUID, samples []Sample
 				continue
 			}
 			var subID *uuid.UUID
-			var td termDelta
-			// Locks follow the global order user → subscription → device
-			// (vpn.Connect, administrative actions): KEY SHARE on the user,
-			// then on the subscription, before the ledger insert's
-			// foreign-key checks lock the device. KEY SHARE on the
-			// subscription also serialises with vpn.Connect, which holds it
-			// FOR UPDATE while it checks the limit: Connect either sees a
-			// limit reached here, or its peer exists before the revocation
-			// below is requested and is revoked with the others.
-			if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE`, userID); err != nil {
-				return err
-			}
-			// The term index is clamped at 0: a subscription committed after
-			// this transaction's start has starts_at > now().
-			err = tx.QueryRow(ctx, `SELECT id, term, bandwidth_limit_bytes, plan_name,
-				    starts_at + make_interval(days => duration_days * (term + 1))
-				FROM (SELECT id, bandwidth_limit_bytes, plan_name, starts_at, duration_days,
-				             GREATEST(0, floor(extract(epoch FROM now() - starts_at) / (duration_days * 86400.0)))::int AS term
-				      FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'suspended') FOR KEY SHARE) s`, userID).
-				Scan(&td.subID, &td.term, &td.limit, &td.plan, &td.ends)
-			switch {
-			case errors.Is(err, pgx.ErrNoRows):
-			case err != nil:
-				return err
-			default:
+			if hasSub {
 				subID = &td.subID
 				if cur, ok := terms[td.subID]; ok {
 					cur.bytes = addSat(cur.bytes, rx+txb)
@@ -214,16 +227,38 @@ func (s *Service) Record(ctx context.Context, nodeID uuid.UUID, samples []Sample
 				id, userID, deviceID, nodeID, subID, int64(sm.Epoch), int64(sm.Sequence), rx, txb, reset); err != nil { //nolint:gosec // bounded above
 				return err
 			}
+			k := dailyKey{userID, deviceID}
+			d, ok := daily[k]
+			if !ok {
+				d = &[2]int64{}
+				daily[k] = d
+			}
+			d[0], d[1] = addSat(d[0], rx), addSat(d[1], txb)
+			rxTotal = addSat(rxTotal, rx)
+			txTotal = addSat(txTotal, txb)
+		}
+		// Daily rows, then terms, each in key order: concurrent reports
+		// from different nodes for the same users lock them in one order.
+		keys := make([]dailyKey, 0, len(daily))
+		for k := range daily {
+			keys = append(keys, k)
+		}
+		slices.SortFunc(keys, func(a, b dailyKey) int {
+			if c := bytes.Compare(a.user[:], b.user[:]); c != 0 {
+				return c
+			}
+			return bytes.Compare(a.device[:], b.device[:])
+		})
+		for _, k := range keys {
+			d := daily[k]
 			if _, err := tx.Exec(ctx, `INSERT INTO usage_daily (user_id, device_id, day, rx_bytes, tx_bytes)
 				VALUES ($1, $2, (now() AT TIME ZONE 'UTC')::date, $3, $4)
 				ON CONFLICT (user_id, day, device_id) DO UPDATE
 				SET rx_bytes = LEAST(usage_daily.rx_bytes, 9223372036854775807 - EXCLUDED.rx_bytes) + EXCLUDED.rx_bytes,
 				    tx_bytes = LEAST(usage_daily.tx_bytes, 9223372036854775807 - EXCLUDED.tx_bytes) + EXCLUDED.tx_bytes`,
-				userID, deviceID, rx, txb); err != nil {
+				k.user, k.device, d[0], d[1]); err != nil {
 				return err
 			}
-			rxTotal = addSat(rxTotal, rx)
-			txTotal = addSat(txTotal, txb)
 		}
 		return s.applyTerms(ctx, tx, terms)
 	})

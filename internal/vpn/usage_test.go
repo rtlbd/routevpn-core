@@ -318,3 +318,75 @@ func TestUsageAndConnectDoNotDeadlock(t *testing.T) {
 		t.Errorf("usage report: %v", err)
 	}
 }
+
+const (
+	lockUser   = `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`
+	lockSub    = `SELECT 1 FROM subscriptions WHERE user_id = $1 AND status = 'active' FOR UPDATE`
+	lockDevice = `SELECT 1 FROM devices WHERE id = $1 FOR UPDATE`
+	lockPeer   = `SELECT 1 FROM vpn_peers WHERE id = $1 FOR UPDATE`
+)
+
+// A usage report never deadlocks with transactions that lock a user's rows
+// in the global order user → subscription → device → peer (Connect,
+// Disconnect, administrative revocation). Each case holds the first lock,
+// lets the report start, then takes the later locks.
+func TestUsageLockOrderAgainstOtherTransactions(t *testing.T) {
+	f := newFixture(t)
+	nodeID := f.node("sg-1", nodeOpts{})
+	u := f.usage()
+	for _, tc := range []struct {
+		name  string
+		prior bool // record a first sample before the race (not the first sample then)
+		first string
+		then  []string
+	}{
+		{"disconnect: device then peer", true, lockDevice, []string{lockPeer}},
+		{"admin revoke: user then peer", false, lockUser, []string{lockPeer}},
+		{"connect: subscription, device, peer", false, lockSub, []string{lockDevice, lockPeer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cust, dev := f.customer(true)
+			peer, _, err := f.svc.Connect(f.ctx, cust, dev, "sg")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.run()
+			seq := uint64(1)
+			if tc.prior {
+				if _, err := u.Record(f.ctx, nodeID, []usage.Sample{{PeerID: peer.ID, RxBytes: 10, Epoch: 1, Sequence: seq}}); err != nil {
+					t.Fatal(err)
+				}
+				seq++
+			}
+			tx, err := f.pool.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := map[string]uuid.UUID{lockUser: cust.UserID, lockSub: cust.UserID, lockDevice: dev, lockPeer: peer.ID}
+			if _, err := tx.Exec(f.ctx, tc.first, ids[tc.first]); err != nil {
+				_ = tx.Rollback(f.ctx)
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := u.Record(f.ctx, nodeID, []usage.Sample{{PeerID: peer.ID, RxBytes: 100, Epoch: 1, Sequence: seq}})
+				done <- err
+			}()
+			time.Sleep(300 * time.Millisecond) // the report runs until it waits on our lock
+			var txErr error
+			for _, q := range tc.then {
+				if _, txErr = tx.Exec(f.ctx, q, ids[q]); txErr != nil {
+					break
+				}
+			}
+			if txErr == nil {
+				txErr = tx.Commit(f.ctx)
+			} else {
+				_ = tx.Rollback(f.ctx)
+			}
+			if err := <-done; err != nil || txErr != nil {
+				t.Fatalf("report: %v; other transaction: %v", err, txErr)
+			}
+		})
+	}
+}

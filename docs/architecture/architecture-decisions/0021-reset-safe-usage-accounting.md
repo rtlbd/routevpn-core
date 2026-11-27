@@ -52,10 +52,12 @@ counters from the VPN engine. Three problems follow:
      `starts_at + k·duration_days` up to the next term.
 
    Term rows are updated in subscription-ID order, to avoid deadlocks
-   between concurrent reports. Before writing the ledger, the report
-   locks each peer's user, then its subscription (`FOR KEY SHARE`). That
-   is the global order user → subscription → device used by `vpn.Connect`.
-   It also serialises enforcement with Connect's limit check.
+   between concurrent reports, and daily rows in (user, device) order.
+   Before writing anything, the report locks each peer's user,
+   subscription, device and peer row `FOR KEY SHARE`, in that order. That
+   is the global order user → subscription → device → peer used by
+   `vpn.Connect`, Disconnect and administrative actions. It also
+   serialises enforcement with Connect's limit check.
 5. **Enforcement.** When a term's total first reaches the plan's limit:
    - `exceeded_at` is set;
    - all of the user's peers are revoked (`bandwidth_exceeded`) through

@@ -136,14 +136,6 @@ func (s *Service) process(ctx context.Context, job *queue.Job) error {
 	if pp == nil || pp.ProviderRef != ref {
 		return fmt.Errorf("payments: %s returned another payment", provider)
 	}
-	if !money.ValidCurrency(pp.Currency) || pp.AmountMinor < 0 || pp.AmountMinor > money.MaxAmount {
-		// An adapter bug: nothing can be recorded from this answer. The
-		// job is dead-lettered (alerted) and the event stays unprocessed,
-		// so it can be replayed once the adapter is fixed.
-		s.log.ErrorContext(ctx, "payment provider returned an invalid amount or currency", slog.String("provider", provider),
-			slog.String("payment_id", paymentID.String()))
-		return queue.Permanent(fmt.Errorf("payments: %s reported an invalid amount or currency", provider))
-	}
 	switch pp.State {
 	case StatePending:
 		if !last {
@@ -167,6 +159,15 @@ func (s *Service) process(ctx context.Context, job *queue.Job) error {
 			return err
 		})
 	case StateSucceeded:
+		// Only a success records the amount, so only a success needs one.
+		if !money.ValidCurrency(pp.Currency) || pp.AmountMinor < 0 || pp.AmountMinor > money.MaxAmount {
+			// An adapter bug: nothing can be recorded from this answer. The
+			// job is dead-lettered (alerted) and the event stays
+			// unprocessed, so it can be replayed once the adapter is fixed.
+			s.log.ErrorContext(ctx, "payment provider returned an invalid amount or currency", slog.String("provider", provider),
+				slog.String("payment_id", paymentID.String()))
+			return queue.Permanent(fmt.Errorf("payments: %s reported an invalid amount or currency", provider))
+		}
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			outcome, err := s.confirm(ctx, tx, paymentID, pp)
 			if err != nil {

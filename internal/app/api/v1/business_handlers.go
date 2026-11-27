@@ -318,7 +318,7 @@ func (h *handlers) adminListPayments(w http.ResponseWriter, r *http.Request) err
 	}
 	var fc fieldCheck
 	f := payments.Filter{UserID: optionalUUID(r, "user_id", &fc), BeforeID: beforeID(r, &fc), Limit: listLimit(r, payments.MaxListed, &fc),
-		Status: oneOf(r, "status", &fc, payments.StatusPending, payments.StatusSucceeded, payments.StatusFailed, payments.StatusReview, payments.StatusRefunded)}
+		Status: oneOf(r, "status", &fc, payments.StatusPending, payments.StatusSucceeded, payments.StatusFailed, payments.StatusReview, payments.StatusRefunded, payments.StatusReturned)}
 	if v := r.URL.Query().Get("provider"); v != "" {
 		if len(v) > 32 {
 			fc = append(fc, httpx.FieldError{Field: "provider", Reason: "is not a valid value"})

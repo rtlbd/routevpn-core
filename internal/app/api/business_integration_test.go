@@ -68,6 +68,10 @@ func TestBusinessHTTPFlow(t *testing.T) {
 		t.Fatalf("transactions: %s", tx.raw)
 	}
 	s.expect(s.do("GET", "/api/v1/admin/payments/"+payID, support, nil), 200, "")
+	for _, st := range []string{"pending", "succeeded", "failed", "review", "refunded", "returned"} {
+		s.expect(s.do("GET", "/api/v1/admin/payments?status="+st, support, nil), 200, "")
+	}
+	s.expect(s.do("GET", "/api/v1/admin/payments?status=paid", support, nil), 422, "validation_failed")
 	s.expect(s.do("POST", "/api/v1/admin/payments/"+payID+"/refund", support, map[string]any{"amount_minor": 1, "reason": "x"}), 403, "forbidden")
 	r = s.do("POST", "/api/v1/admin/payments/"+payID+"/refund", boss, map[string]any{"amount_minor": 5000, "reason": "goodwill"})
 	s.expect(r, 200, "")

@@ -30,8 +30,9 @@ type Provider interface {
 - **Refund idempotency.** `Refund` must honour `IdempotencyKey`, which is
   `<payment>:<refunded before>:<amount>`. If the transaction fails after the
   provider refunded, an identical retry does not refund twice.
-- **Invalid provider data.** If `FetchPayment` returns an amount outside
-  0…10¹² or a currency that is not `^[A-Z]{3}$`, the job fails permanently
+- **Invalid provider data.** If `FetchPayment` reports a **succeeded**
+  payment with an amount outside 0…10¹² or a currency that is not
+  `^[A-Z]{3}$`, the job fails permanently
   without recording anything. It is dead-lettered and alerted
   (`RouteVPNDeadJobsIncreasing`), and the event stays unprocessed, so it can
   be replayed once the adapter is fixed.

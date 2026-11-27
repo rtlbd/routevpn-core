@@ -634,6 +634,19 @@ func TestHeldPaymentsAreReturnedAndProviderDataValidated(t *testing.T) {
 	if f.count(`SELECT count(*) FROM payment_events WHERE processed_at IS NULL`) != 3 {
 		t.Fatal("events with invalid provider data should stay unprocessed")
 	}
+	// A failed payment needs no amount or currency from the provider.
+	failed, err := f.svc.Checkout(f.ctx, f.customer(), f.plan.ID, "BDT", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.prov.Set(*failed.ProviderRef, payments.StateFailed, 0, "")
+	f.webhook("failed-no-amount", payments.EventFailed, *failed.ProviderRef)
+	if errs := f.run(1); len(errs) != 0 {
+		t.Fatalf("failed payment without amount: %v", errs)
+	}
+	if got := f.payment(failed.ID); got.Status != payments.StatusFailed {
+		t.Fatalf("failed payment without amount: %s", got.Status)
+	}
 
 	// Reconcile catches a ledger row for a payment that was never applied.
 	if _, err := f.pool.Exec(f.ctx, `INSERT INTO transactions (user_id, invoice_id, payment_id, kind, amount_minor, currency, description)

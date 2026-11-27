@@ -62,11 +62,16 @@ A delta is never negative.
 
 All of this happens in one transaction:
 - **Peers** are processed in ID order.
-- **Each peer's user and subscription** are locked `FOR KEY SHARE`, user
-  first, before the ledger insert locks the device. That is the order
-  `vpn.Connect` and administrative actions use (user → subscription →
-  device); a Connect/report stress test deadlocked without it.
-- **Subscription terms** are updated in ID order.
+- **Before anything is written**, each peer's user, current
+  subscription, device and peer row are locked `FOR KEY SHARE`, in that
+  order. It is the global order used by `vpn.Connect`, Disconnect and
+  administrative actions (user → subscription → device → peer). Otherwise
+  the inserts' foreign-key checks would lock the peer and the device
+  first. Without it, the report deadlocked with connect, disconnect and
+  administrative revocation (tested).
+- **Daily rows, then subscription terms,** are updated in key order after
+  all peers, so concurrent reports from different nodes lock them in one
+  order.
 - **Totals saturate** at 2⁶³−1 instead of overflowing: in Go and in SQL,
   `LEAST(a, max − b) + b`.
 - **Clamped term index.** A subscription that started after the
@@ -134,5 +139,8 @@ listener. Alert: `RouteVPNUsageSamplesRejected`.
   - a subscription that starts in the future.
 - `TestUsageAndConnectDoNotDeadlock` races reports with
   disconnect/connect cycles.
+- `TestUsageLockOrderAgainstOtherTransactions` holds the locks of
+  Disconnect, an administrative revocation and Connect around a report.
+  All three deadlocked before the lock order was complete.
 - `internal/app/nodegw`: the stream test sends a real `PeerUsage` event
   and checks the ledger.

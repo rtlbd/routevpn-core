@@ -676,9 +676,9 @@ Scope as agreed:
 | Lint | `make golangci-lint` | **pass**, 0 issues. Two `gosec` G115 findings (`money.Format`) and one `exhaustive` finding were fixed in the code, not suppressed. |
 | Dependency CVEs | `make vuln` | **pass**: "No vulnerabilities found." |
 | Protocol | `make proto-check` (buf lint, **breaking check against `origin/main`**, regenerate and diff) | **pass**: `PeerUsage` is additive |
-| Tests | `go test -race -count=1 -coverpkg=./... ./...` against PostgreSQL + Valkey | **pass**: 320 top-level tests (plus 89 subtests) passed, 0 failed, **0 skipped**. Total statement coverage is 77.5% with `-coverpkg=./...`. New packages: money 100%, usage 81.8%, vouchers 81.7%, notifications 79.9%, reseller 76.3%, payments 74.8%, billing 71.4%. |
-| Flakiness | payments, reseller, vouchers, notifications, billing, subscriptions, api, worker, nodegw, auth and migrations with `-race -count=3`; the usage tests and the reseller concurrency tests with `-race -count=10` | **pass** |
-| Mutation checks | Fixes and key guards reverted one at a time | **every one fails without its fix or guard, and passes with it.** Reseller deadlock: 49 deadlocks. Usage/connect lock order: deadlocks. Concurrent first reports: counted 250 instead of 150. Saturation: `bigint out of range`. Term clamp: CHECK violation. Voucher row lock and conditional update: 4 winners instead of 1. Wallet row lock: lost updates. Payment row lock and the already-processed check: double settlement caught. |
+| Tests | `go test -race -count=1 -coverpkg=./... ./...` against PostgreSQL + Valkey | **pass**: 322 top-level tests (plus 92 subtests) passed, 0 failed, **0 skipped**. Total statement coverage is 77.8% with `-coverpkg=./...`. New packages: money 100%, usage 81.8%, vouchers 81.7%, notifications 79.9%, reseller 76.3%, payments 74.8%, billing 71.4%. |
+| Flakiness | payments, reseller, vouchers, notifications, billing, subscriptions, vpn, api, worker, nodegw, auth and migrations with `-race -count=3`; the usage tests (including the lock-order scenarios) and the reseller concurrency tests with `-race -count=10` | **pass** |
+| Mutation checks | Fixes and key guards reverted one at a time | **every one fails without its fix or guard, and passes with it.** Reseller deadlock: 49 deadlocks. Usage/connect lock order: deadlocks. Concurrent first reports: counted 250 instead of 150. Saturation: `bigint out of range`. Term clamp: CHECK violation. Voucher row lock and conditional update: 4 winners instead of 1. Wallet row lock: lost updates. Payment row lock and the already-processed check: double settlement caught. The three usage lock-order scenarios (`TestUsageLockOrderAgainstOtherTransactions`) each hit `deadlock detected` before the final fix. |
 | Migrations | `TestMigrationsUpDownUpAndSchemaChecker`, `TestBusinessLedgersAreAppendOnly`, `make migrate-validate` | **pass** (up, down, up; the triggers reject UPDATE, DELETE and TRUNCATE on all four ledgers) |
 | OpenAPI | `openapi-spec-validator` 0.9.0; `TestOpenAPICoversRoutes`; `TestOpenAPIErrorCodesMatchCatalogue`; `docs/api` copy identical | **pass**: 136 operations match the router |
 | Route permissions | `TestAdminRoutesDeclarePermissions` | **pass**: 79 admin routes declared (53 + 26) |
@@ -743,6 +743,20 @@ a regression test.
 - **Logging**
   - **Deliberate 503s were logged at ERROR** as "server error". They are
     now warnings.
+- **Found by a second independent review of these fixes**
+  - **The usage lock order was still incomplete.** The inserts'
+    foreign-key checks locked the peer row before the user, subscription
+    and device. A report deadlocked with Disconnect (device, then peer),
+    administrative revocation (user, then peer) and Connect (subscription,
+    device, peer): all three reproduced. The report now locks user,
+    subscription, device and peer explicitly, in that order, before
+    writing.
+  - **Daily totals** were upserted in each node's peer order. They are
+    now sorted, so two nodes' reports cannot lock them in opposite orders.
+  - **Provider data was validated for every state.** A failed payment
+    reported without an amount was dead-lettered. Validation now applies
+    to successes only.
+  - **`?status=returned` was missing** from the admin payment filter.
 
 ### Deviations from the plan
 
