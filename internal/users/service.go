@@ -51,13 +51,26 @@ type RoleRemover interface {
 	RemoveAllRoles(ctx context.Context, db database.DBTX, userID uuid.UUID) error
 }
 
+// LifecycleHook lets other modules react to account suspension and deletion
+// inside the same transaction (for example revoking VPN access). Hooks must
+// not commit or roll back the transaction.
+type LifecycleHook interface {
+	AccountSuspended(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error
+	AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error
+}
+
 // Service implements profile and administrative user operations.
 type Service struct {
 	pool    *pgxpool.Pool
 	perms   PermissionSource
 	revoker AccountRevoker
 	roles   RoleRemover
+	hooks   []LifecycleHook
 }
+
+// AddLifecycleHook registers h. Call it during wiring, before serving
+// requests; it is not safe for concurrent use with operations.
+func (s *Service) AddLifecycleHook(h LifecycleHook) { s.hooks = append(s.hooks, h) }
 
 // NewService wires the users service.
 func NewService(pool *pgxpool.Pool, perms PermissionSource, revoker AccountRevoker, roles RoleRemover) *Service {
@@ -128,10 +141,13 @@ func (s *Service) AdminGet(ctx context.Context, actor *authctx.Principal, id uui
 	return GetByID(ctx, s.pool, id)
 }
 
-// checkManage enforces: required permission, no self-administration, and
-// the privilege hierarchy (the actor must hold every permission the target
-// holds). Must run inside the operation's transaction.
-func (s *Service) checkManage(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*User, error) {
+// CheckManage enforces, for an administrative action on another account:
+// the required permission, no self-administration, and the privilege
+// hierarchy (the actor must hold every permission the target holds). It
+// locks the target row and must run inside the operation's transaction.
+// Other modules use it for actions on a user's resources (subscriptions,
+// devices).
+func (s *Service) CheckManage(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*User, error) {
 	if !actor.Has(perm) {
 		return nil, ErrForbidden
 	}
@@ -164,7 +180,7 @@ func (s *Service) AdminUpdate(ctx context.Context, actor *authctx.Principal, id 
 	}
 	var out *User
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		u, err := s.checkManage(ctx, tx, actor, id, PermUsersWrite)
+		u, err := s.CheckManage(ctx, tx, actor, id, PermUsersWrite)
 		if err != nil {
 			return err
 		}
@@ -199,11 +215,16 @@ func (s *Service) Suspend(ctx context.Context, actor *authctx.Principal, id uuid
 	}
 	var out *User
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := s.checkManage(ctx, tx, actor, id, PermUsersSuspend); err != nil {
+		if _, err := s.CheckManage(ctx, tx, actor, id, PermUsersSuspend); err != nil {
 			return err
 		}
 		if err := Suspend(ctx, tx, id, reason); err != nil {
 			return err
+		}
+		for _, h := range s.hooks {
+			if err := h.AccountSuspended(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 		n, err := s.revoker.RevokeAllSessions(ctx, tx, id, "account_suspended")
 		if err != nil {
@@ -223,7 +244,7 @@ func (s *Service) Suspend(ctx context.Context, actor *authctx.Principal, id uuid
 func (s *Service) Reactivate(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*User, error) {
 	var out *User
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := s.checkManage(ctx, tx, actor, id, PermUsersSuspend); err != nil {
+		if _, err := s.CheckManage(ctx, tx, actor, id, PermUsersSuspend); err != nil {
 			return err
 		}
 		if err := Reactivate(ctx, tx, id); err != nil {
@@ -242,7 +263,7 @@ func (s *Service) Reactivate(ctx context.Context, actor *authctx.Principal, id u
 // AdminDelete anonymises another account.
 func (s *Service) AdminDelete(ctx context.Context, actor *authctx.Principal, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := s.checkManage(ctx, tx, actor, id, PermUsersDelete); err != nil {
+		if _, err := s.CheckManage(ctx, tx, actor, id, PermUsersDelete); err != nil {
 			return err
 		}
 		return s.DeleteAccount(ctx, tx, id, audit.User(actor.UserID, "admin.user_deleted").Target("user", id.String()))
@@ -266,6 +287,11 @@ func (s *Service) DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, ev
 	}
 	if err := s.roles.RemoveAllRoles(ctx, tx, id); err != nil {
 		return err
+	}
+	for _, h := range s.hooks {
+		if err := h.AccountDeleted(ctx, tx, id); err != nil {
+			return err
+		}
 	}
 	if err := Anonymise(ctx, tx, id); err != nil {
 		return err

@@ -286,3 +286,94 @@ GitHub redirects the old URLs, but local clones should update their remote:
 The licence identifier `LicenseRef-RouteTechnologies-Proprietary` names the
 copyright holder, not the GitHub organisation, and is unchanged. The
 repository inspection above records the state at the start of Phase 1.
+
+## Phase 3 report
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | Migrations 00006 (idempotency keys), 00007 (plans, prices), 00008 (subscriptions, append-only history), 00009 (devices, device keys), 00010 (six permissions and grants); reversible | `migrations/`, [schema-reference.md](../database/schema-reference.md) |
+| 2 | Idempotency-Key store in PostgreSQL: scoped by principal, method and path, 24-hour replay, 409 on a different body or an in-progress/unknown outcome, 5xx not stored, hourly cleanup | `internal/platform/idempotency`, [ADR-0015](../architecture/architecture-decisions/0015-idempotency-key-store.md) |
+| 3 | Plans: catalogue, admin create/update/archive (never deleted), prices in integer minor units per ISO 4217 currency | `internal/plans`, [modules/plans.md](../modules/plans.md) |
+| 4 | Subscriptions: admin grant, extend, suspend, reactivate, cancel (now or at period end), withdraw cancellation; plan-limit snapshot; one current subscription per user (partial unique index); append-only history; expiry job plus five-minute sweep | `internal/subscriptions`, [modules/subscriptions.md](../modules/subscriptions.md), [ADR-0016](../architecture/architecture-decisions/0016-entitlement-snapshots-expiry-and-revocation-outbox.md) |
+| 5 | Devices: client-generated X25519 public keys only (canonical, not low-order, unique forever), device limit under concurrency, rename, key rotation, revocation by owner or admin | `internal/devices`, [modules/devices.md](../modules/devices.md) |
+| 6 | Revocation outbox: `vpn.revoke_peers` jobs on the `provisioning` queue in the same transaction as every change that removes access (consumed in Phase 5) | `internal/provisioning/outbox.go` |
+| 7 | Account lifecycle hooks: suspension and deletion revoke devices and end subscriptions in the users transaction | `internal/users` (`LifecycleHook`) |
+| 8 | 25 new REST operations on 19 paths (16 admin routes in the permission table), OpenAPI 3.1 contract updated | `internal/app/api/v1`, `api/openapi/openapi.yaml` |
+| 9 | Error codes `subscription_required` (403) and `device_limit_reached` (409); CORS exposes `Location` and `Idempotent-Replayed` | `internal/platform/httpx`, [error-codes.md](../api/error-codes.md) |
+| 10 | Metrics `routevpn_subscription_events_total`, `routevpn_device_events_total`; the job-backlog alert excludes the `provisioning` queue until Phase 5 | `configs/prometheus/alerts.yml` |
+| 11 | e2e: plan → grant → device registration (limit, key reuse, `private_key` refused) → rotation → revocation → suspension → cancellation, with revocation jobs | `tests/e2e/entitlement_test.go` |
+| 12 | Docs: three module designs, two ADRs, API reference and conventions, schema and ER diagram, threat model (T25–T29, A7, A8), security and integration testing, known limitations | `docs/` |
+
+### Verification results (executed 2026-11-27, all observed)
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `gofmt -l` over all Go files | **pass**, none |
+| Modules | `go mod tidy` (no diff), `go mod verify` | **pass** |
+| Vet | `go vet ./...` and `-tags e2e ./tests/...` | **pass** |
+| Static analysis | `make staticcheck` (v0.8.2) and `-tags e2e ./tests/...` | **pass**, 0 findings |
+| Lint | `make golangci-lint` (v2.15.0) | **pass**, 0 issues |
+| Dependency CVEs | `make vuln` (govulncheck v1.10.0) | **pass**, "No vulnerabilities found." |
+| Tests | `go test -race -count=1 ./...` against PostgreSQL 19.0 + Valkey 9.2.0 | **pass**: 226 top-level tests (plus 45 subtests) passed, 0 failed, **0 skipped**. Total statement coverage 65.5%; plans 80.4%, subscriptions 80.5%, devices 82.4%, idempotency 78.5%, provisioning 100%. |
+| Flakiness | migrations, idempotency, plans, subscriptions, devices, provisioning, app, users with `-race -count=3`; `TestParsePublicKey` 300 times | **pass** in all repetitions |
+| Concurrency | 12 concurrent device registrations against a limit of 3; 8 concurrent requests with one Idempotency-Key | **pass**: exactly 3 devices; the handler ran once, the others got the replay or 409 |
+| Database constraints | `TestEntitlementConstraintsRejectInvalidState` (37 invalid statements plus the append-only history triggers); migration up/down tests | **pass**: every statement rejected with an integrity violation (`23xxx`); history rejects UPDATE/DELETE |
+| OpenAPI | `openapi-spec-validator`; `TestOpenAPICoversRoutes`; error-code enum test; spec copy in `docs/api` identical | **pass**: valid 3.1; 65 operations on 50 paths match the router; 20 error codes match the catalogue |
+| Route permissions | `TestAdminRoutesDeclarePermissions` | **pass**: all 34 admin routes in the permission table, all permissions known |
+| Image | `docker build` (CA-injection variant, see the Phase 2 limitations) | **pass**: user `nonroot:nonroot`, about 85 MB |
+| Image CVEs | Trivy 0.76.2, HIGH/CRITICAL, ignore-unfixed | **pass**: 0 findings (debian 13.8 base, api, worker, migrate, admin) |
+| Compose | `make compose-config` | **pass** |
+| Prometheus | `promtool check rules` | **pass**, 11 rules |
+| Workflows | `actionlint` v1.7.12 (workflows unchanged) | **pass** |
+| Stack startup | `docker compose up -d --wait` from empty volumes | **pass**: postgres, valkey, mailpit, api, worker, nginx healthy |
+| E2E | `make e2e` with a CLI-created superadmin | **pass**, 8/8 (the 7 earlier flows plus `TestSubscriptionAndDeviceLifecycle`) |
+| Audit chain | `admin audit-verify` after e2e | **pass**: "audit log intact: 31 entries verified" |
+| Jobs | `jobs` table after e2e | `vpn.revoke_peers` 4 pending on `provisioning` (no consumer until Phase 5, as designed); `subscriptions.expire` 2 pending (due at the subscriptions' end); e-mail jobs succeeded |
+| Log hygiene | all container logs scanned for the test passwords and a query-string probe; API status and level scan | **pass**: 0 occurrences; no 5xx responses and no ERROR entries |
+| Secrets | `make gitleaks` (v8.30.1) over the full history | **pass**, no leaks. The example `Idempotency-Key` UUIDs in the endpoint reference were reported by `generic-api-key`; a new allowlist entry in `.gitleaks.toml` matches only a whole UUID in that file (checked: other values in the same file are still reported). |
+| Expiry job | a subscription moved past its end in the database, worker left running | **pass**: became `expired` with a `system` history entry, the job succeeded, and a revocation job was queued |
+
+### Defects found and fixed during verification
+
+- An audit write inside an account lifecycle hook could deadlock against a
+  concurrent device revocation (both take the audit advisory lock). Hooks no
+  longer audit, and the lock order is user row → subscription/device row →
+  audit last.
+- An empty response body (204) was stored as NULL and failed the CHECK.
+- A request path over 512 bytes, or a 1xx status, would have made storing the
+  response fail and blocked the key for 24 hours. Long paths are now
+  refused with 400 before the handler runs; 1xx is never recorded.
+- A price-only plan update did not change `updated_at`.
+- Missing database rules (review of the migrations): `end_reason` now matches
+  the terminal status, snapshot `plan_code`/`plan_name`/`tier` follow the
+  plan rules, region arrays reject duplicates, `revoked_by` requires a
+  revoked device, and the catalogue index includes `id`, as the query does.
+- CORS did not expose `Location` and `Idempotent-Replayed` to browsers.
+- OpenAPI declared `Idempotent-Replayed` on device GET/PATCH, lacked the
+  `end_reason` enum on two schemas and the Idempotency-Key pattern.
+- `TestParsePublicKey` passed a URL-safe-alphabet case only when the random
+  key contained `+` or `/` (test bug; it now forces one).
+- Phase 2 docs placed reseller scoping in Phase 3; it is Phase 6.
+
+### Deviations from the plan
+
+- Subscriptions are activated only by administrators (`source = 'admin'`).
+  Payment and voucher sources are Phase 6.
+- Revocation does not reach VPN nodes yet: it is a durable outbox whose
+  consumer arrives in Phase 5 ([ADR-0016](../architecture/architecture-decisions/0016-entitlement-snapshots-expiry-and-revocation-outbox.md)).
+- Idempotency covers the five Phase 3 creation/extension endpoints, not the
+  Phase 2 endpoints.
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#entitlements-phase-3). In
+short: nothing is enforced on nodes yet, no load tests, no external
+security review, and no production readiness claim. The CI workflows for
+this change have not run yet at the time of writing.
+
+### Next step
+
+Review Phase 3. Once accepted, Phase 4 (node infrastructure: proto, gRPC
+server, mTLS PKI, enrolment, heartbeat) starts with its detailed design.

@@ -21,5 +21,7 @@ ADR-NNNN*.
 | [0012](0012-enumeration-safe-flows-and-worker-generated-tokens.md) | Enumeration-safe account flows and worker-generated e-mail tokens | Accepted |
 | [0013](0013-hash-chained-append-only-audit-log.md) | Hash-chained, append-only audit log in PostgreSQL | Accepted |
 | [0014](0014-identity-dependencies.md) | Identity dependencies | Accepted |
+| [0015](0015-idempotency-key-store.md) | Idempotency-Key store in PostgreSQL | Accepted |
+| [0016](0016-entitlement-snapshots-expiry-and-revocation-outbox.md) | Entitlement snapshots, scheduled expiry and the revocation outbox | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

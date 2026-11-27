@@ -12,8 +12,12 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -57,6 +61,23 @@ func TestAPIErrorMapping(t *testing.T) {
 		{admin.ErrInvalidRole, 422, httpx.CodeValidationFailed},
 		{&users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "bad"}}}, 422, httpx.CodeValidationFailed},
 		{fmt.Errorf("wrapped: %w", users.ErrNotFound), 404, httpx.CodeNotFound},
+		{plans.ErrNotFound, 404, httpx.CodeNotFound},
+		{plans.ErrCodeTaken, 409, httpx.CodeConflict},
+		{plans.ErrForbidden, 403, httpx.CodeForbidden},
+		{subscriptions.ErrNotFound, 404, httpx.CodeNotFound},
+		{subscriptions.ErrHasCurrent, 409, httpx.CodeConflict},
+		{subscriptions.ErrInvalidState, 409, httpx.CodeConflict},
+		{subscriptions.ErrPlanArchived, 409, httpx.CodeConflict},
+		{subscriptions.ErrAccountNotEligible, 409, httpx.CodeConflict},
+		{subscriptions.ErrForbidden, 403, httpx.CodeForbidden},
+		{devices.ErrNotFound, 404, httpx.CodeNotFound},
+		{devices.ErrSubscriptionRequired, 403, httpx.CodeSubscriptionRequired},
+		{&devices.LimitError{Limit: 3}, 409, httpx.CodeDeviceLimitReached},
+		{devices.ErrKeyInUse, 409, httpx.CodeConflict},
+		{devices.ErrRevoked, 409, httpx.CodeConflict},
+		{devices.ErrForbidden, 403, httpx.CodeForbidden},
+		{fmt.Errorf("%w: valkey down", ratelimit.ErrUnavailable), 503, httpx.CodeServiceUnavailable},
+		{&ratelimit.ExceededError{}, 429, httpx.CodeRateLimited},
 	}
 	for _, tc := range cases {
 		var he *httpx.Error

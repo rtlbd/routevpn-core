@@ -11,7 +11,11 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -57,7 +61,7 @@ func apiError(err error) error {
 		e := httpx.NewError(http.StatusTooManyRequests, httpx.CodeRateLimited, "too many requests; retry later")
 		e.RetryAfter = strconv.Itoa(int(math.Max(1, math.Ceil(rl.RetryAfter.Seconds()))))
 		return e
-	case errors.Is(err, auth.ErrUnavailable):
+	case errors.Is(err, auth.ErrUnavailable), errors.Is(err, ratelimit.ErrUnavailable):
 		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodeServiceUnavailable, "temporarily unavailable; retry later").WithCause(err)
 		e.RetryAfter = "5"
 		return e
@@ -112,6 +116,33 @@ func apiError(err error) error {
 		return validation("permissions", "contains an unknown permission")
 	case errors.Is(err, admin.ErrUnknownRole):
 		return validation("roles", "contains an unknown role")
+	case errors.Is(err, plans.ErrNotFound), errors.Is(err, subscriptions.ErrNotFound), errors.Is(err, devices.ErrNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, plans.ErrForbidden), errors.Is(err, subscriptions.ErrForbidden), errors.Is(err, devices.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, plans.ErrCodeTaken):
+		return conflict("a plan with this code already exists")
+	case errors.Is(err, subscriptions.ErrHasCurrent):
+		return conflict("the user already has a current subscription; extend it instead")
+	case errors.Is(err, subscriptions.ErrInvalidState):
+		return conflict("the operation is not allowed in the subscription's current state")
+	case errors.Is(err, subscriptions.ErrPlanArchived):
+		return conflict("the plan is archived")
+	case errors.Is(err, subscriptions.ErrAccountNotEligible):
+		return conflict("the account must be active (e-mail verified, not suspended)")
+	case errors.Is(err, devices.ErrSubscriptionRequired):
+		return httpx.NewError(http.StatusForbidden, httpx.CodeSubscriptionRequired, "an active subscription is required")
+	case errors.Is(err, devices.ErrLimitReached):
+		msg := "the subscription's device limit is reached; revoke a device first"
+		var le *devices.LimitError
+		if errors.As(err, &le) {
+			msg = "the subscription's device limit (" + strconv.Itoa(le.Limit) + ") is reached; revoke a device first"
+		}
+		return httpx.NewError(http.StatusConflict, httpx.CodeDeviceLimitReached, msg)
+	case errors.Is(err, devices.ErrKeyInUse):
+		return conflict("this public key is already registered; generate a new key pair")
+	case errors.Is(err, devices.ErrRevoked):
+		return conflict("the device is revoked")
 	case errors.Is(err, admin.ErrInvalidRole):
 		// Field-level role errors are *users.ValidationError and are mapped
 		// above; this is only the bare "missing name" case.

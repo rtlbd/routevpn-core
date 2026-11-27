@@ -1,48 +1,115 @@
 # Device Management
 
-- **Status:** Planned (Phase 3). No code yet. The package boundary is reserved at `internal/devices`.
-- **Purpose:** Register client devices and their **public** keys, and enforce device limits.
+- **Status:** Implemented (Phase 3). Code: `internal/devices`; revocation
+  outbox: `internal/provisioning/outbox.go`.
+- **Purpose:** Register client devices and their **public** keys, and enforce
+  device limits.
 
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
+## Keys
 
-## Scope
+The client generates its X25519 key pair; **the private key never leaves the
+device** and the API never accepts one ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)).
+A request with a `private_key` field is rejected like any unknown field
+(422), and the logger redacts such keys.
 
-- Device registration (name, platform, app version, client-generated public key)
-- Device limit from the active subscription's plan, enforced transactionally
-- Public key rotation (new key → old peer revoked)
-- Device revocation (triggers RevokePeer jobs)
-- Status and last-active tracking (from authenticated API calls and session telemetry)
-- Connection history (via sessions)
+A public key must be (`devices.ParsePublicKey`):
 
-## Data model
+- exactly 32 bytes in standard, padded base64 (44 characters, the WireGuard
+  format);
+- **canonical**: the top bit clear and the value below 2²⁵⁵−19, so the same
+  point cannot be registered twice under different encodings;
+- **not a low-order point** (including all zeros): detected with Go's
+  `crypto/ecdh`, which refuses an X25519 exchange that yields the all-zero
+  output. Tested against 0, 1, p−1, the two order-8 points, and non-canonical
+  encodings.
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+A key is **unique forever**: it cannot be registered again by anyone, not
+even after revocation (full unique index). A device has at most one active
+key.
 
-- `devices`
-- `device_keys`
+## Rules
 
-## Invariants and security rules
+- **Registration requires an active subscription** whose period has not
+  ended (`403 subscription_required`) and stays within its device limit
+  (`409 device_limit_reached`). The subscription row is locked `FOR UPDATE`
+  while devices are counted and inserted, so concurrent registrations cannot
+  exceed the limit (12 concurrent requests against a limit of 3 register
+  exactly 3, tested). Suspended or lapsed subscriptions do not entitle.
+- If a new subscription has a lower limit than the devices already
+  registered, existing devices stay; new ones are refused until the count is
+  below the limit.
+- **Key rotation** replaces the key; the old key is revoked (`rotated`) and
+  its peers are queued for removal. It does not require a subscription.
+- **Revocation** by the owner or an administrator revokes the device and its
+  key and queues peer removal; revoking again is a no-op. Revoked devices
+  cannot be renamed or rotated.
+- A user sees only their own devices; another user's device ID is
+  `404 not_found`. Administrators follow the privilege hierarchy.
+- Rate limits (Valkey, fail closed): 10 registrations and 10 key rotations
+  per hour per account.
+- Locking order: user row (shared for the owner, exclusive for
+  administrators), then the subscription or device row, audit last.
 
-- **The Core never receives or stores client private keys** ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)).
-- Public keys: 32-byte Curve25519, base64, unique across active devices, low-order points rejected.
-- Device count check and insert happen in one transaction with `SELECT … FOR UPDATE` on the subscription row, so concurrent registrations cannot exceed the limit.
+## Account lifecycle
 
-## API surface (planned)
+Hooks called by the users module in its transaction:
 
-- `GET/POST /api/v1/devices`
-- `GET/PATCH/DELETE /api/v1/devices/{id}`
-- `POST /api/v1/devices/{id}/keys`
+- **Account suspended:** a user-level `vpn.revoke_peers` job; devices stay
+  registered.
+- **Account deleted:** every device is revoked (`account_deleted`), its name
+  is replaced with `deleted device` and its app version cleared; public keys
+  are kept so they can never be reused; a user-level revocation job is
+  queued.
 
-## Background jobs
+## Revocation outbox
 
-- RevokePeer (on revoke or key rotation)
+Peers on VPN nodes do not exist before Phase 5. Phase 3 implements the
+producer side: every change that must remove access enqueues a
+`vpn.revoke_peers` job **in the same transaction** (it exists if and only if
+the change commits), on the dedicated queue `provisioning`, priority 50:
 
-All jobs use the durable queue ([ADR-0003](../architecture/architecture-decisions/0003-postgresql-job-queue.md)) and must be idempotent.
+| Trigger | Target | Reason |
+|---|---|---|
+| device revoked (owner or admin) | device | `device_revoked` |
+| key rotated | old device key | `key_rotated` |
+| subscription suspended | user | `subscription_suspended` |
+| subscription cancelled or expired | user | `subscription_ended` |
+| account suspended | user | `account_suspended` |
+| account deleted | user | `account_deleted` |
 
-## Required tests
+No worker consumes the `provisioning` queue yet (workers poll `default` and
+only claim kinds they have handlers for), so these jobs wait durably. The
+Phase 5 handler removes the target's peers from every node and must be a
+no-op for targets without peers, which covers everything queued before
+Phase 5. The job-backlog alert excludes this queue until then.
 
-- concurrent registration at the limit
-- invalid and low-order key rejection
-- revocation enqueues RevokePeer atomically
+## API
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+| Endpoint | Access |
+|---|---|
+| `GET /api/v1/devices` (`status=active` default, `revoked`, `all`) | owner |
+| `POST /api/v1/devices` (Idempotency-Key) | owner, active subscription |
+| `GET`, `PATCH` (name, app version), `DELETE` (revoke) `/api/v1/devices/{id}` | owner |
+| `POST /api/v1/devices/{id}/keys` (Idempotency-Key) | owner |
+| `GET /api/v1/admin/users/{userID}/devices`, `GET /api/v1/admin/devices/{id}` | `devices:read` |
+| `POST /api/v1/admin/devices/{id}/revoke` | `devices:revoke` |
+
+`last_seen_at` is in the model but not tracked yet: it will come from
+session telemetry in Phase 5.
+
+## Audit and metrics
+
+Audit: `devices.registered`, `devices.updated`, `devices.key_rotated`,
+`devices.revoked`, `admin.device_revoked`. Metric:
+`routevpn_device_events_total{event}` (`registered`, `key_rotated`,
+`revoked`).
+
+## Tests
+
+`internal/devices/devices_test.go`: key validation (valid random keys,
+encodings, low-order and non-canonical points), registration rules, the
+limit under concurrency, key reuse, rotation and revocation with their
+jobs, ownership isolation, admin hierarchy, account suspension and deletion
+hooks, fail-closed rate limits. HTTP and e2e flows in
+`internal/app/api/entitlement_integration_test.go` and
+`tests/e2e/entitlement_test.go`.

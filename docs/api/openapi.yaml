@@ -7,8 +7,10 @@ info:
     RouteVPN Core is the control plane that manages users, subscriptions,
     devices and AmneziaWG peers across VPN nodes.
 
-    **Status: Phase 2 (identity).** Operational probes, authentication,
-    the caller's profile, and the administrative user, role and audit-log
+    **Status: Phase 3 (subscriptions and devices).** Operational probes,
+    authentication, the caller's profile, the plan catalogue, subscriptions,
+    device registration with client-generated public keys, and the
+    administrative user, role, plan, subscription, device and audit-log
     endpoints are implemented. Further business endpoints under `/api/v1/` are
     added phase by phase; see `docs/roadmap/implementation-plan.md`. This file
     is the single source of truth for the public contract and is verified
@@ -45,6 +47,14 @@ tags:
     description: Registration, sign-in, token refresh, e-mail verification and password reset.
   - name: Profile
     description: The authenticated caller's account, password, sessions and two-factor authentication.
+  - name: Plans
+    description: The public plan catalogue.
+  - name: Subscriptions
+    description: The caller's subscriptions. Status is derived from server-side records only.
+  - name: Devices
+    description: |
+      The caller's devices and their public keys. The client generates its key
+      pair; the private key never leaves the device and is never accepted.
   - name: Admin
     description: |
       Administrative user, role, session and audit-log management. Every
@@ -1033,6 +1043,604 @@ paths:
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/plans:
+    get:
+      tags: [Plans]
+      operationId: listCatalogue
+      summary: List the plan catalogue
+      description: Active, public plans, ordered for display. No authentication.
+      security: []
+      responses:
+        "200":
+          description: The catalogue.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/CataloguePlan" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+
+  /api/v1/subscriptions:
+    get:
+      tags: [Subscriptions]
+      operationId: listOwnSubscriptions
+      summary: List the caller's subscriptions
+      description: Newest first, cursor-paginated.
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: One page of subscriptions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Subscription" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/subscriptions/current:
+    get:
+      tags: [Subscriptions]
+      operationId: getCurrentSubscription
+      summary: Get the caller's current subscription
+      description: |
+        The active or suspended subscription, with the number of active
+        devices; `data` is `null` when there is none.
+      responses:
+        "200":
+          description: The current subscription, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    oneOf:
+                      - { $ref: "#/components/schemas/CurrentSubscription" }
+                      - { type: "null" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/devices:
+    get:
+      tags: [Devices]
+      operationId: listDevices
+      summary: List the caller's devices
+      parameters:
+        - name: status
+          in: query
+          description: Default `active`.
+          schema: { type: string, enum: [active, revoked, all] }
+      responses:
+        "200": { $ref: "#/components/responses/Devices" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Devices]
+      operationId: registerDevice
+      summary: Register a device
+      description: |
+        Registers a device with its **client-generated public key** (the
+        private key never leaves the device; a request containing a
+        `private_key` field is rejected). Requires an active subscription
+        (`403 subscription_required`) and enforces its device limit
+        (`409 device_limit_reached`), also under concurrent requests. A public
+        key can be registered only once, ever (`409 conflict`). Accepts
+        `Idempotency-Key`. Rate limit: 10 per hour per account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DeviceCreate" }
+      responses:
+        "201":
+          description: Device registered.
+          headers:
+            Location: { description: URL of the device., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/DeviceEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/SubscriptionRequired" }
+        "409": { $ref: "#/components/responses/DeviceConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/devices/{deviceID}:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    get:
+      tags: [Devices]
+      operationId: getDevice
+      summary: Get one of the caller's devices
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Devices]
+      operationId: updateDevice
+      summary: Rename a device or update its reported app version
+      description: "`app_version: null` clears it. Revoked devices cannot be changed (`409`)."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/DevicePatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Device" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Devices]
+      operationId: revokeDevice
+      summary: Revoke a device
+      description: |
+        Revokes the device and its key and queues removal of its VPN peers.
+        Revoking an already revoked device also returns `204`.
+      responses:
+        "204": { description: Device revoked. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/devices/{deviceID}/keys:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    post:
+      tags: [Devices]
+      operationId: rotateDeviceKey
+      summary: Replace the device's public key
+      description: |
+        The previous key is revoked and its peers are queued for removal. No
+        active subscription is required. Keys are never reused (`409`).
+        Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [public_key]
+              properties:
+                public_key: { $ref: "#/components/schemas/PublicKey" }
+      responses:
+        "200": { $ref: "#/components/responses/DeviceReplayable" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/plans:
+    get:
+      tags: [Admin]
+      operationId: adminListPlans
+      summary: List all plans
+      description: "Permission: `plans:read`. Includes archived and non-public plans."
+      responses:
+        "200":
+          description: Every plan.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Plan" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+    post:
+      tags: [Admin]
+      operationId: adminCreatePlan
+      summary: Create a plan
+      description: "Permission: `plans:write`. Accepts `Idempotency-Key`."
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanCreate" }
+      responses:
+        "201":
+          description: Plan created.
+          headers:
+            Location: { description: URL of the plan., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlanEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/plans/{planID}:
+    parameters:
+      - name: planID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Admin]
+      operationId: adminGetPlan
+      summary: Get a plan
+      description: "Permission: `plans:read`."
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Admin]
+      operationId: adminUpdatePlan
+      summary: Update a plan
+      description: |
+        Permission: `plans:write`. Existing subscriptions are not affected
+        (they keep the limits they were granted with). `status: archived`
+        removes the plan from the catalogue and from new grants;
+        `bandwidth_limit_bytes: null` makes it unlimited; `prices` replaces the
+        whole price list. Plans are never deleted.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlanPatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Plan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/subscriptions:
+    get:
+      tags: [Admin]
+      operationId: adminListSubscriptions
+      summary: List subscriptions
+      description: "Permission: `subscriptions:read`. Newest first, cursor-paginated."
+      parameters:
+        - name: user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/SubscriptionStatus" }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: One page of subscriptions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminSubscription" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminGrantSubscription
+      summary: Grant a subscription
+      description: |
+        Permission: `subscriptions:write`. Activates the plan for the user,
+        starting now, with a snapshot of the plan's limits. The account must
+        be active and must not already have a current subscription
+        (`409 conflict`; extend it instead). Not allowed on your own account or
+        a more privileged one. Accepts `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [user_id, plan_id]
+              properties:
+                user_id: { type: string, format: uuid }
+                plan_id: { type: string, format: uuid }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "201":
+          description: Subscription activated.
+          headers:
+            Location: { description: URL of the subscription., schema: { type: string } }
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminSubscriptionEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetSubscription
+      summary: Get a subscription
+      description: "Permission: `subscriptions:read`."
+      responses:
+        "200": { $ref: "#/components/responses/AdminSubscription" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}/history:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    get:
+      tags: [Admin]
+      operationId: adminSubscriptionHistory
+      summary: Get a subscription's history
+      description: "Permission: `subscriptions:read`. Every state change, oldest first (append-only)."
+      responses:
+        "200":
+          description: The history.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/SubscriptionHistoryEntry" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}/extend:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    post:
+      tags: [Admin]
+      operationId: adminExtendSubscription
+      summary: Extend a subscription
+      description: |
+        Permission: `subscriptions:write`. Adds `days` to the later of now and
+        the current end (a lapsed period does not get time back
+        retroactively). Active or suspended subscriptions only. Accepts
+        `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [days]
+              properties:
+                days: { type: integer, minimum: 1, maximum: 3660 }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/AdminSubscriptionReplayable" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}/suspend:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    post:
+      tags: [Admin]
+      operationId: adminSuspendSubscription
+      summary: Suspend a subscription
+      description: |
+        Permission: `subscriptions:write`. Active subscriptions only. The
+        user's VPN peers are queued for removal; the period keeps running.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/AdminSubscription" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}/reactivate:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    post:
+      tags: [Admin]
+      operationId: adminReactivateSubscription
+      summary: Lift a suspension
+      description: |
+        Permission: `subscriptions:write`. Suspended subscriptions only. If the
+        period ended while suspended, the subscription ends instead (status
+        `expired`, or `cancelled` when cancellation at period end was
+        scheduled). No request body.
+      responses:
+        "200": { $ref: "#/components/responses/AdminSubscription" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}/cancel:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    post:
+      tags: [Admin]
+      operationId: adminCancelSubscription
+      summary: Cancel a subscription
+      description: |
+        Permission: `subscriptions:write`. `at_period_end: true` schedules the
+        end (the subscription stays usable until then); `false` ends it now and
+        queues removal of the user's VPN peers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [at_period_end]
+              properties:
+                at_period_end: { type: boolean }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/AdminSubscription" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/subscriptions/{subscriptionID}/withdraw-cancellation:
+    parameters:
+      - { $ref: "#/components/parameters/SubscriptionID" }
+    post:
+      tags: [Admin]
+      operationId: adminWithdrawCancellation
+      summary: Withdraw a scheduled cancellation
+      description: "Permission: `subscriptions:write`. No request body."
+      responses:
+        "200": { $ref: "#/components/responses/AdminSubscription" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/users/{userID}/devices:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminListUserDevices
+      summary: List a user's devices
+      description: "Permission: `devices:read`. Default: every status."
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, revoked, all] }
+      responses:
+        "200":
+          description: The user's devices.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminDevice" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/devices/{deviceID}:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetDevice
+      summary: Get a device
+      description: "Permission: `devices:read`."
+      responses:
+        "200": { $ref: "#/components/responses/AdminDevice" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/devices/{deviceID}/revoke:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    post:
+      tags: [Admin]
+      operationId: adminRevokeDevice
+      summary: Revoke a user's device
+      description: |
+        Permission: `devices:revoke`. Not allowed on your own devices or a more
+        privileged account's. Revoking an already revoked device returns it
+        unchanged. No request body.
+      responses:
+        "200": { $ref: "#/components/responses/AdminDevice" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
 
 components:
   securitySchemes:
@@ -1058,6 +1666,11 @@ components:
         type: string
         maxLength: 128
         pattern: "^[A-Za-z0-9._:-]+$"
+    Idempotent-Replayed:
+      description: "`true` when the response is a stored replay of an earlier request with the same Idempotency-Key."
+      schema:
+        type: string
+        enum: ["true"]
     Retry-After:
       description: Seconds to wait before retrying (on 429 and some 503 responses).
       schema:
@@ -1070,12 +1683,21 @@ components:
       in: header
       required: false
       description: |
-        Client-generated unique key (UUID recommended) making a POST safe to
-        retry. Reusing a key with a different body returns 409 `conflict`.
+        Client-generated unique key (UUID recommended, 8-200 printable ASCII
+        characters) making a POST safe to retry. The first request runs and its
+        response is stored for 24 hours, scoped to the caller, method and path;
+        a repeat with the same body returns the stored response with
+        `Idempotent-Replayed: true`. The same key with a different body, or
+        while the first request is still running (or its outcome is unknown),
+        returns 409 `conflict`. 5xx responses are not stored, so retrying them
+        is safe. Only operations that list this parameter honour it. A key
+        with spaces or other characters outside printable ASCII is rejected
+        with 400 `invalid_request`.
       schema:
         type: string
         minLength: 8
         maxLength: 200
+        pattern: "^[!-~]{8,200}$"
     Cursor:
       name: cursor
       in: query
@@ -1101,6 +1723,16 @@ components:
       schema: { type: string, format: uuid }
     SessionID:
       name: sessionID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    DeviceID:
+      name: deviceID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SubscriptionID:
+      name: subscriptionID
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -1163,6 +1795,8 @@ components:
         - invalid_token
         - invalid_mfa_code
         - mfa_enrollment_required
+        - subscription_required
+        - device_limit_reached
 
     FieldError:
       type: object
@@ -1450,6 +2084,327 @@ components:
         user_agent: { type: [string, "null"] }
         metadata: { type: object }
 
+    PriceItem:
+      type: object
+      additionalProperties: false
+      required: [currency, amount_minor]
+      properties:
+        currency: { type: string, pattern: "^[A-Z]{3}$", description: ISO 4217 code (input is upper-cased)., examples: [USD] }
+        amount_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: Amount in the currency's minor unit (cents, paisa). Never a float., examples: [499] }
+
+    RegionCode:
+      type: string
+      pattern: "^[a-z]{2}(-[a-z0-9]{1,16})?$"
+      examples: [sg, us-east]
+
+    CataloguePlan:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, description, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, prices]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string, examples: [monthly] }
+        name: { type: string }
+        description: { type: string }
+        duration_days: { type: integer }
+        device_limit: { type: integer }
+        bandwidth_limit_bytes:
+          type: [integer, "null"]
+          description: Per subscription period; `null` means unlimited. Enforced from Phase 6 (usage ledger).
+        tier: { type: string }
+        allowed_regions:
+          type: array
+          description: Empty means every region. Used by node selection from Phase 5.
+          items: { $ref: "#/components/schemas/RegionCode" }
+        prices:
+          type: array
+          items: { $ref: "#/components/schemas/PriceItem" }
+
+    Plan:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, description, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, prices, status, public, sort_order, archived_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string }
+        duration_days: { type: integer }
+        device_limit: { type: integer }
+        bandwidth_limit_bytes: { type: [integer, "null"] }
+        tier: { type: string }
+        allowed_regions:
+          type: array
+          items: { $ref: "#/components/schemas/RegionCode" }
+        prices:
+          type: array
+          items: { $ref: "#/components/schemas/PriceItem" }
+        status: { type: string, enum: [active, archived] }
+        public: { type: boolean, description: Listed in the public catalogue (when active). }
+        sort_order: { type: integer }
+        archived_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    PlanEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Plan" }
+        meta: { $ref: "#/components/schemas/Meta" }
+
+    PlanCreate:
+      type: object
+      additionalProperties: false
+      required: [code, name, duration_days, device_limit]
+      properties:
+        code: { type: string, pattern: "^[a-z0-9][a-z0-9-]{1,49}$", description: Stable identifier (input is lower-cased). }
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 1000 }
+        public: { type: boolean, default: true }
+        duration_days: { type: integer, minimum: 1, maximum: 3660 }
+        device_limit: { type: integer, minimum: 1, maximum: 100 }
+        bandwidth_limit_bytes: { type: [integer, "null"], minimum: 1 }
+        tier: { type: string, pattern: "^[a-z][a-z0-9_-]{0,31}$", default: standard }
+        allowed_regions:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/RegionCode" }
+        sort_order: { type: integer, minimum: -1000, maximum: 1000, default: 0 }
+        prices:
+          type: array
+          maxItems: 20
+          items: { $ref: "#/components/schemas/PriceItem" }
+
+    PlanPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 1000 }
+        public: { type: boolean }
+        duration_days: { type: integer, minimum: 1, maximum: 3660 }
+        device_limit: { type: integer, minimum: 1, maximum: 100 }
+        bandwidth_limit_bytes: { type: [integer, "null"], minimum: 1, description: "`null` makes the plan unlimited." }
+        tier: { type: string, pattern: "^[a-z][a-z0-9_-]{0,31}$" }
+        allowed_regions:
+          type: array
+          maxItems: 50
+          items: { $ref: "#/components/schemas/RegionCode" }
+        sort_order: { type: integer, minimum: -1000, maximum: 1000 }
+        prices:
+          type: array
+          maxItems: 20
+          description: Replaces the whole price list.
+          items: { $ref: "#/components/schemas/PriceItem" }
+        status: { type: string, enum: [active, archived] }
+
+    SubscriptionStatus:
+      type: string
+      enum: [active, suspended, expired, cancelled]
+
+    PlanRef:
+      type: object
+      additionalProperties: false
+      required: [id, code, name]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string, description: The plan name at activation. }
+
+    Subscription:
+      type: object
+      additionalProperties: false
+      description: |
+        A subscription as its owner sees it. The limits are a snapshot of the
+        plan at activation; later plan edits do not change them.
+      required: [id, status, plan, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, starts_at, ends_at, cancel_at_period_end, suspended_at, ended_at, end_reason, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        plan: { $ref: "#/components/schemas/PlanRef" }
+        duration_days: { type: integer }
+        device_limit: { type: integer }
+        bandwidth_limit_bytes: { type: [integer, "null"] }
+        tier: { type: string }
+        allowed_regions:
+          type: array
+          items: { $ref: "#/components/schemas/RegionCode" }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        cancel_at_period_end: { type: boolean }
+        suspended_at: { type: [string, "null"], format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+        end_reason:
+          type: [string, "null"]
+          enum: [expired, cancelled, cancelled_at_period_end, account_deleted, null]
+        created_at: { type: string, format: date-time }
+
+    CurrentSubscription:
+      type: object
+      additionalProperties: false
+      required: [id, status, plan, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, starts_at, ends_at, cancel_at_period_end, suspended_at, ended_at, end_reason, created_at, devices_used]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        plan: { $ref: "#/components/schemas/PlanRef" }
+        duration_days: { type: integer }
+        device_limit: { type: integer }
+        bandwidth_limit_bytes: { type: [integer, "null"] }
+        tier: { type: string }
+        allowed_regions:
+          type: array
+          items: { $ref: "#/components/schemas/RegionCode" }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        cancel_at_period_end: { type: boolean }
+        suspended_at: { type: [string, "null"], format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+        end_reason:
+          type: [string, "null"]
+          enum: [expired, cancelled, cancelled_at_period_end, account_deleted, null]
+        created_at: { type: string, format: date-time }
+        devices_used: { type: integer, minimum: 0, description: Active devices of the account. }
+
+    AdminSubscription:
+      type: object
+      additionalProperties: false
+      required: [id, status, plan, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, starts_at, ends_at, cancel_at_period_end, suspended_at, ended_at, end_reason, created_at, user_id, source, suspend_reason, granted_by, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        plan: { $ref: "#/components/schemas/PlanRef" }
+        duration_days: { type: integer }
+        device_limit: { type: integer }
+        bandwidth_limit_bytes: { type: [integer, "null"] }
+        tier: { type: string }
+        allowed_regions:
+          type: array
+          items: { $ref: "#/components/schemas/RegionCode" }
+        starts_at: { type: string, format: date-time }
+        ends_at: { type: string, format: date-time }
+        cancel_at_period_end: { type: boolean }
+        suspended_at: { type: [string, "null"], format: date-time }
+        ended_at: { type: [string, "null"], format: date-time }
+        end_reason:
+          type: [string, "null"]
+          enum: [expired, cancelled, cancelled_at_period_end, account_deleted, null]
+        created_at: { type: string, format: date-time }
+        user_id: { type: string, format: uuid }
+        source: { type: string, enum: [admin], description: How it was activated (payments and vouchers in Phase 6). }
+        suspend_reason: { type: [string, "null"] }
+        granted_by: { type: [string, "null"], format: uuid }
+        updated_at: { type: string, format: date-time }
+
+    AdminSubscriptionEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/AdminSubscription" }
+        meta: { $ref: "#/components/schemas/Meta" }
+
+    SubscriptionHistoryEntry:
+      type: object
+      additionalProperties: false
+      required: [id, event, from_status, to_status, ends_at_before, ends_at_after, actor_type, actor_id, reason, occurred_at]
+      properties:
+        id: { type: integer }
+        event:
+          type: string
+          enum: [activated, extended, suspended, reactivated, cancellation_scheduled, cancellation_withdrawn, cancelled, expired]
+        from_status:
+          oneOf:
+            - { $ref: "#/components/schemas/SubscriptionStatus" }
+            - { type: "null" }
+        to_status: { $ref: "#/components/schemas/SubscriptionStatus" }
+        ends_at_before: { type: [string, "null"], format: date-time, description: Set on extensions. }
+        ends_at_after: { type: string, format: date-time }
+        actor_type: { type: string, enum: [user, system] }
+        actor_id: { type: [string, "null"], format: uuid }
+        reason: { type: [string, "null"] }
+        occurred_at: { type: string, format: date-time }
+
+    PublicKey:
+      type: string
+      description: |
+        The device's X25519 (WireGuard/AmneziaWG) **public** key: 32 bytes in
+        standard base64 with padding, generated on the device. Low-order and
+        non-canonical points are rejected, and a key can be registered only
+        once. Never send the private key.
+      minLength: 44
+      maxLength: 44
+      examples: [t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=]
+
+    DevicePlatform:
+      type: string
+      enum: [android, ios, windows, macos, linux]
+
+    DeviceCreate:
+      type: object
+      additionalProperties: false
+      required: [name, platform, public_key]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        platform: { $ref: "#/components/schemas/DevicePlatform" }
+        app_version: { type: string, pattern: "^[0-9A-Za-z.+_-]{1,32}$" }
+        public_key: { $ref: "#/components/schemas/PublicKey" }
+
+    DevicePatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        app_version: { type: [string, "null"], pattern: "^[0-9A-Za-z.+_-]{1,32}$" }
+
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, last_seen_at, revoked_at, revoked_reason, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        platform: { $ref: "#/components/schemas/DevicePlatform" }
+        app_version: { type: [string, "null"] }
+        status: { type: string, enum: [active, revoked] }
+        public_key: { type: [string, "null"], description: The current key; null once revoked. }
+        key_id: { type: [string, "null"], format: uuid }
+        key_created_at: { type: [string, "null"], format: date-time }
+        last_seen_at: { type: [string, "null"], format: date-time, description: Not tracked yet (null until Phase 5 session telemetry). }
+        revoked_at: { type: [string, "null"], format: date-time }
+        revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, null] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AdminDevice:
+      type: object
+      additionalProperties: false
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, last_seen_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        platform: { $ref: "#/components/schemas/DevicePlatform" }
+        app_version: { type: [string, "null"] }
+        status: { type: string, enum: [active, revoked] }
+        public_key: { type: [string, "null"] }
+        key_id: { type: [string, "null"], format: uuid }
+        key_created_at: { type: [string, "null"], format: date-time }
+        last_seen_at: { type: [string, "null"], format: date-time }
+        revoked_at: { type: [string, "null"], format: date-time }
+        revoked_reason: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        user_id: { type: string, format: uuid }
+        revoked_by: { type: [string, "null"], format: uuid }
+
+    DeviceEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Device" }
+        meta: { $ref: "#/components/schemas/Meta" }
+
   responses:
     BadRequest:
       description: Malformed request.
@@ -1651,3 +2606,68 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/RoleEnvelope" }
+    SubscriptionRequired:
+      description: The caller has no active subscription (`subscription_required`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    DeviceConflict:
+      description: |
+        `device_limit_reached` (revoke a device first) or `conflict`: the
+        public key is already registered (generate a new key pair), or the
+        Idempotency-Key was used with a different body or its first request
+        is still running.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Plan:
+      description: The plan.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/PlanEnvelope" }
+    AdminSubscription:
+      description: The subscription.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/AdminSubscriptionEnvelope" }
+    AdminSubscriptionReplayable:
+      description: The subscription (replayed when the Idempotency-Key was seen before).
+      headers:
+        Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/AdminSubscriptionEnvelope" }
+    Device:
+      description: The device.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/DeviceEnvelope" }
+    DeviceReplayable:
+      description: The device (replayed when the Idempotency-Key was seen before).
+      headers:
+        Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/DeviceEnvelope" }
+    Devices:
+      description: The devices, newest first.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: array
+                items: { $ref: "#/components/schemas/Device" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    AdminDevice:
+      description: The device.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/AdminDevice" }
+              meta: { $ref: "#/components/schemas/Meta" }

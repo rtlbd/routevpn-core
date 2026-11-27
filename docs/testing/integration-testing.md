@@ -41,6 +41,14 @@ parallel-safe.
   (see [security-testing.md](security-testing.md#identity-phase-2-implemented));
   users, RBAC and audit services; append-only and CHECK constraints in
   `migrations/schema_test.go`; the admin CLI (`cmd/admin`).
+- Entitlements (Phase 3): plans, subscriptions (state machine, concurrent
+  grants, expiry and sweep), devices (key validation, the limit under 12
+  concurrent registrations, rotation, revocation, lifecycle hooks), the
+  revocation outbox, and the Idempotency-Key store (replay, mismatch,
+  concurrency, release on 5xx and panic, expiry) in
+  `internal/{plans,subscriptions,devices,provisioning}` and
+  `internal/platform/idempotency`; constraint tests for the new tables in
+  `migrations/schema_test.go`.
 - HTTP end to end inside the test process
   (`internal/app/api/identity_integration_test.go`): the real router with the
   real services, the Valkey rate limiter and a real queue runner delivering
@@ -49,7 +57,10 @@ parallel-safe.
   without `ROUTEVPN_TEST_VALKEY_ADDR`.
 - Black box (`tests/e2e`, build tag `e2e`): the compose stack through Nginx,
   reading e-mails from Mailpit's API (`ROUTEVPN_E2E_MAILPIT_URL`), plus the
-  CLI-bootstrapped superadmin flow (`ROUTEVPN_E2E_ADMIN_EMAIL/_PASSWORD`).
+  CLI-bootstrapped superadmin flow (`ROUTEVPN_E2E_ADMIN_EMAIL/_PASSWORD`),
+  and the plan → grant → device → rotation → suspension → cancellation flow
+  (`tests/e2e/entitlement_test.go`). The superadmin's 2FA enrolment runs once
+  per test binary (`adminSession`), so the e2e tests can run in any order.
 
 ## CI
 

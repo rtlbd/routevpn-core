@@ -16,3 +16,15 @@ useDefault = true
 description = "alpine image version tags matched as generic-api-key"
 targetRules = ["generic-api-key"]
 regexes = ['''^\d+\.\d+\.\d+-alpine[\d.]*$''']
+
+# False positive: example `Idempotency-Key` request headers in the API
+# reference. An Idempotency-Key is a client-chosen retry identifier, not a
+# credential (it grants nothing and is scoped to the authenticated caller).
+# Allowlisted only when the matched value is exactly a lower-case UUID AND it
+# is in the endpoint reference; anything else there is still reported.
+[[allowlists]]
+description = "example Idempotency-Key UUIDs in the API endpoint reference"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^docs/api/endpoint-reference\.md$''']
+regexes = ['''^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$''']

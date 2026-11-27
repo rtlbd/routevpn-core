@@ -1,0 +1,183 @@
+package v1
+
+import (
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+)
+
+type priceView struct {
+	Currency    string `json:"currency"`
+	AmountMinor int64  `json:"amount_minor"`
+}
+
+func priceViews(ps []plans.Price) []priceView {
+	out := make([]priceView, len(ps))
+	for i, p := range ps {
+		out[i] = priceView{Currency: p.Currency, AmountMinor: p.AmountMinor}
+	}
+	return out
+}
+
+func regions(r []string) []string {
+	if r == nil {
+		return []string{}
+	}
+	return r
+}
+
+// catalogueView is a plan as shown to customers.
+type catalogueView struct {
+	ID                  uuid.UUID   `json:"id"`
+	Code                string      `json:"code"`
+	Name                string      `json:"name"`
+	Description         string      `json:"description"`
+	DurationDays        int         `json:"duration_days"`
+	DeviceLimit         int         `json:"device_limit"`
+	BandwidthLimitBytes *int64      `json:"bandwidth_limit_bytes"`
+	Tier                string      `json:"tier"`
+	AllowedRegions      []string    `json:"allowed_regions"`
+	Prices              []priceView `json:"prices"`
+}
+
+func newCatalogueView(p *plans.Plan) catalogueView {
+	return catalogueView{ID: p.ID, Code: p.Code, Name: p.Name, Description: p.Description, DurationDays: p.DurationDays,
+		DeviceLimit: p.DeviceLimit, BandwidthLimitBytes: p.BandwidthLimitBytes, Tier: p.Tier,
+		AllowedRegions: regions(p.AllowedRegions), Prices: priceViews(p.Prices)}
+}
+
+// planView is a plan as shown to administrators.
+type planView struct {
+	catalogueView
+	Status     plans.Status `json:"status"`
+	Public     bool         `json:"public"`
+	SortOrder  int          `json:"sort_order"`
+	ArchivedAt *time.Time   `json:"archived_at"`
+	CreatedAt  time.Time    `json:"created_at"`
+	UpdatedAt  time.Time    `json:"updated_at"`
+}
+
+func newPlanView(p *plans.Plan) planView {
+	return planView{catalogueView: newCatalogueView(p), Status: p.Status, Public: p.Public, SortOrder: p.SortOrder,
+		ArchivedAt: utcPtr(p.ArchivedAt), CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC()}
+}
+
+type planRefView struct {
+	ID   uuid.UUID `json:"id"`
+	Code string    `json:"code"`
+	Name string    `json:"name"`
+}
+
+// subscriptionView is a subscription as shown to its owner. Internal fields
+// (who granted it, the suspension reason) are only in the admin view.
+type subscriptionView struct {
+	ID                  uuid.UUID            `json:"id"`
+	Status              subscriptions.Status `json:"status"`
+	Plan                planRefView          `json:"plan"`
+	DurationDays        int                  `json:"duration_days"`
+	DeviceLimit         int                  `json:"device_limit"`
+	BandwidthLimitBytes *int64               `json:"bandwidth_limit_bytes"`
+	Tier                string               `json:"tier"`
+	AllowedRegions      []string             `json:"allowed_regions"`
+	StartsAt            time.Time            `json:"starts_at"`
+	EndsAt              time.Time            `json:"ends_at"`
+	CancelAtPeriodEnd   bool                 `json:"cancel_at_period_end"`
+	SuspendedAt         *time.Time           `json:"suspended_at"`
+	EndedAt             *time.Time           `json:"ended_at"`
+	EndReason           *string              `json:"end_reason"`
+	CreatedAt           time.Time            `json:"created_at"`
+}
+
+func newSubscriptionView(s *subscriptions.Subscription) subscriptionView {
+	return subscriptionView{ID: s.ID, Status: s.Status, Plan: planRefView{ID: s.PlanID, Code: s.PlanCode, Name: s.PlanName},
+		DurationDays: s.DurationDays, DeviceLimit: s.DeviceLimit, BandwidthLimitBytes: s.BandwidthLimitBytes, Tier: s.Tier,
+		AllowedRegions: regions(s.AllowedRegions), StartsAt: s.StartsAt.UTC(), EndsAt: s.EndsAt.UTC(),
+		CancelAtPeriodEnd: s.CancelAtPeriodEnd, SuspendedAt: utcPtr(s.SuspendedAt), EndedAt: utcPtr(s.EndedAt),
+		EndReason: s.EndReason, CreatedAt: s.CreatedAt.UTC()}
+}
+
+// currentSubscriptionView adds device usage to the owner's current
+// subscription.
+type currentSubscriptionView struct {
+	subscriptionView
+	DevicesUsed int `json:"devices_used"`
+}
+
+type adminSubscriptionView struct {
+	subscriptionView
+	UserID        uuid.UUID  `json:"user_id"`
+	Source        string     `json:"source"`
+	SuspendReason *string    `json:"suspend_reason"`
+	GrantedBy     *uuid.UUID `json:"granted_by"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+func newAdminSubscriptionView(s *subscriptions.Subscription) adminSubscriptionView {
+	return adminSubscriptionView{subscriptionView: newSubscriptionView(s), UserID: s.UserID, Source: s.Source,
+		SuspendReason: s.SuspendReason, GrantedBy: s.GrantedBy, UpdatedAt: s.UpdatedAt.UTC()}
+}
+
+type historyView struct {
+	ID           int64                 `json:"id"`
+	Event        string                `json:"event"`
+	FromStatus   *subscriptions.Status `json:"from_status"`
+	ToStatus     subscriptions.Status  `json:"to_status"`
+	EndsAtBefore *time.Time            `json:"ends_at_before"`
+	EndsAtAfter  time.Time             `json:"ends_at_after"`
+	ActorType    string                `json:"actor_type"`
+	ActorID      *uuid.UUID            `json:"actor_id"`
+	Reason       *string               `json:"reason"`
+	OccurredAt   time.Time             `json:"occurred_at"`
+}
+
+func newHistoryViews(h []subscriptions.HistoryEntry) []historyView {
+	out := make([]historyView, len(h))
+	for i, e := range h {
+		out[i] = historyView{ID: e.ID, Event: e.Event, FromStatus: e.FromStatus, ToStatus: e.ToStatus,
+			EndsAtBefore: utcPtr(e.EndsAtBefore), EndsAtAfter: e.EndsAtAfter.UTC(), ActorType: e.ActorType,
+			ActorID: e.ActorID, Reason: e.Reason, OccurredAt: e.OccurredAt.UTC()}
+	}
+	return out
+}
+
+// deviceView is a device as shown to its owner.
+type deviceView struct {
+	ID            uuid.UUID        `json:"id"`
+	Name          string           `json:"name"`
+	Platform      devices.Platform `json:"platform"`
+	AppVersion    *string          `json:"app_version"`
+	Status        devices.Status   `json:"status"`
+	PublicKey     *string          `json:"public_key"`
+	KeyID         *uuid.UUID       `json:"key_id"`
+	KeyCreatedAt  *time.Time       `json:"key_created_at"`
+	LastSeenAt    *time.Time       `json:"last_seen_at"`
+	RevokedAt     *time.Time       `json:"revoked_at"`
+	RevokedReason *string          `json:"revoked_reason"`
+	CreatedAt     time.Time        `json:"created_at"`
+	UpdatedAt     time.Time        `json:"updated_at"`
+}
+
+func newDeviceView(d *devices.Device) deviceView {
+	var pk *string
+	if d.PublicKey != nil {
+		s := devices.EncodePublicKey(d.PublicKey)
+		pk = &s
+	}
+	return deviceView{ID: d.ID, Name: d.Name, Platform: d.Platform, AppVersion: d.AppVersion, Status: d.Status,
+		PublicKey: pk, KeyID: d.KeyID, KeyCreatedAt: utcPtr(d.KeyCreatedAt), LastSeenAt: utcPtr(d.LastSeenAt),
+		RevokedAt: utcPtr(d.RevokedAt), RevokedReason: d.RevokedReason, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
+}
+
+type adminDeviceView struct {
+	deviceView
+	UserID    uuid.UUID  `json:"user_id"`
+	RevokedBy *uuid.UUID `json:"revoked_by"`
+}
+
+func newAdminDeviceView(d *devices.Device) adminDeviceView {
+	return adminDeviceView{deviceView: newDeviceView(d), UserID: d.UserID, RevokedBy: d.RevokedBy}
+}

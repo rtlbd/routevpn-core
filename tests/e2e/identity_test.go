@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +56,11 @@ func (r apiResponse) code() string {
 
 func call(t *testing.T, method, path, token string, body any) apiResponse {
 	t.Helper()
+	return callH(t, method, path, token, body, nil)
+}
+
+func callH(t *testing.T, method, path, token string, body any, headers map[string]string) apiResponse {
+	t.Helper()
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -69,6 +75,9 @@ func call(t *testing.T, method, path, token string, body any) apiResponse {
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -205,29 +214,56 @@ func TestRegistrationVerificationAndSessionLifecycle(t *testing.T) {
 	must(t, call(t, "GET", "/api/v1/admin/users", access, nil), 403, "mfa_enrollment_required")
 }
 
-func TestSuperadminBootstrapAndTwoFactor(t *testing.T) {
+// superadmin is the CLI-created superadmin's session, enrolled in 2FA once
+// per test run and shared by every test that needs the admin API.
+var superadmin struct {
+	once     sync.Once
+	access   string
+	recovery []any
+	skip     string
+}
+
+// adminSession signs the superadmin in and enrols 2FA (asserting that the
+// admin API is refused before enrolment). It runs once per test binary.
+func adminSession(t *testing.T) (string, []any) {
+	t.Helper()
 	mailpitURL(t)
 	email, password := os.Getenv("ROUTEVPN_E2E_ADMIN_EMAIL"), os.Getenv("ROUTEVPN_E2E_ADMIN_PASSWORD")
 	if email == "" || password == "" {
 		t.Skip("ROUTEVPN_E2E_ADMIN_EMAIL / ROUTEVPN_E2E_ADMIN_PASSWORD are not set")
 	}
-	login := must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": password}), 200, "")
-	if login.data()["mfa_required"] == true {
-		t.Skip("the superadmin already has 2FA (stack reused); run against a fresh stack")
+	superadmin.once.Do(func() {
+		login := must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": password}), 200, "")
+		if login.data()["mfa_required"] == true {
+			superadmin.skip = "the superadmin already has 2FA (stack reused); run against a fresh stack"
+			return
+		}
+		access := login.data()["tokens"].(map[string]any)["access_token"].(string)
+		must(t, call(t, "GET", "/api/v1/admin/users", access, nil), 403, "mfa_enrollment_required")
+		setup := must(t, call(t, "POST", "/api/v1/profile/2fa/setup", access, nil), 200, "").data()
+		secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup["secret"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		enabled := must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": auth.TOTPCode(secret, time.Now())}), 200, "").data()
+		recovery := enabled["recovery_codes"].([]any)
+		if len(recovery) != 10 {
+			t.Fatalf("recovery codes: %v", enabled)
+		}
+		superadmin.access, superadmin.recovery = access, recovery
+	})
+	if superadmin.skip != "" {
+		t.Skip(superadmin.skip)
 	}
-	access := login.data()["tokens"].(map[string]any)["access_token"].(string)
-	must(t, call(t, "GET", "/api/v1/admin/users", access, nil), 403, "mfa_enrollment_required")
+	if superadmin.access == "" {
+		t.Fatal("superadmin bootstrap failed in an earlier test")
+	}
+	return superadmin.access, superadmin.recovery
+}
 
-	setup := must(t, call(t, "POST", "/api/v1/profile/2fa/setup", access, nil), 200, "").data()
-	secret, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(setup["secret"].(string))
-	if err != nil {
-		t.Fatal(err)
-	}
-	enabled := must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"code": auth.TOTPCode(secret, time.Now())}), 200, "").data()
-	recovery := enabled["recovery_codes"].([]any)
-	if len(recovery) != 10 {
-		t.Fatalf("recovery codes: %v", enabled)
-	}
+func TestSuperadminBootstrapAndTwoFactor(t *testing.T) {
+	access, recovery := adminSession(t)
+	email, password := os.Getenv("ROUTEVPN_E2E_ADMIN_EMAIL"), os.Getenv("ROUTEVPN_E2E_ADMIN_PASSWORD")
 
 	users := must(t, call(t, "GET", "/api/v1/admin/users?limit=5", access, nil), 200, "")
 	if len(users.body["data"].([]any)) == 0 {
@@ -240,7 +276,7 @@ func TestSuperadminBootstrapAndTwoFactor(t *testing.T) {
 	}
 
 	// A new sign-in now needs the second factor; a recovery code works once.
-	login = must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": password}), 200, "")
+	login := must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": password}), 200, "")
 	if login.data()["mfa_required"] != true {
 		t.Fatalf("login after enrolment: %v", login.data())
 	}

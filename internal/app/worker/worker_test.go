@@ -11,6 +11,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 )
 
 func workerConfig(t *testing.T, dsn string) config.Config {
@@ -48,11 +49,15 @@ func TestRegisterHandlers(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := queue.NewRegistry()
-	if err := RegisterHandlers(reg, Handlers{Mailer: mailer}); err != nil {
+	subs := subscriptions.NewService(pool, nil, logger.Discard(), nil)
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer}); err == nil {
+		t.Fatal("missing subscriptions service must be rejected")
+	}
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs}); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(reg.Kinds(), ",")
-	want := "auth.send_account_exists_notice,auth.send_password_reset,auth.send_verification_email"
+	want := "auth.send_account_exists_notice,auth.send_password_reset,auth.send_verification_email,subscriptions.expire"
 	if got != want {
 		t.Fatalf("registered kinds = %s, want %s", got, want)
 	}

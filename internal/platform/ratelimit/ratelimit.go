@@ -199,3 +199,27 @@ func IPKey(ip netip.Addr) string {
 	}
 	return "ip4:" + ip.String()
 }
+
+// ExceededError reports a request rejected by a rule and when to retry.
+type ExceededError struct{ RetryAfter time.Duration }
+
+func (e *ExceededError) Error() string { return "rate limited" }
+
+// Hitter is the part of Limiter that Enforce needs.
+type Hitter interface {
+	Hit(ctx context.Context, r Rule, key string) (Decision, error)
+}
+
+// Enforce records one event and returns *ExceededError when the rule's limit
+// is exceeded, or an error wrapping ErrUnavailable when the limiter cannot
+// decide and the rule fails closed.
+func Enforce(ctx context.Context, l Hitter, r Rule, key string) error {
+	d, err := l.Hit(ctx, r, key)
+	if err != nil {
+		return err
+	}
+	if !d.Allowed {
+		return &ExceededError{RetryAfter: d.RetryAfter}
+	}
+	return nil
+}

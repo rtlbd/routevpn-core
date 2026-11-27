@@ -78,6 +78,8 @@ All metrics carry the `routevpn_` prefix unless noted.
 | `routevpn_auth_operations_total` | counter | operation, result ([auth.md](auth.md#metrics)) | api |
 | `routevpn_ratelimit_decisions_total` | counter | rule, result (`allowed`, `limited`, `error`) | api |
 | `routevpn_periodic_runs_total` | counter | task, result (`succeeded`, `skipped`, `failed`) | worker |
+| `routevpn_subscription_events_total` | counter | event (`activated`, `extended`, `suspended`, `reactivated`, `cancellation_scheduled`, `cancellation_withdrawn`, `cancelled`, `expired`) | api, worker |
+| `routevpn_device_events_total` | counter | event (`registered`, `key_rotated`, `revoked`) | api |
 | `go_*`, `process_*` | standard | — | both |
 
 Cardinality rules: `route` is the chi route pattern (`unmatched` for 404s),

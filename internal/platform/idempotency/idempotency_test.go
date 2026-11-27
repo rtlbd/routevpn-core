@@ -1,0 +1,271 @@
+package idempotency
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+)
+
+func TestValidKey(t *testing.T) {
+	for _, k := range []string{"12345678", uuid.NewString(), strings.Repeat("x", 200), "a!b#c$d%e^"} {
+		if !ValidKey(k) {
+			t.Errorf("%q rejected", k)
+		}
+	}
+	for _, k := range []string{"", "1234567", strings.Repeat("x", 201), "has space1", "tab\there1", "ünïcödé-key"} {
+		if ValidKey(k) {
+			t.Errorf("%q accepted", k)
+		}
+	}
+}
+
+type fixture struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	store *Store
+	calls atomic.Int64
+	h     http.Handler
+}
+
+func newFixture(t *testing.T, inner http.HandlerFunc) *fixture {
+	t.Helper()
+	pool, _ := dbtest.NewMigratedPool(t)
+	f := &fixture{t: t, pool: pool, store: NewStore(pool)}
+	counting := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.calls.Add(1)
+		inner(w, r)
+	})
+	f.h = f.store.Middleware(logger.Discard())(counting)
+	return f
+}
+
+func (f *fixture) user() uuid.UUID {
+	f.t.Helper()
+	var id uuid.UUID
+	if err := f.pool.QueryRow(context.Background(),
+		`INSERT INTO users (email, password_hash) VALUES ($1, '!') RETURNING id`, uuid.NewString()+"@example.com").Scan(&id); err != nil {
+		f.t.Fatal(err)
+	}
+	return id
+}
+
+func (f *fixture) do(user uuid.UUID, path, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	if key != "" {
+		req.Header.Set(HeaderKey, key)
+	}
+	if user != uuid.Nil {
+		req = req.WithContext(authctx.With(req.Context(), &authctx.Principal{UserID: user}))
+	}
+	rec := httptest.NewRecorder()
+	f.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func created(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Location", "/things/42")
+	w.WriteHeader(http.StatusCreated)
+	_, _ = w.Write([]byte(`{"data":{"id":"` + uuid.NewString() + `"}}`))
+}
+
+func errCode(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var env struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &env)
+	return env.Error.Code
+}
+
+func TestReplayAndMismatch(t *testing.T) {
+	f := newFixture(t, created)
+	u := f.user()
+
+	first := f.do(u, "/things", "key-00000001", `{"a":1}`)
+	if first.Code != 201 || first.Header().Get(HeaderReplayed) != "" {
+		t.Fatalf("first: %d %v", first.Code, first.Header())
+	}
+	again := f.do(u, "/things", "key-00000001", `{"a":1}`)
+	if again.Code != 201 || again.Body.String() != first.Body.String() ||
+		again.Header().Get(HeaderReplayed) != "true" || again.Header().Get("Location") != "/things/42" ||
+		again.Header().Get("Content-Type") != "application/json" {
+		t.Fatalf("replay: %d %q %v", again.Code, again.Body.String(), again.Header())
+	}
+	if f.calls.Load() != 1 {
+		t.Fatalf("handler ran %d times", f.calls.Load())
+	}
+	// Same key, different body.
+	if rec := f.do(u, "/things", "key-00000001", `{"a":2}`); rec.Code != 409 || errCode(t, rec) != "conflict" {
+		t.Fatalf("mismatch: %d %s", rec.Code, rec.Body.String())
+	}
+	// The key is scoped: another path, another user and no key all run.
+	f.do(u, "/other", "key-00000001", `{"a":1}`)
+	f.do(f.user(), "/things", "key-00000001", `{"a":1}`)
+	f.do(u, "/things", "", `{"a":1}`)
+	f.do(u, "/things", "", `{"a":1}`)
+	if f.calls.Load() != 5 {
+		t.Fatalf("handler ran %d times, want 5", f.calls.Load())
+	}
+	if rec := f.do(u, "/things", "bad key", `{}`); rec.Code != 400 {
+		t.Fatalf("invalid key: %d", rec.Code)
+	}
+	if rec := f.do(uuid.Nil, "/things", "key-00000002", `{}`); rec.Code != 401 {
+		t.Fatalf("no principal: %d", rec.Code)
+	}
+}
+
+func TestServerErrorsAreNotStored(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	u := f.user()
+	if rec := f.do(u, "/x", "key-00000003", `{}`); rec.Code != 503 {
+		t.Fatal(rec.Code)
+	}
+	fail.Store(false)
+	if rec := f.do(u, "/x", "key-00000003", `{}`); rec.Code != 204 {
+		t.Fatalf("retry after 5xx must run again: %d", rec.Code)
+	}
+	// 204 with an empty body is stored and replayed.
+	if rec := f.do(u, "/x", "key-00000003", `{}`); rec.Code != 204 || rec.Header().Get(HeaderReplayed) != "true" {
+		t.Fatalf("204 replay: %d %v", rec.Code, rec.Header())
+	}
+	if f.calls.Load() != 2 {
+		t.Fatalf("calls %d", f.calls.Load())
+	}
+	// Client errors are stored like successes.
+	f2 := newFixture(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusConflict) })
+	u2 := f2.user()
+	f2.do(u2, "/x", "key-00000004", `{}`)
+	if rec := f2.do(u2, "/x", "key-00000004", `{}`); rec.Code != 409 || rec.Header().Get(HeaderReplayed) != "true" || f2.calls.Load() != 1 {
+		t.Fatalf("4xx replay: %d %d", rec.Code, f2.calls.Load())
+	}
+}
+
+func TestLongPathAndInformationalStatus(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		// An interim 1xx must not become the stored status.
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusCreated)
+	})
+	u := f.user()
+	long := "/" + strings.Repeat("a", maxPathLength)
+	if rec := f.do(u, long, "key-00000005", `{}`); rec.Code != 400 || f.calls.Load() != 0 {
+		t.Fatalf("long path: %d, calls %d", rec.Code, f.calls.Load())
+	}
+	if rec := f.do(u, "/x", "key-00000006", `{}`); rec.Code != 201 {
+		t.Fatalf("first: %d", rec.Code)
+	}
+	if rec := f.do(u, "/x", "key-00000006", `{}`); rec.Code != 201 || rec.Header().Get(HeaderReplayed) != "true" || f.calls.Load() != 1 {
+		t.Fatalf("replay: %d %v calls %d", rec.Code, rec.Header(), f.calls.Load())
+	}
+}
+
+func TestPanicReleasesKey(t *testing.T) {
+	var panicNow atomic.Bool
+	panicNow.Store(true)
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if panicNow.Load() {
+			panic("boom")
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	u := f.user()
+	func() {
+		defer func() { _ = recover() }()
+		f.do(u, "/x", "key-00000005", `{}`)
+	}()
+	panicNow.Store(false)
+	if rec := f.do(u, "/x", "key-00000005", `{}`); rec.Code != 200 || rec.Header().Get(HeaderReplayed) != "" {
+		t.Fatalf("after panic: %d", rec.Code)
+	}
+}
+
+func TestConcurrentRequestsRunOnce(t *testing.T) {
+	release := make(chan struct{})
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		created(w, r)
+	})
+	u := f.user()
+	const n = 8
+	var wg sync.WaitGroup
+	codes := make(chan *httptest.ResponseRecorder, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes <- f.do(u, "/things", "key-00000006", `{"a":1}`)
+		}()
+	}
+	// Let the losers observe the in-progress record, then finish the winner.
+	deadline := time.Now().Add(5 * time.Second)
+	for len(codes) < n-1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	wg.Wait()
+	close(codes)
+	var ok, inProgress int
+	for rec := range codes {
+		switch {
+		case rec.Code == 201:
+			ok++
+		case rec.Code == 409 && rec.Header().Get("Retry-After") == "1":
+			inProgress++
+		default:
+			t.Errorf("unexpected %d %s", rec.Code, rec.Body.String())
+		}
+	}
+	if ok != 1 || inProgress != n-1 || f.calls.Load() != 1 {
+		t.Fatalf("ok=%d inProgress=%d calls=%d", ok, inProgress, f.calls.Load())
+	}
+}
+
+func TestExpiryAndCleanup(t *testing.T) {
+	f := newFixture(t, created)
+	u := f.user()
+	f.do(u, "/things", "key-00000007", `{}`)
+	if _, err := f.pool.Exec(context.Background(),
+		`UPDATE idempotency_keys SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day'`); err != nil {
+		t.Fatal(err)
+	}
+	// An expired record does not replay: the request runs again.
+	if rec := f.do(u, "/things", "key-00000007", `{}`); rec.Code != 201 || rec.Header().Get(HeaderReplayed) != "" {
+		t.Fatalf("after expiry: %d %v", rec.Code, rec.Header())
+	}
+	f.do(u, "/things", "key-00000008", `{}`)
+	if _, err := f.pool.Exec(context.Background(),
+		`UPDATE idempotency_keys SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE key = 'key-00000008'`); err != nil {
+		t.Fatal(err)
+	}
+	n, err := f.store.DeleteExpired(context.Background())
+	if err != nil || n != 1 {
+		t.Fatalf("cleanup: %d %v", n, err)
+	}
+	var left int
+	_ = f.pool.QueryRow(context.Background(), `SELECT count(*) FROM idempotency_keys`).Scan(&left)
+	if left != 1 {
+		t.Fatalf("left %d", left)
+	}
+}
