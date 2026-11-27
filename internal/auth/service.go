@@ -12,12 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/routetechnologies/routevpn-core/internal/audit"
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
-	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // Errors returned to the HTTP layer. Messages never reveal which check

@@ -11,10 +11,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/health"
-	"github.com/routetechnologies/routevpn-core/internal/platform/httpx/middleware"
-	"github.com/routetechnologies/routevpn-core/internal/platform/server"
-	"github.com/routetechnologies/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/platform/health"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx/middleware"
+	"github.com/rtlbd/routevpn-core/internal/platform/server"
+	"github.com/rtlbd/routevpn-core/internal/telemetry"
 )
 
 // NewRouter returns the ops handler: GET /healthz, /readyz and /metrics.

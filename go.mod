@@ -1,4 +1,4 @@
-module github.com/routetechnologies/routevpn-core
+module github.com/rtlbd/routevpn-core
 
 go 1.27.0
 

@@ -7,9 +7,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // Input limits applied before any service call. Passwords are bounded again

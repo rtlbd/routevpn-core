@@ -10,17 +10,17 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/routetechnologies/routevpn-core/internal/auth"
-	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/database"
-	"github.com/routetechnologies/routevpn-core/internal/platform/health"
-	"github.com/routetechnologies/routevpn-core/internal/platform/mail"
-	"github.com/routetechnologies/routevpn-core/internal/platform/ops"
-	"github.com/routetechnologies/routevpn-core/internal/platform/periodic"
-	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
-	"github.com/routetechnologies/routevpn-core/internal/telemetry"
-	"github.com/routetechnologies/routevpn-core/migrations"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/health"
+	"github.com/rtlbd/routevpn-core/internal/platform/mail"
+	"github.com/rtlbd/routevpn-core/internal/platform/ops"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/migrations"
 )
 
 // ServiceName identifies this process in logs, metrics and PostgreSQL.

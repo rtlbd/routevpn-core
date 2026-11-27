@@ -7,11 +7,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/routetechnologies/routevpn-core/internal/admin"
-	"github.com/routetechnologies/routevpn-core/internal/audit"
-	"github.com/routetechnologies/routevpn-core/internal/auth"
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // JSON representations. Field names are part of the public contract

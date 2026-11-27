@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/ratelimit"
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 // Rate-limit rules for authentication endpoints. All fail closed: when

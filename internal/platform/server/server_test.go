@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 )
 
 func TestServeAndGracefulShutdownWaitsForInFlight(t *testing.T) {

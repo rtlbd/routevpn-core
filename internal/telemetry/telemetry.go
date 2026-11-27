@@ -14,7 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
+	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 )
 
 // Namespace prefixes every RouteVPN metric.

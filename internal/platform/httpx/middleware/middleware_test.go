@@ -15,10 +15,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/platform/reqctx"
-	"github.com/routetechnologies/routevpn-core/internal/telemetry"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/telemetry"
 )
 
 func TestRequestIDGeneratesAndPropagates(t *testing.T) {

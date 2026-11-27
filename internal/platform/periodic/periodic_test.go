@@ -10,8 +10,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 )
 
 func TestNewValidates(t *testing.T) {

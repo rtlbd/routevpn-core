@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
-	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/config/configtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 )
 
 func workerConfig(t *testing.T, dsn string) config.Config {

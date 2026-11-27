@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // Password policy (NIST SP 800-63B: length over composition rules).

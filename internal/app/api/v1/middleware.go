@@ -7,8 +7,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
-	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 )
 
 // Authenticator turns an access token into a principal.

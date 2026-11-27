@@ -13,10 +13,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
-	"github.com/routetechnologies/routevpn-core/internal/platform/probe"
+	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/probe"
 )
 
 // RunFunc runs the process until ctx is cancelled.

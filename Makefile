@@ -12,7 +12,7 @@ VERSION     ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 
 COMMIT      ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 IMAGE       ?= routevpn-core:dev
-BUILDINFO   := github.com/routetechnologies/routevpn-core/internal/platform/buildinfo
+BUILDINFO   := github.com/rtlbd/routevpn-core/internal/platform/buildinfo
 LDFLAGS     := -s -w -X $(BUILDINFO).version=$(VERSION) -X $(BUILDINFO).commit=$(COMMIT) -X $(BUILDINFO).buildTime=$(BUILD_TIME)
 
 # Pinned tool versions (update deliberately; see docs/development/development-setup.md).

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/routetechnologies/routevpn-core/internal/admin"
-	"github.com/routetechnologies/routevpn-core/internal/auth"
-	"github.com/routetechnologies/routevpn-core/internal/platform/config"
-	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 func TestUsage(t *testing.T) {

@@ -5,7 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/routetechnologies/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 func chiURLParam(r *http.Request, name string) string { return chi.URLParam(r, name) }
