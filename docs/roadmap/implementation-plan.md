@@ -478,3 +478,159 @@ yet at the time of writing.
 Review Phase 4. Once accepted, Phase 5 (provisioning) starts with the
 3x-ui/AmneziaWG verification gate (ADR-0006), then IPAM, the scheduler, the
 `Connect` stream and the peer commands.
+
+## Phase 5 report
+
+Scope as agreed: **the Core only**. The real RouteVPN Agent and its 3x-ui
+adapter live in the separate `routevpn-agent` repository. Here the Agent
+side is exercised by test Agents over real gRPC: an in-process double and an
+e2e test Agent against the compose stack.
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | **3x-ui verification gate.** 3x-ui v3.10.0 (tarball sha256 `b647a3e7…ca40d`) ran in two containers. Verified: binding, authentication, inbound parameters and their validation, public-key-only peers, idempotency, counters and handshakes, and a real AmneziaWG handshake with traffic. Recorded with explicit not-verified items. | [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md) |
+| 2 | **Agent protocol v1 additions**, all additive (`buf breaking` against `main` now runs in `make proto-check`): the `Connect` stream; the `EnsurePeer`, `RevokePeer` and `Reconcile` commands; results; the `PeerHandshakes`, `EngineRestarted` and `PeerDrift` events; heartbeat `EngineInfo` with `ipv4_subnet` | `api/proto`, [agent-protocol.md](../grpc/agent-protocol.md), [command-reference.md](../grpc/command-reference.md) |
+| 3 | **Migrations.** 00013 adds engines, IP pools, peers, peer events, the command mailbox, sessions and stream markers, and lowers `max_peers` to 20 000. 00014 adds `peers:read` and `peers:revoke`. Both reversible. | `migrations/`, [schema-reference.md](../database/schema-reference.md#00013_provisioning) |
+| 4 | **IPAM.** Per-node IPv4 pools, lowest-free allocation under a pool lock, 24 h quarantine. | `internal/ipam`, [ipam.md](../modules/ipam.md) |
+| 5 | **Scheduler.** One eligibility function, sticky placement, weighted top-3, re-check under the node lock (in a savepoint), and slot retention for existing peers. | `internal/scheduler`, [scheduler.md](../modules/scheduler.md) |
+| 6 | **Provisioning.** The peer state machine with generations; the provision, revoke, revoke-peers and reconcile jobs; superseded-snapshot follow-ups; debounced event reconciliations; periodic reconciliation; command pruning. | `internal/provisioning`, [vpn-provisioning.md](../modules/vpn-provisioning.md) |
+| 7 | **Command mailbox** between workers and gateways. | `internal/provisioning/commands.go`, [ADR-0019](../architecture/architecture-decisions/0019-agent-command-mailbox.md) |
+| 8 | **Gateway `Connect` stream hub.** Dispatch, results, events, stream ownership across gateways, certificate re-checks, reconcile on connect. | `internal/app/nodegw/stream.go` |
+| 9 | **Sessions from handshake telemetry**, plus device `last_seen_at`. | `internal/sessions`, [sessions.md](../modules/sessions.md) |
+| 10 | **Engine info and AmneziaWG validation**, following the verified 3x-ui rules. | `internal/nodes/engine.go`, `internal/nodes/amneziawg.go` |
+| 11 | **13 REST operations.** Six for customers (servers, connect, disconnect, connections, connection, sessions) and seven for admins (IP pool get/set, reconcile, peers, peer, revoke, VPN sessions). OpenAPI updated; a new error code, `no_server_available`. | `internal/app/api/v1/vpn_handlers.go`, `api/openapi/openapi.yaml`, [endpoint-reference.md](../api/endpoint-reference.md#phase-5--vpn-connections) |
+| 12 | **Client configuration.** Rendered from validated engine values and `VPN_CLIENT_*`; no private key. | `internal/vpn/config.go`, [configuration.md](../operations/configuration.md#vpn-client-configuration-api-phase-5) |
+| 13 | **Worker** consumes the `provisioning` queue by default; new periodic tasks. | `internal/app/worker`, `internal/platform/config` |
+| 14 | **Alerts.** The provisioning exclusion was removed from `RouteVPNJobBacklog`. Four new alerts: peer failures, rejected commands, command timeouts, no Agent streams. | `configs/prometheus/alerts.yml`, [monitoring.md](../operations/monitoring.md) |
+| 15 | **Tests.** Unit, property, database, gRPC-stream and HTTP tests, plus e2e `TestVPNConnectThroughAgent`. | see below |
+| 16 | **Docs.** Module docs (provisioning, IPAM, scheduler, sessions); protocol; ADR-0006 results and ADR-0019; schema and ER diagram; API reference, conventions and error codes; RBAC; configuration; monitoring; threat model (T12, T29, T35–T37, A7, A10, A11); security tests; known limitations; DR and backup notes. | `docs/` |
+
+### Verification results (executed 2026-11-27, all observed)
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting | `make fmt-check` | **pass** |
+| Modules | `make tidy-check`, `go mod verify` | **pass**; no new dependencies |
+| Vet | `make vet` (incl. `-tags e2e`) | **pass** |
+| Static analysis | `make staticcheck`, and `-tags e2e ./tests/...` | **pass**. Two ST1005 findings in new code were fixed. |
+| Lint | `make golangci-lint` | **pass**, 0 issues. An `errorlint` and an `exhaustive` finding were fixed, not suppressed. |
+| Dependency CVEs | `make vuln` | **pass**: "No vulnerabilities found." |
+| Protocol | `make proto-check` (buf v1.75.0 lint, **breaking check against `origin/main`**, regenerate and diff) | **pass** |
+| Tests | `go test -race -count=1 ./...` against PostgreSQL 19 + Valkey | **pass**: 290 top-level tests (plus 89 subtests) passed, 0 failed, **0 skipped**. Total statement coverage is 59.4% (the generated protobuf code grew). Coverage of the Phase 5 packages across their tests (`-coverpkg`): ipam 87.9%, scheduler 81.9%, vpn 81.8%, sessions 78.4%, provisioning 75.5%. Per package: nodes 86.7%, nodegw 79.0%, api 85.0%, config 91.6%. |
+| Flakiness | vpn, provisioning, nodegw, api, nodes, ipam, scheduler, worker, config, migrations, devices, subscriptions with `-race -count=3`; the race-sensitive vpn tests `-count=10`; the stream tests `-count=10` | **pass** in all repetitions |
+| Mutation checks | Each regression test for a fixed defect was run with its fix reverted | **fail without the fix**, pass with it: key rotation during connect, savepoint lock release, the handshake/revocation race, superseded activation, the superseded snapshot, the full-node reconnect |
+| Migrations | `TestMigrationsUpDownUpAndSchemaChecker`, `TestCommandsAgainstDatabase` | **pass** (up, down, up) |
+| OpenAPI | `openapi-spec-validator`; `TestOpenAPICoversRoutes`; `docs/api` copy identical | **pass**: 90 operations (77 + 13) match the router |
+| Route permissions | `TestAdminRoutesDeclarePermissions` | **pass**: 53 admin routes declared |
+| Prometheus, Compose, workflows | `promtool check rules` (Prometheus v3.16.0); `make compose-config`; `actionlint` v1.7.12 | **pass**: 20 rules |
+| Stack startup | `docker compose up -d --build --wait` from empty volumes, built from the unmodified Dockerfile | **pass**: postgres, valkey, mailpit, api, worker, nodegw and nginx healthy. The image is about 148 MB and runs as `nonroot:nonroot`. |
+| E2E | `make e2e` with a CLI-created superadmin | **pass**, 10/10, including `TestVPNConnectThroughAgent`: engine report (an invalid one refused) → stream → pool → connect → `active` with configuration (no `PrivateKey`) → handshake session → disconnect → `revoked` and removed from the Agent |
+| Audit chain | `admin audit-verify` after e2e | **pass**: "audit log intact: 50 entries verified" |
+| Jobs and state after e2e | `jobs`, `vpn_peers`, `agent_commands`, `vpn_sessions` | No dead or failed jobs. One provision, one revoke and two reconcile jobs succeeded; the reconciles were skipped because the node had gone offline, as designed. `ensure_peer` and `revoke_peer` commands completed; the session ended `peer_revoked`. |
+| Log hygiene | All container logs scanned for the test password, `rvn_enrol_`, `PRIVATE KEY`, `PrivateKey`, and a query-string probe | **pass**: 0 occurrences; 0 ERROR lines in api, worker and nodegw; 0 responses with status 5xx |
+| Secrets | `make gitleaks` (v8.30.1), full history | **pass**, no leaks |
+| Image CVEs | Trivy 0.76.2 | **not run.** The vulnerability database could not be downloaded from this environment (every registry mirror refused). The CI `docker` workflow runs Trivy. |
+
+### Defects found and fixed during verification
+
+Found by close reading, an independent review pass and the tests. Each has
+a regression test unless noted.
+
+- **Revocation and keys**
+  - A **key rotated while connect waited** for the device lock could still
+    be provisioned: the combined device+key query re-read only the locked
+    device row. The key is now read in a separate statement.
+  - **Revocation fan-out compared the app clock with the database clock**
+    (`requested_at` against `created_at`). With skew, a peer created just
+    before a suspension could be missed. `requested_at` now comes from the
+    database.
+  - A **stale `Reconcile` snapshot** could re-add a peer revoked while it was
+    in flight, or remove a peer created meanwhile. A follow-up
+    reconciliation is now queued when the snapshot was superseded. The same
+    applies to an `EnsurePeer` superseded by a revocation.
+- **Capacity**
+  - A device **already on a full node was refused** (503) when it called
+    connect again: its own slot counted against it.
+- **Deadlocks and races**
+  - `scheduler.Lock` **kept the lock on a node it rejected**, allowing
+    deadlocks between connects trying nodes in opposite orders. Locks are
+    now taken in savepoints.
+  - **Lock-order deadlocks** between reconciliation and revocation fan-out
+    (peer order), and between handshake processing and connect (peer
+    versus device). Peers are now locked in ID order, and device activity
+    is updated in its own transaction.
+  - A **handshake racing a revocation** could open a session for the
+    revoked peer. Peers are now locked `FOR SHARE`.
+- **Gateway and mailbox**
+  - **A stale gateway kept claiming commands** after the Agent moved to
+    another gateway, and two racing opens could leave a node looking
+    offline. Claims now require the stream marker; refresh closes
+    superseded streams; open writes the marker first.
+  - **One Agent with a full send queue stalled delivery to every node.**
+    Dispatch is now non-blocking. Not separately tested.
+  - **Debounced reconciliations used the host clock**, so one could be lost
+    to deduplication. They now use the database clock, and the mailbox
+    waits on a local monotonic deadline.
+  - **Reconciling an offline node retried for about 25 minutes**, then
+    raised a false dead-job alert. It now finishes, and every stream open
+    queues a reconciliation.
+- **Validation**
+  - **Error truncation at 500 bytes could split a UTF-8 character.** An
+    Agent's long error then made its result unstorable, or the failure
+    unrecordable. Truncation now keeps whole characters.
+  - **Client DNS accepted IPv6 resolvers**, which are unreachable in
+    IPv4-only tunnels.
+  - An **empty `I` signature** would have rendered `I2 = `.
+- **Smaller fixes**
+  - A rotated key was revoked with reason `moved`; it is now `key_rotated`.
+  - An unused permission alias was removed.
+  - A test race was fixed: the stream marker is now written before the
+    reconcile on connect is queued.
+
+### Deviations from the plan
+
+- **The Agent's 3x-ui adapter is not in this repository** (agreed scope).
+  ADR-0006 lists the behaviours it must implement.
+- **`GetPeer`, `ListPeers` and `GetStatistics` are not part of v1.** The
+  Core sends full desired sets, and telemetry arrives as events.
+- **The planned tables changed.** `vpn_allocations`, `ip_allocations`,
+  `provisioning_jobs` and `provisioning_events` became columns on
+  `vpn_peers`, durable-queue jobs and `vpn_peer_events`. `vpn_node_engines`
+  and `agent_commands` were added.
+- **`max_peers` is capped at 20 000** (was 100 000), so a full `Reconcile`
+  fits one message.
+- **Only the AmneziaWG 1.x/2.x parameters are accepted.** The 3x-ui 3.1
+  fields are rejected until a 3.1-capable official client is verified.
+- **A node needs its IP pool to equal the engine's reported subnet.** This
+  was added after the gate showed 3x-ui silently rewriting addresses.
+- **Plan tiers are not used for node selection**: nodes have no tier.
+- **Byte counters are received but not stored** (usage is Phase 6).
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#provisioning-phase-5).
+- **No real AmneziaWG peer has been provisioned by the Core.** The test
+  Agents keep peers in memory.
+- **Never tested:**
+  - the official Amnezia clients;
+  - IPv6;
+  - several gateway replicas;
+  - load;
+  - the image CVE scan (CI only).
+- **No external security review.**
+- **No production readiness claim.**
+- **CI** for this change had not run when this was written.
+
+### Next step
+
+1. **Review Phase 5.**
+2. **Agent repository.** Implement the 3x-ui adapter against ADR-0006 and
+   test it against a real 3x-ui v3.10.0 node:
+   - public-key-only peers;
+   - address read-back;
+   - tombstones;
+   - batching.
+3. **Phase 6.** Usage ledger, payments, resellers, vouchers,
+   notifications.

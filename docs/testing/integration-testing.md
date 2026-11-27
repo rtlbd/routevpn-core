@@ -71,8 +71,9 @@ parallel-safe.
   reading e-mails from Mailpit's API (`ROUTEVPN_E2E_MAILPIT_URL`), plus the
   CLI-bootstrapped superadmin flow (`ROUTEVPN_E2E_ADMIN_EMAIL/_PASSWORD`),
   and the plan → grant → device → rotation → suspension → cancellation flow
-  (`tests/e2e/entitlement_test.go`), and node enrolment and heartbeats
-  through the node gateway (`tests/e2e/node_test.go`, below). The
+  (`tests/e2e/entitlement_test.go`), node enrolment and heartbeats through
+  the node gateway (`tests/e2e/node_test.go`), and a VPN connection through
+  a test Agent (`tests/e2e/vpn_test.go`); both are described below. The
   superadmin's 2FA enrolment runs once per test binary (`adminSession`), so
   the e2e tests can run in any order.
 
@@ -95,6 +96,37 @@ trusting only the RouteVPN root CA, and uses the admin API through Nginx.
    the same connection** gives `Unauthenticated`.
 6. Re-enrols with a new token and sends a heartbeat with the new
    certificate; the heartbeat history holds 3 samples.
+
+## VPN connection end to end
+
+`TestVPNConnectThroughAgent` (`tests/e2e/vpn_test.go`) runs a minimal test
+Agent against the compose stack. The Agent keeps an in-memory peer table and
+answers `EnsurePeer`, `RevokePeer` and `Reconcile` on the `Connect` stream.
+The test exercises the real API, the worker's `provisioning` queue, the
+command mailbox and the gateway's stream.
+
+1. **Set up and enrol a node.** It creates a node in a region unique to
+   the run, sets its IP pool (`10.77.0.0/24`), and enrols the test Agent.
+2. **Report the engine.** A heartbeat with invalid AmneziaWG parameters
+   (`Jmin > Jmax`) is refused with `InvalidArgument`. A valid heartbeat
+   with `EngineInfo` and `peers.v1` is accepted, and the admin node view
+   shows the engine and its subnet.
+3. **Open the stream.** It opens `Connect` and enables the node.
+4. **Prepare a customer.** A verified customer gets a plan and a device.
+5. **Connect.** `POST /api/v1/vpn/connect` is retried until the node is
+   eligible. The connection becomes `active` (it holds the peer and the
+   configuration).
+   - **Address and endpoint.** `10.77.0.2/32` and `host:51820`.
+   - **Parameters.** The AmneziaWG parameters are present.
+   - **No private key.** There is no `PrivateKey` line.
+6. **Session.** A `PeerHandshakes` event makes the session `connected`.
+7. **Disconnect.** The peer becomes `revoked` and leaves the test Agent.
+   The session ends with `peer_revoked`, and the admin peer list shows the
+   peer.
+
+**What it does not cover.** The test Agent applies commands to memory.
+Nothing is configured in AmneziaWG or 3x-ui. That path was verified
+separately, in the ADR-0006 gate.
 
 | Variable | `make e2e` variable and default | Meaning |
 |---|---|---|

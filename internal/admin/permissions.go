@@ -10,7 +10,7 @@ import (
 )
 
 // Permissions. The catalogue below is the source of truth; migrations 00004,
-// 00010 and 00012 seed the same rows (TestCatalogueMatchesDatabase keeps them
+// 00010, 00012 and 00014 seed the same rows (TestCatalogueMatchesDatabase keeps them
 // equal). New permissions are added by a migration together with this list.
 const (
 	PermUsersRead      authctx.Permission = "users:read"
@@ -35,6 +35,9 @@ const (
 	PermNodesRead  authctx.Permission = "nodes:read"
 	PermNodesWrite authctx.Permission = "nodes:write"
 	PermNodesEnrol authctx.Permission = "nodes:enrol"
+
+	PermPeersRead   authctx.Permission = "peers:read"
+	PermPeersRevoke authctx.Permission = "peers:revoke"
 )
 
 // Definition describes one permission.
@@ -64,6 +67,8 @@ var catalogue = []Definition{
 	{PermNodesRead, "View VPN nodes, their certificates and health"},
 	{PermNodesWrite, "Create and edit VPN nodes and change their administrative state"},
 	{PermNodesEnrol, "Issue node enrolment tokens and revoke node certificates"},
+	{PermPeersRead, "View VPN peers (device connections on nodes), their history and VPN sessions"},
+	{PermPeersRevoke, "Revoke VPN peers"},
 }
 
 // Catalogue returns every permission definition.

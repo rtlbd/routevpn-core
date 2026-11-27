@@ -490,6 +490,9 @@ type HeartbeatInput struct {
 	TxBytesPerSec    uint64
 	ActivePeers      uint32
 	UptimeSeconds    uint64
+	// Engine is the engine's client-facing configuration (optional; nodes
+	// without it receive no peers).
+	Engine *EngineReport
 }
 
 // HeartbeatResult is what the gateway tells the Agent.
@@ -590,6 +593,12 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 	if err != nil {
 		return nil, err
 	}
+	var engine *Engine
+	if in.Engine != nil {
+		if engine, err = in.Engine.validate(); err != nil {
+			return nil, err
+		}
+	}
 	caps, err := s.checkAgent(in.AgentVersion, in.Capabilities)
 	if err != nil {
 		return nil, err
@@ -645,6 +654,11 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			WHERE node_id = $1`,
 			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed); err != nil {
 			return err
+		}
+		if engine != nil {
+			if err := storeEngine(ctx, tx, id.NodeID, engine); err != nil {
+				return err
+			}
 		}
 		if recovered {
 			return provisioning.EnqueueReconcileNode(ctx, tx, provisioning.ReconcileNode{

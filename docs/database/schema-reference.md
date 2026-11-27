@@ -909,7 +909,7 @@ review, reproduced by `TestConcurrentHeartbeatsAndAdminWrites`.
 | `region_code` | text | no | | `^[a-z]{2}(-[a-z0-9]{1,16})?$`, the same format as `plans.allowed_regions` elements |
 | `public_host` | text | no | | `^[A-Za-z0-9.:-]{1,253}$`. The application stores a lower-case DNS name without trailing dot or an IP literal without brackets or zone (`nodes.NormalizeHost`). |
 | `vpn_port` | integer | no | | 1…65535 |
-| `max_peers` | integer | no | | 1…100000 |
+| `max_peers` | integer | no | | 1…20000 (1…100000 before 00013) |
 | `bandwidth_mbps` | integer | no | | 1…1000000 |
 | `enrolment_status` | text | no | `'pending'` | `pending`, `enrolled`. Never returns to `pending`. |
 | `enrolled_at` | timestamptz | yes | | Set exactly when `enrolment_status = 'enrolled'`; first enrolment time (kept on re-enrolment) |
@@ -929,7 +929,7 @@ Constraints:
 | `vpn_nodes_region_format` | `region_code ~ '^[a-z]{2}(-[a-z0-9]{1,16})?$'` |
 | `vpn_nodes_public_host_format` | `public_host ~ '^[A-Za-z0-9.:-]{1,253}$'` |
 | `vpn_nodes_vpn_port_range` | `vpn_port` 1…65535 |
-| `vpn_nodes_max_peers_range` | `max_peers` 1…100000 |
+| `vpn_nodes_max_peers_range` | `max_peers` 1…20000 (changed by 00013) |
 | `vpn_nodes_bandwidth_range` | `bandwidth_mbps` 1…1000000 |
 | `vpn_nodes_enrolment_status_valid` | `enrolment_status IN ('pending', 'enrolled')` |
 | `vpn_nodes_enrolled_consistency` | `enrolled` ⇔ `enrolled_at IS NOT NULL` |
@@ -1189,3 +1189,154 @@ Grants (`role_permissions`):
 Down: deletes the `role_permissions` rows for the three permissions first (the
 FK from `role_permissions.permission` is `ON DELETE RESTRICT`), then the three
 `permissions` rows.
+
+---
+
+## 00013_provisioning
+
+File: `migrations/00013_provisioning.sql`. Design:
+[vpn-provisioning](../modules/vpn-provisioning.md), [ipam](../modules/ipam.md),
+[sessions](../modules/sessions.md), [scheduler](../modules/scheduler.md),
+[ADR-0019](../architecture/architecture-decisions/0019-agent-command-mailbox.md).
+
+**Changes to existing tables:**
+- `vpn_nodes_max_peers_range` becomes `max_peers BETWEEN 1 AND 20000`
+  (was 100000), so a full `Reconcile` fits one 4 MiB message. **Up fails**
+  if a node has `max_peers > 20000`; lower it first.
+- `vpn_node_status` gains `stream_gateway` (text, 1…200 characters) and
+  `stream_seen_at` (timestamptz). They are set together, both or neither
+  (`vpn_node_status_stream_consistency`): the gateway holding the node's
+  `Connect` stream, refreshed every 20 s while it is open.
+
+### `vpn_node_engines`
+
+What the Agent last reported about its VPN engine (heartbeat `EngineInfo`).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `node_id` | uuid | no | | PK. FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `kind` | text | no | | `amneziawg` |
+| `server_public_key` | bytea | no | | exactly 32 bytes |
+| `listen_port` | integer | no | | 1…65535 |
+| `ipv4_subnet` | cidr | no | | IPv4 (`vpn_node_engines_subnet_v4`); the scheduler requires the node's pool to equal it |
+| `params` | jsonb | no | `'{}'` | JSON object of AmneziaWG parameters, validated by the application (`internal/nodes/amneziawg.go`); at most 8192 bytes as text |
+| `reported_at` | timestamptz | no | `now()` | |
+
+### `ip_pools`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE**. Unique with `family` (`ip_pools_node_family_uq`). |
+| `family` | smallint | no | | `4` only (`ip_pools_family_supported`); equals `family(cidr)` |
+| `cidr` | cidr | no | | `/16`…`/29` (`ip_pools_prefix_range`). The private-range rule is checked by the application. |
+| `created_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `ip_pools_set_updated_at` |
+
+### `vpn_peers`
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. Also the Agent's `peer_id` and the API's connection ID. |
+| `user_id`, `device_id`, `device_key_id`, `node_id`, `pool_id` | uuid | no | | FKs → `users`, `devices`, `device_keys`, `vpn_nodes`, `ip_pools`, all **ON DELETE RESTRICT** |
+| `address` | inet | no | | IPv4 `/32` (`vpn_peers_address_host`) |
+| `status` | text | no | `'provisioning'` | `provisioning`, `active`, `revoking`, `revoked`, `failed` |
+| `generation` | bigint | no | 1 | ≥ 1; incremented by a revocation request |
+| `applied_generation` | bigint | no | 0 | 0 … `generation`; the generation the Agent confirmed |
+| `revoke_reason` | text | yes | | Set exactly for `revoking` and `revoked`. One of `disconnected`, `moved`, `admin`, `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`. |
+| `last_error` | text | yes | | Last command error, 1…500 characters |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `vpn_peers_set_updated_at` |
+| `activated_at` | timestamptz | yes | | required when `active` |
+| `revoke_requested_at` | timestamptz | yes | | set exactly for `revoking` and `revoked` |
+| `revoked_at` | timestamptz | yes | | set exactly for `revoked`; starts the address quarantine |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_peers_one_live_per_device_uq` | UNIQUE `(device_id) WHERE status IN ('provisioning', 'active')` | one connection per device |
+| `vpn_peers_live_address_uq` | UNIQUE `(pool_id, address) WHERE status IN ('provisioning', 'active', 'revoking')` | no duplicate addresses on a node |
+| `vpn_peers_node_live_idx` | `(node_id, status)` over live statuses | scheduler capacity counts, reconcile snapshots, session checks |
+| `vpn_peers_pool_released_idx` | `(pool_id, address) WHERE status IN ('revoked', 'failed')` | IPAM quarantine |
+| `vpn_peers_user_idx`, `vpn_peers_device_idx`, `vpn_peers_node_idx` | `(…, created_at DESC)` | listings, revocation fan-out |
+| `vpn_peers_device_key_idx` | `(device_key_id)` | key-level fan-out, FK |
+
+### `vpn_peer_events`
+
+Peer history.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigint identity | PK |
+| `peer_id` | uuid | FK → `vpn_peers(id)` **ON DELETE CASCADE** |
+| `event` | text | `requested`, `activated`, `revoke_requested`, `revoked`, `failed`, `command_failed`, `reconciled` |
+| `from_status`, `to_status` | text | `from_status` null for `requested` |
+| `generation` | bigint | |
+| `detail` | text | 1…500 characters, optional (reason, error or snapshot ID) |
+| `created_at` | timestamptz | |
+
+Index: `vpn_peer_events_peer_idx (peer_id, id)`.
+
+### `agent_commands`
+
+The command mailbox between workers and node gateways.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid | PK, the `command_id` (UUIDv7) |
+| `node_id` | uuid | FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `kind` | text | `ensure_peer`, `revoke_peer`, `reconcile` |
+| `message` | bytea | serialized `ConnectResponse`, 1 B…4 MiB |
+| `status` | text | `pending` → `sent` → `completed`, or `expired` |
+| `created_at`, `expires_at` | timestamptz | `expires_at > created_at` (20 s deadline) |
+| `sent_at`, `sent_by` | timestamptz, text | set together, by the gateway that sent it |
+| `completed_at`, `result_status`, `result` | timestamptz, text, bytea | set exactly when `completed`. `result_status` is `ok`, `invalid_argument`, `unavailable`, `failed_precondition` or `internal`; `result` is a serialized `CommandResult`, ≤ 4 MiB. |
+
+Indexes: `agent_commands_pending_idx (node_id, created_at) WHERE status = 'pending'`
+(gateway claims), `agent_commands_created_idx (created_at)` (pruning after
+24 h).
+
+### `vpn_sessions`
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK |
+| `peer_id`, `user_id`, `device_id`, `node_id` | uuid | no | FKs **ON DELETE RESTRICT** |
+| `started_at`, `last_handshake_at` | timestamptz | no | `last_handshake_at >= started_at` |
+| `ended_at` | timestamptz | yes | `>= started_at` |
+| `end_reason` | text | yes | `timeout` or `peer_revoked`; set exactly when `ended_at` is |
+
+Indexes:
+- `vpn_sessions_one_open_per_peer_uq`: UNIQUE `(peer_id) WHERE ended_at IS NULL`.
+- `vpn_sessions_open_handshake_idx`: `(last_handshake_at) WHERE ended_at IS NULL`, for the sweep.
+- `vpn_sessions_user_idx`, `vpn_sessions_node_idx`: `(…, started_at DESC)`.
+- `vpn_sessions_device_idx`: `(device_id)`.
+
+Down: drops the five new tables, removes the stream columns, and restores
+`max_peers` 1…100000.
+
+### Retention
+
+- `agent_commands`: pruned after 24 h by the worker task
+  `agent_command_prune`.
+- `vpn_peers`, `vpn_peer_events` and `vpn_sessions`: kept. They are history
+  for support and later usage accounting; retention is a Phase 7 decision.
+
+---
+
+## 00014_vpn_permissions
+
+File: `migrations/00014_vpn_permissions.sql`. No schema change.
+
+Seeded permissions (2, 22 in total):
+
+| Permission | Description |
+|---|---|
+| `peers:read` | View VPN peers (device connections on nodes), their history and VPN sessions |
+| `peers:revoke` | Revoke VPN peers |
+
+`superadmin`, `admin` and `support` receive both. VPN sessions are read with
+`peers:read`; the Phase 2 `sessions:read` is about sign-in sessions.
+
+Down: deletes the grants, then the two permissions.
+

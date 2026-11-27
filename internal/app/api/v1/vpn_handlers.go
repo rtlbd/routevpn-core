@@ -1,0 +1,481 @@
+package v1
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/provisioning"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
+	"github.com/rtlbd/routevpn-core/internal/vpn"
+)
+
+// --- views ----------------------------------------------------------------------
+
+type obfuscationParam struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
+type clientConfigView struct {
+	Address             string             `json:"address"`
+	DNS                 []string           `json:"dns"`
+	MTU                 int                `json:"mtu"`
+	Obfuscation         []obfuscationParam `json:"obfuscation"`
+	ServerPublicKey     string             `json:"server_public_key"`
+	Endpoint            string             `json:"endpoint"`
+	AllowedIPs          []string           `json:"allowed_ips"`
+	PersistentKeepalive int                `json:"persistent_keepalive"`
+	Text                string             `json:"text"`
+}
+
+func newClientConfigView(c *vpn.ClientConfig) *clientConfigView {
+	if c == nil {
+		return nil
+	}
+	ob := make([]obfuscationParam, len(c.Obfuscation))
+	for i, p := range c.Obfuscation {
+		ob[i] = obfuscationParam{p.Key, p.Value}
+	}
+	dns := c.DNS
+	if dns == nil {
+		dns = []string{}
+	}
+	return &clientConfigView{Address: c.Address, DNS: dns, MTU: c.MTU, Obfuscation: ob, ServerPublicKey: c.ServerPublicKey,
+		Endpoint: c.Endpoint, AllowedIPs: c.AllowedIPs, PersistentKeepalive: c.PersistentKeepalive, Text: c.Text}
+}
+
+// connectionView is a peer as its owner sees it.
+type connectionView struct {
+	ID          uuid.UUID               `json:"id"`
+	DeviceID    uuid.UUID               `json:"device_id"`
+	Status      provisioning.PeerStatus `json:"status"`
+	Address     string                  `json:"address"`
+	Server      *serverRefView          `json:"server,omitempty"`
+	CreatedAt   time.Time               `json:"created_at"`
+	ActivatedAt *time.Time              `json:"activated_at"`
+	RevokedAt   *time.Time              `json:"revoked_at"`
+	Config      *clientConfigView       `json:"config"`
+}
+
+type serverRefView struct {
+	RegionCode  string `json:"region_code"`
+	CountryCode string `json:"country_code"`
+	City        string `json:"city"`
+}
+
+func newConnectionView(p *provisioning.Peer) connectionView {
+	return connectionView{ID: p.ID, DeviceID: p.DeviceID, Status: p.Status, Address: p.Address.String(),
+		CreatedAt: p.CreatedAt, ActivatedAt: p.ActivatedAt, RevokedAt: p.RevokedAt}
+}
+
+func newConnectionDetailView(c *vpn.Connection) connectionView {
+	v := newConnectionView(c.Peer)
+	v.Server = &serverRefView{RegionCode: c.Node.RegionCode, CountryCode: c.Node.CountryCode, City: c.Node.City}
+	v.Config = newClientConfigView(c.Config)
+	return v
+}
+
+type adminPeerView struct {
+	ID                uuid.UUID               `json:"id"`
+	UserID            uuid.UUID               `json:"user_id"`
+	DeviceID          uuid.UUID               `json:"device_id"`
+	DeviceKeyID       uuid.UUID               `json:"device_key_id"`
+	NodeID            uuid.UUID               `json:"node_id"`
+	Address           string                  `json:"address"`
+	Status            provisioning.PeerStatus `json:"status"`
+	Generation        int64                   `json:"generation"`
+	AppliedGeneration int64                   `json:"applied_generation"`
+	RevokeReason      *string                 `json:"revoke_reason"`
+	LastError         *string                 `json:"last_error"`
+	CreatedAt         time.Time               `json:"created_at"`
+	UpdatedAt         time.Time               `json:"updated_at"`
+	ActivatedAt       *time.Time              `json:"activated_at"`
+	RevokeRequestedAt *time.Time              `json:"revoke_requested_at"`
+	RevokedAt         *time.Time              `json:"revoked_at"`
+}
+
+func newAdminPeerView(p *provisioning.Peer) adminPeerView {
+	return adminPeerView{ID: p.ID, UserID: p.UserID, DeviceID: p.DeviceID, DeviceKeyID: p.DeviceKeyID, NodeID: p.NodeID,
+		Address: p.Address.String(), Status: p.Status, Generation: p.Generation, AppliedGeneration: p.AppliedGeneration,
+		RevokeReason: p.RevokeReason, LastError: p.LastError, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		ActivatedAt: p.ActivatedAt, RevokeRequestedAt: p.RevokeRequestedAt, RevokedAt: p.RevokedAt}
+}
+
+type peerEventView struct {
+	Event      string    `json:"event"`
+	FromStatus *string   `json:"from_status"`
+	ToStatus   string    `json:"to_status"`
+	Generation int64     `json:"generation"`
+	Detail     *string   `json:"detail"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+type vpnSessionView struct {
+	ID              uuid.UUID       `json:"id"`
+	PeerID          uuid.UUID       `json:"connection_id"`
+	DeviceID        uuid.UUID       `json:"device_id"`
+	Status          sessions.Status `json:"status"`
+	StartedAt       time.Time       `json:"started_at"`
+	LastHandshakeAt time.Time       `json:"last_handshake_at"`
+	EndedAt         *time.Time      `json:"ended_at"`
+	EndReason       *string         `json:"end_reason"`
+}
+
+func newVPNSessionView(s *sessions.Session, now time.Time) vpnSessionView {
+	return vpnSessionView{ID: s.ID, PeerID: s.PeerID, DeviceID: s.DeviceID, Status: s.StatusAt(now), StartedAt: s.StartedAt,
+		LastHandshakeAt: s.LastHandshakeAt, EndedAt: s.EndedAt, EndReason: s.EndReason}
+}
+
+type adminVPNSessionView struct {
+	vpnSessionView
+	UserID uuid.UUID `json:"user_id"`
+	NodeID uuid.UUID `json:"node_id"`
+}
+
+type poolView struct {
+	NodeID        uuid.UUID `json:"node_id"`
+	CIDR          string    `json:"cidr"`
+	Family        int       `json:"family"`
+	ServerAddress string    `json:"server_address"`
+	Size          int64     `json:"size"`
+	Live          int64     `json:"live"`
+	Quarantined   int64     `json:"quarantined"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func newPoolView(v *vpn.PoolView) poolView {
+	return poolView{NodeID: v.Pool.NodeID, CIDR: v.Pool.Prefix.String(), Family: v.Pool.Family,
+		ServerAddress: v.Pool.ServerAddress().String(), Size: v.Pool.Size(), Live: v.Live, Quarantined: v.Quarantined,
+		CreatedAt: v.Pool.CreatedAt, UpdatedAt: v.Pool.UpdatedAt}
+}
+
+// --- client handlers --------------------------------------------------------------
+
+func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		DeviceID   string `json:"device_id"`
+		RegionCode string `json:"region_code"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	deviceID, err := uuid.Parse(req.DeviceID)
+	if err != nil || len(req.DeviceID) != 36 {
+		return validation("device_id", "must be a UUID")
+	}
+	if len(req.RegionCode) > 64 {
+		return validation("region_code", "is too long")
+	}
+	peer, created, err := h.VPN.Connect(r.Context(), p, deviceID, req.RegionCode)
+	if err != nil {
+		return err
+	}
+	conn, err := h.VPN.GetConnection(r.Context(), p, peer.ID)
+	if err != nil {
+		return err
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	w.Header().Set("Location", "/api/v1/vpn/connections/"+peer.ID.String())
+	return writeData(w, r, status, newConnectionDetailView(conn))
+}
+
+func (h *handlers) vpnDisconnect(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		DeviceID string `json:"device_id"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	deviceID, err := uuid.Parse(req.DeviceID)
+	if err != nil || len(req.DeviceID) != 36 {
+		return validation("device_id", "must be a UUID")
+	}
+	if _, err := h.VPN.Disconnect(r.Context(), p, deviceID); err != nil {
+		return err
+	}
+	return noContent(w)
+}
+
+func (h *handlers) vpnListConnections(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	all := false
+	switch r.URL.Query().Get("status") {
+	case "", "live":
+	case "all":
+		all = true
+	default:
+		return validation("status", "must be live or all")
+	}
+	list, err := h.VPN.ListConnections(r.Context(), p, all)
+	if err != nil {
+		return err
+	}
+	out := make([]connectionView, len(list))
+	for i, peer := range list {
+		out[i] = newConnectionView(peer)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) vpnGetConnection(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "connectionID", "connection ID")
+	if err != nil {
+		return err
+	}
+	conn, err := h.VPN.GetConnection(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newConnectionDetailView(conn))
+}
+
+func (h *handlers) vpnServers(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	list, err := h.VPN.Servers(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	type serverView struct {
+		RegionCode  string   `json:"region_code"`
+		CountryCode string   `json:"country_code"`
+		Cities      []string `json:"cities"`
+		Load        string   `json:"load"`
+		Allowed     bool     `json:"allowed"`
+	}
+	out := make([]serverView, len(list))
+	for i, s := range list {
+		out[i] = serverView{s.RegionCode, s.CountryCode, s.Cities, s.Load, s.Allowed}
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) vpnSessions(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	list, err := h.VPN.Sessions(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	now := h.Now()
+	out := make([]vpnSessionView, len(list))
+	for i, s := range list {
+		out[i] = newVPNSessionView(s, now)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+// --- admin handlers -----------------------------------------------------------------
+
+func optionalUUID(r *http.Request, name string, fc *fieldCheck) uuid.UUID {
+	raw := r.URL.Query().Get(name)
+	if raw == "" {
+		return uuid.Nil
+	}
+	id, err := uuid.Parse(raw)
+	if err != nil || len(raw) != 36 {
+		*fc = append(*fc, httpx.FieldError{Field: name, Reason: "must be a UUID"})
+		return uuid.Nil
+	}
+	return id
+}
+
+func listLimit(r *http.Request, max int, fc *fieldCheck) int {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return max
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > max {
+		*fc = append(*fc, httpx.FieldError{Field: "limit", Reason: "must be an integer between 1 and " + strconv.Itoa(max)})
+	}
+	return n
+}
+
+func (h *handlers) adminListPeers(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := provisioning.PeerFilter{
+		UserID: optionalUUID(r, "user_id", &fc), DeviceID: optionalUUID(r, "device_id", &fc), NodeID: optionalUUID(r, "node_id", &fc),
+		Limit: listLimit(r, provisioning.MaxPeersListed, &fc),
+	}
+	switch r.URL.Query().Get("status") {
+	case "", "all":
+	case "live":
+		f.LiveOnly = true
+	default:
+		fc = append(fc, httpx.FieldError{Field: "status", Reason: "must be live or all"})
+	}
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.VPN.AdminPeers(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	out := make([]adminPeerView, len(list))
+	for i, peer := range list {
+		out[i] = newAdminPeerView(peer)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) adminGetPeer(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "peerID", "peer ID")
+	if err != nil {
+		return err
+	}
+	peer, events, err := h.VPN.AdminPeer(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	ev := make([]peerEventView, len(events))
+	for i, e := range events {
+		ev[i] = peerEventView{e.Event, e.FromStatus, e.ToStatus, e.Generation, e.Detail, e.CreatedAt}
+	}
+	return writeData(w, r, http.StatusOK, struct {
+		adminPeerView
+		Events []peerEventView `json:"events"`
+	}{newAdminPeerView(peer), ev})
+}
+
+func (h *handlers) adminRevokePeer(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "peerID", "peer ID")
+	if err != nil {
+		return err
+	}
+	peer, err := h.VPN.AdminRevoke(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAdminPeerView(peer))
+}
+
+func (h *handlers) adminListVPNSessions(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := sessions.Filter{UserID: optionalUUID(r, "user_id", &fc), DeviceID: optionalUUID(r, "device_id", &fc),
+		NodeID: optionalUUID(r, "node_id", &fc), PeerID: optionalUUID(r, "connection_id", &fc), Limit: listLimit(r, sessions.MaxListed, &fc)}
+	switch r.URL.Query().Get("open") {
+	case "", "false":
+	case "true":
+		f.OpenOnly = true
+	default:
+		fc = append(fc, httpx.FieldError{Field: "open", Reason: "must be true or false"})
+	}
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.VPN.AdminSessions(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	now := h.Now()
+	out := make([]adminVPNSessionView, len(list))
+	for i, s := range list {
+		out[i] = adminVPNSessionView{newVPNSessionView(s, now), s.UserID, s.NodeID}
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) adminGetNodePool(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	v, err := h.VPN.AdminPool(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newPoolView(v))
+}
+
+func (h *handlers) adminSetNodePool(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		CIDR string `json:"cidr"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("cidr", req.CIDR, 64)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	v, err := h.VPN.AdminSetPool(r.Context(), p, id, req.CIDR)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newPoolView(v))
+}
+
+func (h *handlers) adminReconcileNode(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	if err := h.VPN.AdminReconcile(r.Context(), p, id); err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusAccepted, struct {
+		NodeID uuid.UUID `json:"node_id"`
+		Queued bool      `json:"queued"`
+	}{id, true})
+}

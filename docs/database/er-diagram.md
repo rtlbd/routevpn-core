@@ -341,7 +341,7 @@ erDiagram
     text region_code "same format as plan regions"
     text public_host "DNS name or IP literal"
     int vpn_port "1-65535"
-    int max_peers "1-100000"
+    int max_peers "1-20000 (since 00013)"
     int bandwidth_mbps "1-1000000"
     text enrolment_status "pending|enrolled"
     timestamptz enrolled_at
@@ -361,6 +361,8 @@ erDiagram
     timestamptz last_heartbeat_at
     text agent_version "semver"
     text_array capabilities "max 32"
+    text stream_gateway "since 00013"
+    timestamptz stream_seen_at "since 00013"
   }
   vpn_node_enrolment_tokens {
     uuid id PK
@@ -409,17 +411,109 @@ transaction). `capabilities` is `text[]`. `vpn_node_certificates.spki_fingerprin
 is unique across all rows, including revoked ones. `vpn_node_heartbeats` is a
 time series pruned after 7 days.
 
+## Implemented (Phase 5: VPN provisioning)
+
+Migration `00013_provisioning` (`00014_vpn_permissions` only seeds
+permissions). It also adds `stream_gateway` and `stream_seen_at` to
+`vpn_node_status` and lowers `max_peers` to 20 000. Columns, constraints
+and indexes: [schema-reference.md](schema-reference.md#00013_provisioning).
+
+```mermaid
+erDiagram
+  vpn_nodes ||--o| vpn_node_engines : "node_id, CASCADE (reported engine)"
+  vpn_nodes ||--o| ip_pools : "node_id, CASCADE (one IPv4 pool)"
+  vpn_nodes ||--o{ vpn_peers : "node_id, RESTRICT"
+  ip_pools ||--o{ vpn_peers : "pool_id, RESTRICT (address)"
+  users ||--o{ vpn_peers : "user_id, RESTRICT"
+  devices ||--o{ vpn_peers : "device_id, RESTRICT (one live)"
+  device_keys ||--o{ vpn_peers : "device_key_id, RESTRICT"
+  vpn_peers ||--o{ vpn_peer_events : "peer_id, CASCADE"
+  vpn_peers ||--o{ vpn_sessions : "peer_id, RESTRICT (one open)"
+  vpn_nodes ||--o{ agent_commands : "node_id, CASCADE"
+  users |o--o{ ip_pools : "created_by, SET NULL"
+  vpn_node_engines {
+    uuid node_id PK, FK
+    text kind "amneziawg"
+    bytea server_public_key "32 bytes"
+    int listen_port
+    cidr ipv4_subnet "must equal the pool"
+    jsonb params "AmneziaWG parameters"
+    timestamptz reported_at
+  }
+  ip_pools {
+    uuid id PK
+    uuid node_id FK "unique with family"
+    smallint family "4"
+    cidr cidr "/16-/29, private"
+    uuid created_by FK "nullable"
+  }
+  vpn_peers {
+    uuid id PK "connection ID, Agent peer_id"
+    uuid user_id FK
+    uuid device_id FK
+    uuid device_key_id FK
+    uuid node_id FK
+    uuid pool_id FK
+    inet address "/32, unique among live peers of the pool"
+    text status "provisioning|active|revoking|revoked|failed"
+    bigint generation
+    bigint applied_generation
+    text revoke_reason
+    text last_error
+    timestamptz activated_at
+    timestamptz revoke_requested_at
+    timestamptz revoked_at "starts the 24 h quarantine"
+  }
+  vpn_peer_events {
+    bigint id PK
+    uuid peer_id FK
+    text event
+    text from_status
+    text to_status
+    bigint generation
+    text detail
+  }
+  agent_commands {
+    uuid id PK "command_id"
+    uuid node_id FK
+    text kind "ensure_peer|revoke_peer|reconcile"
+    bytea message "ConnectResponse"
+    text status "pending|sent|completed|expired"
+    timestamptz expires_at
+    text sent_by "gateway ID"
+    bytea result "CommandResult"
+  }
+  vpn_sessions {
+    uuid id PK
+    uuid peer_id FK
+    uuid user_id FK
+    uuid device_id FK
+    uuid node_id FK
+    timestamptz started_at
+    timestamptz last_handshake_at
+    timestamptz ended_at
+    text end_reason "timeout|peer_revoked"
+  }
+```
+
+`vpn_peers` history is kept; `agent_commands` rows are pruned after 24 h.
+
 ## Planned domain model
 
 **Design only.** Columns are finalised in each phase's migration, and the
-diagram is updated in the same change. Phase 2, Phase 3 and Phase 4 entities
+diagram is updated in the same change. Phases 2 to 5 entities
 are implemented (see above); the implemented model adds token, MFA and
 recovery-code tables, `plan_prices` and `idempotency_keys`, and
 `audit_logs.actor_id` and `subscription_history.actor_id` have no foreign key.
 Phase 4 replaced the planned `vpn_node_health` and `vpn_node_capacity` with
 `vpn_node_status` (live state), `vpn_node_heartbeats` (samples) and the
 capacity columns `max_peers` and `bandwidth_mbps` on `vpn_nodes`, and added
-`vpn_node_enrolment_tokens` and `vpn_node_certificates`.
+`vpn_node_enrolment_tokens` and `vpn_node_certificates`. Phase 5 implemented
+`ip_pools`, `vpn_peers` and `vpn_sessions` and replaced the planned
+`vpn_allocations`, `ip_allocations`, `provisioning_jobs` and
+`provisioning_events`: the node and address live on `vpn_peers`, the jobs
+use the durable queue, and the history is `vpn_peer_events`. It added
+`vpn_node_engines` and `agent_commands`.
 
 ```mermaid
 erDiagram

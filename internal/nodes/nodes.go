@@ -110,7 +110,7 @@ const (
 
 // Limits (mirrored by CHECK constraints in migration 00011).
 const (
-	MaxPeers        = 100_000
+	MaxPeers        = 20_000
 	MaxBandwidth    = 1_000_000
 	maxReasonLength = 500
 	maxCityLength   = 100
@@ -151,6 +151,9 @@ type Node struct {
 	Status              Status
 	// Latest is the most recent heartbeat sample (nil before the first).
 	Latest *HeartbeatSample
+	// Engine is what the Agent last reported about its VPN engine (nil
+	// until it does).
+	Engine *Engine
 }
 
 // Status is a node's live state.
@@ -411,11 +414,13 @@ const nodeColumns = `
 	s.health, s.health_reason, s.health_changed_at, s.consecutive_ok, s.last_heartbeat_at,
 	s.agent_version, s.capabilities,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
-	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds`
+	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds,
+	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.params, e.reported_at`
 
 const nodeFrom = `
 	FROM vpn_nodes n
 	JOIN vpn_node_status s ON s.node_id = n.id
+	LEFT JOIN vpn_node_engines e ON e.node_id = n.id
 	LEFT JOIN LATERAL (
 		SELECT * FROM vpn_node_heartbeats hb WHERE hb.node_id = n.id ORDER BY hb.received_at DESC, hb.id DESC LIMIT 1
 	) h ON true`
@@ -429,15 +434,28 @@ func scanNode(row pgx.Row) (*Node, error) {
 		cpu                               *float32
 		memUsed, memTotal, rx, tx, uptime *int64
 		peers                             *int32
+		engKind                           *string
+		engKey, engParams                 []byte
+		engPort                           *int32
+		engAt                             *time.Time
+		engSubnet                         *netip.Prefix
 	)
 	err := row.Scan(&n.ID, &n.Name, &n.CountryCode, &n.City, &n.RegionCode, &n.PublicHost, &n.VPNPort, &n.MaxPeers,
 		&n.BandwidthMbps, &n.EnrolmentStatus, &n.EnrolledAt, &n.AdminState, &n.AdminStateReason,
 		&n.AdminStateChangedAt, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt,
 		&n.Status.Health, &n.Status.HealthReason, &n.Status.HealthChangedAt, &n.Status.ConsecutiveOK,
 		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
-		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime)
+		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime,
+		&engKind, &engKey, &engPort, &engSubnet, &engParams, &engAt)
 	if err != nil {
 		return nil, err
+	}
+	if engKind != nil {
+		params, err := DecodeEngineParams(engParams)
+		if err != nil {
+			return nil, fmt.Errorf("nodes: stored engine parameters: %w", err)
+		}
+		n.Engine = &Engine{Kind: *engKind, ServerPublicKey: engKey, ListenPort: int(*engPort), IPv4Subnet: *engSubnet, Params: params, ReportedAt: *engAt}
 	}
 	if receivedAt != nil {
 		n.Latest = &HeartbeatSample{

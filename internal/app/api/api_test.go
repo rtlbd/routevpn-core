@@ -260,7 +260,7 @@ func TestOpenAPIErrorCodesMatchCatalogue(t *testing.T) {
 		string(httpx.CodeRateLimited), string(httpx.CodeInternal), string(httpx.CodeServiceUnavailable),
 		string(httpx.CodeTimeout), string(httpx.CodeInvalidLogin), string(httpx.CodeAccountSuspended),
 		string(httpx.CodeInvalidToken), string(httpx.CodeInvalidMFACode), string(httpx.CodeMFAEnrollmentRequired),
-		string(httpx.CodeSubscriptionRequired), string(httpx.CodeDeviceLimitReached),
+		string(httpx.CodeSubscriptionRequired), string(httpx.CodeDeviceLimitReached), string(httpx.CodeNoServerAvailable),
 	}
 	sort.Strings(got)
 	sort.Strings(want)

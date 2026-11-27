@@ -12,7 +12,7 @@ ADR-NNNN*.
 | [0003](0003-postgresql-job-queue.md) | PostgreSQL-backed durable job queue | Accepted |
 | [0004](0004-migrations-with-goose-and-separate-migrate-binary.md) | Migrations with goose and a separate migrate binary | Accepted |
 | [0005](0005-configuration-via-environment-and-secret-files.md) | Configuration via environment variables and secret files | Accepted |
-| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (verification pending) |
+| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (3x-ui v3.10.0 verified 2026-11-27, with listed gaps) |
 | [0007](0007-client-generated-keys.md) | Client-generated WireGuard/AWG keys | Accepted |
 | [0008](0008-health-readiness-and-ops-listener.md) | Health, readiness and a separate ops listener | Accepted |
 | [0009](0009-repository-structure.md) | Repository structure deviations | Accepted |
@@ -25,5 +25,6 @@ ADR-NNNN*.
 | [0016](0016-entitlement-snapshots-expiry-and-revocation-outbox.md) | Entitlement snapshots, scheduled expiry and the revocation outbox | Accepted |
 | [0017](0017-node-gateway-and-node-pki.md) | A separate node gateway and a private PKI for node identity | Accepted |
 | [0018](0018-agent-protocol-tooling.md) | Agent protocol tooling: protobuf, buf and committed generated code | Accepted |
+| [0019](0019-agent-command-mailbox.md) | Agent commands through a PostgreSQL mailbox | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

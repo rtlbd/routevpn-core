@@ -12,14 +12,16 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
-	"google.golang.org/grpc/status"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
@@ -31,6 +33,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
@@ -46,6 +49,7 @@ type Gateway struct {
 	srv *grpc.Server
 	ln  net.Listener
 	log *slog.Logger
+	hub *hub
 }
 
 // Options are the gateway's dependencies.
@@ -58,9 +62,24 @@ type Options struct {
 	Limiter    ratelimit.Hitter
 	Log        *slog.Logger
 	Registerer prometheus.Registerer
+	// Pool, Sessions and ID serve the Connect stream: the command mailbox,
+	// handshake telemetry, and this gateway's identity in vpn_node_status.
+	Pool     *pgxpool.Pool
+	Sessions HandshakeRecorder
+	ID       string
 }
 
-var errNoStreams = status.Error(codes.Unimplemented, "streaming calls are not supported")
+// NewID returns a gateway identity: the host name and a random suffix.
+func NewID() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "nodegw"
+	}
+	if len(host) > 150 {
+		host = host[:150]
+	}
+	return host + "-" + uuid.NewString()[:8]
+}
 
 // New binds the listener and builds the gRPC server.
 func New(o Options) (*Gateway, *metrics, error) {
@@ -78,7 +97,11 @@ func New(o Options) (*Gateway, *metrics, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	s := &server{nodes: o.Nodes, limiter: o.Limiter, log: o.Log, metrics: m}
+	if o.ID == "" {
+		o.ID = NewID()
+	}
+	h := newHub(o.ID, o.Pool, o.Nodes, o.Sessions, o.Log, m)
+	s := &server{nodes: o.Nodes, limiter: o.Limiter, log: o.Log, metrics: m, hub: h}
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(serverTLS(reloader, o.ClientCAs))),
 		grpc.MaxRecvMsgSize(maxMessageBytes),
@@ -92,18 +115,14 @@ func New(o Options) (*Gateway, *metrics, error) {
 			MaxConnectionAge: time.Hour, MaxConnectionAgeGrace: 30 * time.Second,
 		}),
 		grpc.ChainUnaryInterceptor(s.unaryInterceptor),
-		// The protocol has no streaming methods yet (Connect arrives with
-		// provisioning); refuse any stream before it reaches a handler.
-		grpc.StreamInterceptor(func(any, grpc.ServerStream, *grpc.StreamServerInfo, grpc.StreamHandler) error {
-			return errNoStreams
-		}),
+		grpc.ChainStreamInterceptor(s.streamInterceptor),
 	)
 	agentv1.RegisterAgentServiceServer(srv, s)
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", o.Addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("node gateway: listen on %s: %w", o.Addr, err)
 	}
-	return &Gateway{srv: srv, ln: ln, log: o.Log}, m, nil
+	return &Gateway{srv: srv, ln: ln, log: o.Log, hub: h}, m, nil
 }
 
 // Addr returns the bound address.
@@ -114,14 +133,21 @@ func (g *Gateway) Addr() net.Addr { return g.ln.Addr() }
 func (g *Gateway) Serve(ctx context.Context, shutdown time.Duration) error {
 	errCh := make(chan error, 1)
 	go func() {
-		g.log.Info("grpc server listening", slog.String("addr", g.ln.Addr().String()))
+		g.log.Info("grpc server listening", slog.String("addr", g.ln.Addr().String()), slog.String("gateway_id", g.hub.id))
 		errCh <- g.srv.Serve(g.ln)
 	}()
+	hubCtx, stopHub := context.WithCancel(context.WithoutCancel(ctx))
+	hubDone := make(chan struct{})
+	go func() { defer close(hubDone); g.hub.run(hubCtx) }()
+	defer func() { stopHub(); <-hubDone }()
 	select {
 	case err := <-errCh:
 		return fmt.Errorf("node gateway: %w", err)
 	case <-ctx.Done():
 	}
+	// Agent streams never end on their own: close them so the graceful stop
+	// only waits for in-flight unary calls. Agents reconnect elsewhere.
+	g.hub.closeAll()
 	done := make(chan struct{})
 	go func() { g.srv.GracefulStop(); close(done) }()
 	select {
@@ -183,9 +209,14 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	sess, err := sessions.NewService(pool, reg)
+	if err != nil {
+		return err
+	}
 	g, m, err := New(Options{
 		Addr: gw.Addr, CertFile: gw.TLSCertFile, KeyFile: gw.TLSKeyFile, ClientCAs: roots,
 		Nodes: svc, Limiter: ratelimit.New(vk, reg), Log: log, Registerer: reg,
+		Pool: pool, Sessions: sess,
 	})
 	if err != nil {
 		return err

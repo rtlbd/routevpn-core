@@ -63,8 +63,7 @@ Hooks called by the users module in its transaction:
 
 ## Revocation outbox
 
-Peers on VPN nodes do not exist before Phase 5. Phase 3 implements the
-producer side: every change that must remove access enqueues a
+Phase 3 implements the producer side: every change that must remove access enqueues a
 `vpn.revoke_peers` job **in the same transaction** (it exists if and only if
 the change commits), on the dedicated queue `provisioning`, priority 50:
 
@@ -77,11 +76,11 @@ the change commits), on the dedicated queue `provisioning`, priority 50:
 | account suspended | user | `account_suspended` |
 | account deleted | user | `account_deleted` |
 
-No worker consumes the `provisioning` queue yet (workers poll `default` and
-only claim kinds they have handlers for), so these jobs wait durably. The
-Phase 5 handler removes the target's peers from every node and must be a
-no-op for targets without peers, which covers everything queued before
-Phase 5. The job-backlog alert excludes this queue until then.
+Since Phase 5 the worker consumes the `provisioning` queue. The handler
+revokes the target's live peers that were created before the request, on
+every node ([vpn-provisioning.md](vpn-provisioning.md#revocation-fan-out-vpnrevoke_peers)).
+Targets without peers, including everything queued before Phase 5, are
+done at once.
 
 ## API
 
@@ -94,8 +93,9 @@ Phase 5. The job-backlog alert excludes this queue until then.
 | `GET /api/v1/admin/users/{userID}/devices`, `GET /api/v1/admin/devices/{id}` | `devices:read` |
 | `POST /api/v1/admin/devices/{id}/revoke` | `devices:revoke` |
 
-`last_seen_at` is in the model but not tracked yet: it will come from
-session telemetry in Phase 5.
+`last_seen_at` is the latest handshake reported for any of the device's
+peers (session telemetry, [sessions.md](sessions.md)). It stays null until
+the device first connects.
 
 ## Audit and metrics
 

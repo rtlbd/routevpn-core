@@ -13,8 +13,8 @@ and `description`, and the entitlement it grants:
 | `duration_days` | length of one subscription period | 1–3660 |
 | `device_limit` | maximum active devices | 1–100 |
 | `bandwidth_limit_bytes` | data per subscription period; `null` = unlimited | > 0 |
-| `tier` | node tier for node selection (Phase 5) | `^[a-z][a-z0-9_-]{0,31}$`, default `standard` |
-| `allowed_regions` | regions such as `sg`, `us-east`; empty = every region (Phase 5) | ≤ 50, normalised, sorted, unique |
+| `tier` | node tier for node selection (stored; not used yet: nodes have no tier) | `^[a-z][a-z0-9_-]{0,31}$`, default `standard` |
+| `allowed_regions` | regions such as `sg`, `us-east`; empty = every region (enforced by the scheduler since Phase 5) | ≤ 50, normalised, sorted, unique |
 | `prices` | one integer amount in minor units per ISO 4217 currency | ≤ 20 currencies, 0–10¹² |
 | `public` | listed in the public catalogue | default `true` |
 | `status` | `active` or `archived` | |
@@ -38,8 +38,9 @@ repeats every rule as a CHECK constraint
   Editing a plan therefore never changes an existing contract (tested). The
   grant reads the plan `FOR SHARE`, so an edit cannot interleave with the
   snapshot.
-- Bandwidth enforcement needs the usage ledger (Phase 6) and regions/tiers
-  need node selection (Phase 5); Phase 3 stores and snapshots them.
+- Bandwidth enforcement needs the usage ledger (Phase 6). Allowed regions
+  are enforced by the scheduler (Phase 5). Tiers are stored and snapshotted
+  but not used for node selection yet, because nodes have no tier.
 
 ## API
 

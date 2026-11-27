@@ -100,6 +100,7 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/admin/subscriptions` | grant a subscription |
 | `POST /api/v1/admin/subscriptions/{subscriptionID}/extend` | extend a subscription |
 | `POST /api/v1/admin/nodes` | add a VPN node (Phase 4) |
+| `POST /api/v1/vpn/connect` | connect a device (Phase 5). A replay returns the stored response; a new key returns the device's current connection (`200`) unless it must move. |
 
 `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` is deliberately **not**
 in this list: its response holds the plaintext enrolment token, a secret

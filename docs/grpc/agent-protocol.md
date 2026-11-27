@@ -1,8 +1,10 @@
 # Agent Protocol (Core ↔ RouteVPN Agent)
 
-- **Status:** v1 partially implemented (Phase 4): `RegisterNode`,
-  `RenewCertificate` and `Heartbeat`. The `Connect` stream and the peer
-  commands are added in Phase 5 as additive changes.
+- **Status:** v1 is implemented on the Core side:
+  - Phase 4: `RegisterNode`, `RenewCertificate` and `Heartbeat`.
+  - Phase 5: the `Connect` stream with `EnsurePeer`, `RevokePeer`,
+    `Reconcile`, events, and the heartbeat's `EngineInfo`. These were
+    additive changes; `buf breaking` checks them against `main`.
 - **Contract (canonical):** [`api/proto/routevpn/agent/v1/agent.proto`](../../api/proto/routevpn/agent/v1/agent.proto),
   linted with `buf` (`STANDARD` rules). Generated Go code is committed under
   `api/gen/go/routevpn/agent/v1` (package `agentv1`) and checked for drift in
@@ -23,10 +25,13 @@
   A node can never act as another node.
 - Message size limit 4 MiB in both directions, at most 64 concurrent
   streams per connection, handshake timeout 10 s, server-side deadline 10 s
-  per call. Keepalive: the server pings every 30 s; client pings more often
+  per unary call (the `Connect` stream has no deadline; only its
+  authentication is bounded). Keepalive: the server pings every 30 s; client pings more often
   than every 10 s are refused. Connections are closed after one hour (with
   30 s grace) so Agents spread across gateway replicas; Agents reconnect.
-- Streaming calls are refused (`UNIMPLEMENTED`) until Phase 5.
+- `Connect` is authenticated like the unary calls, once when the stream
+  opens. The gateway re-checks the certificate every 20 s and closes the
+  stream if it was revoked. Any other streaming method is `UNIMPLEMENTED`.
 - Enrolment, certificates and keys: [node-registration.md](node-registration.md),
   [certificate-management.md](../security/certificate-management.md).
 
@@ -44,19 +49,51 @@ not routed through Nginx):
 4. On errors the Agent retries with exponential backoff (1 s → 60 s, with
    jitter).
 
-Phase 5 adds the bidirectional `Connect` stream: the Core pushes commands on
-it (`EnsurePeer`, `RevokePeer`, `GetPeer`, `ListPeers`, `GetStatistics`,
-`Reconcile`, see [command-reference.md](command-reference.md)) and the Agent
-replies with results and events. Commands in flight during a disconnect are
-retried by the Core's durable jobs; they are idempotent.
+5. `Connect` once enrolled, kept open and reopened with the same backoff.
+   - **Commands.** The Core sends `ConnectResponse` messages, each one
+     command with a `command_id` and a `deadline`
+     ([command-reference.md](command-reference.md)). The Agent answers
+     every command with exactly one `CommandResult` carrying the same
+     `command_id`. It applies commands in the order received.
+   - **Events.** The Agent sends `Event`s on the same stream: handshakes,
+     engine restarts and drift.
+   - **One stream per node.** A new stream from the same node replaces the
+     old one, on any gateway; the old one ends with `ABORTED`. On gateway
+     shutdown, streams end with `UNAVAILABLE`.
+   - **Reconcile on open.** Every stream open queues a reconciliation of
+     the node (`agent_connected`, debounced to 10 s).
 
-## Methods (Phase 4)
+Commands in flight during a disconnect expire after their 20 s deadline and
+are retried by the Core's durable jobs; they are idempotent. How commands
+travel between workers and gateways:
+[ADR-0019](../architecture/architecture-decisions/0019-agent-command-mailbox.md).
+
+### Engine info (`HeartbeatRequest.engine`)
+
+An Agent that serves peers sends `EngineInfo` in its heartbeats and
+advertises the capability `peers.v1`.
+
+| Field | Rule |
+|---|---|
+| `kind` | `amneziawg` |
+| `server_public_key` | 32 bytes |
+| `listen_port` | 1–65535; the port clients connect to is the node's `vpn_port`, set by the operator |
+| `ipv4_subnet` | The engine's IPv4 tunnel subnet in CIDR form (no host bits). The node gets peers only while its Core IP pool equals it. |
+| `params` | AmneziaWG client parameters by configuration-file key: `Jc`, `Jmin`, `Jmax`, `S1`, `S2` (required), `S3`, `S4`, `H1`–`H4`, `I1`–`I5` (optional). The rules are in [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#parameter-rules-as-enforced-by-3x-ui-v3100-and-by-the-core); any other key is rejected. |
+
+- **An invalid `EngineInfo` rejects the whole heartbeat** with
+  `INVALID_ARGUMENT`, and the stored engine info is kept. Missed
+  heartbeats then make the node unhealthy, which takes it out of
+  scheduling.
+- **A heartbeat without `engine`** keeps the last reported one.
+
+## Unary methods
 
 | Method | Client certificate | Request | Response |
 |---|---|---|---|
 | `RegisterNode` | not required | `enrolment_token`, `csr_der` (PKCS#10, ECDSA P-256/P-384 or Ed25519), `agent_version`, `capabilities` | `node_id`, `certificate` (leaf DER, chain DER, `not_after`, `renew_after`), `heartbeat_interval` |
 | `RenewCertificate` | required | `csr_der` for a **new** key pair | `certificate` |
-| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities` | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
+| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities`, `engine` (optional, see above) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
 
 The Core ignores everything in a CSR except its public key: subject, SANs
 and extensions of the issued certificate are set by the Core.
@@ -85,17 +122,27 @@ its administrative state, so a node in `maintenance` or `draining` knows it
   allowed within v1; field numbers are never reused.
 - `RegisterNodeRequest` and `HeartbeatRequest` carry `agent_version` and
   `capabilities`. The gateway rejects Agents below `NODEGW_MIN_AGENT_VERSION`
-  (semantic versions; a pre-release sorts before its release). Phase 5 will
-  not send commands an Agent did not advertise.
+  (semantic versions; a pre-release sorts before its release).
+- **Peer commands need `peers.v1`.** The Core places peers only on nodes
+  whose Agent advertises `peers.v1` (and reports `EngineInfo`). It sends
+  peer commands only to those nodes' peers.
 
 ## Observability
 
-- Gateway metrics: `routevpn_nodegw_requests_total{method,code}`,
-  `routevpn_nodegw_request_duration_seconds{method}`,
-  `routevpn_nodegw_certificate_expiry_timestamp_seconds{certificate}`; node
-  metrics in [modules/nodes.md](../modules/nodes.md#audit-and-metrics).
+- Gateway metrics:
+  - `routevpn_nodegw_requests_total{method,code}`;
+  - `routevpn_nodegw_request_duration_seconds{method}`;
+  - `routevpn_nodegw_certificate_expiry_timestamp_seconds{certificate}`;
+  - `routevpn_nodegw_streams` (open `Connect` streams on this gateway);
+  - `routevpn_nodegw_stream_messages_total{type}` (`result`,
+    `peer_handshakes`, `engine_restarted`, `peer_drift`, `unknown`).
+
+  Node metrics are in [modules/nodes.md](../modules/nodes.md#audit-and-metrics);
+  provisioning metrics in [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#metrics).
 - Every call is logged with method, status code, duration, remote address
   and node ID (successful heartbeats at debug level). Request bodies are
   never logged: they carry enrolment tokens and CSRs.
-- Phase 5 commands will carry the originating job's correlation ID in
-  metadata (`x-correlation-id`).
+- Stream opens and closes are logged with the node ID. Commands are
+  identified by `command_id` (`agent_commands.id`). The originating job's
+  correlation ID is **not** sent to the Agent yet; the worker logs it with
+  the job.

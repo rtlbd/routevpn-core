@@ -63,6 +63,8 @@ type Config struct {
 	Email     EmailConfig
 	// NodeGateway is loaded for ComponentNodeGateway only.
 	NodeGateway NodeGatewayConfig
+	// VPNClient is loaded for ComponentAPI only.
+	VPNClient VPNClientConfig
 }
 
 // LogConfig configures structured logging.
@@ -211,6 +213,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadHTTP(l, &c)
 		loadValkey(l, &c)
 		loadAuth(l, &c)
+		loadVPNClient(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)
@@ -301,7 +304,8 @@ func loadWorker(l *loader, c *Config) {
 		BackoffMax:      l.duration("WORKER_BACKOFF_MAX", 30*time.Minute, time.Second, 7*24*time.Hour),
 	}
 	if len(c.Worker.Queues) == 0 {
-		c.Worker.Queues = []string{"default"}
+		// "provisioning" carries the VPN peer jobs (Phase 5).
+		c.Worker.Queues = []string{"default", "provisioning"}
 	}
 	if c.Worker.ID == "" || len(c.Worker.ID) > 200 {
 		l.errorf("WORKER_ID must be 1-200 characters")

@@ -18,6 +18,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
 // Deps are the services behind the v1 endpoints.
@@ -32,6 +33,7 @@ type Deps struct {
 	Subscriptions *subscriptions.Service
 	Devices       *devices.Service
 	Nodes         *nodes.Service
+	VPN           *vpn.Service
 	// Idempotency stores Idempotency-Key records for the POST endpoints
 	// listed in idempotentRoutes.
 	Idempotency *idempotency.Store
@@ -112,6 +114,14 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/nodes/{nodeID}/certificates", admin.PermNodesRead, h.adminListNodeCertificates},
 		{http.MethodPost, "/nodes/{nodeID}/certificates/{certificateID}/revoke", admin.PermNodesEnrol, h.adminRevokeNodeCertificate},
 		{http.MethodGet, "/nodes/{nodeID}/heartbeats", admin.PermNodesRead, h.adminListNodeHeartbeats},
+		{http.MethodGet, "/nodes/{nodeID}/ip-pool", admin.PermNodesRead, h.adminGetNodePool},
+		{http.MethodPut, "/nodes/{nodeID}/ip-pool", admin.PermNodesWrite, h.adminSetNodePool},
+		{http.MethodPost, "/nodes/{nodeID}/reconcile", admin.PermNodesWrite, h.adminReconcileNode},
+
+		{http.MethodGet, "/peers", admin.PermPeersRead, h.adminListPeers},
+		{http.MethodGet, "/peers/{peerID}", admin.PermPeersRead, h.adminGetPeer},
+		{http.MethodPost, "/peers/{peerID}/revoke", admin.PermPeersRevoke, h.adminRevokePeer},
+		{http.MethodGet, "/vpn-sessions", admin.PermPeersRead, h.adminListVPNSessions},
 	}
 }
 
@@ -125,6 +135,7 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/subscriptions":                         true,
 	"POST /api/v1/admin/subscriptions/{subscriptionID}/extend": true,
 	"POST /api/v1/admin/nodes":                                 true,
+	"POST /api/v1/vpn/connect":                                 true,
 	// Not POST .../enrolment-token: its response holds a secret that must
 	// never be stored.
 }
@@ -196,6 +207,13 @@ func Mount(r chi.Router, d Deps) {
 			r.Patch("/devices/{deviceID}", h.wrap(h.updateDevice))
 			r.Delete("/devices/{deviceID}", h.wrap(h.revokeDevice))
 			r.Method(http.MethodPost, "/devices/{deviceID}/keys", idem(http.MethodPost, "/api/v1/devices/{deviceID}/keys", h.wrap(h.rotateDeviceKey)))
+
+			r.Get("/vpn/servers", h.wrap(h.vpnServers))
+			r.Method(http.MethodPost, "/vpn/connect", idem(http.MethodPost, "/api/v1/vpn/connect", h.wrap(h.vpnConnect)))
+			r.Post("/vpn/disconnect", h.wrap(h.vpnDisconnect))
+			r.Get("/vpn/connections", h.wrap(h.vpnListConnections))
+			r.Get("/vpn/connections/{connectionID}", h.wrap(h.vpnGetConnection))
+			r.Get("/vpn/sessions", h.wrap(h.vpnSessions))
 		})
 
 		// Public catalogue.

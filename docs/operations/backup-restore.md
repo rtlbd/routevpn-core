@@ -42,9 +42,17 @@ docker compose up -d --wait
 ```
 
 After restoring to an earlier point in time, node state may be ahead of the
-database (peers created after the backup). Phase 5's ReconcileNode jobs
-converge nodes back to the database state. Run reconciliation for all nodes
-right after a restore.
+database. Reconciliation converges nodes back to the database state:
+- Agents reconnecting queue it on their own;
+- run it for every node with `POST /api/v1/admin/nodes/{id}/reconcile`
+  right after a restore.
+
+**Revocations made after the backup are lost with the restore.** Devices
+revoked, keys rotated, subscriptions ended and accounts suspended after the
+backup time are live again in the restored database, and reconciliation
+would put their peers back on the nodes. Before re-enabling nodes:
+- re-apply those changes from the audit log and the application logs;
+- disable nodes, or keep the API closed, until that is done.
 
 ## Testing
 

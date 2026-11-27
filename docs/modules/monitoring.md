@@ -109,9 +109,18 @@ deletes heartbeat samples older than 7 days and enrolment tokens that
 expired more than 7 days ago. A node recovers after 3 consecutive good
 heartbeats.
 
-Planned metrics, added with their modules: gRPC client metrics for Core →
-Agent commands and node capacity gauges (Phase 5 provisioning), provisioning
-success/failure counters (Phase 5), usage collection lag (Phase 6).
+Phase 5 metrics:
+- provisioning: `routevpn_vpn_peer_transitions_total{status}` and
+  `routevpn_vpn_agent_commands_total{kind,outcome}`;
+- sessions: `routevpn_vpn_sessions_opened_total`,
+  `routevpn_vpn_handshakes_ignored_total{reason}` and
+  `routevpn_vpn_sessions_open`;
+- node gateway: `routevpn_nodegw_streams` and
+  `routevpn_nodegw_stream_messages_total{type}`.
+
+Details are in [vpn-provisioning.md](vpn-provisioning.md#metrics) and
+[sessions.md](sessions.md#metrics). Planned: usage collection lag
+(Phase 6).
 
 ## Alerting
 

@@ -24,7 +24,7 @@
 5. `migrate version`: it must not be ahead of the image. If it is, deploy the
    matching newer image.
 6. `up -d --wait`, smoke tests, DNS cutover.
-7. Trigger ReconcileNode for all nodes (Phase 5+). Review dead jobs.
+7. Reconcile every node: Agents reconnecting queue it on their own (`agent_connected`); for a node that stays connected use `POST /api/v1/admin/nodes/{id}/reconcile`. Review dead jobs.
 
 ## Objectives (targets, unvalidated)
 

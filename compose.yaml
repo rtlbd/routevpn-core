@@ -140,6 +140,9 @@ services:
       AUTH_ACCESS_TOKEN_TTL: ${AUTH_ACCESS_TOKEN_TTL:-15m}
       AUTH_REFRESH_TOKEN_TTL: ${AUTH_REFRESH_TOKEN_TTL:-720h}
       AUTH_SESSION_MAX_AGE: ${AUTH_SESSION_MAX_AGE:-2160h}
+      VPN_CLIENT_DNS: ${VPN_CLIENT_DNS:-1.1.1.1,1.0.0.1}
+      VPN_CLIENT_MTU: ${VPN_CLIENT_MTU:-1280}
+      VPN_CLIENT_KEEPALIVE: ${VPN_CLIENT_KEEPALIVE:-25}
     secrets: [jwt_private_key, totp_encryption_key]
     networks: [backend, edge]
     stop_grace_period: 30s

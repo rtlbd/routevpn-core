@@ -75,12 +75,17 @@ func (r RevokePeers) validate() error {
 // EnqueueRevokePeers adds a revocation job in db's transaction, so the job
 // exists if and only if the change that requires it commits.
 func EnqueueRevokePeers(ctx context.Context, db database.DBTX, r RevokePeers) error {
-	if r.RequestedAt.IsZero() {
-		r.RequestedAt = time.Now().UTC().Truncate(time.Microsecond)
-	}
 	if err := r.validate(); err != nil {
 		return err
 	}
+	if r.RequestedAt.IsZero() {
+		// The database clock: the handler compares it with peers'
+		// created_at, which is database time too.
+		if err := db.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&r.RequestedAt); err != nil {
+			return err
+		}
+	}
+	r.RequestedAt = r.RequestedAt.UTC().Truncate(time.Microsecond)
 	_, err := queue.Enqueue(ctx, db, queue.EnqueueParams{
 		Kind:        KindRevokePeers,
 		Queue:       Queue,
@@ -98,9 +103,24 @@ const KindReconcileNode = "vpn.reconcile_node"
 
 // Reconciliation reasons.
 const (
-	ReconcileNodeRecovered  = "node_recovered"
-	ReconcileNodeReEnrolled = "node_re_enrolled"
+	ReconcileNodeRecovered       = "node_recovered"
+	ReconcileNodeReEnrolled      = "node_re_enrolled"
+	ReconcileNodePeriodic        = "periodic"
+	ReconcileNodeEngineRestarted = "engine_restarted"
+	ReconcileNodePeerDrift       = "peer_drift"
+	ReconcileNodeAdmin           = "admin"
+	// ReconcileNodeSuperseded follows a reconciliation whose snapshot
+	// changed while the Agent applied it.
+	ReconcileNodeSuperseded = "snapshot_superseded"
+	// ReconcileNodeAgentConnected runs whenever an Agent opens its stream.
+	ReconcileNodeAgentConnected = "agent_connected"
 )
+
+var validReconcileReasons = map[string]bool{
+	ReconcileNodeRecovered: true, ReconcileNodeReEnrolled: true, ReconcileNodePeriodic: true,
+	ReconcileNodeEngineRestarted: true, ReconcileNodePeerDrift: true, ReconcileNodeAdmin: true,
+	ReconcileNodeSuperseded: true, ReconcileNodeAgentConnected: true,
+}
 
 // ReconcileNode is the payload of a vpn.reconcile_node job.
 type ReconcileNode struct {
@@ -113,10 +133,27 @@ type ReconcileNode struct {
 // for the same node and reason requested at the same instant are
 // deduplicated.
 func EnqueueReconcileNode(ctx context.Context, db database.DBTX, r ReconcileNode) error {
+	return enqueueReconcileNode(ctx, db, r, time.Time{})
+}
+
+// EnqueueReconcileNodeDebounced queues a reconciliation at the end of the
+// current window (database clock, like the queue's run_at). Requests in one
+// window share one job, and that job runs after all of them, so no request
+// is lost to deduplication.
+func EnqueueReconcileNodeDebounced(ctx context.Context, db database.DBTX, nodeID uuid.UUID, reason string, window time.Duration) error {
+	var now time.Time
+	if err := db.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return err
+	}
+	at := now.UTC().Truncate(window).Add(window)
+	return enqueueReconcileNode(ctx, db, ReconcileNode{NodeID: nodeID, Reason: reason, RequestedAt: at}, at)
+}
+
+func enqueueReconcileNode(ctx context.Context, db database.DBTX, r ReconcileNode, runAt time.Time) error {
 	if r.NodeID == uuid.Nil {
 		return fmt.Errorf("%w: nil node id", ErrInvalidRevocation)
 	}
-	if r.Reason != ReconcileNodeRecovered && r.Reason != ReconcileNodeReEnrolled {
+	if !validReconcileReasons[r.Reason] {
 		return fmt.Errorf("%w: unknown reconcile reason %q", ErrInvalidRevocation, r.Reason)
 	}
 	if r.RequestedAt.IsZero() {
@@ -130,6 +167,7 @@ func EnqueueReconcileNode(ctx context.Context, db database.DBTX, r ReconcileNode
 		Priority:       20,
 		MaxAttempts:    50,
 		Timeout:        5 * time.Minute,
+		RunAt:          runAt,
 		IdempotencyKey: fmt.Sprintf("%s:%s:%d", r.NodeID, r.Reason, r.RequestedAt.UnixMicro()),
 	})
 	return err

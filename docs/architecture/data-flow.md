@@ -48,7 +48,7 @@ A stale worker whose lease expired cannot overwrite the result of a newer
 attempt. Every completion is fenced on `(id, locked_by, attempts)`
 (`ErrLeaseLost`).
 
-## 3. Peer provisioning (planned, Phase 5)
+## 3. Peer provisioning (Phase 5)
 
 ```mermaid
 sequenceDiagram
@@ -56,22 +56,29 @@ sequenceDiagram
   participant API
   participant DB as PostgreSQL
   participant W as Worker
+  participant G as Node gateway
   participant AG as Agent (node)
   participant X as 3x-ui
-  A->>API: POST /api/v1/vpn/connect {device_id, Idempotency-Key}
-  API->>API: authZ, subscription active? device owned + not revoked?
-  API->>DB: tx: scheduler picks node, IPAM allocates IP,<br/>vpn_peers(state=requested), enqueue ProvisionPeer
-  API-->>A: 202 {peer_id, state: requested}
-  W->>DB: claim ProvisionPeer
-  W->>AG: EnsurePeer(peer_id, public_key, allowed_ips, generation) [mTLS]
-  AG->>X: create/update AWG client (idempotent by peer_id)
-  AG-->>W: applied (generation)
-  W->>DB: vpn_peers.state=active
-  A->>API: GET /api/v1/vpn/connect/{peer_id}
-  API-->>A: client config (server public key, endpoint, IP, AWG params; no private key)
-  Note over A,AG: Client generated its own key pair. Only the public key ever left the device.
-  AG-->>API: StreamEvents: handshake observed → vpn_sessions
+  AG->>G: Connect stream (mTLS, outbound from the node)
+  A->>API: POST /api/v1/vpn/connect {device_id} (Idempotency-Key)
+  API->>DB: tx: account, subscription, device, key checks;<br/>scheduler picks and locks a node, IPAM allocates an address,<br/>vpn_peers(provisioning), enqueue vpn.provision_peer
+  API-->>A: 201 {id, status: provisioning}
+  W->>DB: claim vpn.provision_peer
+  W->>DB: insert agent_commands (EnsurePeer, generation)
+  G->>DB: claim the node's pending commands
+  G->>AG: EnsurePeer(peer_id, public_key, allowed_ips, generation)
+  AG->>X: create/update the AWG client (public key only)
+  AG-->>G: CommandResult OK (applied_generation)
+  G->>DB: store the result
+  W->>DB: read the result; vpn_peers.status = active
+  A->>API: GET /api/v1/vpn/connections/{id}
+  API-->>A: config (server public key, endpoint, address, AWG params; no private key)
+  Note over A,AG: The client generated its own key pair. Only the public key ever left the device.
+  AG-->>G: Event PeerHandshakes → vpn_sessions
 ```
+
+Revocation follows the same path with `RevokePeer`, and reconciliation with
+`Reconcile` ([vpn-provisioning.md](../modules/vpn-provisioning.md)).
 
 ## 4. Usage collection (planned, Phase 6)
 

@@ -22,6 +22,8 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
+	"github.com/rtlbd/routevpn-core/internal/provisioning"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -38,19 +40,22 @@ type Handlers struct {
 	Mailer *auth.Mailer
 	// Subscriptions expires subscriptions at the end of their period.
 	Subscriptions *subscriptions.Service
+	// Provisioner runs the VPN peer jobs (queue "provisioning").
+	Provisioner *provisioning.Provisioner
 }
 
-// RegisterHandlers registers every job handler. vpn.revoke_peers and
-// vpn.reconcile_node jobs (queue "provisioning") have no handler until
-// Phase 5 and wait durably.
+// RegisterHandlers registers every job handler.
 func RegisterHandlers(reg *queue.Registry, h Handlers) error {
-	if h.Mailer == nil || h.Subscriptions == nil {
-		return errors.New("worker: auth mailer and subscriptions service are required")
+	if h.Mailer == nil || h.Subscriptions == nil || h.Provisioner == nil {
+		return errors.New("worker: auth mailer, subscriptions service and provisioner are required")
 	}
 	if err := h.Mailer.Register(reg); err != nil {
 		return err
 	}
-	return h.Subscriptions.Register(reg)
+	if err := h.Subscriptions.Register(reg); err != nil {
+		return err
+	}
+	return h.Provisioner.Register(reg)
 }
 
 // NewMailer builds the SMTP sender and the auth mailer from configuration.
@@ -68,14 +73,16 @@ func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.M
 
 // PeriodicTasks are the maintenance tasks every worker runs (each guarded
 // by an advisory lock, so one run at a time across workers).
-func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Service, log *slog.Logger) []periodic.Task {
-	return []periodic.Task{
+func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Service, prov *provisioning.Provisioner,
+	sess *sessions.Service, log *slog.Logger) []periodic.Task {
+	return append([]periodic.Task{
 		auth.CleanupTask(pool, log),
 		subs.SweepTask(log),
 		idempotency.NewStore(pool).CleanupTask(log),
 		n.SweepTask(log),
 		n.PruneTask(log),
-	}
+		sess.SweepTask(),
+	}, prov.Tasks()...)
 }
 
 // RunnerConfig maps process configuration to queue runner configuration.
@@ -121,14 +128,22 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	registry := queue.NewRegistry()
 	rbac := admin.Repository{}
 	subsSvc := subscriptions.NewService(pool, users.NewService(pool, rbac, auth.Repository{}, rbac), log, reg)
-	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc}); err != nil {
+	prov, err := provisioning.NewProvisioner(pool, provisioning.NewMailbox(pool), log, reg)
+	if err != nil {
+		return err
+	}
+	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc, Provisioner: prov}); err != nil {
 		return err
 	}
 	nodesSvc, err := nodes.NewService(pool, nodes.Options{Log: log, Registerer: reg})
 	if err != nil {
 		return err
 	}
-	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, log), log, reg)
+	sess, err := sessions.NewService(pool, reg)
+	if err != nil {
+		return err
+	}
+	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, log), log, reg)
 	if err != nil {
 		return err
 	}
