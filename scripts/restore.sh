@@ -68,7 +68,7 @@ for t in users subscriptions devices vpn_peers audit_logs transactions usage_led
 done
 echo "restore: row counts match the backup"
 
-ts=$(date -u +%Y%m%dT%H%M%SZ)
+ts=$(date -u +%Y%m%dt%H%M%Sz) # lower case: unquoted names are folded
 psql_owner -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$dbname' AND pid <> pg_backend_pid()" >/dev/null
 psql_owner -c "ALTER DATABASE \"$dbname\" RENAME TO routevpn_pre_restore_$ts" \
   -c "ALTER DATABASE routevpn_restore RENAME TO \"$dbname\""
