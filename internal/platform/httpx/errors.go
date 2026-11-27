@@ -28,6 +28,17 @@ const (
 	CodeTimeout              ErrorCode = "timeout"
 )
 
+// Error codes added in Phase 2 (identity). A client must branch on the code,
+// not only on the status: 401 invalid_credentials (a wrong password) does not
+// mean the access token is invalid (401 unauthenticated).
+const (
+	CodeInvalidLogin          ErrorCode = "invalid_credentials"
+	CodeAccountSuspended      ErrorCode = "account_suspended"
+	CodeInvalidToken          ErrorCode = "invalid_token"
+	CodeInvalidMFACode        ErrorCode = "invalid_mfa_code"
+	CodeMFAEnrollmentRequired ErrorCode = "mfa_enrollment_required"
+)
+
 // Error is an API error with an HTTP status and a client-safe message. The
 // optional cause is logged server-side and never serialised.
 type Error struct {

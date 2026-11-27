@@ -12,7 +12,13 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/valkey-io/valkey-go"
 
+	"github.com/routetechnologies/routevpn-core/internal/admin"
+	v1 "github.com/routetechnologies/routevpn-core/internal/app/api/v1"
+	"github.com/routetechnologies/routevpn-core/internal/auth"
 	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
 	"github.com/routetechnologies/routevpn-core/internal/platform/cache"
 	"github.com/routetechnologies/routevpn-core/internal/platform/config"
@@ -21,8 +27,10 @@ import (
 	"github.com/routetechnologies/routevpn-core/internal/platform/httpx"
 	"github.com/routetechnologies/routevpn-core/internal/platform/httpx/middleware"
 	"github.com/routetechnologies/routevpn-core/internal/platform/ops"
+	"github.com/routetechnologies/routevpn-core/internal/platform/ratelimit"
 	"github.com/routetechnologies/routevpn-core/internal/platform/server"
 	"github.com/routetechnologies/routevpn-core/internal/telemetry"
+	"github.com/routetechnologies/routevpn-core/internal/users"
 	"github.com/routetechnologies/routevpn-core/migrations"
 )
 
@@ -35,6 +43,9 @@ type RouterDeps struct {
 	HTTP      config.HTTPConfig
 	Metrics   *telemetry.HTTPMetrics
 	Readiness *health.Readiness
+	// V1 are the services behind /api/v1. Routes are always registered;
+	// tests that only inspect routing may leave the services nil.
+	V1 v1.Deps
 }
 
 // NewRouter builds the public HTTP handler. Every route registered here must
@@ -61,8 +72,12 @@ func NewRouter(d RouterDeps) http.Handler {
 	r.Method(http.MethodGet, "/healthz", health.LivenessHandler())
 	r.Method(http.MethodGet, "/readyz", d.Readiness.Handler())
 
-	// Versioned business API. Domain modules mount their routes under
-	// /api/v1 from Phase 2 onwards (see docs/roadmap/implementation-plan.md).
+	// Versioned business API (docs/api/endpoint-reference.md).
+	deps := d.V1
+	if deps.Log == nil {
+		deps.Log = d.Log
+	}
+	v1.Mount(r, deps)
 	return r
 }
 
@@ -94,10 +109,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	ready.Add("schema", schema.Check)
 	ready.Add("valkey", func(ctx context.Context) error { return cache.Ping(ctx, vk) })
 
+	identity, err := NewIdentity(cfg, pool, vk, reg, log)
+	if err != nil {
+		return err
+	}
+
 	public, err := server.Listen(server.Options{
-		Name:              "public",
-		Addr:              cfg.HTTP.Addr,
-		Handler:           NewRouter(RouterDeps{Log: log, HTTP: cfg.HTTP, Metrics: telemetry.NewHTTPMetrics(reg, "public"), Readiness: ready}),
+		Name: "public",
+		Addr: cfg.HTTP.Addr,
+		Handler: NewRouter(RouterDeps{Log: log, HTTP: cfg.HTTP, Metrics: telemetry.NewHTTPMetrics(reg, "public"),
+			Readiness: ready, V1: identity}),
 		ReadTimeout:       cfg.HTTP.ReadTimeout,
 		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
 		WriteTimeout:      cfg.HTTP.WriteTimeout,
@@ -118,6 +139,38 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		slog.Int64("schema_version_required", schema.Expected()))
 
 	return runServers(ctx, log, ready, cfg.HTTP.DrainDelay, public, opsSrv)
+}
+
+// NewIdentity wires the identity modules (auth, users, admin, audit).
+func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg prometheus.Registerer, log *slog.Logger) (v1.Deps, error) {
+	hasher, err := auth.NewHasher(cfg.Argon2)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	tokens, err := auth.NewTokenIssuer(cfg.Auth.SigningKey.Private(), cfg.Auth.PreviousPublicKeys, cfg.Auth.Issuer, cfg.Auth.AccessTokenTTL)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	box, err := auth.NewSecretBox(cfg.Auth.TOTPEncryptionKey)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	adminSvc := admin.NewService(pool)
+	rbac := adminSvc.Repo()
+	usersSvc := users.NewService(pool, rbac, auth.Repository{}, rbac)
+	authSvc, err := auth.NewService(auth.Config{
+		Pool: pool, Hasher: hasher, Tokens: tokens, SecretBox: box,
+		Limiter:     ratelimit.New(vk, reg),
+		Permissions: rbac, Roles: rbac, Accounts: usersSvc,
+		RefreshTTL: cfg.Auth.RefreshTokenTTL, SessionMaxAge: cfg.Auth.SessionMaxAge,
+		TOTPIssuer: cfg.Auth.TOTPIssuer, DefaultRole: admin.RoleCustomer, Log: log, Registerer: reg,
+	})
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	log.Info("access token signing key loaded", slog.String("kid", tokens.KeyID()),
+		slog.Int("previous_keys", len(cfg.Auth.PreviousPublicKeys)))
+	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool}, nil
 }
 
 // runServers serves public and ops until ctx is cancelled or one fails, then

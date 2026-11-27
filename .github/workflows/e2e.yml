@@ -36,6 +36,9 @@ jobs:
       HTTP_PORT: "18080"
       POSTGRES_HOST_PORT: "15432"
       VALKEY_HOST_PORT: "16379"
+      MAILPIT_UI_PORT: "18025"
+      MAILPIT_SMTP_PORT: "11025"
+      E2E_ADMIN_EMAIL: e2e-admin@example.com
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,14 +50,33 @@ jobs:
         run: ./scripts/gen-dev-env.sh
       - name: Start stack
         run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Bootstrap a superadmin with the admin CLI
+        run: |
+          # Throwaway password for this job only; masked in the log.
+          pw="e2e-$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          echo "E2E_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+          printf '%s' "$pw" | docker compose run --rm -T admin create-superadmin --email "$E2E_ADMIN_EMAIL"
       - name: Run e2e tests
-        run: make e2e E2E_BASE_URL=http://127.0.0.1:${{ env.HTTP_PORT }}
+        run: >-
+          make e2e
+          E2E_BASE_URL=http://127.0.0.1:${{ env.HTTP_PORT }}
+          E2E_MAILPIT_URL=http://127.0.0.1:${{ env.MAILPIT_UI_PORT }}
+          E2E_ADMIN_EMAIL="$E2E_ADMIN_EMAIL"
+          E2E_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD"
+      - name: Verify the audit log chain
+        run: docker compose run --rm -T admin audit-verify
       - name: Check logs for leaked query strings
         run: |
           curl -fsS -o /dev/null "http://127.0.0.1:${{ env.HTTP_PORT }}/healthz?token=ci-leak-probe"
           sleep 1
           if docker compose logs 2>&1 | grep -q 'ci-leak-probe'; then
             echo "query string leaked into logs"; exit 1
+          fi
+      - name: Check logs for leaked credentials
+        run: |
+          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e 'end to end passphrase'; then
+            echo "a password leaked into logs"; exit 1
           fi
       - name: Dump logs on failure
         if: failure()

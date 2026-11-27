@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/routetechnologies/routevpn-core/internal/platform/config"
+	"github.com/routetechnologies/routevpn-core/internal/platform/config/configtest"
 	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
 	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
 	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
@@ -14,12 +15,15 @@ import (
 
 func workerConfig(t *testing.T, dsn string) config.Config {
 	t.Helper()
-	cfg, err := config.Load(config.FromMap(map[string]string{
-		"DATABASE_URL":               dsn,
+	env := configtest.WorkerEnv(t, dsn)
+	for k, v := range map[string]string{
 		"OPS_ADDR":                   "127.0.0.1:0",
 		"WORKER_POLL_INTERVAL":       "100ms",
 		"STARTUP_DEPENDENCY_TIMEOUT": "5s",
-	}, nil), config.ComponentWorker)
+	} {
+		env[k] = v
+	}
+	cfg, err := config.Load(config.FromMap(env, nil), config.ComponentWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,8 +36,25 @@ func TestRunnerConfigMapping(t *testing.T) {
 	if rc.WorkerID != "w" || rc.Concurrency != 3 || rc.Backoff.Base != time.Second || rc.Backoff.Max != time.Minute || rc.Backoff.Jitter <= 0 {
 		t.Fatalf("mapping = %+v", rc)
 	}
-	if err := RegisterHandlers(queue.NewRegistry()); err != nil {
+	if err := RegisterHandlers(queue.NewRegistry(), Handlers{}); err == nil {
+		t.Fatal("missing mailer must be rejected")
+	}
+}
+
+func TestRegisterHandlers(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	mailer, err := NewMailer(workerConfig(t, dsn), pool, logger.Discard())
+	if err != nil {
 		t.Fatal(err)
+	}
+	reg := queue.NewRegistry()
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer}); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(reg.Kinds(), ",")
+	want := "auth.send_account_exists_notice,auth.send_password_reset,auth.send_verification_email"
+	if got != want {
+		t.Fatalf("registered kinds = %s, want %s", got, want)
 	}
 }
 

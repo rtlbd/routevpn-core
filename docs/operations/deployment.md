@@ -34,7 +34,13 @@ must:
    by the override), `PUBLIC_BIND=0.0.0.0`, `TLS_CERT_DIR=/etc/routevpn/tls`,
    `ROUTEVPN_IMAGE=<digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
    because PostgreSQL is co-located on the internal Docker network).
-   Secrets: [secrets-management.md](../security/secrets-management.md).
+   Identity settings: `SECRETS_DIR=/etc/routevpn/secrets` holding
+   `jwt_private_key.pem` and `totp_encryption_key` (created as described in
+   [secrets-management.md](../security/secrets-management.md)), and for the
+   worker `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`,
+   `SMTP_FROM`, `SMTP_TLS_MODE` (`starttls` or `tls`; `none` is refused) and
+   `AUTH_EMAIL_LINK_BASE_URL` (https URL of the client app). The production
+   override refuses to start without them, and it disables Mailpit.
 3. Install the TLS certificate ([certificate-management.md](../security/certificate-management.md)).
 4. Deploy:
 
@@ -46,6 +52,13 @@ $COMPOSE up -d --no-build --wait
 $COMPOSE ps
 make e2e E2E_BASE_URL=https://api.example.com
 ```
+
+5. First deployment only: create the first superadmin and enrol 2FA
+   ([installation.md](installation.md#first-administrator)):
+   `printf '%s' "$PW" | $COMPOSE run --rm -T admin create-superadmin --email ops@example.com`.
+
+Note: in production `make e2e` runs only the probes that need no Mailpit
+(the identity flows skip themselves without `E2E_MAILPIT_URL`).
 
 ## Upgrades
 

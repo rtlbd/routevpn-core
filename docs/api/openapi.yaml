@@ -7,11 +7,24 @@ info:
     RouteVPN Core is the control plane that manages users, subscriptions,
     devices and AmneziaWG peers across VPN nodes.
 
-    **Status: Phase 1 (foundation).** Only operational endpoints are
-    implemented. Business endpoints under `/api/v1/` are added phase by phase;
-    see `docs/roadmap/implementation-plan.md`. This file is the single source of
-    truth for the public contract and is verified against the router by
-    `TestOpenAPICoversRoutes`.
+    **Status: Phase 2 (identity).** Operational probes, authentication,
+    the caller's profile, and the administrative user, role and audit-log
+    endpoints are implemented. Further business endpoints under `/api/v1/` are
+    added phase by phase; see `docs/roadmap/implementation-plan.md`. This file
+    is the single source of truth for the public contract and is verified
+    against the router by `TestOpenAPICoversRoutes`.
+
+    Authentication: sign in with `POST /api/v1/auth/login` and send the access
+    token as `Authorization: Bearer <token>`. Access tokens live 15 minutes by
+    default; renew them with the single-use refresh token. Every request
+    re-checks the session and account in the database, so logout, revocation
+    and suspension take effect immediately. Administrative endpoints require
+    two-factor authentication to be enabled on the caller's account, plus the
+    permission listed on each operation. See `docs/api/authentication.md`.
+
+    Clients must branch on `error.code`, not only on the HTTP status: for
+    example `401 invalid_credentials` (wrong password) is not
+    `401 unauthenticated` (missing or invalid access token).
 
     Conventions (envelopes, pagination, idempotency, errors) are described in
     `docs/api/api-conventions.md` and `docs/api/error-codes.md`.
@@ -23,9 +36,22 @@ servers:
     description: Production (placeholder hostname)
   - url: http://localhost:8080
     description: Local development via Docker Compose (Nginx)
+security:
+  - bearerAuth: []
 tags:
   - name: Operations
     description: Liveness and readiness probes.
+  - name: Auth
+    description: Registration, sign-in, token refresh, e-mail verification and password reset.
+  - name: Profile
+    description: The authenticated caller's account, password, sessions and two-factor authentication.
+  - name: Admin
+    description: |
+      Administrative user, role, session and audit-log management. Every
+      operation requires an access token of an account with two-factor
+      authentication enabled (`403 mfa_enrollment_required` otherwise) and the
+      permission named in its description. Staff can only manage accounts whose
+      permissions are a subset of their own, never their own account.
 
 paths:
   /healthz:
@@ -93,6 +119,921 @@ paths:
                   value:
                     status: draining
 
+  /api/v1/auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Register an account
+      description: |
+        Creates an account in `pending_verification` status with the
+        `customer` role and e-mails a verification link (valid 24 hours).
+
+        The response is `202` whether or not the address is already
+        registered, so this endpoint cannot be used to discover accounts; the
+        owner of an existing account receives a notice instead (at most one
+        per hour). Rate limit: 10 per hour per client IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+      responses:
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in with e-mail and password
+      description: |
+        Returns tokens, or — when the account has two-factor authentication —
+        `mfa_required: true` with a challenge token (valid 5 minutes, at most
+        5 code attempts) to complete with `POST /api/v1/auth/mfa/verify`.
+
+        Wrong e-mail and wrong password give the same `401
+        invalid_credentials`. After 5 failures for one address within 15
+        minutes, further attempts for that address are refused with `429`
+        until the window passes (also for unknown addresses). Rate limit: 20
+        per minute per client IP. A suspended account gets `403
+        account_suspended` only when the password is correct.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Credentials" }
+      responses:
+        "200":
+          description: Signed in, or a second factor is required.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/LoginResult" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/InvalidCredentials" }
+        "403": { $ref: "#/components/responses/AccountSuspended" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/mfa/verify:
+    post:
+      tags: [Auth]
+      operationId: verifyMfa
+      summary: Complete sign-in with a second factor
+      description: |
+        `code` is a 6-digit authenticator code or a recovery code
+        (`xxxxx-xxxxx`, single use). An authenticator code is accepted once.
+        The challenge is invalidated after 5 wrong codes. Rate limit: 10 per
+        minute per client IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mfa_token, code]
+              properties:
+                mfa_token: { type: string, maxLength: 128 }
+                code: { type: string, maxLength: 32, examples: ["123456"] }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/InvalidToken" }
+        "401": { $ref: "#/components/responses/InvalidMFACode" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [Auth]
+      operationId: refreshTokens
+      summary: Rotate the refresh token
+      description: |
+        Exchanges a refresh token for a new access token and a new refresh
+        token; the presented one becomes invalid. Presenting an already used
+        refresh token more than 2 seconds after it was used is treated as
+        theft and revokes the whole session. Rate limit: 60 per minute per
+        client IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string, maxLength: 128 }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/InvalidToken" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Sign out the current session
+      description: Revokes the session of the access token; its refresh token stops working too.
+      responses:
+        "204": { description: Signed out. }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/auth/verify-email:
+    post:
+      tags: [Auth]
+      operationId: verifyEmail
+      summary: Confirm an e-mail address
+      description: |
+        Consumes the token from the verification e-mail; a
+        `pending_verification` account becomes `active`. Rate limit: 10 per
+        minute per client IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/TokenRequest" }
+      responses:
+        "204": { description: Address confirmed. }
+        "400": { $ref: "#/components/responses/InvalidToken" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/resend-verification:
+    post:
+      tags: [Auth]
+      operationId: resendVerification
+      summary: Send a new verification e-mail
+      description: |
+        Invalidates the previous link. Does nothing for verified accounts.
+        Rate limit: 3 per hour per account.
+      responses:
+        "202": { $ref: "#/components/responses/Accepted" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/forgot-password:
+    post:
+      tags: [Auth]
+      operationId: forgotPassword
+      summary: Request a password reset e-mail
+      description: |
+        Always `202`. If the address belongs to an active or unverified
+        account, a reset link (valid 30 minutes, single use) is e-mailed;
+        requesting again invalidates the previous link. Rate limits: 5 per
+        hour per client IP, 3 per hour per address.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 320 }
+      responses:
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/reset-password:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: Set a new password with a reset or invitation token
+      description: |
+        Sets the password, confirms the e-mail address and signs out every
+        session of the account. A password rejected by the policy does not
+        consume the token. Rate limit: 10 per minute per client IP.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, new_password]
+              properties:
+                token: { type: string, maxLength: 128 }
+                new_password: { $ref: "#/components/schemas/Password" }
+      responses:
+        "204": { description: Password set. }
+        "400": { $ref: "#/components/responses/InvalidToken" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile:
+    get:
+      tags: [Profile]
+      operationId: getProfile
+      summary: Get the caller's account
+      responses:
+        "200": { $ref: "#/components/responses/Profile" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    patch:
+      tags: [Profile]
+      operationId: updateProfile
+      summary: Update the caller's profile
+      description: "Absent fields are unchanged; `display_name: null` clears the display name."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProfilePatch" }
+      responses:
+        "200": { $ref: "#/components/responses/Profile" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/profile/password:
+    post:
+      tags: [Profile]
+      operationId: changePassword
+      summary: Change the caller's password
+      description: |
+        Signs out every other session. Rate limit: 5 per 15 minutes per
+        account. A wrong `current_password` gives `401 invalid_credentials`
+        (the access token is still valid).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string, maxLength: 1024 }
+                new_password: { $ref: "#/components/schemas/Password" }
+      responses:
+        "204": { description: Password changed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidCredentials" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/delete:
+    post:
+      tags: [Profile]
+      operationId: deleteOwnAccount
+      summary: Delete the caller's account
+      description: |
+        Irreversible. Signs out everywhere, removes credentials and roles and
+        anonymises personal data; the address can be registered again. When
+        two-factor authentication is enabled, `code` (authenticator or
+        recovery code) is required. Rate limit: 5 per 15 minutes per account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password]
+              properties:
+                password: { type: string, maxLength: 1024 }
+                code: { type: string, maxLength: 32 }
+      responses:
+        "204": { description: Account deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/sessions:
+    get:
+      tags: [Profile]
+      operationId: listOwnSessions
+      summary: List the caller's active sessions
+      responses:
+        "200": { $ref: "#/components/responses/Sessions" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/profile/sessions/{sessionID}:
+    delete:
+      tags: [Profile]
+      operationId: revokeOwnSession
+      summary: Sign out one of the caller's sessions
+      parameters:
+        - { $ref: "#/components/parameters/SessionID" }
+      responses:
+        "204": { description: Session revoked. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/profile/2fa:
+    get:
+      tags: [Profile]
+      operationId: getMfaStatus
+      summary: Get the caller's two-factor status
+      responses:
+        "200":
+          description: Two-factor status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/MFAStatus" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/profile/2fa/setup:
+    post:
+      tags: [Profile]
+      operationId: setupMfa
+      summary: Start two-factor enrolment
+      description: |
+        Generates a TOTP secret (SHA-1, 6 digits, 30 seconds) and returns it
+        once, as text and as an `otpauth://` URI for a QR code. Replaces an
+        unfinished setup. Rate limit: 10 per 15 minutes per account (shared
+        by all two-factor management operations).
+      responses:
+        "200":
+          description: Secret to add to an authenticator app.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/MFASetup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/2fa/enable:
+    post:
+      tags: [Profile]
+      operationId: enableMfa
+      summary: Confirm two-factor enrolment
+      description: |
+        Confirms the setup with a current authenticator code and returns 10
+        single-use recovery codes, shown only once. Signs out every other
+        session of the account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CodeRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/RecoveryCodes" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidMFACode" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/2fa/disable:
+    post:
+      tags: [Profile]
+      operationId: disableMfa
+      summary: Turn two-factor authentication off
+      description: |
+        Requires the password and a current authenticator or recovery code.
+        Signs out every other session. Administrative endpoints become
+        unavailable to the account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [password, code]
+              properties:
+                password: { type: string, maxLength: 1024 }
+                code: { type: string, maxLength: 32 }
+      responses:
+        "204": { description: Two-factor authentication disabled. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/2fa/recovery-codes:
+    post:
+      tags: [Profile]
+      operationId: regenerateRecoveryCodes
+      summary: Replace the recovery codes
+      description: Requires a current authenticator code (a recovery code is not accepted). Previous codes stop working.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CodeRequest" }
+      responses:
+        "200": { $ref: "#/components/responses/RecoveryCodes" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidMFACode" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/users:
+    get:
+      tags: [Admin]
+      operationId: adminSearchUsers
+      summary: Search accounts
+      description: "Permission: `users:read`. Newest first, cursor-paginated."
+      parameters:
+        - name: email_prefix
+          in: query
+          description: Case-insensitive prefix of the e-mail address.
+          schema: { type: string, maxLength: 320 }
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/UserStatus" }
+        - name: created_after
+          in: query
+          description: Inclusive lower bound (RFC 3339).
+          schema: { type: string, format: date-time }
+        - name: created_before
+          in: query
+          description: Exclusive upper bound (RFC 3339).
+          schema: { type: string, format: date-time }
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: One page of accounts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminUser" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminInviteUser
+      summary: Invite a user
+      description: |
+        Permission: `users:create`. Creates an account without a password
+        (role `customer`) and e-mails an invitation link (valid 72 hours) to
+        choose one with `POST /api/v1/auth/reset-password`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 320 }
+      responses:
+        "201":
+          description: Account created and invitation queued.
+          headers:
+            Location:
+              description: URL of the new account.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminUserEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetUser
+      summary: Get an account
+      description: "Permission: `users:read`."
+      responses:
+        "200": { $ref: "#/components/responses/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateUser
+      summary: Update an account's profile or metadata
+      description: |
+        Permission: `users:write`. `metadata` replaces the whole object
+        (at most 16 KiB; send `{}` to clear it). Not allowed on your own
+        account or on a more privileged one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminUserPatch" }
+      responses:
+        "200": { $ref: "#/components/responses/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteUser
+      summary: Delete (anonymise) an account
+      description: |
+        Permission: `users:delete`. Irreversible: signs the account out
+        everywhere, removes credentials and roles, and anonymises personal
+        data. The row is kept (status `deleted`) for referential integrity.
+      responses:
+        "204": { description: Account deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/users/{userID}/suspend:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    post:
+      tags: [Admin]
+      operationId: adminSuspendUser
+      summary: Suspend an account
+      description: "Permission: `users:suspend`. Signs the account out everywhere; it cannot sign in until reactivated."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "200": { $ref: "#/components/responses/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/reactivate:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    post:
+      tags: [Admin]
+      operationId: adminReactivateUser
+      summary: Lift a suspension
+      description: "Permission: `users:suspend`. The account returns to `active` (or `pending_verification` if never verified)."
+      responses:
+        "200": { $ref: "#/components/responses/AdminUser" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/users/{userID}/roles:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetUserRoles
+      summary: Get an account's roles
+      description: "Permission: `roles:read`."
+      responses:
+        "200": { $ref: "#/components/responses/UserRoles" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [Admin]
+      operationId: adminSetUserRoles
+      summary: Replace an account's roles
+      description: |
+        Permission: `roles:assign`. You must hold every permission the account
+        has now and every permission of the new role set, and you cannot change
+        your own roles. `[]` removes every role.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [roles]
+              properties:
+                roles:
+                  type: array
+                  maxItems: 50
+                  items: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/UserRoles" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/sessions:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminListUserSessions
+      summary: List an account's active sessions
+      description: "Permission: `sessions:read`."
+      responses:
+        "200": { $ref: "#/components/responses/Sessions" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [Admin]
+      operationId: adminRevokeUserSessions
+      summary: Sign an account out everywhere
+      description: "Permission: `sessions:revoke`."
+      responses:
+        "200":
+          description: Number of sessions revoked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [revoked]
+                    properties:
+                      revoked: { type: integer, minimum: 0 }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/roles:
+    get:
+      tags: [Admin]
+      operationId: adminListRoles
+      summary: List roles
+      description: "Permission: `roles:read`. System roles first."
+      responses:
+        "200":
+          description: Every role.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Role" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+    post:
+      tags: [Admin]
+      operationId: adminCreateRole
+      summary: Create a custom role
+      description: "Permission: `roles:write`. You must hold every permission you grant."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, pattern: "^[a-z][a-z0-9_-]{1,49}$" }
+                description: { type: string, maxLength: 200 }
+                permissions:
+                  type: array
+                  items: { $ref: "#/components/schemas/PermissionName" }
+      responses:
+        "201":
+          description: Role created.
+          headers:
+            Location:
+              description: URL of the new role.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RoleEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/roles/{roleID}:
+    parameters:
+      - name: roleID
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Admin]
+      operationId: adminGetRole
+      summary: Get a role
+      description: "Permission: `roles:read`."
+      responses:
+        "200": { $ref: "#/components/responses/Role" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateRole
+      summary: Update a custom role
+      description: |
+        Permission: `roles:write`. System roles cannot be changed. You must
+        hold every permission of the role before and after the change.
+        `permissions` replaces the whole set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                description: { type: string, maxLength: 200 }
+                permissions:
+                  type: array
+                  items: { $ref: "#/components/schemas/PermissionName" }
+      responses:
+        "200": { $ref: "#/components/responses/Role" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteRole
+      summary: Delete a custom role
+      description: "Permission: `roles:write`. Refused (`409`) while the role is assigned or for system roles."
+      responses:
+        "204": { description: Role deleted. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/admin/permissions:
+    get:
+      tags: [Admin]
+      operationId: adminListPermissions
+      summary: List the permission catalogue
+      description: "Permission: `roles:read`."
+      responses:
+        "200":
+          description: Every permission.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [name, description]
+                      properties:
+                        name: { $ref: "#/components/schemas/PermissionName" }
+                        description: { type: string }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+
+  /api/v1/admin/audit-logs:
+    get:
+      tags: [Admin]
+      operationId: adminListAuditLogs
+      summary: Search the audit log
+      description: |
+        Permission: `audit:read`. Newest first, cursor-paginated (default page
+        size 50). The log is append-only and hash-chained; sensitive metadata
+        keys are redacted when written.
+      parameters:
+        - name: actor_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: action
+          in: query
+          schema: { type: string, maxLength: 100, examples: [auth.login_failed] }
+        - name: target_type
+          in: query
+          schema: { type: string, maxLength: 50, examples: [user] }
+        - name: target_id
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: from
+          in: query
+          description: Inclusive lower bound (RFC 3339).
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: Exclusive upper bound (RFC 3339).
+          schema: { type: string, format: date-time }
+        - { $ref: "#/components/parameters/Cursor" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+      responses:
+        "200":
+          description: One page of audit entries.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AuditEntry" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+
 components:
   securitySchemes:
     bearerAuth:
@@ -100,8 +1041,9 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: |
-        Short-lived JWT access token obtained from the authentication
-        endpoints (Phase 2). Send as `Authorization: Bearer <token>`.
+        Short-lived EdDSA-signed JWT access token from `POST /api/v1/auth/login`,
+        `/auth/mfa/verify` or `/auth/refresh`. Send as
+        `Authorization: Bearer <token>`. Treat it as opaque.
 
   headers:
     X-Request-ID:
@@ -152,6 +1094,16 @@ components:
         minimum: 1
         maximum: 100
         default: 20
+    UserID:
+      name: userID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    SessionID:
+      name: sessionID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
 
   schemas:
     ProbeResult:
@@ -206,6 +1158,11 @@ components:
         - internal_error
         - service_unavailable
         - timeout
+        - invalid_credentials
+        - account_suspended
+        - invalid_token
+        - invalid_mfa_code
+        - mfa_enrollment_required
 
     FieldError:
       type: object
@@ -245,6 +1202,253 @@ components:
           code: not_found
           message: resource not found
           request_id: 0193a4c2-6f1e-7c2b-9d55-3f0a8b7e1c42
+
+    Password:
+      type: string
+      description: |
+        12–128 characters (at most 1024 bytes), not blank, no control
+        characters, not one repeated character, not the e-mail address or its
+        local part.
+      minLength: 12
+      maxLength: 128
+
+    Credentials:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, maxLength: 320, examples: [alice@example.com] }
+        password:
+          type: string
+          maxLength: 1024
+          description: On registration the password policy applies (see `Password`).
+
+    TokenRequest:
+      type: object
+      additionalProperties: false
+      required: [token]
+      properties:
+        token: { type: string, maxLength: 128, description: The token from the e-mailed link. }
+
+    CodeRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, maxLength: 32, examples: ["123456"] }
+
+    Accepted:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message: { type: string }
+
+    TokenPair:
+      type: object
+      additionalProperties: false
+      required: [token_type, access_token, expires_in, access_token_expires_at, refresh_token, refresh_token_expires_at, session_id]
+      properties:
+        token_type: { type: string, enum: [Bearer] }
+        access_token: { type: string, description: JWT; send as a bearer token. }
+        expires_in: { type: integer, description: Access token lifetime in seconds. }
+        access_token_expires_at: { type: string, format: date-time }
+        refresh_token:
+          type: string
+          description: Opaque, single use. Store it securely; never log it.
+        refresh_token_expires_at:
+          type: string
+          format: date-time
+          description: Never later than the session's absolute expiry.
+        session_id: { type: string, format: uuid }
+
+    LoginResult:
+      type: object
+      additionalProperties: false
+      required: [mfa_required]
+      properties:
+        mfa_required: { type: boolean }
+        tokens:
+          $ref: "#/components/schemas/TokenPair"
+          description: Present when `mfa_required` is false.
+        mfa:
+          type: object
+          description: Present when `mfa_required` is true.
+          additionalProperties: false
+          required: [token, expires_at]
+          properties:
+            token: { type: string, description: Send as `mfa_token` to `/api/v1/auth/mfa/verify`. }
+            expires_at: { type: string, format: date-time }
+
+    UserStatus:
+      type: string
+      enum: [pending_verification, active, suspended, deleted]
+
+    PermissionName:
+      type: string
+      pattern: "^[a-z]+(:[a-z_]+)+$"
+      examples: [users:read]
+
+    Profile:
+      type: object
+      additionalProperties: false
+      required: [id, email, email_verified, status, display_name, locale, timezone, mfa_enabled, roles, permissions, created_at, last_login_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        email_verified: { type: boolean }
+        status: { $ref: "#/components/schemas/UserStatus" }
+        display_name: { type: [string, "null"] }
+        locale: { type: string, examples: [en] }
+        timezone: { type: string, examples: [UTC] }
+        mfa_enabled: { type: boolean }
+        roles:
+          type: array
+          items: { type: string }
+        permissions:
+          type: array
+          items: { $ref: "#/components/schemas/PermissionName" }
+        created_at: { type: string, format: date-time }
+        last_login_at: { type: [string, "null"], format: date-time }
+
+    ProfilePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name:
+          type: [string, "null"]
+          maxLength: 100
+          description: "`null` clears it."
+        locale:
+          type: string
+          maxLength: 35
+          description: BCP 47 language tag.
+          examples: [bn-BD]
+        timezone:
+          type: string
+          maxLength: 64
+          description: IANA time zone name.
+          examples: [Asia/Dhaka]
+
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, created_at, last_seen_at, expires_at, user_agent, ip, current]
+      properties:
+        id: { type: string, format: uuid }
+        created_at: { type: string, format: date-time }
+        last_seen_at:
+          type: string
+          format: date-time
+          description: Updated at most every 5 minutes.
+        expires_at:
+          type: string
+          format: date-time
+          description: Absolute session expiry; refreshing does not extend it.
+        user_agent: { type: [string, "null"] }
+        ip: { type: [string, "null"] }
+        current:
+          type: boolean
+          description: True for the session of the calling access token (always false in admin listings).
+
+    MFAStatus:
+      type: object
+      additionalProperties: false
+      required: [enabled, pending, recovery_codes_remaining]
+      properties:
+        enabled: { type: boolean }
+        pending: { type: boolean, description: Setup started but not confirmed. }
+        recovery_codes_remaining: { type: integer, minimum: 0 }
+
+    MFASetup:
+      type: object
+      additionalProperties: false
+      required: [secret, otpauth_uri]
+      properties:
+        secret: { type: string, description: Base32 TOTP secret (shown once). }
+        otpauth_uri: { type: string, examples: ["otpauth://totp/RouteVPN:alice@example.com?algorithm=SHA1&digits=6&issuer=RouteVPN&period=30&secret=..."] }
+
+    AdminUser:
+      type: object
+      additionalProperties: false
+      required: [id, email, email_verified_at, status, display_name, locale, timezone, metadata, has_password, last_login_at, suspended_at, suspended_reason, deleted_at, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string }
+        email_verified_at: { type: [string, "null"], format: date-time }
+        status: { $ref: "#/components/schemas/UserStatus" }
+        display_name: { type: [string, "null"] }
+        locale: { type: string }
+        timezone: { type: string }
+        metadata:
+          type: object
+          description: Free-form administrative metadata (at most 16 KiB).
+        has_password: { type: boolean, description: False until an invited user chooses a password. }
+        last_login_at: { type: [string, "null"], format: date-time }
+        suspended_at: { type: [string, "null"], format: date-time }
+        suspended_reason: { type: [string, "null"] }
+        deleted_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    AdminUserEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/AdminUser" }
+        meta: { $ref: "#/components/schemas/Meta" }
+
+    AdminUserPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        display_name: { type: [string, "null"], maxLength: 100 }
+        locale: { type: string, maxLength: 35 }
+        timezone: { type: string, maxLength: 64 }
+        metadata:
+          type: object
+          description: Replaces the whole metadata object; `null` is rejected.
+
+    Role:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, is_system, permissions, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, examples: [support] }
+        description: { type: string }
+        is_system: { type: boolean, description: System roles are seeded by migrations and cannot be changed. }
+        permissions:
+          type: array
+          items: { $ref: "#/components/schemas/PermissionName" }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    RoleEnvelope:
+      type: object
+      required: [data]
+      properties:
+        data: { $ref: "#/components/schemas/Role" }
+        meta: { $ref: "#/components/schemas/Meta" }
+
+    AuditEntry:
+      type: object
+      additionalProperties: false
+      required: [id, occurred_at, actor_type, actor_id, action, target_type, target_id, request_id, correlation_id, client_ip, user_agent, metadata]
+      properties:
+        id: { type: integer }
+        occurred_at: { type: string, format: date-time }
+        actor_type: { type: string, enum: [user, system, anonymous] }
+        actor_id: { type: [string, "null"], format: uuid }
+        action: { type: string, examples: [admin.user_suspended] }
+        target_type: { type: [string, "null"] }
+        target_id: { type: [string, "null"] }
+        request_id: { type: [string, "null"] }
+        correlation_id: { type: [string, "null"] }
+        client_ip: { type: [string, "null"] }
+        user_agent: { type: [string, "null"] }
+        metadata: { type: object }
 
   responses:
     BadRequest:
@@ -289,3 +1493,161 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    UnsupportedMediaType:
+      description: Content-Type is not application/json.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: The request conflicts with the current state (`conflict`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ServiceUnavailable:
+      description: |
+        A dependency of a security control (the rate limiter) is unavailable;
+        the request was refused rather than processed unprotected.
+      headers:
+        Retry-After: { $ref: "#/components/headers/Retry-After" }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InvalidCredentials:
+      description: Wrong e-mail address or password (`invalid_credentials`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnauthenticatedOrInvalidCredentials:
+      description: |
+        `unauthenticated` (missing or invalid access token) or
+        `invalid_credentials` (the password in the body is wrong; the access
+        token is still valid).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnauthenticatedOrInvalidSecret:
+      description: |
+        `unauthenticated` (missing or invalid access token),
+        `invalid_credentials` (the password in the body is wrong) or
+        `invalid_mfa_code` (the code in the body is wrong, or missing while
+        two-factor authentication is enabled). The access token is still valid
+        in the last two cases.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UnauthenticatedOrInvalidMFACode:
+      description: "`unauthenticated` or `invalid_mfa_code` (the code in the body is wrong)."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InvalidMFACode:
+      description: Wrong authenticator or recovery code (`invalid_mfa_code`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    InvalidToken:
+      description: "`invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.)"
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    AccountSuspended:
+      description: The account is suspended (`account_suspended`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    AdminForbidden:
+      description: |
+        `mfa_enrollment_required` (enable two-factor authentication first) or
+        `forbidden` (missing permission, action on your own account, or a
+        target more privileged than you).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Accepted:
+      description: Accepted; any e-mail is sent asynchronously.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/Accepted" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    Tokens:
+      description: New access and refresh tokens.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/TokenPair" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    Profile:
+      description: The caller's account.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/Profile" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    Sessions:
+      description: Active sessions, newest first (at most 100).
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: array
+                items: { $ref: "#/components/schemas/Session" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    RecoveryCodes:
+      description: Ten single-use recovery codes, shown only once.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [recovery_codes]
+                properties:
+                  recovery_codes:
+                    type: array
+                    minItems: 10
+                    maxItems: 10
+                    items: { type: string, pattern: "^[a-hjkmnp-z2-9]{5}-[a-hjkmnp-z2-9]{5}$" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    AdminUser:
+      description: The account.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/AdminUserEnvelope" }
+    UserRoles:
+      description: The account's role names.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data:
+                type: object
+                additionalProperties: false
+                required: [roles]
+                properties:
+                  roles:
+                    type: array
+                    items: { type: string }
+              meta: { $ref: "#/components/schemas/Meta" }
+    Role:
+      description: The role.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/RoleEnvelope" }

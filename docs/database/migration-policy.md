@@ -59,3 +59,6 @@ before it:
 |---|---|---|---|
 | 00001 | foundation | 1 | `set_updated_at()` trigger function |
 | 00002 | background_jobs | 1 | `jobs`, `job_attempts` |
+| 00003 | identity | 2 | `users`, `user_profiles`, `user_sessions`, `refresh_tokens`, `email_verification_tokens`, `password_reset_tokens`, `mfa_challenges`, `user_totp`, `user_recovery_codes` |
+| 00004 | rbac | 2 | `permissions`, `roles`, `role_permissions`, `user_roles`; seeds the permission catalogue and five system roles |
+| 00005 | audit_logs | 2 | `audit_logs` with append-only triggers |

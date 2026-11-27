@@ -1,8 +1,9 @@
 # RouteVPN Core — local development and single-host stack.
 #
-#   ./scripts/gen-dev-env.sh        # create .env with random local secrets
-#   docker compose up --build -d    # postgres, valkey, migrate, api, worker, nginx
+#   ./scripts/gen-dev-env.sh        # create .env and secrets/ with random local secrets
+#   docker compose up --build -d    # postgres, valkey, migrate, api, worker, nginx, mailpit
 #   docker compose --profile observability up -d   # + prometheus, grafana
+#   printf '%s' "$PASSWORD" | docker compose run --rm -T admin create-superadmin --email you@example.com
 #
 # Production overrides: deployments/compose.production.yaml.
 # Documentation: docs/operations/installation.md, docs/operations/deployment.md.
@@ -37,6 +38,11 @@ x-app-env: &app-env
   DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-20}
   STARTUP_DEPENDENCY_TIMEOUT: ${STARTUP_DEPENDENCY_TIMEOUT:-60s}
   OPS_ADDR: ":9091"
+
+x-argon2-env: &argon2-env
+  AUTH_ARGON2_MEMORY_KIB: ${AUTH_ARGON2_MEMORY_KIB:-65536}
+  AUTH_ARGON2_ITERATIONS: ${AUTH_ARGON2_ITERATIONS:-3}
+  AUTH_ARGON2_PARALLELISM: ${AUTH_ARGON2_PARALLELISM:-2}
 
 services:
   postgres:
@@ -121,13 +127,20 @@ services:
     command: ["/app/api"]
     restart: unless-stopped
     environment:
-      <<: *app-env
+      <<: [*app-env, *argon2-env]
       HTTP_ADDR: ":8080"
       HTTP_TRUSTED_PROXIES: ${HTTP_TRUSTED_PROXIES:-172.16.0.0/12,10.0.0.0/8,192.168.0.0/16}
       HTTP_CORS_ALLOWED_ORIGINS: ${HTTP_CORS_ALLOWED_ORIGINS:-}
       HTTP_DRAIN_DELAY: ${HTTP_DRAIN_DELAY:-0s}
       VALKEY_ADDRS: valkey:6379
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}
+      AUTH_PASSWORD_HASH_CONCURRENCY: ${AUTH_PASSWORD_HASH_CONCURRENCY:-4}
+      AUTH_JWT_PRIVATE_KEY_FILE: /run/secrets/jwt_private_key
+      AUTH_TOTP_ENCRYPTION_KEY_FILE: /run/secrets/totp_encryption_key
+      AUTH_ACCESS_TOKEN_TTL: ${AUTH_ACCESS_TOKEN_TTL:-15m}
+      AUTH_REFRESH_TOKEN_TTL: ${AUTH_REFRESH_TOKEN_TTL:-720h}
+      AUTH_SESSION_MAX_AGE: ${AUTH_SESSION_MAX_AGE:-2160h}
+    secrets: [jwt_private_key, totp_encryption_key]
     networks: [backend, edge]
     stop_grace_period: 30s
     healthcheck:
@@ -149,7 +162,16 @@ services:
     environment:
       <<: *app-env
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
-    networks: [backend]
+      # Development default: Mailpit (web UI on http://127.0.0.1:8025).
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-RouteVPN <no-reply@routevpn.localhost>}
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
+      AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:-http://localhost:3000}
+    # "egress" reaches the SMTP relay (Mailpit in development).
+    networks: [backend, egress]
     stop_grace_period: 45s
     healthcheck:
       test: ["CMD", "/app/worker", "healthcheck"]
@@ -160,6 +182,48 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  admin:
+    # Operator CLI (cmd/admin); never started by "up".
+    profiles: [tools]
+    <<: [*app-image, *app-hardening]
+    # Setting the entrypoint clears the image CMD: without arguments the CLI
+    # prints its usage.
+    entrypoint: ["/app/admin"]
+    restart: "no"
+    environment:
+      <<: [*app-env, *argon2-env]
+    networks: [backend]
+    healthcheck:
+      disable: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  mailpit:
+    # Development SMTP sink; disabled in deployments/compose.production.yaml.
+    image: axllent/mailpit:v1.34.0
+    restart: unless-stopped
+    user: "65532:65532"
+    environment:
+      MP_SMTP_BIND_ADDR: 0.0.0.0:1025
+      MP_UI_BIND_ADDR: 0.0.0.0:8025
+      MP_MAX_MESSAGES: "500"
+      MP_DISABLE_VERSION_CHECK: "true"
+    networks: [egress]
+    ports:
+      - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
+      # SMTP for processes run outside Docker (go run ./cmd/worker).
+      - "127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025"
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   nginx:
     image: nginx:1.31.10-alpine3.24
@@ -231,6 +295,15 @@ networks:
   backend: {}
   # Edge tier: Nginx and the API only.
   edge: {}
+  # Outbound mail: the worker and its SMTP relay.
+  egress: {}
+
+secrets:
+  # Created by scripts/gen-dev-env.sh; see docs/operations/configuration.md.
+  jwt_private_key:
+    file: ${SECRETS_DIR:-./secrets}/jwt_private_key.pem
+  totp_encryption_key:
+    file: ${SECRETS_DIR:-./secrets}/totp_encryption_key
 
 volumes:
   pgdata: {}

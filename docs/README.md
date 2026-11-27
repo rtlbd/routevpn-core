@@ -32,10 +32,10 @@ Status legend used throughout: **Implemented** (code and tests exist),
 
 | Module | Status |
 |---|---|
-| [auth.md](modules/auth.md) | Planned (Phase 2) |
-| [users.md](modules/users.md) | Planned (Phase 2) |
-| [admin-rbac.md](modules/admin-rbac.md) | Planned (Phase 2) |
-| [audit-logs.md](modules/audit-logs.md) | Planned (Phase 2) |
+| [auth.md](modules/auth.md) | **Implemented** (Phase 2) |
+| [users.md](modules/users.md) | **Implemented** (Phase 2) |
+| [admin-rbac.md](modules/admin-rbac.md) | **Implemented** (Phase 2; reseller scoping in Phase 3) |
+| [audit-logs.md](modules/audit-logs.md) | **Implemented** (Phase 2) |
 | [plans.md](modules/plans.md) | Planned (Phase 3) |
 | [subscriptions.md](modules/subscriptions.md) | Planned (Phase 3) |
 | [devices.md](modules/devices.md) | Planned (Phase 3) |
@@ -63,7 +63,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 
 - [api/openapi.yaml](api/openapi.yaml): OpenAPI 3.1 spec (copy of `api/openapi/openapi.yaml`; kept in sync by test)
 - [api/api-conventions.md](api/api-conventions.md): envelopes, pagination, idempotency, versioning
-- [api/authentication.md](api/authentication.md): token model (Phase 2 design)
+- [api/authentication.md](api/authentication.md): token model, sign-in and refresh flows, revocation semantics
 - [api/error-codes.md](api/error-codes.md): error code catalogue
 - [api/endpoint-reference.md](api/endpoint-reference.md): all endpoints with examples
 

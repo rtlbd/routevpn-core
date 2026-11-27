@@ -39,6 +39,9 @@ const (
 	ComponentAPI Component = iota + 1
 	ComponentWorker
 	ComponentMigrate
+	// ComponentAdmin is the operator CLI (cmd/admin): database and password
+	// hashing only.
+	ComponentAdmin
 )
 
 // Config is the complete, validated process configuration.
@@ -52,6 +55,9 @@ type Config struct {
 	Readiness ReadinessConfig
 	Valkey    ValkeyConfig
 	Worker    WorkerConfig
+	Auth      AuthConfig
+	Argon2    Argon2Config
+	Email     EmailConfig
 }
 
 // LogConfig configures structured logging.
@@ -199,9 +205,14 @@ func Load(src Source, component Component) (Config, error) {
 	if component == ComponentAPI {
 		loadHTTP(l, &c)
 		loadValkey(l, &c)
+		loadAuth(l, &c)
+	}
+	if component == ComponentAPI || component == ComponentAdmin {
+		loadArgon2(l, &c)
 	}
 	if component == ComponentWorker {
 		loadWorker(l, &c)
+		loadEmail(l, &c)
 	}
 
 	if err := errors.Join(l.errs...); err != nil {

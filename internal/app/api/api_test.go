@@ -90,6 +90,8 @@ func TestUnknownRoutesReturnErrorEnvelope(t *testing.T) {
 	}{
 		{http.MethodGet, "/nope", 404, httpx.CodeNotFound},
 		{http.MethodGet, "/api/v1/users", 404, httpx.CodeNotFound},
+		{http.MethodGet, "/api/v1/profile", 401, httpx.CodeUnauthenticated},
+		{http.MethodGet, "/api/v1/admin/users", 401, httpx.CodeUnauthenticated},
 		{http.MethodPost, "/healthz", 405, httpx.CodeMethodNotAllowed},
 	} {
 		rec := do(h, tc.method, tc.path)
@@ -256,7 +258,8 @@ func TestOpenAPIErrorCodesMatchCatalogue(t *testing.T) {
 		string(httpx.CodeForbidden), string(httpx.CodeNotFound), string(httpx.CodeMethodNotAllowed),
 		string(httpx.CodeConflict), string(httpx.CodePayloadTooLarge), string(httpx.CodeUnsupportedMediaType),
 		string(httpx.CodeRateLimited), string(httpx.CodeInternal), string(httpx.CodeServiceUnavailable),
-		string(httpx.CodeTimeout),
+		string(httpx.CodeTimeout), string(httpx.CodeInvalidLogin), string(httpx.CodeAccountSuspended),
+		string(httpx.CodeInvalidToken), string(httpx.CodeInvalidMFACode), string(httpx.CodeMFAEnrollmentRequired),
 	}
 	sort.Strings(got)
 	sort.Strings(want)

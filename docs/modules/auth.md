@@ -1,68 +1,251 @@
 # Authentication & Identity
 
-- **Status:** Planned (Phase 2). No code yet. The package boundary is reserved at `internal/auth`.
-- **Purpose:** Prove who a caller is and issue and revoke credentials.
+- **Status:** Implemented (Phase 2). Code: `internal/auth`; HTTP layer:
+  `internal/app/api/v1`; e-mail jobs run in the worker.
+- **Purpose:** Prove who a caller is, and issue and revoke credentials.
 
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
+Related: [users](users.md) (accounts and profiles), [admin-rbac](admin-rbac.md)
+(roles and permissions), [audit-logs](audit-logs.md), API guide
+[authentication.md](../api/authentication.md), [token-security.md](../security/token-security.md).
 
-## Scope
+## Components
 
-- Registration with email + password (email verification required before VPN access)
-- Login and logout. Logout revokes the session's refresh-token family.
-- Password hashing with **Argon2id** (`m=64 MiB, t=3, p=2`, 16-byte salt, 32-byte key; parameters stored in the PHC string so they can be raised later; rehash on login when parameters change)
-- Short-lived JWT access tokens (EdDSA/Ed25519, 15 min, `kid` header for key rotation)
-- Rotating opaque refresh tokens (256-bit random, stored as SHA-256 hash, single use, family-based **reuse detection** that revokes the whole family)
-- Password reset and email verification with single-use, hashed, expiring tokens
-- Optional TOTP 2FA (RFC 6238) with hashed recovery codes
-- Session listing and remote revocation
-- Brute-force protection: per-account and per-IP counters in Valkey with progressive delays. Account lockout is recorded in PostgreSQL.
-- Account suspension check on every token refresh
+| File | Responsibility |
+|---|---|
+| `password.go` | Argon2id hashing (PHC strings), verification, rehash detection, dummy verification, password policy |
+| `tokens.go` | EdDSA access tokens (issue/parse, key rotation) and opaque single-use tokens |
+| `totp.go` | RFC 6238 TOTP, AES-256-GCM sealing of TOTP secrets, recovery codes |
+| `repository.go` | Sessions, refresh tokens, e-mail tokens, TOTP, MFA challenges, cleanup (SQL) |
+| `limits.go` | Rate-limit rules and the limiter interface |
+| `service.go` | Registration, login, refresh, logout, e-mail verification, password reset/change, session management, invitations, self-deletion |
+| `mfa.go` | Two-factor setup, enable, disable, recovery-code regeneration, status |
+| `jobs.go` | Worker job handlers that send the e-mails; the periodic cleanup task |
 
-## Data model
+The module depends on [users](users.md) for account rows, and through small
+interfaces on [admin](admin-rbac.md) (permissions, role grants) and the
+users service (account deletion). It never imports the HTTP layer.
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+## Credentials and lifetimes
 
-- users (credentials columns)
-- `user_sessions`
-- `refresh_tokens`
-- `password_reset_tokens`
-- `email_verification_tokens`
-- `user_totp`
+| Credential | Format | Stored as | Lifetime | Single use |
+|---|---|---|---|---|
+| Password | 12–128 characters | Argon2id PHC string (`m=64 MiB, t=3, p=2`, 16-byte salt, 32-byte key) | — | — |
+| Access token | JWT, EdDSA (Ed25519), `kid` header, `iss`, `aud=routevpn-api`, `sub`=user, `sid`=session | not stored | `AUTH_ACCESS_TOKEN_TTL` (15 min) | no |
+| Refresh token | 32 random bytes, base64url (43 chars) | SHA-256 | `AUTH_REFRESH_TOKEN_TTL` (30 days), never beyond the session | **yes** (rotated) |
+| Session | row in `user_sessions` | — | absolute `AUTH_SESSION_MAX_AGE` (90 days); refresh does not extend it | — |
+| E-mail verification token | as refresh token | SHA-256 | 24 h | yes; a new one replaces the old |
+| Password reset token | as refresh token | SHA-256 | 30 min | yes; a new one replaces the old |
+| Invitation token | as refresh token (purpose `invite`) | SHA-256 | 72 h | yes |
+| MFA challenge token | as refresh token | SHA-256 | 5 min, at most 5 wrong codes | yes |
+| TOTP secret | 20 random bytes (SHA-1, 6 digits, 30 s) | AES-256-GCM, AAD bound to the user ID | until disabled | — |
+| Recovery codes | 10 × `xxxxx-xxxxx` (31-letter alphabet without look-alikes, about 49 bits each) | SHA-256 with a domain prefix | until used or regenerated | yes |
 
-## Invariants and security rules
+All expiry comparisons use the database clock (`now()`), so API instances
+with skewed clocks cannot extend a token. Access-token validation allows 30 s
+of clock skew.
 
-- Passwords, tokens and OTP codes are never logged (logger redaction plus review).
-- Refresh tokens are stored only as hashes. Presenting a rotated token revokes its family.
-- Login error messages do not reveal whether an account exists.
-- Constant-time comparison of all secrets.
-- Suspended accounts cannot refresh. Access tokens expire within 15 minutes.
+## Flows
 
-## API surface (planned)
+### Registration
 
-- `POST /api/v1/auth/register`
-- `POST /api/v1/auth/login`
-- `POST /api/v1/auth/refresh`
-- `POST /api/v1/auth/logout`
-- `POST /api/v1/auth/password/forgot`
-- `POST /api/v1/auth/password/reset`
-- `POST /api/v1/auth/email/verify`
-- `POST /api/v1/auth/2fa/enroll|verify|disable`
-- `GET/DELETE /api/v1/profile/sessions`
+1. Rate limit (per IP), e-mail normalisation, password policy, Argon2id hash
+   (the hash is computed before the existence check, so both paths cost the same).
+2. In one transaction: create the account (`pending_verification`), grant the
+   `customer` role, enqueue `auth.send_verification_email`, audit `auth.registered`.
+3. If the address is taken, the response is the same `202`; the owner gets an
+   "someone tried to register" notice instead (job idempotency key per account
+   per hour, so at most one notice per hour), audited as `auth.registration_existing_email`.
 
-## Background jobs
+The verification token is **generated by the worker** when it sends the
+e-mail. The job payload holds only the user ID, so no usable token is ever
+stored in plaintext in the `jobs` table or visible to operators.
 
-- SendNotification (verification and reset emails)
-- CleanupExpiredSessions
+### Login
 
-All jobs use the durable queue ([ADR-0003](../architecture/architecture-decisions/0003-postgresql-job-queue.md)) and must be idempotent.
+1. Per-IP limit, then the per-address failure counter is checked (5 failures
+   per 15 minutes; counted for any input, registered or not).
+2. Unknown address → a dummy Argon2id verification (same cost), then
+   `invalid_credentials`. Wrong password → `invalid_credentials`. Both
+   increment the failure counter and write `auth.login_failed` (the address is
+   stored only when it is a syntactically valid e-mail, because users sometimes
+   type their password into the e-mail field).
+3. Right password on a suspended account → `account_suspended` (only revealed
+   to someone who knows the password). Deleted accounts behave like unknown ones.
+4. Success resets the failure counter and upgrades the hash if the Argon2
+   parameters changed.
+5. Without 2FA: a session and refresh token are created in one transaction
+   (`auth.login_succeeded`, `method=password`). With 2FA: an MFA challenge is
+   created and returned instead.
 
-## Required tests
+### Second factor (`/auth/mfa/verify`)
 
-- Argon2id hash/verify and parameter upgrade
-- refresh rotation and reuse detection (family revocation)
-- concurrent refresh race (exactly one succeeds)
-- lockout thresholds
-- token expiry and clock skew
-- no secret appears in logs
+In one transaction with the challenge row locked: the account must still be
+active or pending and 2FA still enabled. A recovery code is tried when the
+input looks like one, otherwise TOTP (±1 step, and the step must be newer than
+the last accepted one: a code can never be used twice). Failures increment the
+challenge's attempt counter (the fifth burns it) and are committed with an
+`auth.mfa_failed` audit entry before the error is returned. Success marks the
+challenge used and creates the session in the same transaction.
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+### Refresh (rotation and reuse detection)
+
+The token row and its session are locked `FOR UPDATE`. Outcomes:
+
+| State | Result |
+|---|---|
+| unknown token, or session revoked/expired | `invalid_token` |
+| already used **within 2 s** (client retry, concurrent tabs) | `invalid_token`, session kept |
+| already used **later** | session revoked (`refresh_token_reuse`), audited `auth.refresh_token_reused`, `invalid_token` |
+| expired | `invalid_token` |
+| account suspended or deleted | session revoked, `invalid_token` |
+| valid | token marked used, new token issued (expiry capped at the session's), new access token |
+
+Exactly one of several concurrent refreshes with the same token succeeds
+(tested with 10 goroutines). Reuse after the window means either the client or
+an attacker holds a copy that should not exist; revoking the session signs both
+out. The 2-second window trades a little detection precision for not logging
+out users whose client retried a request whose response was lost.
+
+### Per-request authentication
+
+`Authenticate` verifies the JWT, then loads the session and account in one
+query: the session must be active and not expired, its `user_id` must equal
+the token's subject, and the account must be `active` or
+`pending_verification`. Permissions are loaded from the database on every
+request. Consequence: logout, revocation, suspension, deletion and role
+changes take effect **immediately**, not when the access token expires
+([ADR-0011](../architecture/architecture-decisions/0011-per-request-session-validation.md)).
+`last_seen_at` is updated at most every 5 minutes.
+
+### E-mail verification, password reset, invitation
+
+- `verify-email` consumes the token and moves `pending_verification` → `active`.
+- `forgot-password` is always `202`; a reset e-mail is sent only to active or
+  pending accounts (not suspended or deleted). Limits: per IP and per address.
+- `reset-password` validates the token first without consuming it, applies the
+  password policy (a rejected password leaves the token usable), then in one
+  transaction consumes the token, sets the hash, confirms the e-mail address
+  (the token proves inbox control), revokes **every** session and audits
+  `auth.password_reset_completed`. The login failure counter is reset.
+- Invitations (`POST /admin/users`, permission `users:create`) create an
+  account without a password (`password_hash = '!'`, which never verifies) and
+  the `customer` role, and send a reset token with purpose `invite` (72 h).
+  The invitation e-mail is skipped if a password was set meanwhile.
+
+### Password change and account deletion
+
+- Change: re-checks the current password (`401 invalid_credentials` when
+  wrong, audited), rejects reuse of the same password, applies the policy,
+  revokes every **other** session.
+- Self-deletion (`POST /profile/delete`): password plus, when 2FA is enabled, a
+  current code. Delegates to the users service (sessions revoked, credentials
+  and roles removed, personal data anonymised, audited `users.self_deleted`).
+
+### Two-factor management
+
+| Operation | Requires | Effect |
+|---|---|---|
+| setup | session | new pending secret (replaces an unfinished one); refused when enabled |
+| enable | current TOTP code | enabled, 10 recovery codes returned once, **every other session revoked** |
+| disable | password + TOTP or recovery code | secret and codes deleted, every other session revoked |
+| recovery-codes | current TOTP code (recovery codes not accepted) | 10 new codes replace the old ones |
+
+Revoking the other sessions on enable guarantees that every session of an
+account with 2FA either passed the second factor at login or is the session
+that enrolled it. The staff 2FA requirement relies on this.
+
+## Rate limits
+
+Fixed windows in Valkey (`internal/platform/ratelimit`). Keys are hashed, and
+IPv6 clients are grouped by /64. **All auth limits fail closed**: if Valkey is
+unavailable the request is refused with `503 service_unavailable` rather than
+processed without brute-force protection.
+
+| Rule | Limit | Key |
+|---|---|---|
+| `auth.register.ip` | 10 / hour | client IP |
+| `auth.login.ip` | 20 / minute | client IP |
+| `auth.login.failures` | 5 failures / 15 minutes | normalised address (any input) |
+| `auth.mfa_verify.ip` | 10 / minute | client IP |
+| `auth.refresh.ip` | 60 / minute | client IP |
+| `auth.token.ip` | 10 / minute | client IP (verify-email, reset-password) |
+| `auth.forgot.ip` | 5 / hour | client IP |
+| `auth.forgot.email` | 3 / hour | normalised address |
+| `auth.resend.user` | 3 / hour | account |
+| `auth.password_change.user` | 5 / 15 minutes | account |
+| `auth.mfa_manage.user` | 10 / 15 minutes | account (all 2FA management operations) |
+| `auth.account_delete.user` | 5 / 15 minutes | account |
+
+Nginx adds a coarse edge limit on `/api/v1/auth/` (5 r/s per IP, burst 20).
+The client IP is taken from `X-Forwarded-For` only when the peer is in
+`HTTP_TRUSTED_PROXIES`.
+
+## Background jobs and periodic tasks
+
+| Kind | Payload | Behaviour |
+|---|---|---|
+| `auth.send_verification_email` | `{user_id}` | skipped if the account is verified, suspended or deleted; otherwise replaces the token and sends |
+| `auth.send_password_reset` | `{user_id, purpose}` | `reset` (30 min) or `invite` (72 h); skipped for suspended/deleted accounts and for accepted invitations |
+| `auth.send_account_exists_notice` | `{user_id}` | no token; links to `/forgot-password` |
+
+SMTP 5xx replies and malformed messages are permanent failures; other errors
+are retried with backoff (8 attempts). Links are built from
+`AUTH_EMAIL_LINK_BASE_URL` (`/verify-email?token=…`, `/reset-password?token=…`).
+A retried job generates a fresh token, which invalidates the link of any
+earlier attempt.
+
+The worker runs the periodic task `auth_cleanup` hourly (one instance at a
+time, PostgreSQL advisory lock): it deletes sessions that ended more than 30
+days ago, used refresh tokens of ended sessions, and e-mail tokens and MFA
+challenges more than a day past expiry or use, in batches of 10 000.
+
+## Audit events
+
+`auth.registered`, `auth.registration_existing_email`, `auth.login_succeeded`
+(`method`: `password`, `password+totp`, `password+recovery_code`),
+`auth.login_failed` (`reason`: `unknown_account`, `wrong_password`),
+`auth.login_blocked` (`account_suspended`), `auth.mfa_failed`,
+`auth.refresh_token_reused`, `auth.logout`, `auth.session_revoked`,
+`auth.email_verified`, `auth.password_reset_requested`,
+`auth.password_reset_completed`, `auth.password_changed`,
+`auth.password_change_failed`, `auth.mfa_setup_started`, `auth.mfa_enabled`,
+`auth.mfa_disabled`, `auth.recovery_codes_regenerated`,
+`admin.sessions_revoked`, `admin.user_created`. Passwords, tokens and codes
+are never written to the audit log or to logs.
+
+## Metrics
+
+- `routevpn_auth_operations_total{operation, result}`: `register`
+  (`created`, `existing_account`), `login` (`succeeded`, `failed`,
+  `mfa_required`, `suspended`, `rate_limited`), `mfa_verify` (`succeeded`,
+  `failed`), `refresh` (`succeeded`, `invalid`, `race`, `reused`, `expired`,
+  `inactive_account`), `mfa_enable` (`succeeded`).
+- `routevpn_ratelimit_decisions_total{rule, result}` (`allowed`, `limited`, `error`).
+- `routevpn_periodic_runs_total{task, result}`.
+
+Alert on a rising `refresh{result="reused"}` rate (token theft or a broken
+client) and on `login{result="rate_limited"}` spikes (credential stuffing).
+
+## Tests
+
+`internal/auth/*_test.go` (against real PostgreSQL 19; the limiter is an
+in-memory fake with the same semantics, while the real limiter is tested
+against Valkey in its own package): Argon2id hash/verify/rehash and timing
+parity, RFC 6238 vectors, token tampering, `alg` confusion and key rotation,
+registration enumeration safety, lockout (including unknown addresses),
+fail-closed limiter, suspension, refresh rotation and reuse revocation,
+**concurrent refresh with exactly one winner**, session revocation, MFA
+lifecycle (replay, recovery code single use, challenge burn), password reset
+and change, invitations, admin session hierarchy, self-deletion, cleanup.
+HTTP-level tests run the real router, Valkey and job runner
+(`internal/app/api/identity_integration_test.go`), and `tests/e2e` exercises
+the compose stack including Mailpit.
+
+## Differences from the original baseline
+
+- Lockout is a Valkey failure counter per address (fixed 15-minute window), not
+  a progressive delay recorded in PostgreSQL. Simpler, and it cannot be used to
+  lock an account permanently.
+- Reuse detection revokes the **session** (each session is one refresh-token
+  chain), which is the "family" of the baseline.
+- Permissions are not embedded in the access token; they are read per request.

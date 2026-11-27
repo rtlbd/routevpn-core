@@ -1,4 +1,4 @@
-# Baseline alerts for Phase 1 components. Thresholds are starting points and
+# Baseline alerts for Phase 1 and Phase 2 components. Thresholds are starting points and
 # must be tuned with production data (docs/operations/monitoring.md).
 groups:
   - name: routevpn-foundation
@@ -51,3 +51,32 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $labels.job }}: database pool above 90% utilisation"
+
+  - name: routevpn-identity
+    rules:
+      - alert: RouteVPNRefreshTokenReuse
+        # Reuse after the 2 s retry window revokes the session: a stolen token
+        # or a client that does not serialise refreshes.
+        expr: sum(increase(routevpn_auth_operations_total{operation="refresh",result="reused"}[15m])) > 5
+        labels: { severity: warning }
+        annotations:
+          summary: "Refresh tokens are being reused (possible token theft or a broken client)"
+
+      - alert: RouteVPNLoginRateLimited
+        expr: sum(increase(routevpn_auth_operations_total{operation="login",result="rate_limited"}[15m])) > 50
+        labels: { severity: warning }
+        annotations:
+          summary: "Many sign-ins are rate limited (possible credential stuffing)"
+
+      - alert: RouteVPNRateLimiterErrors
+        # Auth limits fail closed: limiter errors mean refused sign-ins (503).
+        expr: sum(increase(routevpn_ratelimit_decisions_total{result="error"}[5m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Rate limiter cannot reach Valkey; authentication requests are being refused"
+
+      - alert: RouteVPNPeriodicTaskFailing
+        expr: increase(routevpn_periodic_runs_total{result="failed"}[2h]) > 1
+        labels: { severity: warning }
+        annotations:
+          summary: "Periodic task {{ $labels.task }} keeps failing"

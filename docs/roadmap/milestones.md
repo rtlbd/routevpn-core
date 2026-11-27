@@ -5,8 +5,8 @@ phase starts only after the previous one is accepted.
 
 | Milestone | Exit criteria | Status |
 |---|---|---|
-| **M1: Foundation** (Phase 1) | Processes, config, logging, PostgreSQL, Valkey, migrations, durable job queue, health/readiness/metrics, Docker/Compose/Nginx, CI, foundational docs. Verification report in [implementation-plan.md](implementation-plan.md#phase-1-report). | **Done, awaiting review** |
-| M2: Identity (Phase 2) | Register, login, refresh rotation with reuse detection, logout, reset, verification, optional TOTP, RBAC with a route-permission coverage test, audit log with hash chain, app-level rate limiting, security tests | Not started |
+| **M1: Foundation** (Phase 1) | Processes, config, logging, PostgreSQL, Valkey, migrations, durable job queue, health/readiness/metrics, Docker/Compose/Nginx, CI, foundational docs. Verification report in [implementation-plan.md](implementation-plan.md#phase-1-report). | **Done** |
+| **M2: Identity** (Phase 2) | Register, login, refresh rotation with reuse detection, logout, reset, verification, optional TOTP, RBAC with a route-permission coverage test, audit log with hash chain, app-level rate limiting, security tests. Report in [implementation-plan.md](implementation-plan.md#phase-2-report). | **Done, awaiting review** |
 | M3: Entitlements (Phase 3) | Plans, subscription lifecycle and history, device registration with public keys only, device limits under concurrency, revocation enqueuing jobs | Not started |
 | M4: Node fleet (Phase 4) | Proto + buf lint, Agent enrolment, mTLS identity, heartbeat and health states, capacity metrics, gRPC metrics, mTLS negative tests | Not started |
 | M5: Provisioning (Phase 5) | **3x-ui/AWG verification gate passed and recorded in ADR-0006**, IPAM, scheduler, Agent 3x-ui adapter, ProvisionPeer/RevokePeer/ReconcileNode, client config delivery, sessions from handshakes, failure/recovery tests | Not started |

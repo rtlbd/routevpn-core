@@ -8,11 +8,16 @@ import (
 	"errors"
 	"log/slog"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/routetechnologies/routevpn-core/internal/auth"
 	"github.com/routetechnologies/routevpn-core/internal/platform/buildinfo"
 	"github.com/routetechnologies/routevpn-core/internal/platform/config"
 	"github.com/routetechnologies/routevpn-core/internal/platform/database"
 	"github.com/routetechnologies/routevpn-core/internal/platform/health"
+	"github.com/routetechnologies/routevpn-core/internal/platform/mail"
 	"github.com/routetechnologies/routevpn-core/internal/platform/ops"
+	"github.com/routetechnologies/routevpn-core/internal/platform/periodic"
 	"github.com/routetechnologies/routevpn-core/internal/platform/queue"
 	"github.com/routetechnologies/routevpn-core/internal/telemetry"
 	"github.com/routetechnologies/routevpn-core/migrations"
@@ -21,11 +26,32 @@ import (
 // ServiceName identifies this process in logs, metrics and PostgreSQL.
 const ServiceName = "routevpn-worker"
 
-// RegisterHandlers registers every job handler. Phase 1 registers none: the
-// queue engine is in place, and the worker performs lease recovery,
-// retention and queue metrics. Domain handlers are added with their modules.
-func RegisterHandlers(_ *queue.Registry) error {
-	return nil
+// Handlers are the job handlers of the domain modules.
+type Handlers struct {
+	// Mailer sends the authentication e-mails (verification, password
+	// reset, invitation, account-exists notice).
+	Mailer *auth.Mailer
+}
+
+// RegisterHandlers registers every job handler.
+func RegisterHandlers(reg *queue.Registry, h Handlers) error {
+	if h.Mailer == nil {
+		return errors.New("worker: auth mailer is required")
+	}
+	return h.Mailer.Register(reg)
+}
+
+// NewMailer builds the SMTP sender and the auth mailer from configuration.
+func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.Mailer, error) {
+	sender, err := mail.NewSMTP(mail.SMTPConfig{
+		Host: cfg.Email.SMTPHost, Port: cfg.Email.SMTPPort,
+		Username: cfg.Email.SMTPUsername, Password: cfg.Email.SMTPPassword.Reveal(),
+		From: cfg.Email.From, TLSMode: cfg.Email.TLSMode, Timeout: cfg.Email.Timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return auth.NewMailer(pool, sender, cfg.Email.LinkBaseURL, log)
 }
 
 // RunnerConfig maps process configuration to queue runner configuration.
@@ -64,8 +90,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 
+	mailer, err := NewMailer(cfg, pool, log)
+	if err != nil {
+		return err
+	}
 	registry := queue.NewRegistry()
-	if err := RegisterHandlers(registry); err != nil {
+	if err := RegisterHandlers(registry, Handlers{Mailer: mailer}); err != nil {
+		return err
+	}
+	tasks, err := periodic.New(pool, []periodic.Task{auth.CleanupTask(pool, log)}, log, reg)
+	if err != nil {
 		return err
 	}
 	runner, err := queue.NewRunner(RunnerConfig(cfg.Worker), queue.NewStore(pool), registry, queue.NewMetrics(reg), log)
@@ -95,6 +129,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	runnerErr := make(chan error, 1)
 	opsErr := make(chan error, 1)
 	go func() { runnerErr <- runner.Run(runnerCtx) }()
+	tasksDone := make(chan struct{})
+	go func() { defer close(tasksDone); tasks.Run(runnerCtx) }()
+	defer func() { stopRunner(); <-tasksDone }()
 	go func() { opsErr <- opsSrv.Serve(opsCtx) }()
 
 	var runErr error

@@ -1,0 +1,64 @@
+// Package admin implements role-based access control: the permission
+// catalogue, roles, and role assignment with privilege-escalation guards.
+// Design: docs/modules/admin-rbac.md.
+package admin
+
+import (
+	"slices"
+
+	"github.com/routetechnologies/routevpn-core/internal/platform/authctx"
+)
+
+// Permissions. The catalogue below is the source of truth; migration 00004
+// seeds the same rows (TestCatalogueMatchesDatabase keeps them equal). New
+// permissions are added by a migration together with this list.
+const (
+	PermUsersRead      authctx.Permission = "users:read"
+	PermUsersCreate    authctx.Permission = "users:create"
+	PermUsersWrite     authctx.Permission = "users:write"
+	PermUsersSuspend   authctx.Permission = "users:suspend"
+	PermUsersDelete    authctx.Permission = "users:delete"
+	PermRolesRead      authctx.Permission = "roles:read"
+	PermRolesWrite     authctx.Permission = "roles:write"
+	PermRolesAssign    authctx.Permission = "roles:assign"
+	PermSessionsRead   authctx.Permission = "sessions:read"
+	PermSessionsRevoke authctx.Permission = "sessions:revoke"
+	PermAuditRead      authctx.Permission = "audit:read"
+)
+
+// Definition describes one permission.
+type Definition struct {
+	Name        authctx.Permission
+	Description string
+}
+
+var catalogue = []Definition{
+	{PermUsersRead, "View user accounts, profiles and roles"},
+	{PermUsersCreate, "Create (invite) user accounts"},
+	{PermUsersWrite, "Edit user profiles and admin metadata"},
+	{PermUsersSuspend, "Suspend and reactivate user accounts"},
+	{PermUsersDelete, "Delete (anonymise) user accounts"},
+	{PermRolesRead, "View roles and permissions"},
+	{PermRolesWrite, "Create, edit and delete custom roles"},
+	{PermRolesAssign, "Assign roles to users"},
+	{PermSessionsRead, "View a user's sessions"},
+	{PermSessionsRevoke, "Revoke a user's sessions"},
+	{PermAuditRead, "View the audit log"},
+}
+
+// Catalogue returns every permission definition.
+func Catalogue() []Definition { return slices.Clone(catalogue) }
+
+// Known reports whether p is in the catalogue.
+func Known(p authctx.Permission) bool {
+	return slices.ContainsFunc(catalogue, func(d Definition) bool { return d.Name == p })
+}
+
+// System role names (seeded by migration 00004; immutable through the API).
+const (
+	RoleSuperadmin = "superadmin"
+	RoleAdmin      = "admin"
+	RoleSupport    = "support"
+	RoleReseller   = "reseller"
+	RoleCustomer   = "customer"
+)

@@ -31,7 +31,7 @@ flowchart LR
 | Internet → Nginx | TLS 1.2/1.3 (Mozilla intermediate), HSTS, per-IP `limit_req`/`limit_conn`, 1 MiB body limit, `/readyz` and `/metrics` blocked | Implemented (`configs/nginx`) |
 | Nginx → API | Forwarding headers overwritten by Nginx. API trusts `X-Forwarded-For` only from `HTTP_TRUSTED_PROXIES`. Request IDs assigned at the edge. | Implemented |
 | API request handling | Strict JSON decoding (unknown fields rejected), body limit, per-request deadline, security headers, allow-list CORS without credentials, panic recovery without detail leakage | Implemented |
-| AuthN/AuthZ | JWT access token + rotating refresh tokens, RBAC with resource checks | Phase 2 |
+| AuthN/AuthZ | EdDSA JWT access tokens validated against the session on every request, rotating single-use refresh tokens with reuse detection, optional TOTP (required for staff), RBAC with per-route permissions and service-level hierarchy checks, fail-closed rate limits | Implemented (Phase 2) |
 | API → PostgreSQL / Valkey | Credentials from env or `_FILE` secrets. `sslmode` enforced in production unless explicitly waived. Valkey password required in production. | Implemented |
 | Core ↔ Agent | mTLS with node-unique certificates, certificate pinning to the RouteVPN CA | Phase 4 |
 | Agent → 3x-ui | Localhost only. Credentials stay on the node. | Phase 5 |
@@ -45,19 +45,22 @@ flowchart LR
   `config.Secret` type. Access logs record the path only, never query
   strings, in both the API and Nginx (verified by e2e).
 - **Never stored:** client private keys (the Core accepts public keys only).
-  Refresh tokens are stored only as hashes (Phase 2).
+  Passwords are stored as Argon2id, refresh/e-mail/MFA tokens and recovery
+  codes as SHA-256, TOTP secrets encrypted with AES-256-GCM.
 - **Never trusted from clients:** payment status, subscription status, client
   IP (unless relayed by a trusted proxy), request IDs (assigned at the edge).
 - **Never exposed:** internal error details. Unknown errors become a generic
   `internal_error`, and details go to logs with the request ID. Readiness
   responses show only check names and ok/fail.
 
-## Audit (Phase 2)
+## Audit
 
-Audit records are append-only (no UPDATE/DELETE grants for the application
-role) and hash-chained (`hash = H(prev_hash || canonical_record)`), so
-tampering is detectable within the application's security model. See
-[modules/audit-logs.md](../modules/audit-logs.md).
+Audit records are written in the same transaction as the change, are
+append-only (triggers reject UPDATE, DELETE and TRUNCATE; separate database
+grants follow in Phase 7) and hash-chained (`hash = SHA-256(prev_hash ||
+canonical_record)`), so tampering is detectable with `admin audit-verify`.
+See [modules/audit-logs.md](../modules/audit-logs.md) and
+[ADR-0013](architecture-decisions/0013-hash-chained-append-only-audit-log.md).
 
 Further detail: [security/threat-model.md](../security/threat-model.md),
 [security/security-checklist.md](../security/security-checklist.md).

@@ -51,6 +51,7 @@ func RequestID(next http.Handler) http.Handler {
 		}
 		ctx := reqctx.WithRequestID(r.Context(), id)
 		ctx = reqctx.WithCorrelationID(ctx, corr)
+		ctx = reqctx.WithUserAgent(ctx, r.UserAgent())
 		w.Header().Set(HeaderRequestID, id)
 		w.Header().Set(HeaderCorrelationID, corr)
 		next.ServeHTTP(w, r.WithContext(ctx))

@@ -24,26 +24,30 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 
 | # | Boundary | Threat (STRIDE) | Mitigation | Status |
 |---|---|---|---|---|
-| T1 | Internet → API | Credential stuffing / brute force (S) | Edge per-IP rate limit. Per-account and per-IP counters with lockout. Argon2id slows offline cracking. | M (edge), P2 |
-| T2 | Internet → API | Token theft and replay (S) | 15-min access tokens. Refresh rotation with reuse detection revokes the family. TLS only, HSTS. | P2 |
+| T1 | Internet → API | Credential stuffing / brute force (S) | Edge per-IP limit (stricter on `/api/v1/auth/`). Per-IP limits and a per-address failure counter (5 / 15 min, also for unknown addresses) in Valkey, **fail closed** (503) if Valkey is down. Argon2id (64 MiB, t=3) with bounded concurrency slows offline cracking. Per-code limits on MFA challenges (5 attempts). | **M** (tested) |
+| T2 | Internet → API | Token theft and replay (S) | 15-min EdDSA access tokens checked against the session on every request. Refresh rotation; reuse after a 2 s window revokes the session. Tokens stored only as SHA-256. TOTP step replay rejected. TLS only, HSTS. | **M** (tested) |
 | T3 | Internet → API | IP spoofing via X-Forwarded-For to evade limits or poison audit (S/R) | Nginx overwrites XFF. The API trusts XFF only from `HTTP_TRUSTED_PROXIES` and walks right to left. | **M** (tested) |
 | T4 | Internet → API | Injection (SQL, header, log) (T) | Parameterised SQL only. Request and correlation IDs restricted to `[A-Za-z0-9._:-]`. JSON logs. | **M** |
 | T5 | Internet → API | Mass assignment / unexpected fields (T) | Strict decoding rejects unknown fields. Separate DTOs. | **M** |
 | T6 | Internet → API | Information disclosure through errors or probes (I) | Generic `internal_error`. Readiness shows names only. `/metrics` and `/readyz` hidden at the edge. `server_tokens off`. | **M** (tested) |
 | T7 | Logs | Secrets in logs (I) | Key-based redaction, `config.Secret`, no query strings in API or Nginx logs. | **M** (tested, incl. e2e leak probe) |
 | T8 | Internet → API | DoS via large or slow requests (D) | Body limits (Nginx and API), header/read/write timeouts, per-request deadline, `limit_conn`, statement timeout. | **M** |
-| T9 | API | Horizontal or vertical privilege escalation (E) | RBAC + resource-level checks, deny by default, route-permission coverage test. | P2 |
+| T9 | API | Horizontal or vertical privilege escalation (E) | Per-request permissions from the DB. Every admin route declared with a permission (router-walking test). Service-level checks: no self-administration, target's permissions must be a subset of the actor's, no granting of unheld permissions. Staff endpoints require 2FA. Reseller scoping in Phase 3. | **M** (tested), P3 (reseller) |
 | T10 | Client → API | Forged payment or subscription status (T) | Status derived only from verified provider webhooks or API lookups. Client input ignored. | P6 |
 | T11 | Core ↔ Agent | Rogue node / node impersonation (S) | mTLS with node-unique certs. Fingerprint ↔ node binding. Single-use enrolment tokens. Short-lived certs and a denylist. | P4 |
 | T12 | Core ↔ Agent | Compromised node escalates (E) | The Agent can affect only its own peers. The Core validates every event against that node's peers. No Core credentials on the node beyond its own cert. | P4 |
 | T13 | Node | 3x-ui panel exposed (I/E) | Bound to localhost. Credentials stay node-local. The Agent is the only client. Firewall guidance. | P5 |
 | T14 | Data | Client private key exposure (I) | Never received or stored (ADR-0007). | Design, enforced P3 |
-| T15 | Data | Audit tampering (T/R) | Append-only grants, UPDATE/DELETE trigger, hash chain, verification job. | P2 |
+| T15 | Data | Audit tampering (T/R) | UPDATE/DELETE/TRUNCATE triggers, SHA-256 hash chain, `admin audit-verify`. Separate DB grants in Phase 7; a superuser can still rewrite the chain (anchor hashes externally if that matters). | **M** (tested), P7 (grants) |
 | T16 | Queue | Duplicate side effects from retries (T) | At-least-once queue with idempotent handlers, idempotency keys, generation fencing. | **M** (queue), P5 (handlers) |
 | T17 | Supply chain | Vulnerable or malicious dependency or image (T/E) | Pinned toolchain and images, `go mod verify`, govulncheck, Trivy, Dependabot, distroless runtime. | **M** |
 | T18 | Containers | Container breakout impact (E) | Non-root, read-only FS, `cap_drop: ALL`, `no-new-privileges`, internal backend network in production. | **M** |
 | T19 | Valkey | Cache poisoning or data loss (T/D) | Password required (production), not internet-exposed, no business-critical data. | **M** |
 | T20 | Vouchers | Code guessing (S) | 128-bit codes, hashed storage, rate-limited redemption. | P6 |
+| T21 | Internet → API | Account enumeration (I) | Registration always 202 (the owner gets a notice instead); login gives one error for unknown address and wrong password with equal hashing cost; forgot-password always 202. | **M** (tested), see A4 |
+| T22 | E-mail | Token leakage via e-mail links or job payloads (I) | Tokens generated by the worker at send time (payload holds only the user ID), single use, short-lived, replaced on re-request; no query strings in logs. | **M** (tested) |
+| T23 | Internet → API | Session fixation / stale sessions after credential change (S) | Sessions are created only after full authentication. Password reset revokes all sessions; password change and 2FA changes revoke all others. | **M** (tested) |
+| T24 | Data | TOTP secret disclosure from a DB dump (I) | AES-256-GCM with a key outside the database, bound to the user ID. Recovery codes hashed. | **M** (tested) |
 
 ## Residual and accepted risks
 
@@ -54,6 +58,15 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 - **A3:** Valkey's password is visible in `docker inspect` on the host when
   passed via the compose command line. Use an ACL file mounted as a secret
   in production.
+- **A4:** Timing side channels on `forgot-password` and on registration of an
+  existing address: those paths do slightly different database work (a job
+  insert, or a notice) and may be distinguishable with many precise
+  measurements. Per-IP and per-address rate limits make this slow; a constant
+  delay or a fully asynchronous lookup would remove it (revisit if needed).
+- **A5:** The rate limiter's fixed windows allow up to twice the limit across
+  a window boundary. Acceptable for brute-force protection at these limits.
+- **A6:** Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every authenticator (users
+  fall back to recovery codes). Back it up with the database credentials.
 
 Review this model at the start of each phase and whenever a new trust
 boundary appears.

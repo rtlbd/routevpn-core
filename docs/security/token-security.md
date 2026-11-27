@@ -1,45 +1,95 @@
 # Token Security
 
-- **Status:** Design for Phase 2 (no tokens are issued in Phase 1).
+- **Status:** Implemented (Phase 2) for access, refresh, e-mail and MFA
+  challenge tokens. Node enrolment tokens follow in Phase 4. Code:
+  `internal/auth/tokens.go`, `internal/auth/totp.go`.
 
 ## Access tokens (JWT)
 
-- Algorithm: **EdDSA (Ed25519)**. Verification pins the algorithm. `none`
-  and HMAC algorithms are rejected.
-- Required claims: `iss`, `aud`, `sub`, `sid`, `iat`, `nbf`, `exp`, `jti`.
-  Lifetime is 15 minutes. Allowed skew is 30 seconds.
-- Keys: a key ring loaded from files (`JWT_SIGNING_KEYS_FILE`). Each key has a
-  `kid`. Exactly one key is *active* for signing. All non-expired keys
-  verify.
-- Rotation: add the new key as verify-only, deploy, promote it to active,
-  then remove the old key once access tokens signed with it have expired
-  (≥ 15 minutes later).
-- Tokens carry roles for coarse checks. Sensitive operations re-check the
-  database (account status, permission revocation).
+- Algorithm: **EdDSA (Ed25519)** only. Verification pins the algorithm, so
+  `none` and HMAC tokens (including "HMAC keyed with the public key") are
+  rejected (tested), as is every other algorithm.
+- Claims: `iss`, `aud=routevpn-api`, `sub`, `sid`, `iat`, `nbf`, `exp`, `jti`.
+  `exp` is required, `iat` must not be in the future, skew allowance 30 s.
+  Tokens longer than 2048 bytes are rejected before parsing.
+- The `kid` header is `base64url(SHA-256(public key)[:12])`, derived from the
+  key itself, so it cannot drift from the key.
+- Tokens carry no roles or permissions. Every request re-checks the session,
+  the account status and the permissions in PostgreSQL
+  ([ADR-0011](../architecture/architecture-decisions/0011-per-request-session-validation.md)),
+  so a stolen access token dies with its session.
+
+### Keys
+
+- Active signing key: `AUTH_JWT_PRIVATE_KEY_FILE` (PKCS#8 PEM Ed25519). In
+  Docker Compose it is the secret `jwt_private_key`
+  (`${SECRETS_DIR}/jwt_private_key.pem`).
+- Verify-only keys: `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` (one or more PKIX
+  `PUBLIC KEY` PEM blocks).
+- The API logs the active `kid` at startup (never the key).
+
+### Rotation
+
+1. Generate a new key: `openssl genpkey -algorithm ed25519 -out new.pem`.
+2. Extract the old public key: `openssl pkey -in old.pem -pubout >> previous.pem`.
+3. Deploy with the new key as `AUTH_JWT_PRIVATE_KEY_FILE` and `previous.pem`
+   as `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE`. Tokens signed with either key
+   verify.
+4. After at least one access-token lifetime (15 min by default), remove the
+   old public key and redeploy.
+
+Emergency rotation (key compromise): deploy a new key **without** the old
+public key. Every access token becomes invalid at once; clients refresh
+(refresh tokens are not signed and stay valid). Because sessions are checked
+per request, also revoke sessions you suspect were created with forged
+tokens (forged access tokens still need a real session ID to be accepted).
 
 ## Refresh tokens
 
-- 256 bits from `crypto/rand`, base64url, opaque (not JWTs).
-- Stored as SHA-256 (high-entropy input, so a slow hash is unnecessary).
-  The plaintext is never stored or logged.
-- **Rotation on every use.** The old token is marked `used_at`, and its
-  successor shares the `family_id`.
-- **Reuse detection:** presenting a used token revokes the whole family and
-  its session, records an audit event, and sends a security notification.
-- A concurrent refresh with the same token: the row lock (`FOR UPDATE`) lets
-  exactly one request succeed. The loser is treated as reuse only if it
-  arrives after a grace window (2 s), which tolerates client retry races
-  without opening a replay hole.
-- Lifetime: 30 days sliding, 90 days absolute per session.
+- 256 bits from `crypto/rand`, base64url, opaque (not JWTs). Input shape is
+  validated (43 characters, valid base64url) before any lookup.
+- Stored as SHA-256 (high-entropy input, so a slow hash is unnecessary; an
+  index lookup by hash reveals nothing useful about the token through
+  timing). The plaintext is never stored or logged.
+- **Rotation on every use.** The used row keeps `used_at`; at most one unused
+  token exists per session (partial unique index).
+- **Reuse detection:** presenting a token used more than 2 s earlier revokes
+  the session and writes an `auth.refresh_token_reused` audit entry. Within
+  2 s the request fails without revocation, which tolerates client retry
+  races. Concurrent refreshes are serialised by `SELECT … FOR UPDATE`: exactly
+  one succeeds (tested).
+- Lifetime: 30 days from issue, capped at the session's absolute expiry
+  (90 days). A session cannot be extended past its absolute expiry.
 
 ## Other single-use tokens
 
-Password reset, email verification and node enrolment tokens are 256-bit
-random values, stored hashed, single use, and short-lived (reset 30 min,
-verification 24 h, enrolment 1 h). They are compared in constant time.
-Reset and verification links put the token in the URL. That is acceptable
-because neither the API nor Nginx logs query strings (verified by tests),
-and the token is invalidated on first use.
+| Token | Lifetime | Notes |
+|---|---|---|
+| E-mail verification | 24 h | a new one invalidates the previous one |
+| Password reset | 30 min | a new one invalidates the previous one; a rejected new password does not consume it |
+| Invitation | 72 h | stored with purpose `invite` |
+| MFA challenge | 5 min | burned after 5 wrong codes |
+
+All are 256-bit random values stored as SHA-256 and consumed with a single
+`UPDATE … WHERE used_at IS NULL AND expires_at > now() RETURNING`, which is
+atomic. E-mail tokens are generated by the worker at send time, so they never
+appear in job payloads. Links carry the token in the query string of the
+client application URL; neither the API nor Nginx logs query strings
+(verified in e2e), and the token is invalidated on first use.
+
+## TOTP and recovery codes
+
+- RFC 6238, SHA-1, 6 digits, 30 s, ±1 step. A code is accepted only if its
+  step is newer than the last accepted step (`user_totp.last_used_step`),
+  so a code cannot be replayed, not even within its validity window.
+- Secrets (160 bits) are encrypted with AES-256-GCM
+  (`AUTH_TOTP_ENCRYPTION_KEY_FILE`, 32 bytes) with the user ID as additional
+  authenticated data: a ciphertext copied to another account does not decrypt.
+  Losing the key disables every enrolled authenticator (users fall back to
+  recovery codes, or an operator disables 2FA in the database); back the key up
+  with the database credentials.
+- Recovery codes: 10 per enrolment, about 49 bits each, stored as
+  SHA-256 with a domain prefix, single use, shown only once.
 
 ## Client storage (Android)
 

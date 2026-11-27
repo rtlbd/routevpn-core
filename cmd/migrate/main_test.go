@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -64,11 +65,15 @@ func TestCommandsAgainstDatabase(t *testing.T) {
 	if out := run("version"); !strings.Contains(out, "pending=false") {
 		t.Fatalf("version after up: %q", out)
 	}
+	_, latest, err := m.Versions(ctx)
+	if err != nil || latest < 2 {
+		t.Fatalf("latest=%d err=%v", latest, err)
+	}
 	if out := run("status"); !strings.Contains(out, "00001_foundation.sql") || !strings.Contains(out, "00002_background_jobs.sql") {
 		t.Fatalf("status: %q", out)
 	}
 	run("down")
-	if out := run("version"); !strings.Contains(out, "current=1") {
+	if out := run("version"); !strings.Contains(out, fmt.Sprintf("current=%d ", latest-1)) {
 		t.Fatalf("after down: %q", out)
 	}
 	run("down-to", "0")

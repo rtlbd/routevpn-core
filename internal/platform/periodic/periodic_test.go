@@ -1,0 +1,111 @@
+package periodic
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/routetechnologies/routevpn-core/internal/platform/database/dbtest"
+	"github.com/routetechnologies/routevpn-core/internal/platform/logger"
+)
+
+func TestNewValidates(t *testing.T) {
+	ok := func(context.Context) error { return nil }
+	for _, tasks := range [][]Task{
+		{{Name: "Bad", Interval: time.Minute, Run: ok}},
+		{{Name: "x", Interval: time.Millisecond, Run: ok}},
+		{{Name: "x", Interval: time.Minute}},
+		{{Name: "x", Interval: time.Minute, Run: ok}, {Name: "x", Interval: time.Minute, Run: ok}},
+	} {
+		if _, err := New(nil, tasks, logger.Discard(), nil); err == nil {
+			t.Errorf("%+v should be rejected", tasks)
+		}
+	}
+	a1, a2 := LockKey("a"), LockKey("a")
+	if a1 == LockKey("b") || a1 != a2 {
+		t.Fatal("lock keys must be deterministic and distinct")
+	}
+}
+
+func TestRunOnceIsMutuallyExclusiveAcrossRunners(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	var concurrent, peak, runs atomic.Int32
+	release := make(chan struct{})
+	task := Task{Name: "exclusive", Interval: 10 * time.Second, Run: func(ctx context.Context) error {
+		n := concurrent.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		runs.Add(1)
+		<-release
+		concurrent.Add(-1)
+		return nil
+	}}
+	regA, regB := prometheus.NewRegistry(), prometheus.NewRegistry()
+	a, err := New(pool, []Task{task}, logger.Discard(), regA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := New(pool, []Task{task}, logger.Discard(), regB)
+
+	done := make(chan struct{})
+	go func() { a.RunOnce(context.Background(), task); close(done) }()
+	for runs.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// While A holds the lock, B must skip.
+	b.RunOnce(context.Background(), task)
+	if v := testutil.ToFloat64(b.runs.WithLabelValues("exclusive", "skipped")); v != 1 {
+		t.Fatalf("second runner must skip while the lock is held, skipped=%v", v)
+	}
+	close(release)
+	<-done
+	if peak.Load() != 1 || runs.Load() != 1 {
+		t.Fatalf("peak=%d runs=%d", peak.Load(), runs.Load())
+	}
+	// Lock released: B can run now.
+	b.RunOnce(context.Background(), task)
+	if v := testutil.ToFloat64(b.runs.WithLabelValues("exclusive", "succeeded")); v != 1 || runs.Load() != 2 {
+		t.Fatalf("after release: succeeded=%v runs=%d", v, runs.Load())
+	}
+}
+
+func TestFailuresAreCountedAndLoopStops(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	var calls atomic.Int32
+	task := Task{Name: "flaky", Interval: time.Second, Run: func(context.Context) error {
+		calls.Add(1)
+		return errors.New("boom")
+	}}
+	reg := prometheus.NewRegistry()
+	r, _ := New(pool, []Task{task}, logger.Discard(), reg)
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { r.Run(ctx); close(stopped) }()
+	// Wait for the recorded outcome, not just the call: a run that fails after
+	// cancellation is deliberately not counted.
+	deadline := time.Now().Add(5 * time.Second)
+	for testutil.ToFloat64(r.runs.WithLabelValues("flaky", "failed")) < 2 && time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("runner did not stop")
+	}
+	if calls.Load() < 2 {
+		t.Fatalf("task must run at start and again after its interval, calls=%d", calls.Load())
+	}
+	if v := testutil.ToFloat64(r.runs.WithLabelValues("flaky", "failed")); v < 2 {
+		t.Fatalf("failed runs = %v", v)
+	}
+}

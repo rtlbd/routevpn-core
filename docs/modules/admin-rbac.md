@@ -1,42 +1,111 @@
 # Admin & RBAC
 
-- **Status:** Planned (Phase 2). No code yet. The package boundary is reserved at `internal/admin`.
+- **Status:** Implemented (Phase 2). Code: `internal/admin` (permissions,
+  roles, assignment), enforcement in `internal/app/api/v1` and in the domain
+  services.
 - **Purpose:** Decide what an authenticated principal may do.
 
-This is the design baseline. It will be refined into a detailed design at the start of its phase and must be updated whenever the implementation diverges.
+## Model
 
-## Scope
+- **Permissions** are fine-grained capabilities named `resource:action`
+  (`^[a-z]+(:[a-z_]+)+$`). The catalogue is code
+  (`internal/admin/permissions.go`) and is seeded by migration; a test keeps
+  the two identical. New permissions are added by a migration together with
+  the code.
+- **Roles** are named permission sets. Users hold any number of roles; their
+  effective permissions are the union.
+- **System roles** (`is_system`) are seeded and cannot be modified or
+  deleted. Custom roles can be created by holders of `roles:write`.
 
-- Roles (`customer`, `reseller`, `support`, `admin`, `superadmin`) and fine-grained permissions (`users:read`, `nodes:write`, ...)
-- Many-to-many role↔permission. Users may hold several roles.
-- Resource-level checks (ownership, reseller-scope) in domain services, not only in middleware
-- Staff accounts require 2FA
-- Admin activity is tracked through the audit module
+| Permission | Meaning |
+|---|---|
+| `users:read` | Search and view accounts |
+| `users:create` | Invite users |
+| `users:write` | Edit account profiles and metadata |
+| `users:suspend` | Suspend and reactivate accounts |
+| `users:delete` | Delete (anonymise) accounts |
+| `roles:read` | View roles, the permission catalogue and users' roles |
+| `roles:write` | Create, edit and delete custom roles |
+| `roles:assign` | Change users' roles |
+| `sessions:read` | View a user's sessions |
+| `sessions:revoke` | Revoke a user's sessions |
+| `audit:read` | Read the audit log |
 
-## Data model
+| System role | Permissions |
+|---|---|
+| `superadmin` | all |
+| `admin` | all except `roles:write` |
+| `support` | `users:read`, `sessions:read`, `sessions:revoke` |
+| `reseller` | none yet (Phase 3 adds reseller-scoped permissions) |
+| `customer` | none (customer features are authorised by ownership, not permissions) |
 
-Tables (final columns are defined in the phase's migration and recorded in [schema-reference.md](../database/schema-reference.md)):
+New accounts get `customer`. The first `superadmin` is created with the admin
+CLI ([installation.md](../operations/installation.md#first-administrator)).
 
-- `roles`
-- `permissions`
-- `role_permissions`
-- `user_roles`
+## Enforcement
 
-## Invariants and security rules
+1. **Authentication** (`RequireAuth`): JWT plus a per-request database check
+   of the session, the account status and the permissions. A role change or
+   revocation applies to the very next request.
+2. **Staff 2FA** (`RequireMFA`): every `/api/v1/admin/*` endpoint requires
+   two-factor authentication to be enabled on the account (`403
+   mfa_enrollment_required`). Enabling 2FA signs out the account's other
+   sessions, so every admin-capable session has passed the second factor or
+   enrolled it.
+3. **Route permission** (`RequirePermission`): every admin route is declared
+   in one table (`adminRoutes` in `internal/app/api/v1/routes.go`) together
+   with its permission; there is no other way to mount an admin route.
+   `TestAdminRoutesDeclarePermissions` walks the router and fails if any
+   `/api/v1/admin` route is missing from the table or names an unknown
+   permission.
+4. **Service checks** (defence in depth and resource-level rules), inside the
+   operation's transaction:
+   - the permission again;
+   - **no self-administration** (own account, own roles);
+   - **hierarchy:** the actor must hold every permission the target account
+     currently holds;
+   - **no escalation:** a role can only be created, edited, deleted or
+     assigned by an actor holding every permission involved (before and after
+     the change).
 
-- Deny by default: every admin route declares its required permission, and a test walks the router to assert that.
-- Resellers can act only on their own customers.
-- Permission changes take effect on the next token refresh (permissions in the access token) or immediately for revocation-sensitive actions (checked against the DB).
+These rules make horizontal and vertical escalation impossible through the
+API: a `support` agent cannot touch an `admin`, an `admin` cannot grant
+`roles:write`, and nobody can raise their own privileges.
 
-## API surface (planned)
+## API
 
-- `GET/POST/PATCH /api/v1/admin/roles`
-- `PUT /api/v1/admin/users/{id}/roles`
+| Endpoint | Permission |
+|---|---|
+| `GET /api/v1/admin/roles`, `GET /api/v1/admin/roles/{id}` | `roles:read` |
+| `POST /api/v1/admin/roles` | `roles:write` |
+| `PATCH /api/v1/admin/roles/{id}` (description, permission set) | `roles:write` |
+| `DELETE /api/v1/admin/roles/{id}` (refused while assigned) | `roles:write` |
+| `GET /api/v1/admin/permissions` | `roles:read` |
+| `GET /api/v1/admin/users/{id}/roles` | `roles:read` |
+| `PUT /api/v1/admin/users/{id}/roles` (replaces the whole set) | `roles:assign` |
 
-## Required tests
+The full list of admin endpoints and permissions:
+[endpoint-reference.md](../api/endpoint-reference.md).
 
-- route-permission coverage test
-- horizontal privilege escalation (user A → user B resources)
-- reseller scoping
+## Admin activity tracking
 
-Plus authorization tests for every endpoint and documentation of all endpoints in OpenAPI.
+Every administrative change writes an audit entry in the same transaction:
+`admin.role_created`, `admin.role_updated` (permission sets before and
+after), `admin.role_deleted`, `admin.roles_assigned` (roles before and after),
+plus the user and session events listed in [users](users.md) and
+[auth](auth.md). Read them with `GET /api/v1/admin/audit-logs` (`audit:read`).
+
+## Tests
+
+`internal/admin/admin_test.go`: catalogue equals the seeded table, system-role
+contents, custom role CRUD, escalation guards, self-assignment refusal,
+role-in-use deletion refusal, and "remove all roles" (a nil slice regression).
+Router coverage: `TestAdminRoutesDeclarePermissions`. HTTP: support versus
+superadmin scenarios in `internal/app/api/identity_integration_test.go`.
+
+## Not in Phase 2
+
+- Reseller scoping (resellers acting on their own customers) arrives with the
+  reseller module in Phase 3; the `reseller` role exists but grants nothing.
+- Database-level GRANT separation (application role without UPDATE/DELETE on
+  `audit_logs`) is part of Phase 7 hardening; until then a trigger enforces it.
