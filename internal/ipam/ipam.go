@@ -1,15 +1,19 @@
-// Package ipam allocates tunnel addresses for VPN peers from per-node pools.
+// Package ipam allocates tunnel addresses for VPN peers from per-engine
+// pools.
 //
-// A node has one IPv4 pool (the schema keeps the family for IPv6 later).
-// The first host address is the node's own tunnel address; network and
-// broadcast addresses are never allocated. Addresses are unique among the
-// peers that may still exist on the node (a partial unique index), and a
-// released address (revoked peer, or a failed one whose state on the node is
+// A node's engine (ADR-0025) has one IPv4 pool and, when it is dual stack,
+// one IPv6 pool. The first host address of a pool is the engine's own
+// tunnel address; the network address (and the IPv4 broadcast address) is
+// never allocated. Pools of one node never overlap: 3x-ui enforces address
+// uniqueness across a whole instance. Addresses are unique among the peers
+// that may still exist on the node (partial unique indexes), and a released
+// address (revoked peer, or a failed one whose state on the node is
 // unknown) is quarantined for Quarantine before reuse so that stale client
-// configurations cannot collide. Allocation takes the lowest free
-// address under a row lock on the pool. Design: docs/modules/ipam.md.
+// configurations cannot collide. Allocation takes the lowest free address
+// under a row lock on the pool. Design: docs/modules/ipam.md.
 //
-// Locking order: the vpn_nodes row (by the caller), then the ip_pools row.
+// Locking order: the vpn_nodes row (by the caller), then the IPv4 pool
+// row, then the IPv6 pool row.
 package ipam
 
 import (
@@ -21,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
@@ -28,11 +33,23 @@ import (
 // Quarantine is how long a released address stays unavailable.
 const Quarantine = 24 * time.Hour
 
-// Prefix limits for IPv4 pools (mirrored by a CHECK in migration 00013).
+// Address families.
 const (
-	MinPrefixBits = 16
-	MaxPrefixBits = 29
+	IPv4 = 4
+	IPv6 = 6
 )
+
+// Prefix limits (mirrored by a CHECK in migration 00023).
+const (
+	MinPrefixBits     = 16
+	MaxPrefixBits     = 29
+	MinIPv6PrefixBits = 64
+	MaxIPv6PrefixBits = 120
+)
+
+// maxIPv6Offset bounds the host offsets IPv6 allocation considers: far
+// beyond any node's peers (at most 20 000), and within bigint arithmetic.
+const maxIPv6Offset = int64(1) << 40
 
 // Errors.
 var (
@@ -40,12 +57,15 @@ var (
 	ErrPoolExhausted = errors.New("ipam: the address pool is exhausted")
 	ErrInvalidPrefix = errors.New("ipam: invalid pool prefix")
 	ErrPoolInUse     = errors.New("ipam: the pool has live peers; it cannot be changed")
+	ErrPoolOverlap   = errors.New("ipam: the prefix overlaps another pool of the node")
+	ErrPoolHistory   = errors.New("ipam: earlier peers used the pool; it cannot be removed")
 )
 
-// Pool is a node's tunnel address pool.
+// Pool is one tunnel address pool of a node's engine.
 type Pool struct {
 	ID        uuid.UUID
 	NodeID    uuid.UUID
+	EngineID  string
 	Family    int
 	Prefix    netip.Prefix
 	CreatedBy *uuid.UUID
@@ -53,39 +73,67 @@ type Pool struct {
 	UpdatedAt time.Time
 }
 
-// ServerAddress is the node's own tunnel address (the first host).
+// ServerAddress is the engine's own tunnel address (the first host).
 func (p *Pool) ServerAddress() netip.Addr { return p.Prefix.Addr().Next() }
 
-// Size is the number of addresses peers can get (excluding network,
-// server and broadcast addresses).
-func (p *Pool) Size() int64 { return int64(1)<<(32-p.Prefix.Bits()) - 3 }
+// Size is the number of addresses peers can get (excluding the network
+// address, the server address and, for IPv4, the broadcast address). Very
+// large IPv6 pools are reported as the allocation bound.
+func (p *Pool) Size() int64 { return PoolSize(p.Prefix) }
 
-// private ranges a tunnel pool may use: RFC 1918 and the shared address
-// space of RFC 6598.
-var private = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("100.64.0.0/10"),
+// PoolSize is Size for a prefix.
+func PoolSize(prefix netip.Prefix) int64 {
+	if prefix.Addr().Is4() {
+		return int64(1)<<(32-prefix.Bits()) - 3
+	}
+	hostBits := 128 - prefix.Bits()
+	if hostBits >= 40 {
+		return maxIPv6Offset - 1
+	}
+	return int64(1)<<hostBits - 2
 }
 
-// ParsePrefix validates a pool prefix: IPv4, written as its network address,
-// /16 to /29, inside a private range.
+// private ranges a tunnel pool may use: RFC 1918 and the shared address
+// space of RFC 6598 for IPv4, unique local addresses (fd00::/8, RFC 4193)
+// for IPv6. Tunnel traffic leaves the node through the engine, so the
+// addresses are never routed beyond it.
+var (
+	private4 = []netip.Prefix{
+		netip.MustParsePrefix("10.0.0.0/8"),
+		netip.MustParsePrefix("172.16.0.0/12"),
+		netip.MustParsePrefix("192.168.0.0/16"),
+		netip.MustParsePrefix("100.64.0.0/10"),
+	}
+	ula = netip.MustParsePrefix("fd00::/8")
+)
+
+// ParsePrefix validates a pool prefix written as its network address:
+// IPv4 /16 to /29 inside a private range, or IPv6 /64 to /120 inside
+// fd00::/8.
 func ParsePrefix(s string) (netip.Prefix, error) {
 	p, err := netip.ParsePrefix(s)
 	if err != nil {
 		return netip.Prefix{}, fmt.Errorf("%w: %q is not a CIDR prefix", ErrInvalidPrefix, s)
 	}
-	if !p.Addr().Is4() {
-		return netip.Prefix{}, fmt.Errorf("%w: only IPv4 pools are supported", ErrInvalidPrefix)
+	if p.Addr().Is4In6() || p.Addr().Zone() != "" {
+		return netip.Prefix{}, fmt.Errorf("%w: use a plain IPv4 or IPv6 prefix", ErrInvalidPrefix)
 	}
 	if p != p.Masked() {
 		return netip.Prefix{}, fmt.Errorf("%w: use the network address (%s)", ErrInvalidPrefix, p.Masked())
 	}
-	if p.Bits() < MinPrefixBits || p.Bits() > MaxPrefixBits {
-		return netip.Prefix{}, fmt.Errorf("%w: prefix length must be /%d to /%d", ErrInvalidPrefix, MinPrefixBits, MaxPrefixBits)
+	if p.Addr().Is6() {
+		if p.Bits() < MinIPv6PrefixBits || p.Bits() > MaxIPv6PrefixBits {
+			return netip.Prefix{}, fmt.Errorf("%w: IPv6 prefix length must be /%d to /%d", ErrInvalidPrefix, MinIPv6PrefixBits, MaxIPv6PrefixBits)
+		}
+		if !ula.Contains(p.Addr()) {
+			return netip.Prefix{}, fmt.Errorf("%w: IPv6 pools must be inside fd00::/8 (unique local addresses)", ErrInvalidPrefix)
+		}
+		return p, nil
 	}
-	for _, r := range private {
+	if p.Bits() < MinPrefixBits || p.Bits() > MaxPrefixBits {
+		return netip.Prefix{}, fmt.Errorf("%w: IPv4 prefix length must be /%d to /%d", ErrInvalidPrefix, MinPrefixBits, MaxPrefixBits)
+	}
+	for _, r := range private4 {
 		if r.Bits() <= p.Bits() && r.Contains(p.Addr()) {
 			return p, nil
 		}
@@ -93,12 +141,20 @@ func ParsePrefix(s string) (netip.Prefix, error) {
 	return netip.Prefix{}, fmt.Errorf("%w: must be inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10", ErrInvalidPrefix)
 }
 
-const poolColumns = `id, node_id, family, cidr, created_by, created_at, updated_at`
+// FamilyOf returns the family of a prefix.
+func FamilyOf(p netip.Prefix) int {
+	if p.Addr().Is4() {
+		return IPv4
+	}
+	return IPv6
+}
+
+const poolColumns = `id, node_id, engine_id, family, cidr, created_by, created_at, updated_at`
 
 func scanPool(row pgx.Row) (*Pool, error) {
 	var p Pool
 	var fam int16
-	if err := row.Scan(&p.ID, &p.NodeID, &fam, &p.Prefix, &p.CreatedBy, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(&p.ID, &p.NodeID, &p.EngineID, &fam, &p.Prefix, &p.CreatedBy, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNoPool
 		}
@@ -108,26 +164,72 @@ func scanPool(row pgx.Row) (*Pool, error) {
 	return &p, nil
 }
 
-// ForNode returns the node's IPv4 pool (forUpdate locks it).
-func ForNode(ctx context.Context, db database.DBTX, nodeID uuid.UUID, forUpdate bool) (*Pool, error) {
-	q := `SELECT ` + poolColumns + ` FROM ip_pools WHERE node_id = $1 AND family = 4`
+// Get returns one pool of a node's engine (forUpdate locks it).
+func Get(ctx context.Context, db database.DBTX, nodeID uuid.UUID, engineID string, family int, forUpdate bool) (*Pool, error) {
+	q := `SELECT ` + poolColumns + ` FROM ip_pools WHERE node_id = $1 AND engine_id = $2 AND family = $3`
 	if forUpdate {
 		q += ` FOR UPDATE`
 	}
-	return scanPool(db.QueryRow(ctx, q, nodeID))
+	return scanPool(db.QueryRow(ctx, q, nodeID, engineID, family))
 }
 
-// Set creates the node's pool or changes its prefix. A prefix can only be
-// changed while no live peer (provisioning, active or revoking) uses the
-// pool. The caller holds the node row lock.
-func Set(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, prefix netip.Prefix, actor uuid.UUID) (*Pool, bool, error) {
+// ForNode returns the IPv4 pool of the node's "default" engine.
+func ForNode(ctx context.Context, db database.DBTX, nodeID uuid.UUID, forUpdate bool) (*Pool, error) {
+	return Get(ctx, db, nodeID, "default", IPv4, forUpdate)
+}
+
+// List returns the node's pools by engine and family.
+func List(ctx context.Context, db database.DBTX, nodeID uuid.UUID) ([]*Pool, error) {
+	rows, err := db.Query(ctx, `SELECT `+poolColumns+` FROM ip_pools WHERE node_id = $1 ORDER BY engine_id, family`, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Pool{}
+	for rows.Next() {
+		p, err := scanPool(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// livePeersOf reports whether a live peer (provisioning, active or
+// revoking) holds an address of the pool.
+func livePeersOf(ctx context.Context, db database.DBTX, p *Pool) (bool, error) {
+	col := "pool_id"
+	if p.Family == IPv6 {
+		col = "pool_v6_id"
+	}
+	var live bool
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vpn_peers WHERE `+col+` = $1 AND status IN ('provisioning', 'active', 'revoking'))`,
+		p.ID).Scan(&live)
+	return live, err
+}
+
+// Set creates the pool of an engine's family, or changes its prefix. The
+// family is the prefix's. A prefix can only be changed while no live peer
+// uses the pool, and must not overlap the node's other pools. The caller
+// holds the node row lock.
+func Set(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engineID string, prefix netip.Prefix, actor uuid.UUID) (*Pool, bool, error) {
 	if _, err := ParsePrefix(prefix.String()); err != nil {
 		return nil, false, err
 	}
-	cur, err := ForNode(ctx, tx, nodeID, true)
+	family := FamilyOf(prefix)
+	var overlap bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM ip_pools WHERE node_id = $1 AND family = $2 AND NOT (engine_id = $3) AND cidr && $4)`,
+		nodeID, family, engineID, prefix).Scan(&overlap); err != nil {
+		return nil, false, err
+	}
+	if overlap {
+		return nil, false, ErrPoolOverlap
+	}
+	cur, err := Get(ctx, tx, nodeID, engineID, family, true)
 	if errors.Is(err, ErrNoPool) {
-		p, err := scanPool(tx.QueryRow(ctx, `INSERT INTO ip_pools (node_id, family, cidr, created_by) VALUES ($1, 4, $2, $3)
-			RETURNING `+poolColumns, nodeID, prefix, actor))
+		p, err := scanPool(tx.QueryRow(ctx, `INSERT INTO ip_pools (node_id, engine_id, family, cidr, created_by) VALUES ($1, $2, $3, $4, $5)
+			RETURNING `+poolColumns, nodeID, engineID, family, prefix, actor))
 		return p, true, err
 	}
 	if err != nil {
@@ -136,9 +238,8 @@ func Set(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, prefix netip.Prefix, 
 	if cur.Prefix == prefix {
 		return cur, false, nil
 	}
-	var live bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vpn_peers WHERE pool_id = $1 AND status IN ('provisioning', 'active', 'revoking'))`,
-		cur.ID).Scan(&live); err != nil {
+	live, err := livePeersOf(ctx, tx, cur)
+	if err != nil {
 		return nil, false, err
 	}
 	if live {
@@ -148,8 +249,40 @@ func Set(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, prefix netip.Prefix, 
 	return p, true, err
 }
 
-// Allocate returns the lowest free peer address of the pool as a /32. It
-// locks the pool row; call it in the transaction that inserts the peer.
+// Delete removes an engine's pool of a family, while no live peer uses it.
+// An IPv4 pool that earlier peers used is kept (their history references
+// it); an IPv6 pool can always be removed once no live peer uses it, which
+// is how IPv6 is turned off for an engine. The caller holds the node row
+// lock.
+func Delete(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engineID string, family int) (*Pool, error) {
+	cur, err := Get(ctx, tx, nodeID, engineID, family, true)
+	if err != nil {
+		return nil, err
+	}
+	live, err := livePeersOf(ctx, tx, cur)
+	if err != nil {
+		return nil, err
+	}
+	if live {
+		return nil, ErrPoolInUse
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
+	if _, err := sp.Exec(ctx, `DELETE FROM ip_pools WHERE id = $1`, cur.ID); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return nil, ErrPoolHistory
+		}
+		return nil, err
+	}
+	return cur, sp.Commit(ctx)
+}
+
+// Allocate returns the lowest free peer address of the pool (/32 or /128).
+// It locks the pool row; call it in the transaction that inserts the peer.
 func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, error) {
 	var prefix netip.Prefix
 	if err := tx.QueryRow(ctx, `SELECT cidr FROM ip_pools WHERE id = $1 FOR UPDATE`, poolID).Scan(&prefix); err != nil {
@@ -158,18 +291,40 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 		}
 		return netip.Prefix{}, err
 	}
-	// Offsets 0 (network), 1 (the node) and the last (broadcast) are skipped.
 	var addr netip.Prefix
-	err := tx.QueryRow(ctx, `
-		SELECT set_masklen(network($2::cidr) + g, 32)
-		FROM generate_series(2::bigint, (2::bigint ^ (32 - masklen($2::cidr)))::bigint - 2) AS g
-		WHERE NOT EXISTS (
-			SELECT 1 FROM vpn_peers v
-			WHERE v.pool_id = $1 AND v.address = set_masklen(network($2::cidr) + g, 32)
-			  AND (v.status IN ('provisioning', 'active', 'revoking')
-			       OR (v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3))))
-		ORDER BY g
-		LIMIT 1`, poolID, prefix, Quarantine.Seconds()).Scan(&addr)
+	var err error
+	if prefix.Addr().Is4() {
+		// Offsets 0 (network), 1 (the node) and the last (broadcast) are skipped.
+		err = tx.QueryRow(ctx, `
+			SELECT set_masklen(network($2::cidr) + g, 32)
+			FROM generate_series(2::bigint, (2::bigint ^ (32 - masklen($2::cidr)))::bigint - 2) AS g
+			WHERE NOT EXISTS (
+				SELECT 1 FROM vpn_peers v
+				WHERE v.pool_id = $1 AND v.address = set_masklen(network($2::cidr) + g, 32)
+				  AND (v.status IN ('provisioning', 'active', 'revoking')
+				       OR (v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3))))
+			ORDER BY g
+			LIMIT 1`, poolID, prefix, Quarantine.Seconds()).Scan(&addr)
+	} else {
+		// Offsets 0 (network) and 1 (the node) are skipped. A /64 is far too
+		// large to enumerate: the lowest free offset is 2 or one above a
+		// used offset, so only those candidates are checked.
+		maxOff := PoolSize(prefix) + 1
+		err = tx.QueryRow(ctx, `
+			WITH used AS (
+				SELECT v.address_v6 - network($2::cidr) AS off FROM vpn_peers v
+				WHERE v.pool_v6_id = $1 AND v.address_v6 IS NOT NULL
+				  AND (v.status IN ('provisioning', 'active', 'revoking')
+				       OR (v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3)))
+			), cand AS (
+				SELECT 2::bigint AS off UNION SELECT off + 1 FROM used
+			)
+			SELECT set_masklen(network($2::cidr) + c.off, 128)
+			FROM cand c
+			WHERE c.off BETWEEN 2 AND $4 AND NOT EXISTS (SELECT 1 FROM used u WHERE u.off = c.off)
+			ORDER BY c.off
+			LIMIT 1`, poolID, prefix, Quarantine.Seconds(), maxOff).Scan(&addr)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return netip.Prefix{}, ErrPoolExhausted
 	}
@@ -179,11 +334,15 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 	return addr, nil
 }
 
-// Usage counts the addresses held by live or quarantined peers.
-func Usage(ctx context.Context, db database.DBTX, poolID uuid.UUID) (live, quarantined int64, err error) {
+// Usage counts the addresses of the pool held by live or quarantined peers.
+func Usage(ctx context.Context, db database.DBTX, p *Pool) (live, quarantined int64, err error) {
+	poolCol, addrCol := "pool_id", "address"
+	if p.Family == IPv6 {
+		poolCol, addrCol = "pool_v6_id", "address_v6"
+	}
 	err = db.QueryRow(ctx, `
 		SELECT count(*) FILTER (WHERE status IN ('provisioning', 'active', 'revoking')),
-		       count(DISTINCT address) FILTER (WHERE status IN ('revoked', 'failed') AND COALESCE(revoked_at, updated_at) > now() - make_interval(secs => $2))
-		FROM vpn_peers WHERE pool_id = $1`, poolID, Quarantine.Seconds()).Scan(&live, &quarantined)
+		       count(DISTINCT `+addrCol+`) FILTER (WHERE status IN ('revoked', 'failed') AND COALESCE(revoked_at, updated_at) > now() - make_interval(secs => $2))
+		FROM vpn_peers WHERE `+poolCol+` = $1`, p.ID, Quarantine.Seconds()).Scan(&live, &quarantined)
 	return live, quarantined, err
 }

@@ -81,8 +81,14 @@ func (p *Provisioner) Handle(ctx context.Context, job *queue.Job) error {
 }
 
 func protoPeer(peer *Peer) *agentv1.Peer {
-	return &agentv1.Peer{PeerId: peer.ID.String(), PublicKey: peer.PublicKey,
-		AllowedIps: []string{peer.Address.String()}, Generation: uint64(peer.Generation)} //nolint:gosec // generation >= 1 (CHECK)
+	// An Agent with one engine knows only "default" and may not know the
+	// field at all; it is sent for every other engine.
+	engine := ""
+	if peer.EngineID != "default" {
+		engine = peer.EngineID
+	}
+	return &agentv1.Peer{PeerId: peer.ID.String(), PublicKey: peer.PublicKey, EngineId: engine,
+		AllowedIps: peer.AllowedIPs(), Generation: uint64(peer.Generation)} //nolint:gosec // generation >= 1 (CHECK)
 }
 
 // execute runs a command and classifies the outcome. A nil error means the

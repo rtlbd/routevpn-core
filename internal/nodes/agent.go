@@ -493,6 +493,35 @@ type HeartbeatInput struct {
 	// Engine is the engine's client-facing configuration (optional; nodes
 	// without it receive no peers).
 	Engine *EngineReport
+	// Engines are all engines of a node with several (they replace Engine
+	// when non-empty; capability CapabilityEngines).
+	Engines []EngineReport
+}
+
+// reportedEngines validates the heartbeat's engine set; ok is false when
+// the heartbeat reports none (the stored engines are then kept).
+func (in *HeartbeatInput) reportedEngines() (engines []*Engine, ok bool, err error) {
+	reports := in.Engines
+	if len(reports) == 0 {
+		if in.Engine == nil {
+			return nil, false, nil
+		}
+		reports = []EngineReport{*in.Engine}
+	}
+	// Anything beyond one engine named "default" needs an Agent that
+	// honours Peer.engine_id; an older Agent would put every peer on its
+	// one inbound.
+	multi := len(in.Engines) > 0
+	for _, r := range reports {
+		if r.ID != "" && r.ID != DefaultEngineID {
+			multi = true
+		}
+	}
+	if multi && !slices.Contains(in.Capabilities, CapabilityEngines) {
+		return nil, false, fmt.Errorf("%w: engines or a non-default engine_id require the capability %s", ErrInvalidHeartbeat, CapabilityEngines)
+	}
+	engines, err = validateEngines(reports)
+	return engines, err == nil, err
 }
 
 // HeartbeatResult is what the gateway tells the Agent.
@@ -593,11 +622,9 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 	if err != nil {
 		return nil, err
 	}
-	var engine *Engine
-	if in.Engine != nil {
-		if engine, err = in.Engine.validate(); err != nil {
-			return nil, err
-		}
+	engines, reported, err := in.reportedEngines()
+	if err != nil {
+		return nil, err
 	}
 	caps, err := s.checkAgent(in.AgentVersion, in.Capabilities)
 	if err != nil {
@@ -655,8 +682,8 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed); err != nil {
 			return err
 		}
-		if engine != nil {
-			if err := storeEngine(ctx, tx, id.NodeID, engine); err != nil {
+		if reported {
+			if err := storeEngines(ctx, tx, id.NodeID, engines); err != nil {
 				return err
 			}
 		}

@@ -820,7 +820,7 @@ func TestHeartbeatStoresEngine(t *testing.T) {
 		eng.Params[5] != (nodes.EngineParam{Key: "I1", Value: "<r 32>"}) {
 		t.Fatalf("engine: %+v", eng)
 	}
-	if direct, err := nodes.GetEngine(f.ctx, f.pool, n.ID); err != nil || direct == nil || direct.IPv4Subnet != eng.IPv4Subnet {
+	if direct, err := nodes.GetEngine(f.ctx, f.pool, n.ID, nodes.DefaultEngineID); err != nil || direct == nil || direct.IPv4Subnet != eng.IPv4Subnet {
 		t.Fatalf("GetEngine: %+v %v", direct, err)
 	}
 

@@ -58,8 +58,15 @@ type Peer struct {
 	DeviceID          uuid.UUID
 	DeviceKeyID       uuid.UUID
 	NodeID            uuid.UUID
-	PoolID            uuid.UUID
-	Address           netip.Prefix
+	// EngineID is the node's engine the peer lives on ("default" for an
+	// Agent with one engine).
+	EngineID string
+	PoolID   uuid.UUID
+	Address  netip.Prefix
+	// PoolV6ID and AddressV6 are set on a dual-stack engine. PoolV6ID is
+	// nil for a finished peer whose IPv6 pool was removed since.
+	PoolV6ID          *uuid.UUID
+	AddressV6         *netip.Prefix
 	Status            PeerStatus
 	Generation        int64
 	AppliedGeneration int64
@@ -74,7 +81,8 @@ type Peer struct {
 	PublicKey []byte
 }
 
-const peerColumns = `p.id, p.user_id, p.device_id, p.device_key_id, p.node_id, p.pool_id, p.address, p.status,
+const peerColumns = `p.id, p.user_id, p.device_id, p.device_key_id, p.node_id, p.engine_id, p.pool_id, p.address,
+	p.pool_v6_id, p.address_v6, p.status,
 	p.generation, p.applied_generation, p.revoke_reason, p.last_error, p.created_at, p.updated_at,
 	p.activated_at, p.revoke_requested_at, p.revoked_at, k.public_key`
 
@@ -83,7 +91,8 @@ const peerFrom = ` FROM vpn_peers p JOIN device_keys k ON k.id = p.device_key_id
 // scanPeer scans a row selected with peerColumns and peerFrom.
 func scanPeer(row pgx.Row) (*Peer, error) {
 	var p Peer
-	err := row.Scan(&p.ID, &p.UserID, &p.DeviceID, &p.DeviceKeyID, &p.NodeID, &p.PoolID, &p.Address, &p.Status,
+	err := row.Scan(&p.ID, &p.UserID, &p.DeviceID, &p.DeviceKeyID, &p.NodeID, &p.EngineID, &p.PoolID, &p.Address,
+		&p.PoolV6ID, &p.AddressV6, &p.Status,
 		&p.Generation, &p.AppliedGeneration, &p.RevokeReason, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
 		&p.ActivatedAt, &p.RevokeRequestedAt, &p.RevokedAt, &p.PublicKey)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -225,8 +234,23 @@ type NewPeer struct {
 	DeviceID    uuid.UUID
 	DeviceKeyID uuid.UUID
 	NodeID      uuid.UUID
-	PoolID      uuid.UUID
-	Address     netip.Prefix
+	// EngineID defaults to "default".
+	EngineID string
+	PoolID   uuid.UUID
+	Address  netip.Prefix
+	// PoolV6ID and AddressV6 are set together on a dual-stack engine.
+	PoolV6ID  *uuid.UUID
+	AddressV6 *netip.Prefix
+}
+
+// AllowedIPs are the peer's tunnel addresses in the order the Agent
+// applies them: IPv4, then IPv6 (gate 8: 3x-ui keeps the order).
+func (p *Peer) AllowedIPs() []string {
+	out := []string{p.Address.String()}
+	if p.AddressV6 != nil {
+		out = append(out, p.AddressV6.String())
+	}
+	return out
 }
 
 // CreatePeer inserts a peer in state provisioning and queues its
@@ -237,8 +261,15 @@ func CreatePeer(ctx context.Context, tx pgx.Tx, n NewPeer) (*Peer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO vpn_peers (id, user_id, device_id, device_key_id, node_id, pool_id, address)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, id, n.UserID, n.DeviceID, n.DeviceKeyID, n.NodeID, n.PoolID, n.Address); err != nil {
+	if n.EngineID == "" {
+		n.EngineID = "default"
+	}
+	if (n.PoolV6ID == nil) != (n.AddressV6 == nil) {
+		return nil, errors.New("provisioning: an IPv6 address needs its pool")
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO vpn_peers (id, user_id, device_id, device_key_id, node_id, engine_id, pool_id, address, pool_v6_id, address_v6)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		id, n.UserID, n.DeviceID, n.DeviceKeyID, n.NodeID, n.EngineID, n.PoolID, n.Address, n.PoolV6ID, n.AddressV6); err != nil {
 		return nil, err
 	}
 	if err := recordEvent(ctx, tx, id, "requested", nil, PeerProvisioning, 1, ""); err != nil {

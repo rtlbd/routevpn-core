@@ -471,11 +471,16 @@ type Peer struct {
 	PeerId string `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
 	// The client's public key, 32 bytes. Never a private key.
 	PublicKey []byte `protobuf:"bytes,2,opt,name=public_key,json=publicKey,proto3" json:"public_key,omitempty"`
-	// The client's tunnel addresses (CIDRs, /32 for IPv4).
+	// The client's tunnel addresses: one IPv4 /32, then one IPv6 /128 when
+	// the engine is dual stack (EngineInfo.ipv6_subnet). Inside the engine's
+	// subnets; the Agent applies them exactly and in this order.
 	AllowedIps []string `protobuf:"bytes,3,rep,name=allowed_ips,json=allowedIps,proto3" json:"allowed_ips,omitempty"`
 	// Increases with every change of the peer's desired state. The Agent
 	// ignores commands with a lower generation than the last it applied.
-	Generation    uint64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	Generation uint64 `protobuf:"varint,4,opt,name=generation,proto3" json:"generation,omitempty"`
+	// The engine (EngineInfo.engine_id) the peer belongs to. Empty means
+	// "default", the only engine of an Agent that reports one engine.
+	EngineId      string `protobuf:"bytes,5,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -536,6 +541,13 @@ func (x *Peer) GetGeneration() uint64 {
 		return x.Generation
 	}
 	return 0
+}
+
+func (x *Peer) GetEngineId() string {
+	if x != nil {
+		return x.EngineId
+	}
+	return ""
 }
 
 // EnsurePeer creates the peer, or updates it if it differs. Idempotent.
@@ -1816,8 +1828,15 @@ type HeartbeatRequest struct {
 	Metrics       *NodeMetrics `protobuf:"bytes,4,opt,name=metrics,proto3" json:"metrics,omitempty"`
 	Capabilities  []string     `protobuf:"bytes,5,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	// The engine's client-facing configuration. Required before the node
-	// receives peers; send it in every heartbeat (it may change).
-	Engine        *EngineInfo `protobuf:"bytes,6,opt,name=engine,proto3" json:"engine,omitempty"`
+	// receives peers; send it in every heartbeat (it may change). An Agent
+	// with one engine sends it here; its engine_id is "default".
+	Engine *EngineInfo `protobuf:"bytes,6,opt,name=engine,proto3" json:"engine,omitempty"`
+	// Every engine of the node, for Agents managing several (for example two
+	// 3x-ui inbounds with different ports or obfuscation). When non-empty it
+	// replaces `engine`. Requires the capability "engines.v1". Engine IDs and
+	// listen ports must be unique, and subnets must not overlap. An engine
+	// missing from a heartbeat is withdrawn: it gets no new peers.
+	Engines       []*EngineInfo `protobuf:"bytes,7,rep,name=engines,proto3" json:"engines,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1894,6 +1913,13 @@ func (x *HeartbeatRequest) GetEngine() *EngineInfo {
 	return nil
 }
 
+func (x *HeartbeatRequest) GetEngines() []*EngineInfo {
+	if x != nil {
+		return x.Engines
+	}
+	return nil
+}
+
 // EngineInfo describes the VPN engine clients connect to.
 type EngineInfo struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1910,7 +1936,16 @@ type EngineInfo struct {
 	// The engine's IPv4 tunnel subnet in CIDR form, e.g. "10.8.1.0/24". The
 	// Core places peers on the node only while its address pool equals this
 	// subnet (3x-ui silently replaces addresses outside it).
-	Ipv4Subnet    string `protobuf:"bytes,5,opt,name=ipv4_subnet,json=ipv4Subnet,proto3" json:"ipv4_subnet,omitempty"`
+	Ipv4Subnet string `protobuf:"bytes,5,opt,name=ipv4_subnet,json=ipv4Subnet,proto3" json:"ipv4_subnet,omitempty"`
+	// Identifies the engine on the node: 1-32 characters of a-z, 0-9, "_"
+	// and "-", starting with a letter or digit. Empty means "default". Peers
+	// name it in Peer.engine_id.
+	EngineId string `protobuf:"bytes,6,opt,name=engine_id,json=engineId,proto3" json:"engine_id,omitempty"`
+	// The engine's IPv6 tunnel subnet (for example "fd86:ea04:1115::/64"),
+	// empty when the engine has no IPv6. IPv6 is an addition to IPv4, never
+	// instead of it. Peers get an IPv6 address only while the node's IPv6
+	// pool for the engine equals this subnet.
+	Ipv6Subnet    string `protobuf:"bytes,7,opt,name=ipv6_subnet,json=ipv6Subnet,proto3" json:"ipv6_subnet,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1976,6 +2011,20 @@ func (x *EngineInfo) GetParams() map[string]string {
 func (x *EngineInfo) GetIpv4Subnet() string {
 	if x != nil {
 		return x.Ipv4Subnet
+	}
+	return ""
+}
+
+func (x *EngineInfo) GetEngineId() string {
+	if x != nil {
+		return x.EngineId
+	}
+	return ""
+}
+
+func (x *EngineInfo) GetIpv6Subnet() string {
+	if x != nil {
+		return x.Ipv6Subnet
 	}
 	return ""
 }
@@ -2172,7 +2221,7 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"\vrevoke_peer\x18\v \x01(\v2\x1d.routevpn.agent.v1.RevokePeerH\x00R\n" +
 	"revokePeer\x12<\n" +
 	"\treconcile\x18\f \x01(\v2\x1c.routevpn.agent.v1.ReconcileH\x00R\treconcileB\t\n" +
-	"\acommand\"\x7f\n" +
+	"\acommand\"\x9c\x01\n" +
 	"\x04Peer\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\tR\x06peerId\x12\x1d\n" +
 	"\n" +
@@ -2181,7 +2230,8 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"allowedIps\x12\x1e\n" +
 	"\n" +
 	"generation\x18\x04 \x01(\x04R\n" +
-	"generation\"9\n" +
+	"generation\x12\x1b\n" +
+	"\tengine_id\x18\x05 \x01(\tR\bengineId\"9\n" +
 	"\n" +
 	"EnsurePeer\x12+\n" +
 	"\x04peer\x18\x01 \x01(\v2\x17.routevpn.agent.v1.PeerR\x04peer\"E\n" +
@@ -2271,14 +2321,15 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"\tchain_der\x18\x02 \x03(\fR\bchainDer\x127\n" +
 	"\tnot_after\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bnotAfter\x12;\n" +
 	"\vrenew_after\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"renewAfter\"\xb9\x02\n" +
+	"renewAfter\"\xf2\x02\n" +
 	"\x10HeartbeatRequest\x12#\n" +
 	"\ragent_version\x18\x01 \x01(\tR\fagentVersion\x12D\n" +
 	"\rengine_status\x18\x02 \x01(\x0e2\x1f.routevpn.agent.v1.EngineStatusR\fengineStatus\x12%\n" +
 	"\x0eengine_message\x18\x03 \x01(\tR\rengineMessage\x128\n" +
 	"\ametrics\x18\x04 \x01(\v2\x1e.routevpn.agent.v1.NodeMetricsR\ametrics\x12\"\n" +
 	"\fcapabilities\x18\x05 \x03(\tR\fcapabilities\x125\n" +
-	"\x06engine\x18\x06 \x01(\v2\x1d.routevpn.agent.v1.EngineInfoR\x06engine\"\x8c\x02\n" +
+	"\x06engine\x18\x06 \x01(\v2\x1d.routevpn.agent.v1.EngineInfoR\x06engine\x127\n" +
+	"\aengines\x18\a \x03(\v2\x1d.routevpn.agent.v1.EngineInfoR\aengines\"\xca\x02\n" +
 	"\n" +
 	"EngineInfo\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12*\n" +
@@ -2287,7 +2338,10 @@ const file_routevpn_agent_v1_agent_proto_rawDesc = "" +
 	"listenPort\x12A\n" +
 	"\x06params\x18\x04 \x03(\v2).routevpn.agent.v1.EngineInfo.ParamsEntryR\x06params\x12\x1f\n" +
 	"\vipv4_subnet\x18\x05 \x01(\tR\n" +
-	"ipv4Subnet\x1a9\n" +
+	"ipv4Subnet\x12\x1b\n" +
+	"\tengine_id\x18\x06 \x01(\tR\bengineId\x12\x1f\n" +
+	"\vipv6_subnet\x18\a \x01(\tR\n" +
+	"ipv6Subnet\x1a9\n" +
 	"\vParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb0\x02\n" +
@@ -2418,25 +2472,26 @@ var file_routevpn_agent_v1_agent_proto_depIdxs = []int32{
 	1,  // 26: routevpn.agent.v1.HeartbeatRequest.engine_status:type_name -> routevpn.agent.v1.EngineStatus
 	29, // 27: routevpn.agent.v1.HeartbeatRequest.metrics:type_name -> routevpn.agent.v1.NodeMetrics
 	28, // 28: routevpn.agent.v1.HeartbeatRequest.engine:type_name -> routevpn.agent.v1.EngineInfo
-	31, // 29: routevpn.agent.v1.EngineInfo.params:type_name -> routevpn.agent.v1.EngineInfo.ParamsEntry
-	32, // 30: routevpn.agent.v1.HeartbeatResponse.server_time:type_name -> google.protobuf.Timestamp
-	33, // 31: routevpn.agent.v1.HeartbeatResponse.heartbeat_interval:type_name -> google.protobuf.Duration
-	2,  // 32: routevpn.agent.v1.HeartbeatResponse.admin_state:type_name -> routevpn.agent.v1.AdminState
-	3,  // 33: routevpn.agent.v1.HeartbeatResponse.health:type_name -> routevpn.agent.v1.HealthState
-	32, // 34: routevpn.agent.v1.HeartbeatResponse.certificate_renew_after:type_name -> google.protobuf.Timestamp
-	22, // 35: routevpn.agent.v1.AgentService.RegisterNode:input_type -> routevpn.agent.v1.RegisterNodeRequest
-	24, // 36: routevpn.agent.v1.AgentService.RenewCertificate:input_type -> routevpn.agent.v1.RenewCertificateRequest
-	27, // 37: routevpn.agent.v1.AgentService.Heartbeat:input_type -> routevpn.agent.v1.HeartbeatRequest
-	4,  // 38: routevpn.agent.v1.AgentService.Connect:input_type -> routevpn.agent.v1.ConnectRequest
-	23, // 39: routevpn.agent.v1.AgentService.RegisterNode:output_type -> routevpn.agent.v1.RegisterNodeResponse
-	25, // 40: routevpn.agent.v1.AgentService.RenewCertificate:output_type -> routevpn.agent.v1.RenewCertificateResponse
-	30, // 41: routevpn.agent.v1.AgentService.Heartbeat:output_type -> routevpn.agent.v1.HeartbeatResponse
-	5,  // 42: routevpn.agent.v1.AgentService.Connect:output_type -> routevpn.agent.v1.ConnectResponse
-	39, // [39:43] is the sub-list for method output_type
-	35, // [35:39] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	28, // 29: routevpn.agent.v1.HeartbeatRequest.engines:type_name -> routevpn.agent.v1.EngineInfo
+	31, // 30: routevpn.agent.v1.EngineInfo.params:type_name -> routevpn.agent.v1.EngineInfo.ParamsEntry
+	32, // 31: routevpn.agent.v1.HeartbeatResponse.server_time:type_name -> google.protobuf.Timestamp
+	33, // 32: routevpn.agent.v1.HeartbeatResponse.heartbeat_interval:type_name -> google.protobuf.Duration
+	2,  // 33: routevpn.agent.v1.HeartbeatResponse.admin_state:type_name -> routevpn.agent.v1.AdminState
+	3,  // 34: routevpn.agent.v1.HeartbeatResponse.health:type_name -> routevpn.agent.v1.HealthState
+	32, // 35: routevpn.agent.v1.HeartbeatResponse.certificate_renew_after:type_name -> google.protobuf.Timestamp
+	22, // 36: routevpn.agent.v1.AgentService.RegisterNode:input_type -> routevpn.agent.v1.RegisterNodeRequest
+	24, // 37: routevpn.agent.v1.AgentService.RenewCertificate:input_type -> routevpn.agent.v1.RenewCertificateRequest
+	27, // 38: routevpn.agent.v1.AgentService.Heartbeat:input_type -> routevpn.agent.v1.HeartbeatRequest
+	4,  // 39: routevpn.agent.v1.AgentService.Connect:input_type -> routevpn.agent.v1.ConnectRequest
+	23, // 40: routevpn.agent.v1.AgentService.RegisterNode:output_type -> routevpn.agent.v1.RegisterNodeResponse
+	25, // 41: routevpn.agent.v1.AgentService.RenewCertificate:output_type -> routevpn.agent.v1.RenewCertificateResponse
+	30, // 42: routevpn.agent.v1.AgentService.Heartbeat:output_type -> routevpn.agent.v1.HeartbeatResponse
+	5,  // 43: routevpn.agent.v1.AgentService.Connect:output_type -> routevpn.agent.v1.ConnectResponse
+	40, // [40:44] is the sub-list for method output_type
+	36, // [36:40] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_routevpn_agent_v1_agent_proto_init() }

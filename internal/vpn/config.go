@@ -39,6 +39,8 @@ func DefaultClientSettings() ClientSettings {
 // ClientConfig is what the client needs to bring the tunnel up, except its
 // private key, which never leaves the device (ADR-0007).
 type ClientConfig struct {
+	// Address is the interface address list: the IPv4 /32 and, on a
+	// dual-stack engine, the IPv6 /128 ("10.8.1.2/32, fd86::2/128").
 	Address             string
 	DNS                 []string
 	MTU                 int
@@ -55,8 +57,8 @@ type ClientConfig struct {
 // ErrEngineUnknown means the node has not reported its engine yet.
 var ErrEngineUnknown = errors.New("vpn: the node has not reported its VPN engine")
 
-func loadEngine(ctx context.Context, db database.DBTX, nodeID uuid.UUID) (*nodes.Engine, error) {
-	e, err := nodes.GetEngine(ctx, db, nodeID)
+func loadEngine(ctx context.Context, db database.DBTX, nodeID uuid.UUID, engineID string) (*nodes.Engine, error) {
+	e, err := nodes.GetEngine(ctx, db, nodeID, engineID)
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +74,7 @@ func (c ClientSettings) Build(peer *provisioning.Peer, host string, port int, en
 		return nil, ErrEngineUnknown
 	}
 	cfg := &ClientConfig{
-		Address:             peer.Address.String(),
+		Address:             strings.Join(peer.AllowedIPs(), ", "),
 		MTU:                 c.MTU,
 		Obfuscation:         eng.Params,
 		ServerPublicKey:     base64.StdEncoding.EncodeToString(eng.ServerPublicKey),

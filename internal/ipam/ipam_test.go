@@ -16,12 +16,17 @@ import (
 )
 
 func TestParsePrefix(t *testing.T) {
-	for _, ok := range []string{"10.8.0.0/24", "172.16.0.0/16", "192.168.10.0/29", "100.64.0.0/16"} {
+	for _, ok := range []string{"10.8.0.0/24", "172.16.0.0/16", "192.168.10.0/29", "100.64.0.0/16",
+		"fd86:ea04:1115::/64", "fd00::/120", "fd12:3456:789a:1::/64"} {
 		if _, err := ipam.ParsePrefix(ok); err != nil {
 			t.Errorf("%s: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"", "10.8.0.1/24", "10.0.0.0/8", "10.8.0.0/30", "8.8.8.0/24", "fd00::/64", "172.32.0.0/16", "100.128.0.0/16", "nope"} {
+	for _, bad := range []string{"", "10.8.0.1/24", "10.0.0.0/8", "10.8.0.0/30", "8.8.8.0/24", "172.32.0.0/16", "100.128.0.0/16", "nope",
+		// IPv6: host bits, too large or too small (gate 8: /128 leaves no
+		// room), not a unique local address, IPv4-mapped, a zone.
+		"fd86:ea04:1115::5/64", "fd00::/56", "fd00::/121", "fd00::/128", "2001:db8::/64", "fc00::/64",
+		"::ffff:10.8.0.0/120", "fe80::/64"} {
 		if _, err := ipam.ParsePrefix(bad); !errors.Is(err, ipam.ErrInvalidPrefix) {
 			t.Errorf("%s accepted: %v", bad, err)
 		}
@@ -29,6 +34,15 @@ func TestParsePrefix(t *testing.T) {
 	p := &ipam.Pool{Prefix: netip.MustParsePrefix("10.8.0.0/29")}
 	if p.ServerAddress().String() != "10.8.0.1" || p.Size() != 5 {
 		t.Fatalf("server %s size %d", p.ServerAddress(), p.Size())
+	}
+	// IPv6: no broadcast address, so two reserved (network, server); a /64
+	// reports the allocation bound.
+	p6 := &ipam.Pool{Prefix: netip.MustParsePrefix("fd00::/120")}
+	if p6.ServerAddress().String() != "fd00::1" || p6.Size() != 254 {
+		t.Fatalf("v6 server %s size %d", p6.ServerAddress(), p6.Size())
+	}
+	if big := ipam.PoolSize(netip.MustParsePrefix("fd00::/64")); big < 1<<30 {
+		t.Fatalf("/64 size %d", big)
 	}
 }
 
@@ -57,7 +71,7 @@ func newFixture(t *testing.T, cidr string) (*fixture, *ipam.Pool) {
 	var p *ipam.Pool
 	err := pgx.BeginFunc(f.ctx, pool, func(tx pgx.Tx) error {
 		var err error
-		p, _, err = ipam.Set(f.ctx, tx, f.nodeID, netip.MustParsePrefix(cidr), f.userID)
+		p, _, err = ipam.Set(f.ctx, tx, f.nodeID, "default", netip.MustParsePrefix(cidr), f.userID)
 		return err
 	})
 	if err != nil {
@@ -118,14 +132,14 @@ func TestAllocateLowestFreeQuarantineAndExhaustion(t *testing.T) {
 	if addr, _, err := f.allocate(p.ID); err != nil || addr.String() != "10.9.0.3/32" {
 		t.Fatalf("after quarantine: %s %v", addr, err)
 	}
-	live, quarantined, err := ipam.Usage(f.ctx, f.pool, p.ID)
+	live, quarantined, err := ipam.Usage(f.ctx, f.pool, p)
 	if err != nil || live != 4+1-1 || quarantined != 1 {
 		t.Fatalf("usage: live %d quarantined %d %v", live, quarantined, err)
 	}
 
 	// The prefix cannot change while live peers use the pool.
 	err = pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
-		_, _, err := ipam.Set(f.ctx, tx, f.nodeID, netip.MustParsePrefix("10.10.0.0/24"), f.userID)
+		_, _, err := ipam.Set(f.ctx, tx, f.nodeID, "default", netip.MustParsePrefix("10.10.0.0/24"), f.userID)
 		return err
 	})
 	if !errors.Is(err, ipam.ErrPoolInUse) {
@@ -175,7 +189,7 @@ func TestSetPool(t *testing.T) {
 		var changed bool
 		err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
 			var err error
-			out, changed, err = ipam.Set(f.ctx, tx, f.nodeID, netip.MustParsePrefix(cidr), f.userID)
+			out, changed, err = ipam.Set(f.ctx, tx, f.nodeID, "default", netip.MustParsePrefix(cidr), f.userID)
 			return err
 		})
 		return out, changed, err

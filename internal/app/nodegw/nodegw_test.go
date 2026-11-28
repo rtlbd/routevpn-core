@@ -294,7 +294,7 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	if _, err := agent.Heartbeat(ctx, withEngine); err != nil {
 		t.Fatal(err)
 	}
-	if e, err := nodes.GetEngine(ctx, h.pool, nodeID); err != nil || e == nil || e.ListenPort != 51820 ||
+	if e, err := nodes.GetEngine(ctx, h.pool, nodeID, nodes.DefaultEngineID); err != nil || e == nil || e.ListenPort != 51820 ||
 		e.IPv4Subnet.String() != "10.8.1.0/24" || len(e.Params) != 5 {
 		t.Fatalf("stored engine: %+v %v", e, err)
 	}

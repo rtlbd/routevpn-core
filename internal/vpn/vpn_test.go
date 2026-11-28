@@ -268,7 +268,7 @@ func (f *fixture) node(name string, o nodeOpts) uuid.UUID {
 		f.t.Fatal(err)
 	}
 	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
-		_, _, err := ipam.Set(f.ctx, tx, id, netip.MustParsePrefix(o.cidr), f.boss.UserID)
+		_, _, err := ipam.Set(f.ctx, tx, id, "default", netip.MustParsePrefix(o.cidr), f.boss.UserID)
 		return err
 	}); err != nil {
 		f.t.Fatal(err)
@@ -997,13 +997,13 @@ func TestLockReleasesIneligibleNode(t *testing.T) {
 		_, err = o.Exec(f.ctx, `SELECT 1 FROM vpn_nodes WHERE id = $1 FOR UPDATE NOWAIT`, nodeID)
 		return err
 	}
-	if _, err := scheduler.Lock(f.ctx, tx, nodeID, scheduler.Request{Region: "de"}); !errors.Is(err, scheduler.ErrNotEligible) {
+	if _, err := scheduler.Lock(f.ctx, tx, scheduler.Placement{NodeID: nodeID, EngineID: "default"}, scheduler.Request{Region: "de"}); !errors.Is(err, scheduler.ErrNotEligible) {
 		t.Fatalf("ineligible: %v", err)
 	}
 	if err := other(); err != nil {
 		t.Fatalf("an ineligible node stays locked: %v", err)
 	}
-	if _, err := scheduler.Lock(f.ctx, tx, nodeID, scheduler.Request{Region: "sg"}); err != nil {
+	if _, err := scheduler.Lock(f.ctx, tx, scheduler.Placement{NodeID: nodeID, EngineID: "default"}, scheduler.Request{Region: "sg"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := other(); err == nil {

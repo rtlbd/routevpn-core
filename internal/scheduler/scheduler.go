@@ -1,20 +1,26 @@
-// Package scheduler chooses the node for a new VPN peer.
+// Package scheduler chooses the node and engine for a new VPN peer.
 //
-// A node is eligible only if it is enrolled, administratively enabled,
-// healthy, holds an open Connect stream, advertises the peer commands, has
-// reported its engine and has an address pool, serves an allowed region,
-// and is below capacity. Unhealthy, disabled, maintenance and draining
-// nodes are never selected. Among eligible nodes the device's previous node
-// is preferred (sticky), otherwise one of the least-loaded nodes is picked
-// at random so that simultaneous connects do not all land on one node.
-// Capacity is re-checked under the node's row lock by Lock, inside the
-// transaction that creates the peer. Design: docs/modules/scheduler.md.
+// Candidates are (node, engine) pairs (ADR-0025). A pair is eligible only
+// if the node is enrolled, administratively enabled, healthy, holds an open
+// Connect stream, advertises the peer commands, serves the subscription's
+// tier and an allowed region, and is below max_peers; and the engine is
+// reported (not withdrawn), its IPv4 pool matches its subnet, its IPv6
+// pool (if any) matches its IPv6 subnet, its pools have room, and an engine
+// other than "default" is only used with an Agent that advertises
+// engines.v1. Unhealthy, disabled, maintenance and draining nodes are never
+// selected. Among eligible pairs the device's previous engine is preferred
+// (sticky), then its previous node; otherwise one of the least-loaded
+// pairs is picked at random so that simultaneous connects do not all land
+// on one node. Capacity is re-checked under the node's row lock by Lock,
+// inside the transaction that creates the peer. Design:
+// docs/modules/scheduler.md.
 package scheduler
 
 import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"net/netip"
 	"slices"
 	"sort"
 	"sync"
@@ -23,11 +29,19 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
 
 // Capability the Agent must advertise to receive peer commands.
 const CapabilityPeers = "peers.v1"
+
+// CapabilityEngines lets an Agent receive peers for engines other than
+// "default" (it honours Peer.engine_id).
+const CapabilityEngines = "engines.v1"
+
+// DefaultEngineID is the engine of an Agent with one engine.
+const DefaultEngineID = "default"
 
 // StreamFreshness is how recently the gateway must have confirmed the
 // node's Connect stream (it refreshes every 20 seconds).
@@ -42,27 +56,53 @@ var (
 	ErrNotEligible    = errors.New("scheduler: the node is no longer eligible")
 )
 
-// Candidate is what the scheduler knows about a node.
+// Candidate is what the scheduler knows about one engine of a node.
 type Candidate struct {
 	NodeID          uuid.UUID
+	EngineID        string
 	RegionCode      string
 	CountryCode     string
 	City            string
+	Tiers           []string
 	Enrolled        bool
 	AdminState      string
 	Health          string
 	StreamFresh     bool
 	HasPeerCommands bool
-	HasEngine       bool
-	// SubnetMatches reports that the pool equals the engine's subnet.
+	// EngineAllowed: the engine is "default", or the Agent advertises
+	// engines.v1 (an older Agent would put the peer on its one inbound).
+	EngineAllowed bool
+	// HasEngine: the engine is reported (not withdrawn).
+	HasEngine bool
+	// SubnetMatches reports that the IPv4 pool equals the engine's subnet.
 	SubnetMatches bool
-	PoolSize      int64 // 0 when the node has no pool
-	MaxPeers      int
-	LivePeers     int
+	// DualStack: the engine has an IPv6 pool equal to its IPv6 subnet;
+	// peers then get an IPv6 address too.
+	DualStack bool
+	// IPv6Mismatch: an IPv6 pool exists but the engine reports another (or
+	// no) IPv6 subnet. 3x-ui would replace every address of a peer whose
+	// IPv6 address lies outside its subnet, so the engine is not used.
+	IPv6Mismatch bool
+	PoolSize     int64 // IPv4; 0 when the engine has no pool
+	PoolSizeV6   int64 // 0 unless DualStack
+	MaxPeers     int
+	// LivePeers counts the node's live peers over all its engines.
+	LivePeers int
+	// EngineLivePeers counts those on this engine (they hold its pools).
+	EngineLivePeers int
 }
 
-// Capacity is the number of peers the node can hold.
-func (c Candidate) Capacity() int64 { return min(int64(c.MaxPeers), c.PoolSize) }
+// poolCapacity is the number of peers the engine's pools can hold.
+func (c Candidate) poolCapacity() int64 {
+	if c.DualStack {
+		return min(c.PoolSize, c.PoolSizeV6)
+	}
+	return c.PoolSize
+}
+
+// Capacity is the number of peers the engine can hold, bounded by the
+// node's max_peers.
+func (c Candidate) Capacity() int64 { return min(int64(c.MaxPeers), c.poolCapacity()) }
 
 // Request describes the peer to place.
 type Request struct {
@@ -71,8 +111,13 @@ type Request struct {
 	AllowedRegions []string
 	// Region is an optional explicit choice by the client.
 	Region string
-	// PreviousNode is the device's last node, preferred when eligible.
-	PreviousNode uuid.UUID
+	// Tier is the subscription's tier; the node must serve it. Empty (the
+	// server list, which shows what exists) matches every node.
+	Tier string
+	// PreviousNode and PreviousEngine are the device's last placement,
+	// preferred when eligible.
+	PreviousNode   uuid.UUID
+	PreviousEngine string
 	// HoldsSlot means the request is for a peer that is already live on
 	// the node (it counts towards LivePeers): a full node is still
 	// eligible for it.
@@ -83,11 +128,17 @@ type Request struct {
 // is required; this is the single place that decides it.
 func Eligible(c Candidate, r Request) bool {
 	switch {
-	case !c.Enrolled, c.AdminState != "enabled", c.Health != "healthy", !c.StreamFresh, !c.HasPeerCommands, !c.HasEngine, !c.SubnetMatches:
+	case !c.Enrolled, c.AdminState != "enabled", c.Health != "healthy", !c.StreamFresh, !c.HasPeerCommands:
 		return false
-	case c.PoolSize <= 0:
+	case !c.EngineAllowed, !c.HasEngine, !c.SubnetMatches, c.IPv6Mismatch:
 		return false
-	case !r.HoldsSlot && int64(c.LivePeers) >= c.Capacity(), r.HoldsSlot && int64(c.LivePeers) > c.Capacity():
+	case c.PoolSize <= 0, c.DualStack && c.PoolSizeV6 <= 0, c.MaxPeers <= 0:
+		return false
+	// A peer already live on this engine counts in both totals.
+	case !r.HoldsSlot && (c.LivePeers >= c.MaxPeers || int64(c.EngineLivePeers) >= c.poolCapacity()),
+		r.HoldsSlot && (c.LivePeers > c.MaxPeers || int64(c.EngineLivePeers) > c.poolCapacity()):
+		return false
+	case r.Tier != "" && !slices.Contains(c.Tiers, r.Tier):
 		return false
 	case len(r.AllowedRegions) > 0 && !slices.Contains(r.AllowedRegions, c.RegionCode):
 		return false
@@ -97,32 +148,57 @@ func Eligible(c Candidate, r Request) bool {
 	return true
 }
 
-// score is the free share of the node's capacity (higher is better).
+// score is the free share of the node and of the engine's pools, whichever
+// is smaller (higher is better).
 func score(c Candidate) float64 {
-	return 1 - float64(c.LivePeers)/float64(c.Capacity())
+	return min(1-float64(c.LivePeers)/float64(c.MaxPeers), 1-float64(c.EngineLivePeers)/float64(c.poolCapacity()))
+}
+
+// Placement is a chosen node and engine.
+type Placement struct {
+	NodeID   uuid.UUID
+	EngineID string
 }
 
 // Pick chooses among candidates; rnd supplies randomness (tests pass a
-// seeded source). It never returns an ineligible node.
-func Pick(cands []Candidate, r Request, rnd *rand.Rand) (uuid.UUID, error) {
+// seeded source). It never returns an ineligible pair.
+func Pick(cands []Candidate, r Request, rnd *rand.Rand) (Placement, error) {
 	var ok []Candidate
+	prevEngine := r.PreviousEngine
+	if prevEngine == "" {
+		prevEngine = DefaultEngineID
+	}
+	var sameNode *Candidate
 	for _, c := range cands {
-		if Eligible(c, r) {
-			if c.NodeID == r.PreviousNode && r.PreviousNode != uuid.Nil {
-				return c.NodeID, nil
-			}
-			ok = append(ok, c)
+		if !Eligible(c, r) {
+			continue
 		}
+		if r.PreviousNode != uuid.Nil && c.NodeID == r.PreviousNode {
+			if c.EngineID == prevEngine {
+				return Placement{c.NodeID, c.EngineID}, nil
+			}
+			if sameNode == nil || score(c) > score(*sameNode) {
+				cc := c
+				sameNode = &cc
+			}
+		}
+		ok = append(ok, c)
+	}
+	if sameNode != nil {
+		return Placement{sameNode.NodeID, sameNode.EngineID}, nil
 	}
 	if len(ok) == 0 {
-		return uuid.Nil, ErrNoEligibleNode
+		return Placement{}, ErrNoEligibleNode
 	}
 	sort.SliceStable(ok, func(i, j int) bool {
 		si, sj := score(ok[i]), score(ok[j])
 		if si != sj {
 			return si > sj
 		}
-		return ok[i].NodeID.String() < ok[j].NodeID.String()
+		if ok[i].NodeID != ok[j].NodeID {
+			return ok[i].NodeID.String() < ok[j].NodeID.String()
+		}
+		return ok[i].EngineID < ok[j].EngineID
 	})
 	top := ok[:min(TopK, len(ok))]
 	// Weighted by free share; a full-but-eligible node still has a tiny weight.
@@ -134,34 +210,49 @@ func Pick(cands []Candidate, r Request, rnd *rand.Rand) (uuid.UUID, error) {
 	for _, c := range top {
 		x -= score(c) + 1e-9
 		if x < 0 {
-			return c.NodeID, nil
+			return Placement{c.NodeID, c.EngineID}, nil
 		}
 	}
-	return top[len(top)-1].NodeID, nil
+	last := top[len(top)-1]
+	return Placement{last.NodeID, last.EngineID}, nil
 }
 
 const candidateQuery = `
-	SELECT n.id, n.region_code, n.country_code, n.city, n.enrolment_status = 'enrolled', n.admin_state, s.health,
+	SELECT n.id, e.engine_id, n.region_code, n.country_code, n.city, n.tiers, n.enrolment_status = 'enrolled', n.admin_state, s.health,
 	       COALESCE(s.stream_seen_at > now() - make_interval(secs => $1), false),
 	       $2 = ANY(s.capabilities),
-	       e.node_id IS NOT NULL,
-	       COALESCE(e.ipv4_subnet = p.cidr, false),
-	       COALESCE((2::bigint ^ (32 - masklen(p.cidr)))::bigint - 3, 0),
+	       e.engine_id = 'default' OR $3 = ANY(s.capabilities),
+	       e.withdrawn_at IS NULL,
+	       COALESCE(e.ipv4_subnet = p4.cidr, false),
+	       p6.id IS NOT NULL AND e.ipv6_subnet IS NOT NULL AND e.ipv6_subnet = p6.cidr,
+	       p6.id IS NOT NULL AND (e.ipv6_subnet IS NULL OR e.ipv6_subnet <> p6.cidr),
+	       p4.cidr, p6.cidr,
 	       n.max_peers,
-	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking'))
+	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking')),
+	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.engine_id = e.engine_id
+	                                          AND v.status IN ('provisioning', 'active', 'revoking'))
 	FROM vpn_nodes n
 	JOIN vpn_node_status s ON s.node_id = n.id
-	LEFT JOIN vpn_node_engines e ON e.node_id = n.id
-	LEFT JOIN ip_pools p ON p.node_id = n.id AND p.family = 4`
+	JOIN vpn_node_engines e ON e.node_id = n.id
+	LEFT JOIN ip_pools p4 ON p4.node_id = n.id AND p4.engine_id = e.engine_id AND p4.family = 4
+	LEFT JOIN ip_pools p6 ON p6.node_id = n.id AND p6.engine_id = e.engine_id AND p6.family = 6`
 
 func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 	defer rows.Close()
 	var out []Candidate
 	for rows.Next() {
 		var c Candidate
-		if err := rows.Scan(&c.NodeID, &c.RegionCode, &c.CountryCode, &c.City, &c.Enrolled, &c.AdminState, &c.Health,
-			&c.StreamFresh, &c.HasPeerCommands, &c.HasEngine, &c.SubnetMatches, &c.PoolSize, &c.MaxPeers, &c.LivePeers); err != nil {
+		var p4, p6 *netip.Prefix
+		if err := rows.Scan(&c.NodeID, &c.EngineID, &c.RegionCode, &c.CountryCode, &c.City, &c.Tiers, &c.Enrolled, &c.AdminState, &c.Health,
+			&c.StreamFresh, &c.HasPeerCommands, &c.EngineAllowed, &c.HasEngine, &c.SubnetMatches, &c.DualStack, &c.IPv6Mismatch,
+			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers); err != nil {
 			return nil, err
+		}
+		if p4 != nil {
+			c.PoolSize = ipam.PoolSize(*p4)
+		}
+		if p6 != nil && c.DualStack {
+			c.PoolSizeV6 = ipam.PoolSize(*p6)
 		}
 		out = append(out, c)
 	}
@@ -172,7 +263,7 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 // Eligible, not by this query).
 func Candidates(ctx context.Context, db database.DBTX) ([]Candidate, error) {
 	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled'`,
-		StreamFreshness.Seconds(), CapabilityPeers)
+		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines)
 	if err != nil {
 		return nil, err
 	}
@@ -196,28 +287,29 @@ func NewSeeded(seed uint64) *Scheduler {
 }
 
 // Pick chooses among candidates with the scheduler's random source.
-func (s *Scheduler) Pick(cands []Candidate, r Request) (uuid.UUID, error) {
+func (s *Scheduler) Pick(cands []Candidate, r Request) (Placement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return Pick(cands, r, s.rnd)
 }
 
-// Select chooses a node for r. The choice is advisory: Lock re-checks it in
-// the transaction that creates the peer.
-func (s *Scheduler) Select(ctx context.Context, db database.DBTX, r Request) (uuid.UUID, error) {
+// Select chooses a node and engine for r. The choice is advisory: Lock
+// re-checks it in the transaction that creates the peer.
+func (s *Scheduler) Select(ctx context.Context, db database.DBTX, r Request) (Placement, error) {
 	cands, err := Candidates(ctx, db)
 	if err != nil {
-		return uuid.Nil, err
+		return Placement{}, err
 	}
 	return s.Pick(cands, r)
 }
 
 // Lock locks the node's row (FOR NO KEY UPDATE, the nodes module's mode)
-// and re-checks eligibility with fresh data, so concurrent connects cannot
-// overbook it. Call it in the transaction that inserts the peer. The lock
+// and re-checks the placement's eligibility with fresh data, so concurrent
+// connects cannot overbook the node or the engine's pools. Call it in the transaction that inserts the peer. The lock
 // is taken in a savepoint: when the node is not eligible it is released
 // again, so a caller that moves on to another node holds only that one.
-func Lock(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, r Request) (Candidate, error) {
+func Lock(ctx context.Context, tx pgx.Tx, pl Placement, r Request) (Candidate, error) {
+	nodeID := pl.NodeID
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return Candidate{}, err
@@ -230,7 +322,8 @@ func Lock(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, r Request) (Candidat
 		}
 		return Candidate{}, err
 	}
-	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $3`, StreamFreshness.Seconds(), CapabilityPeers, nodeID)
+	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $4 AND e.engine_id = $5`,
+		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, nodeID, pl.EngineID)
 	if err != nil {
 		return Candidate{}, err
 	}
