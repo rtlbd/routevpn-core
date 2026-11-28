@@ -63,9 +63,7 @@ jobs:
           path: core
           persist-credentials: false
       - name: The Agent
-        # Until routevpn-agent's PR that adds agent-source is merged, its
-        # branch; then main.
-        uses: rtlbd/routevpn-agent/.github/actions/agent-source@claude/routevpn-agent-phase9
+        uses: rtlbd/routevpn-agent/.github/actions/agent-source@main
         with:
           path: agent
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
