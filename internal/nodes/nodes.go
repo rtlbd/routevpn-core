@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -151,9 +152,15 @@ type Node struct {
 	Status              Status
 	// Latest is the most recent heartbeat sample (nil before the first).
 	Latest *HeartbeatSample
-	// Engine is what the Agent last reported about its VPN engine (nil
-	// until it does).
+	// Tiers are the plan tiers the node serves (subscriptions of other
+	// tiers are never placed on it).
+	Tiers []string
+	// Engine is the node's "default" engine as the Agent last reported it
+	// (nil until it does, or for a node whose engines all have other IDs).
 	Engine *Engine
+	// Engines are all engines the Agent has reported, withdrawn ones
+	// included, by engine ID.
+	Engines []*Engine
 }
 
 // Status is a node's live state.
@@ -276,7 +283,16 @@ var (
 	countryPattern = regexp.MustCompile(`^[A-Z]{2}$`)
 	regionPattern  = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]{1,16})?$`)
 	labelPattern   = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	// tierPattern is the plans' tier format (internal/plans).
+	tierPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 )
+
+// DefaultTier is served by a node created without tiers, and is the tier
+// of plans created without one.
+const DefaultTier = "standard"
+
+// MaxTiers bounds the tiers of one node (CHECK in migration 00023).
+const MaxTiers = 16
 
 type fieldErrors []users.FieldError
 
@@ -338,6 +354,8 @@ type Fields struct {
 	VPNPort       *int
 	MaxPeers      *int
 	BandwidthMbps *int
+	// Tiers default to {standard} on create.
+	Tiers *[]string
 }
 
 func (f *Fields) normalise() error {
@@ -386,6 +404,26 @@ func (f *Fields) normalise() error {
 	if f.BandwidthMbps != nil && (*f.BandwidthMbps < 1 || *f.BandwidthMbps > MaxBandwidth) {
 		fe.add("bandwidth_mbps", fmt.Sprintf("must be between 1 and %d", MaxBandwidth))
 	}
+	if f.Tiers != nil {
+		seen := map[string]bool{}
+		var tiers []string
+		ok := len(*f.Tiers) >= 1 && len(*f.Tiers) <= MaxTiers
+		for _, t := range *f.Tiers {
+			t = strings.ToLower(cleanText(t))
+			if !tierPattern.MatchString(t) {
+				ok = false
+			}
+			if !seen[t] {
+				seen[t] = true
+				tiers = append(tiers, t)
+			}
+		}
+		if !ok {
+			fe.add("tiers", fmt.Sprintf("must be 1-%d plan tiers (1-32 lowercase letters, digits, '_' or '-', starting with a letter)", MaxTiers))
+		}
+		slices.Sort(tiers)
+		f.Tiers = &tiers
+	}
 	return fe.err()
 }
 
@@ -415,12 +453,13 @@ const nodeColumns = `
 	s.agent_version, s.capabilities,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds,
-	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.params, e.reported_at`
+	n.tiers,
+	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at`
 
 const nodeFrom = `
 	FROM vpn_nodes n
 	JOIN vpn_node_status s ON s.node_id = n.id
-	LEFT JOIN vpn_node_engines e ON e.node_id = n.id
+	LEFT JOIN vpn_node_engines e ON e.node_id = n.id AND e.engine_id = 'default'
 	LEFT JOIN LATERAL (
 		SELECT * FROM vpn_node_heartbeats hb WHERE hb.node_id = n.id ORDER BY hb.received_at DESC, hb.id DESC LIMIT 1
 	) h ON true`
@@ -437,8 +476,8 @@ func scanNode(row pgx.Row) (*Node, error) {
 		engKind                           *string
 		engKey, engParams                 []byte
 		engPort                           *int32
-		engAt                             *time.Time
-		engSubnet                         *netip.Prefix
+		engAt, engWithdrawn               *time.Time
+		engSubnet, engSubnet6             *netip.Prefix
 	)
 	err := row.Scan(&n.ID, &n.Name, &n.CountryCode, &n.City, &n.RegionCode, &n.PublicHost, &n.VPNPort, &n.MaxPeers,
 		&n.BandwidthMbps, &n.EnrolmentStatus, &n.EnrolledAt, &n.AdminState, &n.AdminStateReason,
@@ -446,7 +485,8 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Status.Health, &n.Status.HealthReason, &n.Status.HealthChangedAt, &n.Status.ConsecutiveOK,
 		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime,
-		&engKind, &engKey, &engPort, &engSubnet, &engParams, &engAt)
+		&n.Tiers,
+		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +495,11 @@ func scanNode(row pgx.Row) (*Node, error) {
 		if err != nil {
 			return nil, fmt.Errorf("nodes: stored engine parameters: %w", err)
 		}
-		n.Engine = &Engine{Kind: *engKind, ServerPublicKey: engKey, ListenPort: int(*engPort), IPv4Subnet: *engSubnet, Params: params, ReportedAt: *engAt}
+		n.Engine = &Engine{ID: DefaultEngineID, Kind: *engKind, ServerPublicKey: engKey, ListenPort: int(*engPort), IPv4Subnet: *engSubnet,
+			Params: params, ReportedAt: *engAt, WithdrawnAt: engWithdrawn}
+		if engSubnet6 != nil {
+			n.Engine.IPv6Subnet = *engSubnet6
+		}
 	}
 	if receivedAt != nil {
 		n.Latest = &HeartbeatSample{
@@ -486,8 +530,50 @@ func get(ctx context.Context, db database.DBTX, id uuid.UUID, forUpdate bool) (*
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	return n, err
+	if err != nil {
+		return nil, err
+	}
+	if err := attachEngines(ctx, db, []*Node{n}); err != nil {
+		return nil, err
+	}
+	return n, nil
 }
+
+// attachEngines loads the engines of nodes in one query.
+func attachEngines(ctx context.Context, db database.DBTX, ns []*Node) error {
+	if len(ns) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(ns))
+	byID := make(map[uuid.UUID]*Node, len(ns))
+	for i, n := range ns {
+		ids[i] = n.ID
+		byID[n.ID] = n
+		n.Engines = []*Engine{}
+	}
+	rows, err := db.Query(ctx, `SELECT node_id, `+engineColumns+` FROM vpn_node_engines WHERE node_id = ANY($1) ORDER BY node_id, engine_id`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var nodeID uuid.UUID
+		e, err := scanEngine(prefixRow{rows, &nodeID})
+		if err != nil {
+			return err
+		}
+		byID[nodeID].Engines = append(byID[nodeID].Engines, e)
+	}
+	return rows.Err()
+}
+
+// prefixRow scans a leading node_id column before an engine row.
+type prefixRow struct {
+	rows   pgx.Rows
+	nodeID *uuid.UUID
+}
+
+func (r prefixRow) Scan(dest ...any) error { return r.rows.Scan(append([]any{r.nodeID}, dest...)...) }
 
 // Filter narrows AdminList. Zero values match everything.
 type Filter struct {
@@ -531,7 +617,14 @@ func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, f Fil
 		}
 		out = append(out, n)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := attachEngines(ctx, s.pool, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // AdminGet returns one node.
@@ -574,6 +667,9 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 	if err := fe.err(); err != nil {
 		return nil, err
 	}
+	if f.Tiers == nil {
+		f.Tiers = &[]string{DefaultTier}
+	}
 	if err := f.normalise(); err != nil {
 		return nil, err
 	}
@@ -585,10 +681,10 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO vpn_nodes (id, name, country_code, city, region_code, public_host, vpn_port, max_peers,
-			                       bandwidth_mbps, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			                       bandwidth_mbps, created_by, tiers)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
 			id, *f.Name, *f.CountryCode, *f.City, *f.RegionCode, *f.PublicHost, *f.VPNPort, *f.MaxPeers,
-			*f.BandwidthMbps, actor.UserID); err != nil {
+			*f.BandwidthMbps, actor.UserID, *f.Tiers); err != nil {
 			return mapNameTaken(err)
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, id); err != nil {
@@ -598,7 +694,7 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_created").Target("vpn_node", id.String()).
-			With("name", *f.Name).With("region_code", *f.RegionCode))
+			With("name", *f.Name).With("region_code", *f.RegionCode).With("tiers", *f.Tiers))
 	})
 	if err != nil {
 		return nil, err
@@ -646,6 +742,9 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 	}
 	if f.BandwidthMbps != nil {
 		set("bandwidth_mbps", *f.BandwidthMbps)
+	}
+	if f.Tiers != nil {
+		set("tiers", *f.Tiers)
 	}
 	var out *Node
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

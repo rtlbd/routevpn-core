@@ -30,6 +30,26 @@ func TestClientOptionMapping(t *testing.T) {
 	}
 }
 
+func TestClientOptionSentinel(t *testing.T) {
+	plain := cache.ClientOption(config.ValkeyConfig{Addrs: []string{"valkey:6379"}}, "api")
+	if plain.Sentinel.MasterSet != "" {
+		t.Fatal("sentinel mode without a master set")
+	}
+	opt := cache.ClientOption(config.ValkeyConfig{
+		Addrs: []string{"s1:26379", "s2:26379"}, Password: config.Secret("valkey-pw"), TLS: true, DialTimeout: time.Second,
+		SentinelMaster: "routevpn", SentinelUsername: "sentinel-user", SentinelPassword: config.Secret("sentinel-pw"),
+	}, "routevpn-api")
+	s := opt.Sentinel
+	if s.MasterSet != "routevpn" || s.Username != "sentinel-user" || s.Password != "sentinel-pw" || s.ClientName != "routevpn-api" ||
+		s.TopologyRefreshInterval != cache.SentinelRefresh || s.TLSConfig == nil || s.Dialer.Timeout != time.Second {
+		t.Fatalf("sentinel options: %+v", s)
+	}
+	// The Valkey credentials stay those of the data nodes.
+	if opt.Password != "valkey-pw" || len(opt.InitAddress) != 2 {
+		t.Fatalf("data-node options: %+v", opt)
+	}
+}
+
 func valkeyConfig(t *testing.T) config.Config {
 	t.Helper()
 	addr := os.Getenv("ROUTEVPN_TEST_VALKEY_ADDR")

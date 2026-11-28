@@ -1463,12 +1463,21 @@ change, or `null`), `admin_state_changed_at`, `health`, `health_reason`
 `consecutive_ok_heartbeats`, `last_heartbeat_at`, `agent_version` and
 `capabilities` (as last reported by the Agent; `null` and `[]` before the
 first enrolment), `latest_heartbeat` (the most recent heartbeat object, or
-`null` before the first one), `engine` (the VPN engine the Agent last
-reported: `kind`, `server_public_key` (base64), `listen_port`,
-`ipv4_subnet`, `params` (`key`/`value` pairs) and `reported_at`; `null`
-until reported), `created_by` (the administrator's user ID,
-or `null`), `created_at`, `updated_at`. Every field is always present;
-unset ones are `null`.
+`null` before the first one), `tiers` (Phase 8: the plan tiers the node
+serves, sorted), `engine` (the node's `default` engine as the Agent last
+reported it; `null` until reported, or when the node's engines all have
+other IDs), `engines` (Phase 8: every engine the Agent reported, withdrawn
+ones included, by `engine_id`; `[]` until reported), `created_by` (the
+administrator's user ID, or `null`), `created_at`, `updated_at`. Every
+field is always present; unset ones are `null`.
+
+**Engine object** (in `engine` and `engines`): `engine_id` (`default` for
+an Agent with one engine), `kind`, `server_public_key` (base64),
+`listen_port`, `ipv4_subnet`, `ipv6_subnet` (`null` without IPv6),
+`params` (`key`/`value` pairs), `reported_at`, `withdrawn_at` (set when
+the Agent stopped reporting the engine; a withdrawn engine gets no new
+peers). `engine_id`, `ipv6_subnet` and `withdrawn_at` were added in
+Phase 8.
 
 **Heartbeat object**: `received_at`, `engine_status` (`ok`, `degraded`,
 `down`), `engine_message` (at most 200 characters, or `null`),
@@ -1509,12 +1518,12 @@ Content-Type: application/json; charset=utf-8
 Cache-Control: no-store
 X-Request-ID: 1d3f5b7c9e0a2c4e6b8d0f1a3c5e7b9d
 
-{"data":[{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"enabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:20:09.512730Z","health":"healthy","health_reason":null,"health_changed_at":"2026-11-27T12:14:53.004821Z","consecutive_ok_heartbeats":412,"last_heartbeat_at":"2026-11-27T13:58:41.226590Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":{"received_at":"2026-11-27T13:58:41.226590Z","engine_status":"ok","engine_message":null,"cpu_percent":7.5,"memory_used_bytes":412090368,"memory_total_bytes":2061000704,"rx_bytes_per_second":1835008,"tx_bytes_per_second":5242880,"active_peers":37,"uptime_seconds":86913},"engine":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:20:09.512730Z"}],"meta":{"request_id":"1d3f5b7c9e0a2c4e6b8d0f1a3c5e7b9d"}}
+{"data":[{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"enabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:20:09.512730Z","health":"healthy","health_reason":null,"health_changed_at":"2026-11-27T12:14:53.004821Z","consecutive_ok_heartbeats":412,"last_heartbeat_at":"2026-11-27T13:58:41.226590Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":{"received_at":"2026-11-27T13:58:41.226590Z","engine_status":"ok","engine_message":null,"cpu_percent":7.5,"memory_used_bytes":412090368,"memory_total_bytes":2061000704,"rx_bytes_per_second":1835008,"tx_bytes_per_second":5242880,"active_peers":37,"uptime_seconds":86913},"tiers":["standard"],"engine":null,"engines":[],"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:20:09.512730Z"}],"meta":{"request_id":"1d3f5b7c9e0a2c4e6b8d0f1a3c5e7b9d"}}
 ```
 
 #### `POST /api/v1/admin/nodes` — add a node
 
-Body (every field required):
+Body (every field required except `tiers`):
 
 | Field | Rules (applied after trimming surrounding spaces) |
 |---|---|
@@ -1526,6 +1535,7 @@ Body (every field required):
 | `vpn_port` | Integer 1–65535 (the AmneziaWG/WireGuard UDP port). |
 | `max_peers` | Integer 1–20000 (a node's full peer set must fit one Agent message). |
 | `bandwidth_mbps` | Integer 1–1000000. |
+| `tiers` | Optional (Phase 8), default `["standard"]`. 1–16 plan tiers the node serves; each is lower-cased, then `^[a-z][a-z0-9_-]{0,31}$`. Duplicates are removed and the list is sorted. A subscription is placed only on nodes that serve its plan's tier. |
 
 String fields are also limited to 1024 bytes of valid UTF-8 (`is too long
 or not valid UTF-8`). Missing fields are all reported at once (`is
@@ -1566,7 +1576,7 @@ Cache-Control: no-store
 Location: /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001
 X-Request-ID: 2e4a6c8d0f1b3d5f7a9c1e2b4d6f8a0c
 
-{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000,"enrolment_status":"pending","enrolled_at":null,"admin_state":"disabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:00:03.118204Z","health":"unknown","health_reason":null,"health_changed_at":"2026-11-27T12:00:03.118204Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":null,"agent_version":null,"capabilities":[],"latest_heartbeat":null,"engine":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:00:03.118204Z"},"meta":{"request_id":"2e4a6c8d0f1b3d5f7a9c1e2b4d6f8a0c"}}
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":500,"bandwidth_mbps":1000,"enrolment_status":"pending","enrolled_at":null,"admin_state":"disabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:00:03.118204Z","health":"unknown","health_reason":null,"health_changed_at":"2026-11-27T12:00:03.118204Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":null,"agent_version":null,"capabilities":[],"latest_heartbeat":null,"tiers":["standard"],"engine":null,"engines":[],"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:00:03.118204Z"},"meta":{"request_id":"2e4a6c8d0f1b3d5f7a9c1e2b4d6f8a0c"}}
 ```
 
 A retry with the same key and body replays this response with
@@ -1636,7 +1646,7 @@ HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 Cache-Control: no-store
 
-{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"pending","enrolled_at":null,"admin_state":"disabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:00:03.118204Z","health":"unknown","health_reason":null,"health_changed_at":"2026-11-27T12:00:03.118204Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":null,"agent_version":null,"capabilities":[],"latest_heartbeat":null,"engine":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:05:40.771093Z"},"meta":{"request_id":"5b7d9f1a3c4e6b8d0f2a4c6e8a1b3d5f"}}
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"pending","enrolled_at":null,"admin_state":"disabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:00:03.118204Z","health":"unknown","health_reason":null,"health_changed_at":"2026-11-27T12:00:03.118204Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":null,"agent_version":null,"capabilities":[],"latest_heartbeat":null,"tiers":["standard"],"engine":null,"engines":[],"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T12:05:40.771093Z"},"meta":{"request_id":"5b7d9f1a3c4e6b8d0f2a4c6e8a1b3d5f"}}
 ```
 
 #### `POST /api/v1/admin/nodes/{nodeID}/enable`, `/disable`, `/maintenance` and `/drain` — change the administrative state
@@ -1676,7 +1686,7 @@ HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 Cache-Control: no-store
 
-{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"maintenance","admin_state_reason":"kernel upgrade","admin_state_changed_at":"2026-11-27T14:02:17.640385Z","health":"healthy","health_reason":null,"health_changed_at":"2026-11-27T12:14:53.004821Z","consecutive_ok_heartbeats":427,"last_heartbeat_at":"2026-11-27T14:02:11.903452Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":{"received_at":"2026-11-27T14:02:11.903452Z","engine_status":"ok","engine_message":null,"cpu_percent":6.25,"memory_used_bytes":409993216,"memory_total_bytes":2061000704,"rx_bytes_per_second":1572864,"tx_bytes_per_second":4718592,"active_peers":35,"uptime_seconds":87124},"engine":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T14:02:17.640385Z"},"meta":{"request_id":"6c8e0a2b4d5f7a9c1e3b5d7f9a0c2e4b"}}
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"maintenance","admin_state_reason":"kernel upgrade","admin_state_changed_at":"2026-11-27T14:02:17.640385Z","health":"healthy","health_reason":null,"health_changed_at":"2026-11-27T12:14:53.004821Z","consecutive_ok_heartbeats":427,"last_heartbeat_at":"2026-11-27T14:02:11.903452Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":{"received_at":"2026-11-27T14:02:11.903452Z","engine_status":"ok","engine_message":null,"cpu_percent":6.25,"memory_used_bytes":409993216,"memory_total_bytes":2061000704,"rx_bytes_per_second":1572864,"tx_bytes_per_second":4718592,"active_peers":35,"uptime_seconds":87124},"tiers":["standard"],"engine":null,"engines":[],"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-11-27T14:02:17.640385Z"},"meta":{"request_id":"6c8e0a2b4d5f7a9c1e3b5d7f9a0c2e4b"}}
 ```
 
 Enabling a node that has not enrolled yet:
@@ -1841,12 +1851,16 @@ account's connection is `404`.
 **Connection object**:
 - `id`, `device_id`;
 - `status`: `provisioning`, `active`, `revoking`, `revoked` or `failed`;
-- `address`: the tunnel address, `/32`;
+- `address`: the IPv4 tunnel address, `/32`;
+- `address_v6` (Phase 8): the IPv6 tunnel address, `/128`, on a
+  dual-stack server; otherwise `null`;
 - `created_at`, `activated_at`, `revoked_at`;
 - on the single-connection endpoints and connect only:
   - `server`: `region_code`, `country_code`, `city`. Never a host name or
     node ID.
-  - `config`: `null` unless `active`. Otherwise `address`, `dns`, `mtu`,
+  - `config`: `null` unless `active`. Otherwise `address` (the interface
+    addresses, comma-separated: IPv4 first, then IPv6 on a dual-stack
+    server, e.g. `10.8.1.2/32, fd86:ea04:1115::2/128`), `dns`, `mtu`,
     `obfuscation` (`key`/`value` pairs in configuration-file order),
     `server_public_key`, `endpoint` (`host:port`), `allowed_ips`,
     `persistent_keepalive`, and `text`, the rendered configuration file.
@@ -1931,7 +1945,7 @@ HTTP/1.1 201 Created
 Content-Type: application/json; charset=utf-8
 Location: /api/v1/vpn/connections/0193c5b0-1111-7aaa-8bbb-ccccdddd0001
 
-{"data":{"id":"0193c5b0-1111-7aaa-8bbb-ccccdddd0001","device_id":"0193c5a1-7d2e-7f00-8a1b-2c3d4e5f6a7b","status":"provisioning","address":"10.8.1.2/32","server":{"region_code":"sg","country_code":"SG","city":"Singapore"},"created_at":"2026-11-27T14:02:11.402118Z","activated_at":null,"revoked_at":null,"config":null},"meta":{"request_id":"6c8e0a2b4d6f8b0d2e4a6c8e0b2d4f6a"}}
+{"data":{"id":"0193c5b0-1111-7aaa-8bbb-ccccdddd0001","device_id":"0193c5a1-7d2e-7f00-8a1b-2c3d4e5f6a7b","status":"provisioning","address":"10.8.1.2/32","address_v6":null,"server":{"region_code":"sg","country_code":"SG","city":"Singapore"},"created_at":"2026-11-27T14:02:11.402118Z","activated_at":null,"revoked_at":null,"config":null},"meta":{"request_id":"6c8e0a2b4d6f8b0d2e4a6c8e0b2d4f6a"}}
 ```
 
 No server:
@@ -1957,7 +1971,7 @@ Errors:
 HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 
-{"data":{"id":"0193c5b0-1111-7aaa-8bbb-ccccdddd0001","device_id":"0193c5a1-7d2e-7f00-8a1b-2c3d4e5f6a7b","status":"active","address":"10.8.1.2/32","server":{"region_code":"sg","country_code":"SG","city":"Singapore"},"created_at":"2026-11-27T14:02:11.402118Z","activated_at":"2026-11-27T14:02:11.871530Z","revoked_at":null,"config":{"address":"10.8.1.2/32","dns":["1.1.1.1","1.0.0.1"],"mtu":1280,"obfuscation":[{"key":"Jc","value":"4"},{"key":"Jmin","value":"40"},{"key":"Jmax","value":"70"},{"key":"S1","value":"15"},{"key":"S2","value":"35"},{"key":"H1","value":"1015214312"},{"key":"H2","value":"1350826210"},{"key":"H3","value":"1797442106"},{"key":"H4","value":"2045112961"}],"server_public_key":"MM1dQk3m0mI7d1n2bSxk0K5d2Yt7c3q9w4e6r8t0yVY=","endpoint":"sg-sin-01.vpn.routevpn.example:51820","allowed_ips":["0.0.0.0/0","::/0"],"persistent_keepalive":25,"text":"[Interface]\nAddress = 10.8.1.2/32\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 35\nH1 = 1015214312\nH2 = 1350826210\nH3 = 1797442106\nH4 = 2045112961\n\n[Peer]\nPublicKey = MM1dQk3m0mI7d1n2bSxk0K5d2Yt7c3q9w4e6r8t0yVY=\nEndpoint = sg-sin-01.vpn.routevpn.example:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"}},"meta":{"request_id":"8e0a2c4d6f8b0d2f4a6c8e0b2d4f6a8c"}}
+{"data":{"id":"0193c5b0-1111-7aaa-8bbb-ccccdddd0001","device_id":"0193c5a1-7d2e-7f00-8a1b-2c3d4e5f6a7b","status":"active","address":"10.8.1.2/32","address_v6":null,"server":{"region_code":"sg","country_code":"SG","city":"Singapore"},"created_at":"2026-11-27T14:02:11.402118Z","activated_at":"2026-11-27T14:02:11.871530Z","revoked_at":null,"config":{"address":"10.8.1.2/32","dns":["1.1.1.1","1.0.0.1"],"mtu":1280,"obfuscation":[{"key":"Jc","value":"4"},{"key":"Jmin","value":"40"},{"key":"Jmax","value":"70"},{"key":"S1","value":"15"},{"key":"S2","value":"35"},{"key":"H1","value":"1015214312"},{"key":"H2","value":"1350826210"},{"key":"H3","value":"1797442106"},{"key":"H4","value":"2045112961"}],"server_public_key":"MM1dQk3m0mI7d1n2bSxk0K5d2Yt7c3q9w4e6r8t0yVY=","endpoint":"sg-sin-01.vpn.routevpn.example:51820","allowed_ips":["0.0.0.0/0","::/0"],"persistent_keepalive":25,"text":"[Interface]\nAddress = 10.8.1.2/32\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 15\nS2 = 35\nH1 = 1015214312\nH2 = 1350826210\nH3 = 1797442106\nH4 = 2045112961\n\n[Peer]\nPublicKey = MM1dQk3m0mI7d1n2bSxk0K5d2Yt7c3q9w4e6r8t0yVY=\nEndpoint = sg-sin-01.vpn.routevpn.example:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"}},"meta":{"request_id":"8e0a2c4d6f8b0d2f4a6c8e0b2d4f6a8c"}}
 ```
 
 #### `POST /api/v1/vpn/disconnect` — disconnect a device
@@ -1985,15 +1999,17 @@ the node's handshake reports, not from connect calls.
 | `GET /api/v1/admin/vpn-sessions` | `peers:read` | 200 session list |
 
 **Pool object**:
-- `node_id`, `cidr`, `family` (4);
-- `server_address`: the node's own tunnel address;
+- `node_id`, `engine_id` (Phase 8), `cidr`, `family` (`4`, or `6` since
+  Phase 8);
+- `server_address`: the engine's own tunnel address (the first host);
 - `size`: usable peer addresses;
 - `live`: addresses held by live peers;
 - `quarantined`: addresses released less than 24 h ago;
 - `created_at`, `updated_at`.
 
 **Peer object (admin)**:
-- `id`, `user_id`, `device_id`, `device_key_id`, `node_id`, `address`,
+- `id`, `user_id`, `device_id`, `device_key_id`, `node_id`, `engine_id`
+  (Phase 8), `address`, `address_v6` (Phase 8; `null` when IPv4 only),
   `status`;
 - `generation` and `applied_generation`;
 - `revoke_reason`: `disconnected`, `moved`, `admin`, or a Phase 3
@@ -2007,6 +2023,10 @@ Each entry in `events` has `event`, `from_status`, `to_status`,
 
 #### `PUT /api/v1/admin/nodes/{nodeID}/ip-pool` — set the node's address pool
 
+Since Phase 8 this is the IPv4 pool of the node's `default` engine, the
+same as `PUT …/engines/default/ip-pools/ipv4`
+([Phase 8](#phase-8--engines-ipv6-and-tiers)).
+
 Body: `{"cidr": "10.8.1.0/24"}`.
 - **Prefix rules.** A network address, `/16` to `/29`, inside
   `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or `100.64.0.0/10`.
@@ -2018,7 +2038,8 @@ Body: `{"cidr": "10.8.1.0/24"}`.
 Errors:
 - 401, 403;
 - 404: unknown node;
-- 409 `conflict`: the node has live connections;
+- 409 `conflict`: the pool has live connections, or the prefix overlaps
+  another pool of the node;
 - 415;
 - 422: the reason names the rule, e.g. `must be inside 10.0.0.0/8, …` or
   `use the network address (10.8.1.0/24)`.
@@ -2291,6 +2312,97 @@ Wallet credit (`POST /api/v1/admin/resellers/{id}/credit`):
 {"data":{"id":1,"kind":"credit","amount_minor":30000,"balance_after":30000,"currency":"BDT","plan_id":null,"quantity":null,"unit_wholesale_minor":null,"retail_minor":null,"margin_minor":null,"subscription_id":null,"customer_id":null,"voucher_batch_id":null,"description":"Wallet credit: deposit","created_at":"2026-11-27T19:53:52.370387Z"},"meta":{"request_id":"01a21e92-45f1-72d8-937b-5e600807c1e1"}}
 ```
 
+## Phase 8 — engines, IPv6 and tiers
+
+A node may run several engines, each with an IPv4 pool and optionally an
+IPv6 pool; nodes serve plan tiers
+([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md),
+[ipam.md](../modules/ipam.md), [scheduler.md](../modules/scheduler.md)).
+Changed fields on existing objects are described above: the node
+object (`tiers`, `engines`, engine fields), node create and edit
+(`tiers`), the connection object (`address_v6`, the `config.address`
+list), the pool object (`engine_id`, `family` 6) and the admin peer object
+(`engine_id`, `address_v6`).
+
+| Endpoint | Permission | Success |
+|---|---|---|
+| `GET /api/v1/admin/nodes/{nodeID}/ip-pools` | `nodes:read` | 200 pool list, by engine and family |
+| `PUT /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | `nodes:write` | 200 pool |
+| `DELETE /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | `nodes:write` | 204 |
+
+Path parameters:
+- `engineID`: the engine ID the Agent reports (`default` for a single
+  engine), `^[a-z0-9][a-z0-9_-]{0,31}$`. The engine need not have been
+  reported yet.
+- `family`: `ipv4` or `ipv6`.
+
+An invalid `engineID` or an unknown `family` returns 404 `not_found`.
+
+#### `GET /api/v1/admin/nodes/{nodeID}/ip-pools` — all pools of a node
+
+Every pool of the node with its usage, ordered by `engine_id`, then
+`family`. Errors: 400 (not a UUID), 401, 403, 404 (unknown node).
+
+#### `PUT /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` — set an engine's pool
+
+Body: `{"cidr": "fd86:ea04:1115::/64"}`. Creates the pool, or changes its
+prefix.
+- **Prefix rules.** A network address of the path's family. IPv4: `/16`
+  to `/29`, inside `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or
+  `100.64.0.0/10`. IPv6: `/64` to `/120`, inside `fd00::/8`.
+- **No overlap** with the node's other pools of the same family, on any
+  engine.
+- **Must match the engine.** The IPv4 pool must equal the engine's
+  `ipv4_subnet`, or the engine gets no peers. With an IPv6 pool equal to
+  the engine's `ipv6_subnet`, new connections on the engine also get an
+  IPv6 address. An IPv6 pool that differs from the reported
+  `ipv6_subnet` (or an engine that reports none) makes the engine get no
+  new peers at all.
+- **Existing connections** are not changed: they do not gain an IPv6
+  address.
+- **Audit.** `admin.node_ip_pool_set` with `engine_id`, `family` and
+  `cidr` (only when something changed).
+
+Errors:
+- 400, 401, 403;
+- 404: unknown node, invalid engine ID or family;
+- 409 `conflict`: the pool has live connections, or the prefix overlaps
+  another pool of the node;
+- 415;
+- 422: the reason names the rule, e.g. `IPv6 prefix length must be /64 to
+  /120`, `IPv6 pools must be inside fd00::/8 (unique local addresses)` or
+  `an IPv6 prefix is required here`.
+
+```http
+PUT /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/engines/default/ip-pools/ipv6 HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"cidr":"fd86:ea04:1115::/120"}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+
+{"data":{"node_id":"0193c4e0-0000-7000-8000-000000000001","engine_id":"default","cidr":"fd86:ea04:1115::/120","family":6,"server_address":"fd86:ea04:1115::1","size":254,"live":0,"quarantined":0,"created_at":"2026-11-28T09:12:40.118204Z","updated_at":"2026-11-28T09:12:40.118204Z"},"meta":{"request_id":"9f1b3d5e7a9c1e3a5c7e9b1d3f5a7c9e"}}
+```
+
+#### `DELETE /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` — remove an engine's pool
+
+Removes the pool while no live connection uses it.
+- Removing the **IPv6** pool turns IPv6 off for the engine's new
+  connections. Finished connections keep their IPv6 address as history.
+- An **IPv4** pool that earlier connections used cannot be removed; change
+  its prefix instead.
+- **Audit.** `admin.node_ip_pool_deleted` with `engine_id`, `family` and
+  `cidr`.
+
+Success: 204. Errors: 400, 401, 403, 404 (unknown node, invalid engine ID
+or family, or no such pool), 409 `conflict` (live connections use the
+pool, or earlier connections used the IPv4 pool).
+
 ## Planned endpoints
 
 Listed per module in `docs/modules/*.md` ("API surface"). Each gets full
@@ -2302,7 +2414,8 @@ device part of `/api/v1/admin/`), the Phase 4 prefix (`/api/v1/admin/nodes`)
 the Phase 5 endpoints (`/api/v1/vpn/…`, `/api/v1/admin/peers`,
 `/api/v1/admin/vpn-sessions`, a node's `ip-pool` and `reconcile`) and the
 Phase 6 endpoints (payments, invoices, transactions, vouchers, the reseller
-API, usage, notifications and their admin surfaces) are documented above. There is no `/api/v1/users/`
+API, usage, notifications and their admin surfaces) and the Phase 8
+engine pool endpoints are documented above. There is no `/api/v1/users/`
 prefix: the caller's account is `/api/v1/profile`, other accounts are
 under `/api/v1/admin/users`.
 

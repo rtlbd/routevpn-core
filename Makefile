@@ -20,6 +20,8 @@ GOVULNCHECK_VERSION ?= v1.10.0
 STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GITLEAKS_VERSION ?= v8.30.1
+# promtool for the alert rules and their unit tests (same image as compose).
+PROMETHEUS_IMAGE ?= prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
 BUF_VERSION ?= v1.75.0
 # Released contract that api/proto must stay compatible with (buf breaking).
 BUF_AGAINST ?= refs/remotes/origin/main
@@ -142,11 +144,18 @@ DEV_SECRETS := .env secrets/jwt_private_key.pem secrets/totp_encryption_key
 $(DEV_SECRETS):
 	./scripts/gen-dev-env.sh
 
+.PHONY: prom-check
+prom-check: ## Validate the Prometheus alert rules and run their unit tests (promtool)
+	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) check rules alerts.yml
+	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml
+
 .PHONY: compose-config
-compose-config: ## Validate compose files (base, observability, production)
+compose-config: ## Validate compose files (base, observability, production, HA)
 	docker compose --env-file .env.example config --quiet
 	docker compose --env-file .env.example --profile observability config --quiet
 	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
+	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
+	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
 	@echo "compose configuration valid"
 
 .PHONY: deps-up

@@ -39,6 +39,10 @@ else
       -e "s/^POSTGRES_APP_PASSWORD=.*/POSTGRES_APP_PASSWORD=${pa}/" \
       -e "s/^VALKEY_PASSWORD=.*/VALKEY_PASSWORD=${vk}/" \
       -e "s/^GRAFANA_ADMIN_PASSWORD=.*/GRAFANA_ADMIN_PASSWORD=${gf}/" \
+      -e "s/^POSTGRES_REPLICATION_PASSWORD=.*/POSTGRES_REPLICATION_PASSWORD=$(openssl rand -hex 24)/" \
+      -e "s/^VALKEY_REPLICATION_PASSWORD=.*/VALKEY_REPLICATION_PASSWORD=$(openssl rand -hex 24)/" \
+      -e "s/^VALKEY_SENTINEL_PASSWORD=.*/VALKEY_SENTINEL_PASSWORD=$(openssl rand -hex 24)/" \
+      -e "s/^VALKEY_SENTINEL_ADMIN_PASSWORD=.*/VALKEY_SENTINEL_ADMIN_PASSWORD=$(openssl rand -hex 24)/" \
       .env.example > .env
   )
   echo "gen-dev-env: wrote .env (mode 600) with random local secrets"
@@ -53,6 +57,21 @@ if ! grep -q '^POSTGRES_APP_PASSWORD=' .env; then
     echo "POSTGRES_APP_PASSWORD=$(openssl rand -hex 24)"
   } >> .env
   echo "gen-dev-env: added POSTGRES_APP_USER and POSTGRES_APP_PASSWORD to .env"
+fi
+
+# Added in Phase 8: the HA overlay's replication and Sentinel secrets.
+if ! grep -q '^POSTGRES_REPLICATION_PASSWORD=' .env; then
+  {
+    echo ""
+    echo "# High availability (compose.ha.yaml), added by gen-dev-env.sh"
+    echo "POSTGRES_REPLICATION_USER=routevpn_replicator"
+    echo "POSTGRES_REPLICATION_PASSWORD=$(openssl rand -hex 24)"
+    echo "VALKEY_REPLICATION_PASSWORD=$(openssl rand -hex 24)"
+    echo "VALKEY_SENTINEL_USERNAME=routevpn"
+    echo "VALKEY_SENTINEL_PASSWORD=$(openssl rand -hex 24)"
+    echo "VALKEY_SENTINEL_ADMIN_PASSWORD=$(openssl rand -hex 24)"
+  } >> .env
+  echo "gen-dev-env: added the HA replication and Sentinel secrets to .env"
 fi
 
 mkdir -p secrets

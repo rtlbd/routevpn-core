@@ -56,16 +56,31 @@ change as any variable.**
 | `HTTP_TRUSTED_PROXIES` | *(empty)* | comma-separated IPs/CIDRs | Peers whose `X-Forwarded-For` is honoured. Empty means the TCP peer is the client. Compose sets the Docker private ranges. |
 | `HTTP_CORS_ALLOWED_ORIGINS` | *(empty = CORS off)* | comma-separated `scheme://host[:port]` | Exact origins. `*` is rejected. Production requires `https`. |
 | `HTTP_HSTS_ENABLED` | `false` | bool | Have the API emit HSTS (normally Nginx does) |
-| `VALKEY_ADDRS` | `localhost:6379` | comma-separated host:port | Valkey address(es) |
+| `VALKEY_ADDRS` | `localhost:6379` | comma-separated host:port | Valkey address(es). With `VALKEY_SENTINEL_MASTER` set, the **Sentinel** addresses instead. |
 | `VALKEY_USERNAME` | *(empty)* | | ACL user |
 | `VALKEY_PASSWORD` 🔑 | *(empty)* | | **Required in production** |
 | `VALKEY_DB` | `0` | 0–15 | Logical DB |
 | `VALKEY_TLS_ENABLED` | `false` | bool | TLS 1.2+ to Valkey |
 | `VALKEY_TLS_SERVER_NAME` | *(empty)* | | SNI / verification name |
-| `VALKEY_DIAL_TIMEOUT` | `5s` | 100ms–1m | Dial timeout |
+| `VALKEY_DIAL_TIMEOUT` | `5s` | 100ms–1m | Dial timeout (to Valkey and to the Sentinels) |
+| `VALKEY_SENTINEL_MASTER` | *(empty = no Sentinel)* | 1–64 letters, digits, `.`, `_` or `-` | Phase 8. Name of the Sentinel master set. When set, the client asks the Sentinels in `VALKEY_ADDRS` for the current primary and follows failovers (see below). |
+| `VALKEY_SENTINEL_USERNAME` | *(empty)* | requires `VALKEY_SENTINEL_MASTER` | Phase 8. ACL user for the **Sentinels**. `VALKEY_USERNAME` stays the user for Valkey itself. |
+| `VALKEY_SENTINEL_PASSWORD` 🔑 | *(empty)* | requires `VALKEY_SENTINEL_MASTER` | Phase 8. Password for the Sentinels. `VALKEY_PASSWORD` stays the password for Valkey itself. |
 
 The `VALKEY_*` variables are also loaded by the node gateway, with the same
 defaults and rules (`VALKEY_PASSWORD` is required in production there too).
+
+**Sentinel mode** (Phase 8). With `VALKEY_SENTINEL_MASTER` set, `VALKEY_ADDRS`
+lists the Sentinels. The client follows the Sentinels' failover events and
+also re-checks which server is the primary every 5 s, so a missed event does
+not leave it on a demoted primary. `VALKEY_TLS_*` applies to both the
+Sentinels and Valkey. Setting `VALKEY_SENTINEL_USERNAME` or
+`VALKEY_SENTINEL_PASSWORD` without `VALKEY_SENTINEL_MASTER` is a
+configuration error. The HA overlay (`compose.ha.yaml`) sets all three for
+the API and the node gateway
+([high-availability.md](high-availability.md)). Tests:
+`TestValkeySentinelSettings` (config) and `TestClientOptionSentinel`
+(`internal/platform/cache`).
 
 ### VPN client configuration (API, Phase 5)
 
@@ -203,7 +218,7 @@ production: [pki.md](pki.md)).
 
 | Variable | Default | Range / format | Description |
 |---|---|---|---|
-| `NODEGW_GRPC_ADDR` | `:9443` | `[host]:port`, ≠ `OPS_ADDR` | gRPC listener for Agents (TLS 1.3 only, mutual TLS). In Compose this is the container port; the host side is `NODEGW_BIND`:`NODEGW_PORT`. |
+| `NODEGW_GRPC_ADDR` | `:9443` | `[host]:port`, ≠ `OPS_ADDR` | gRPC listener for Agents (TLS 1.3 only, mutual TLS). In Compose this is the container port; the host side is `NODEGW_BIND`:`NODEGW_PORT` (with the HA overlay, on `nodegw-lb`). |
 | `NODEGW_TLS_CERT_FILE` | — (**required**) | path to PEM: the server certificate first, then its intermediates | The gateway's server certificate chain. It must be readable at startup, valid for server authentication (EKU `serverAuth`) and unexpired. **Reloaded without a restart** (see below). Compose: `/run/secrets/nodegw_tls_cert`. |
 | `NODEGW_TLS_KEY_FILE` | — (**required**) | path to the PEM private key | Key of the server certificate. Reloaded together with the certificate. Compose: `/run/secrets/nodegw_tls_key`. |
 | `NODEGW_CLIENT_CA_FILE` | — (**required**) | path to a non-empty PEM bundle of CA certificates only | Trust bundle that node client certificates must chain to: the RouteVPN **root** CA certificate. Read at startup only. Compose: `/run/secrets/node_ca_bundle`. |
@@ -213,6 +228,7 @@ production: [pki.md](pki.md)).
 | `NODEGW_MIN_AGENT_VERSION` | `0.1.0` | semantic version `X.Y.Z` with an optional `-prerelease` | Oldest Agent version accepted by `RegisterNode` and `Heartbeat`; older Agents get `FailedPrecondition`. |
 | `NODEGW_SHUTDOWN_TIMEOUT` | `20s` | 1s–10m | Wait for in-flight calls on shutdown, then close the remaining connections. Keep Compose `stop_grace_period` (30 s) above this plus `NODEGW_DRAIN_DELAY`. |
 | `NODEGW_DRAIN_DELAY` | `0s` | 0–5m | After SIGTERM, report `draining` on `/readyz` for this long before stopping the gRPC server. The production override sets `5s`. |
+| `NODEGW_PROXY_PROTOCOL_FROM` | *(empty = off)* | comma-separated IPs/CIDRs (a bare IP is one host) | Phase 8. Layer-4 load balancers that send a PROXY protocol header (v1 or v2) with the Agent's address. A connection **from these sources must start with the header** (within 5 s), and its source address becomes the peer address (enrolment rate limit, logs). A header **from any other source is refused**, so it cannot be spoofed; direct connections without a header keep working. The HA overlay sets it to `HA_AGENTS_SUBNET`. Test: `TestProxyListener` (`internal/app/nodegw`). |
 
 `NODEGW_CLIENT_CA_FILE` and `NODEGW_ISSUING_CA_CERT_FILE` are plain paths
 (there is no inline variant). The issuing CA key is a secret like the others:
@@ -291,7 +307,8 @@ override), `TLS_CERT_DIR` (production), `ROUTEVPN_IMAGE`, `VERSION`,
 of the Mailpit web UI, default `8025`), `MAILPIT_SMTP_PORT` (loopback SMTP
 port of Mailpit, default `1025`; Mailpit is disabled in production),
 `NODEGW_BIND` (host interface the node gateway's gRPC port is published on:
-`127.0.0.1` in `compose.yaml`, `0.0.0.0` in the production override),
+`127.0.0.1` in `compose.yaml`, `0.0.0.0` in the production override; with the
+HA overlay `nodegw-lb` publishes it and `nodegw` publishes no port),
 `NODEGW_PORT` (host port, default `9443`). See `.env.example`.
 
 `NODEGW_NODE_CERT_TTL` and `NODEGW_MIN_AGENT_VERSION` in `.env` are passed
@@ -308,6 +325,73 @@ through to the gateway. Its PKI files are Compose secrets under
 
 `pki/root/root.key` is not referenced by any Compose file. In production it
 must not be on the host at all ([pki.md](pki.md)).
+
+### WAL archiving (`compose.yaml`, Phase 8)
+
+PostgreSQL archives every WAL segment, compressed, into the `pgarchive`
+volume (`/archive/wal`); base backups go to `/archive/base`
+([backup-restore.md](backup-restore.md#point-in-time-recovery),
+[ADR-0026](../architecture/architecture-decisions/0026-native-postgresql-pitr.md)).
+The server also runs with `summarize_wal=on` (needed for incremental base
+backups), `wal_compression=zstd`, `max_wal_senders=10`, `wal_keep_size=512MB`
+and the `hba_file` from `configs/postgres/pg_hba.conf`; `configs/postgres`
+is mounted read-only at `/etc/routevpn/postgres`.
+
+| Variable | Default | Values | Description |
+|---|---|---|---|
+| `POSTGRES_ARCHIVE_MODE` | `on` | PostgreSQL `archive_mode`: `off`, `on`, `always` | Whether WAL is archived. With `off`, point-in-time recovery is not possible and `RouteVPNWALArchiveStale` and `RouteVPNBackupStale` stay silent ([monitoring.md](monitoring.md#alerts-and-first-response)). |
+| `POSTGRES_ARCHIVE_TIMEOUT` | `300` | seconds (PostgreSQL `archive_timeout`) | Switches to a new WAL segment after this long when there was write activity, so the archive lags the database by about this much at most |
+
+In production the `pgarchive` volume must be storage that survives the host,
+or be copied off it continuously.
+
+### High-availability overlay (`compose.ha.yaml`, Phase 8)
+
+Read only when `compose.ha.yaml` is added
+([high-availability.md](high-availability.md),
+[ADR-0027](../architecture/architecture-decisions/0027-ha-compose-topology.md)).
+`scripts/gen-dev-env.sh` adds the four secrets (and the two user names) to an
+existing `.env` that has no `POSTGRES_REPLICATION_PASSWORD` line. Compose
+refuses to start the overlay while a required secret is missing.
+
+| Variable | Default | Rules | Description |
+|---|---|---|---|
+| `POSTGRES_REPLICATION_USER` | `routevpn_replicator` | URL-safe | Replication role a standby clones and streams from the primary with. Each clone creates it on the primary, or resets its password, with `LOGIN REPLICATION` and no other privilege. |
+| `POSTGRES_REPLICATION_PASSWORD` 🔑 | — (**required**) | URL-safe (hex recommended) | Its password |
+| `VALKEY_REPLICATION_PASSWORD` 🔑 | — (**required**) | only `A-Z a-z 0-9 . _ ~ + / = -`; otherwise the Valkey node refuses to start | Valkey replica → primary (ACL user `replicator`) |
+| `VALKEY_SENTINEL_USERNAME` | `routevpn` | `[A-Za-z0-9._-]{1,64}` | Sentinel user of the API and the gateway: it can look up the primary and watch failover events, nothing else. Passed to them as `VALKEY_SENTINEL_USERNAME`. |
+| `VALKEY_SENTINEL_PASSWORD` 🔑 | — (**required**) | | Its password, passed to the API and the gateway |
+| `VALKEY_SENTINEL_ADMIN_PASSWORD` 🔑 | — (**required**) | same characters as `VALKEY_REPLICATION_PASSWORD` | The Sentinels → each other and the Valkey nodes (user `routevpn-sentinel`) |
+| `VALKEY_SENTINEL_MASTER` | `routevpn` | see `VALKEY_SENTINEL_MASTER` above | Master set the Sentinels monitor; passed to the API and the gateway |
+| `VALKEY_SENTINEL_DOWN_AFTER_MS` | `5000` | milliseconds | How long the Valkey primary must be unreachable before a Sentinel considers it down. A failover needs 2 of the 3 Sentinels (fixed). |
+| `HA_API_REPLICAS` | `2` | | Replicas of `api` |
+| `HA_WORKER_REPLICAS` | `2` | | Replicas of `worker` |
+| `HA_NODEGW_REPLICAS` | `2` | | Replicas of `nodegw` |
+| `HA_AGENTS_SUBNET` | `10.247.43.0/27` | IPv4 CIDR | Fixed subnet of the `agents` network that `nodegw-lb` and the gateways share. Change it (with the next two) if it overlaps a network of the host. |
+| `HA_AGENTS_DYNAMIC_RANGE` | `10.247.43.0/28` | IPv4 CIDR inside the subnet | The range Docker assigns container addresses from; `HA_NODEGW_LB_ADDRESS` must be outside it. |
+| `HA_NODEGW_LB_ADDRESS` | `10.247.43.30` | IPv4 address in the subnet | `nodegw-lb`'s fixed address. The gateways get `<address>/32` as `NODEGW_PROXY_PROTOCOL_FROM`: a PROXY header is accepted (and required) from it only, not from the host's bridge address or other containers. |
+
+The overlay also gives every service a two-host `DATABASE_URL`
+(`postgres` and `postgres-standby`, `target_session_attrs=read-write`,
+`connect_timeout=5`), so they connect only to the read-write node and follow
+a promotion. `NODEGW_BIND` and `NODEGW_PORT` then apply to `nodegw-lb`.
+`POSTGRES_ARCHIVE_MODE` and `POSTGRES_ARCHIVE_TIMEOUT` apply to both
+PostgreSQL nodes.
+
+### Operations scripts
+
+Read by `scripts/backup.sh`, `restore.sh`, `pitr-backup.sh`, `pitr-prune.sh`
+and `pitr-restore.sh`, not by Compose. `scripts/ha-failover.sh` and
+`ha-rebuild-standby.sh` read `COMPOSE_FILES` only.
+
+| Variable | Default | Description |
+|---|---|---|
+| `COMPOSE_PROJECT_NAME` | `routevpn` | The stack's Compose project |
+| `COMPOSE_FILES` | *(empty)* | Extra `-f file` arguments for `docker compose`. With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. |
+| `POSTGRES_SERVICE` | the current primary | The PostgreSQL service to work on (`postgres` or, with the overlay, `postgres-standby`). Unset, the scripts find the one read-write node and stop if there is none or more than one (`scripts/lib/postgres.sh`). |
+
+`BACKUP_AGE_RECIPIENT` and `AGE_IDENTITY_FILE` are described in
+[backup-restore.md](backup-restore.md).
 
 ## Test-only variables
 
@@ -328,11 +412,26 @@ Files in `configs/nginx/`:
 
 | File | Mounted at | Contents |
 |---|---|---|
-| `nginx.conf` | `/etc/nginx/nginx.conf` | Main config: JSON access log (no query strings), rate-limit zones (20 r/s per IP, 5 r/s per IP for `/api/v1/auth/`, 50 conns per IP), body limit 1 MiB, timeouts, upstream `api:8080` |
+| `nginx.conf` | `/etc/nginx/nginx.conf` | Main config: JSON access log (no query strings), rate-limit zones (20 r/s per IP, 5 r/s per IP for `/api/v1/auth/`, 50 conns per IP), body limit 1 MiB, timeouts, upstream `api:8080`. Since Phase 8 the upstream has a shared `zone` and `server api:8080 resolve`: Nginx re-resolves `api` through Docker's DNS (`resolver 127.0.0.11`, answers cached 5 s), so every replica is used and replicas that restart with a new address or are added are found without a reload. A replica that fails is skipped for 10 s (`max_fails=1 fail_timeout=10s`). |
 | `site-http.conf` | `/etc/nginx/conf.d/default.conf` (dev) | HTTP server on 8080 |
 | `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | 8080 → HTTPS redirect, TLS server on 8443, HSTS |
 | `locations.conf` | `/etc/nginx/snippets/routevpn-locations.conf` | Hides `/readyz` and `/metrics`. Rate limits. JSON 429/413/503 errors. |
-| `proxy.conf` | `/etc/nginx/snippets/routevpn-proxy.conf` | Proxy headers (overwrites `X-Forwarded-For`, sets `X-Request-ID`), timeouts |
+| `proxy.conf` | `/etc/nginx/snippets/routevpn-proxy.conf` | Proxy headers (overwrites `X-Forwarded-For`, sets `X-Request-ID`), timeouts (connect 2 s, send and read 35 s), retries on another replica (below) |
+| `nodegw-lb.conf` | `/etc/nginx/nginx.conf` of `nodegw-lb` (HA overlay only) | Phase 8. Layer-4 (`stream`) balancer in front of the gateway replicas on port 9443. TLS is not terminated: mutual TLS stays end to end between Agent and gateway. Each connection starts with a PROXY protocol v1 header (`NODEGW_PROXY_PROTOCOL_FROM`). Resolves `nodegw:9443` like the API upstream; connect timeout 2 s, idle timeout 10 m, a failed connect goes to the next replica (2 tries within 10 s). Health check on `127.0.0.1:9444`, never forwarded. JSON access log per connection. |
 
 If a CDN or load balancer sits in front of Nginx, switch to the `realip`
 module with that LB's address ranges. Otherwise every client appears as the LB.
+
+### Retries across API replicas (Phase 8)
+
+`proxy.conf` sets `proxy_next_upstream error timeout`,
+`proxy_next_upstream_tries 2` and `proxy_next_upstream_timeout 10s`. Before
+Phase 8 retries were off. A request goes to another replica when the
+connection to the first fails or times out (2 s connect timeout: the
+replicas are on the same network, so a slow connect means a replica that is
+gone). Nginx never passes a `POST`, `PATCH` or `LOCK` on once it has been
+sent, so those are never executed twice. Only methods HTTP defines as
+idempotent (`GET`, `HEAD`, `PUT`, `DELETE`, ...) are retried after a replica
+fails in the middle of a request, and only within 10 s of the first attempt,
+so never after the 35 s read timeout. A 5xx answered by a replica is
+returned as is.

@@ -475,3 +475,28 @@ func TestRetentionSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestValkeySentinelSettings(t *testing.T) {
+	load := func(extra map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, nil), ComponentAPI)
+	}
+	cfg, err := load(map[string]string{"VALKEY_ADDRS": "sentinel-1:26379,sentinel-2:26379", "VALKEY_SENTINEL_MASTER": "routevpn",
+		"VALKEY_SENTINEL_PASSWORD": "sentinel-secret-value"})
+	if err != nil || cfg.Valkey.SentinelMaster != "routevpn" || len(cfg.Valkey.Addrs) != 2 || cfg.Valkey.SentinelPassword.Reveal() != "sentinel-secret-value" {
+		t.Fatalf("sentinel: %+v %v", cfg.Valkey, err)
+	}
+	for name, extra := range map[string]map[string]string{
+		"bad master name":          {"VALKEY_SENTINEL_MASTER": "a b"},
+		"sentinel auth, no master": {"VALKEY_SENTINEL_PASSWORD": "sentinel-secret-value"},
+	} {
+		if _, err := load(extra); err == nil {
+			t.Errorf("%s: accepted", name)
+		} else if strings.Contains(err.Error(), "sentinel-secret-value") {
+			t.Errorf("%s: the error echoes the secret", name)
+		}
+	}
+}

@@ -58,10 +58,14 @@ type nodeView struct {
 	AgentVersion            *string               `json:"agent_version"`
 	Capabilities            []string              `json:"capabilities"`
 	LatestHeartbeat         *heartbeatView        `json:"latest_heartbeat"`
-	Engine                  *engineView           `json:"engine"`
-	CreatedBy               *uuid.UUID            `json:"created_by"`
-	CreatedAt               time.Time             `json:"created_at"`
-	UpdatedAt               time.Time             `json:"updated_at"`
+	Tiers                   []string              `json:"tiers"`
+	// Engine is the "default" engine (kept for clients of a single engine);
+	// Engines lists every engine, withdrawn ones included.
+	Engine    *engineView  `json:"engine"`
+	Engines   []engineView `json:"engines"`
+	CreatedBy *uuid.UUID   `json:"created_by"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
 }
 
 func newNodeView(n *nodes.Node) nodeView {
@@ -77,15 +81,33 @@ func newNodeView(n *nodes.Node) nodeView {
 		hv := newHeartbeatView(*n.Latest)
 		v.LatestHeartbeat = &hv
 	}
+	v.Tiers = n.Tiers
+	if v.Tiers == nil {
+		v.Tiers = []string{}
+	}
 	if e := n.Engine; e != nil {
-		ev := &engineView{Kind: e.Kind, ServerPublicKey: base64.StdEncoding.EncodeToString(e.ServerPublicKey), ListenPort: e.ListenPort,
-			IPv4Subnet: e.IPv4Subnet.String(), Params: []engineParamView{}, ReportedAt: e.ReportedAt}
-		for _, p := range e.Params {
-			ev.Params = append(ev.Params, engineParamView{p.Key, p.Value})
-		}
-		v.Engine = ev
+		ev := newEngineView(e)
+		v.Engine = &ev
+	}
+	v.Engines = make([]engineView, 0, len(n.Engines))
+	for _, e := range n.Engines {
+		v.Engines = append(v.Engines, newEngineView(e))
 	}
 	return v
+}
+
+func newEngineView(e *nodes.Engine) engineView {
+	ev := engineView{EngineID: e.ID, Kind: e.Kind, ServerPublicKey: base64.StdEncoding.EncodeToString(e.ServerPublicKey),
+		ListenPort: e.ListenPort, IPv4Subnet: e.IPv4Subnet.String(), Params: []engineParamView{}, ReportedAt: e.ReportedAt,
+		WithdrawnAt: e.WithdrawnAt}
+	if e.HasIPv6() {
+		s := e.IPv6Subnet.String()
+		ev.IPv6Subnet = &s
+	}
+	for _, p := range e.Params {
+		ev.Params = append(ev.Params, engineParamView{p.Key, p.Value})
+	}
+	return ev
 }
 
 type engineParamView struct {
@@ -93,14 +115,17 @@ type engineParamView struct {
 	Value string `json:"value"`
 }
 
-// engineView is the VPN engine a node's Agent reported.
+// engineView is a VPN engine a node's Agent reported.
 type engineView struct {
+	EngineID        string            `json:"engine_id"`
 	Kind            string            `json:"kind"`
 	ServerPublicKey string            `json:"server_public_key"`
 	ListenPort      int               `json:"listen_port"`
 	IPv4Subnet      string            `json:"ipv4_subnet"`
+	IPv6Subnet      *string           `json:"ipv6_subnet"`
 	Params          []engineParamView `json:"params"`
 	ReportedAt      time.Time         `json:"reported_at"`
+	WithdrawnAt     *time.Time        `json:"withdrawn_at"`
 }
 
 type nodeCertificateView struct {
@@ -134,19 +159,20 @@ func newNodeCertificateView(c *nodes.Certificate, now time.Time) nodeCertificate
 // --- handlers -------------------------------------------------------------------
 
 type nodeRequest struct {
-	Name          *string `json:"name"`
-	CountryCode   *string `json:"country_code"`
-	City          *string `json:"city"`
-	RegionCode    *string `json:"region_code"`
-	PublicHost    *string `json:"public_host"`
-	VPNPort       *int    `json:"vpn_port"`
-	MaxPeers      *int    `json:"max_peers"`
-	BandwidthMbps *int    `json:"bandwidth_mbps"`
+	Name          *string   `json:"name"`
+	CountryCode   *string   `json:"country_code"`
+	City          *string   `json:"city"`
+	RegionCode    *string   `json:"region_code"`
+	PublicHost    *string   `json:"public_host"`
+	VPNPort       *int      `json:"vpn_port"`
+	MaxPeers      *int      `json:"max_peers"`
+	BandwidthMbps *int      `json:"bandwidth_mbps"`
+	Tiers         *[]string `json:"tiers"`
 }
 
 func (q nodeRequest) fields() nodes.Fields {
 	return nodes.Fields{Name: q.Name, CountryCode: q.CountryCode, City: q.City, RegionCode: q.RegionCode,
-		PublicHost: q.PublicHost, VPNPort: q.VPNPort, MaxPeers: q.MaxPeers, BandwidthMbps: q.BandwidthMbps}
+		PublicHost: q.PublicHost, VPNPort: q.VPNPort, MaxPeers: q.MaxPeers, BandwidthMbps: q.BandwidthMbps, Tiers: q.Tiers}
 }
 
 func (q nodeRequest) check() error {
@@ -157,6 +183,11 @@ func (q nodeRequest) check() error {
 	}{{"name", q.Name}, {"country_code", q.CountryCode}, {"city", q.City}, {"region_code", q.RegionCode}, {"public_host", q.PublicHost}} {
 		if f.v != nil {
 			fc.optional(f.name, *f.v, 1024)
+		}
+	}
+	if q.Tiers != nil {
+		for _, t := range *q.Tiers {
+			fc.optional("tiers", t, 64)
 		}
 	}
 	return fc.err()

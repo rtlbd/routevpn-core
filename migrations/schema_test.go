@@ -365,9 +365,13 @@ var appendOnly = map[string]bool{
 	"invoice_lines": true, "reseller_transactions": true, "usage_ledger": true,
 }
 
+// readOnly lists the tables the application may only read: the schema
+// version, and the backup catalogue the backup scripts write (00022).
+var readOnly = map[string]bool{"goose_db_version": true, "backup_runs": true}
+
 // TestAppRolePrivileges pins the application role's privileges on every
 // table (ADR-0022). A new append-only table must be added to appendOnly and
-// have UPDATE and DELETE revoked in its migration.
+// have UPDATE and DELETE revoked in its migration; likewise readOnly.
 func TestAppRolePrivileges(t *testing.T) {
 	pool, dsn := dbtest.NewMigratedPool(t)
 	owner := dbtest.OwnerPool(t, dsn)
@@ -393,7 +397,7 @@ func TestAppRolePrivileges(t *testing.T) {
 		seen++
 		want := [4]bool{true, true, true, true}
 		switch {
-		case name == "goose_db_version":
+		case readOnly[name]:
 			want = [4]bool{true, false, false, false}
 		case appendOnly[name]:
 			want = [4]bool{true, true, false, false}
@@ -428,6 +432,7 @@ func TestAppRolePrivileges(t *testing.T) {
 		`UPDATE audit_logs SET action = 'x'`,
 		`DELETE FROM usage_ledger`,
 		`DELETE FROM goose_db_version`,
+		`INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes) VALUES ('logical', 'forged', now(), now(), 0)`,
 		`CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
 		`CREATE ROLE intruder`,
 		`CREATE TEMP TABLE intruder (id int)`,

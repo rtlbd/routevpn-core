@@ -50,16 +50,42 @@ services:
   postgres:
     image: postgres:19.0-alpine3.24
     restart: unless-stopped
+    # Continuous WAL archiving for point-in-time recovery
+    # (docs/operations/backup-restore.md#point-in-time-recovery): every WAL
+    # segment is compressed into the pgarchive volume (archive-wal.sh), at
+    # the latest every POSTGRES_ARCHIVE_TIMEOUT seconds; base backups
+    # (scripts/pitr-backup.sh) go to the same volume. WAL summaries enable
+    # incremental base backups. The wrapper creates the archive directories
+    # as the postgres user before the image's entrypoint starts the server.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        install -d -o postgres -g postgres -m 700 /archive /archive/wal /archive/base &&
+        exec docker-entrypoint.sh postgres
+        -c hba_file=/etc/routevpn/postgres/pg_hba.conf
+        -c archive_mode=$${POSTGRES_ARCHIVE_MODE}
+        -c "archive_command=/etc/routevpn/postgres/archive-wal.sh %p %f"
+        -c archive_timeout=$${POSTGRES_ARCHIVE_TIMEOUT}
+        -c summarize_wal=on
+        -c wal_compression=zstd
+        -c max_wal_senders=10
+        -c wal_keep_size=512MB
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-routevpn}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-routevpn}
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+      POSTGRES_ARCHIVE_MODE: ${POSTGRES_ARCHIVE_MODE:-on}
+      POSTGRES_ARCHIVE_TIMEOUT: ${POSTGRES_ARCHIVE_TIMEOUT:-300}
     volumes:
       # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker and
       # declare /var/lib/postgresql as the volume. Mounting the old .../data
       # path would leave the database outside this named volume.
       - pgdata:/var/lib/postgresql
+      # WAL archive and base backups. In production this must be storage
+      # that survives the host, or be copied off it continuously.
+      - pgarchive:/archive
+      - ./configs/postgres:/etc/routevpn/postgres:ro
     networks: [backend]
     ports:
       # Bound to loopback for local tooling and `make test-integration`.
@@ -371,5 +397,6 @@ secrets:
 
 volumes:
   pgdata: {}
+  pgarchive: {}
   promdata: {}
   grafanadata: {}

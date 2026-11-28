@@ -39,11 +39,95 @@ What else to do with the files:
 - Retention: 7 daily, 4 weekly and 12 monthly (adjust to legal
   requirements).
 
-## Point-in-time recovery (recommended for production)
+## Point-in-time recovery
 
-Use WAL archiving with a tool such as pgBackRest or WAL-G against object
-storage, or a managed PostgreSQL service with PITR. Targets: **RPO ≤ 5 min,
-RTO ≤ 1 h** (to be validated in Phase 7).
+Since Phase 8 the compose PostgreSQL archives its WAL continuously, and base
+backups can be restored to any later moment. Decision and design:
+[ADR-0026](../architecture/architecture-decisions/0026-native-postgresql-pitr.md).
+It uses PostgreSQL's own tools (no pgBackRest).
+
+**WAL archive.**
+- `archive_mode=on` (`POSTGRES_ARCHIVE_MODE`).
+- A segment is archived when it is full, or after `POSTGRES_ARCHIVE_TIMEOUT`
+  seconds (default 300). That is the **RPO**.
+- `configs/postgres/archive-wal.sh` compresses each segment with zstd into
+  `/archive/wal` on the `pgarchive` volume. It writes atomically and never
+  overwrites a different file.
+- The worker exports the archiver's state (`routevpn_wal_archive_*`). The
+  alerts `RouteVPNWALArchiveFailing` and `RouteVPNWALArchiveStale` cover it
+  ([monitoring.md](monitoring.md)).
+
+**Base backups.**
+
+```bash
+scripts/pitr-backup.sh full          # e.g. weekly
+scripts/pitr-backup.sh incremental   # e.g. daily: only blocks changed since the newest backup
+scripts/pitr-prune.sh --keep-full 2  # drop chains (and their WAL) older than the 2nd newest full backup
+```
+
+- Each backup is a plain `pg_basebackup` in `/archive/base/<id>`, checked
+  with `pg_verifybackup`.
+- Its metadata is in `<id>.json`, and in the `backup_runs` table (which
+  `RouteVPNBackupStale` watches).
+- A directory still named `<id>.partial` is incomplete. Prune removes it
+  after a day.
+
+**Restore to a point in time.**
+
+```bash
+scripts/pitr-restore.sh --target-time '2026-11-28 03:45:00+00'   # asks for the database name; --yes skips
+scripts/pitr-restore.sh --latest                                  # replay everything archived
+```
+
+1. The script picks the newest chain (full backup plus incrementals) that
+   finished before the target. It refuses a target before every backup, or
+   in the future.
+2. It stops the services. If PostgreSQL still runs, it archives the newest
+   WAL first, so the restore can reach the moment the services stopped.
+3. It moves the data directory aside: `pre_pitr_<ts>` in the data volume.
+   It is kept for inspection; remove it by hand.
+4. It rebuilds the cluster with `pg_combinebackup`.
+5. PostgreSQL replays the archive to the target and promotes to a new
+   timeline.
+6. The script resets the recovery settings, runs migrate, starts the stack
+   and verifies the audit chain.
+7. **If rebuilding the data directory fails** (a damaged backup, a full
+   disk), the previous one is put back and the stack started again; the
+   script checks that before saying nothing changed. **If recovery fails**
+   (for example, a target after the end of the archive), it stops and
+   prints how to put the previous data directory back.
+8. After a restore to a time, backups that finished after the target
+   belong to the abandoned timeline: they are moved to
+   `/archive/base/superseded-<ts>/` so that a later restore cannot pick
+   them. Remove them by hand when they are no longer needed.
+
+A WAL file in the archive that cannot be decompressed **stops recovery
+with an error** (`restore-wal.sh` exits 126): it is not treated as the end
+of the archive, which would silently drop everything after it.
+
+**Afterwards** (as after a logical restore):
+- take a new full backup: the timeline is new;
+- reconcile every node;
+- re-apply revocations made after the target time.
+
+With the HA overlay, the restore goes into the primary. The other node is
+fenced and rebuilt as the new standby
+([high-availability.md](high-availability.md#backups-and-point-in-time-recovery)).
+
+**Off the host.** The archive volume is on the same host as the database.
+Copy `/archive` continuously to another failure domain, such as object
+storage with versioning. **This is not automated.** Without it, losing the
+host loses the archive too, and the RPO falls back to the newest copied
+logical backup.
+
+**Suggested schedule** (host cron):
+
+| When | What |
+|---|---|
+| Sunday 02:30 | `scripts/pitr-backup.sh full` |
+| Monday–Saturday 02:30 | `scripts/pitr-backup.sh incremental` |
+| Daily 03:15 | `scripts/pitr-prune.sh --keep-full 2`, then copy `/archive` off the host |
+| Daily 03:45 | `scripts/backup.sh` (logical, encrypted): a second, independent copy |
 
 ## Restore: `scripts/restore.sh`
 
@@ -131,5 +215,24 @@ rows.
 
 These times are for a small database on one host. Larger databases scale
 roughly with the dump size; repeat the drill with production-sized data.
-**PITR (WAL archiving) has not been set up or drilled**, so the 5-minute
-RPO is not demonstrated: with daily dumps, the RPO is up to a day.
+
+**Point-in-time recovery, drilled on 2026-11-28** (Phase 8), on the compose
+stack (`archive_timeout` 60 s for the drill):
+
+| Step | Result |
+|---|---|
+| Full backup, write marker A, incremental backup, write marker B, note the time T, write marker C | Backups 52–58 MB in 0–1 s, verified with `pg_verifybackup` |
+| `pitr-restore.sh --target-time T` | **28 s**. Chain full + incremental combined; recovered to timeline 2; markers A and B present, C absent; stack healthy; recovery settings reset |
+| Archiving after the restore | Continued on the new timeline (`00000002.history` archived); a new full backup succeeded |
+| A target before every backup, or in the future | Refused; the running stack was untouched |
+| Archive failure (archive directory made unwritable) | `pg_stat_archiver` failures rose and the metrics showed them; archiving recovered once fixed |
+| Two backups started in the same second | One succeeded, the other refused (names reserved atomically) |
+| `pitr-prune.sh --keep-full 1` | Older chains removed; the WAL archive went from 23 to 8 segments; timeline history files kept |
+| Review fixes, inside the HA topology: a restore to a time with a later backup taken from the standby | 35 s; the 40 writes before the target kept, the 24 after it absent; the standby's backup recorded on the primary and moved to `superseded-<ts>`; standby rebuilt |
+| A corrupt WAL file in the archive | `restore-wal.sh` exits 126 (fatal to recovery) with no partial file left; a missing file still exits 1 |
+| Rebuilding the data directory fails (a backup made unreadable) | The previous data directory was put back, the stack started again, the audit log unchanged (same rows, same newest id), the fenced standby unmarked and streaming |
+| `--latest` inside the HA topology, with writes after the base backup | **35 s**; all 60 acknowledged writes present; the other node rebuilt as standby; audit chain (2 449 records) verified |
+
+The **RPO is `archive_timeout`** (5 minutes by default), as long as the
+archive survives. That is demonstrated only on one host: off-host copying of
+`/archive` is not automated.

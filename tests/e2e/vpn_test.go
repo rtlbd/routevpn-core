@@ -27,6 +27,14 @@ type testAgent struct {
 	mu    sync.Mutex
 	peers map[string]uint64
 	kinds []string
+	// sent is the last definition of each peer (EnsurePeer or Reconcile).
+	sent map[string]*agentv1.Peer
+}
+
+func (a *testAgent) lastSent(peerID string) *agentv1.Peer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sent[peerID]
 }
 
 func (a *testAgent) has(peerID string) bool {
@@ -48,9 +56,13 @@ func (a *testAgent) serve() {
 		case *agentv1.ConnectResponse_EnsurePeer:
 			a.kinds = append(a.kinds, "ensure")
 			p := c.EnsurePeer.GetPeer()
-			if len(p.GetPublicKey()) != 32 || len(p.GetAllowedIps()) != 1 {
+			// One IPv4 address, plus one IPv6 address on a dual-stack engine.
+			if len(p.GetPublicKey()) != 32 || len(p.GetAllowedIps()) < 1 || len(p.GetAllowedIps()) > 2 {
 				res.Status = agentv1.CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT
 				break
+			}
+			if a.sent != nil {
+				a.sent[p.GetPeerId()] = p
 			}
 			if a.peers[p.GetPeerId()] < p.GetGeneration() {
 				a.peers[p.GetPeerId()] = p.GetGeneration()
@@ -218,4 +230,139 @@ func TestVPNConnectThroughAgent(t *testing.T) {
 	if !strings.Contains(kinds, "ensure") || !strings.Contains(kinds, "revoke") {
 		t.Fatalf("commands received by the agent: %s", kinds)
 	}
+}
+
+// TestDualStackEnginesThroughAgent: an Agent with engines.v1 reports a
+// dual-stack engine "eu2"; a gold-tier customer is placed on it and gets
+// IPv4 and IPv6 addresses and the engine's own port. When the Agent
+// reports only an IPv4 "default" engine, "eu2" is withdrawn and the next
+// connection is IPv4 only.
+func TestDualStackEnginesThroughAgent(t *testing.T) {
+	access, _ := adminSession(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	agentClient(t, nil)
+
+	suffix := randomSuffix()
+	name, region := "e2e-ds-"+suffix, "sg-"+suffix
+	nodeID := must(t, call(t, "POST", "/api/v1/admin/nodes", access, map[string]any{
+		"name": name, "country_code": "SG", "city": "Singapore", "region_code": region,
+		"public_host": name + ".example.net", "vpn_port": 51820, "max_peers": 100, "bandwidth_mbps": 1000, "tiers": []string{"gold"},
+	}), 201, "").data()["id"].(string)
+	pools := "/api/v1/admin/nodes/" + nodeID + "/engines/"
+	must(t, call(t, "PUT", pools+"default/ip-pools/ipv4", access, map[string]string{"cidr": "10.78.0.0/24"}), 200, "")
+	must(t, call(t, "PUT", pools+"eu2/ip-pools/ipv4", access, map[string]string{"cidr": "10.79.0.0/24"}), 200, "")
+	must(t, call(t, "PUT", pools+"eu2/ip-pools/ipv6", access, map[string]string{"cidr": "fd79::/120"}), 200, "")
+	token := must(t, call(t, "POST", "/api/v1/admin/nodes/"+nodeID+"/enrolment-token", access, nil), 201, "").data()["token"].(string)
+	_, cert := enrol(t, ctx, token)
+	agent := &testAgent{client: agentClient(t, cert), peers: map[string]uint64{}, sent: map[string]*agentv1.Peer{}}
+	key := func() []byte { k := make([]byte, 32); _, _ = rand.Read(k); return k }
+	defKey, eu2Key := key(), key()
+	var mu sync.Mutex
+	engines := []*agentv1.EngineInfo{{EngineId: "eu2", Kind: "amneziawg", ServerPublicKey: eu2Key, ListenPort: 51830,
+		Ipv4Subnet: "10.79.0.0/24", Ipv6Subnet: "fd79::/120", Params: e2eEngineParams}}
+	beat := func() *agentv1.HeartbeatRequest {
+		hb := heartbeat()
+		hb.Capabilities = []string{"peers.v1", "engines.v1"}
+		mu.Lock()
+		hb.Engines = engines
+		mu.Unlock()
+		return hb
+	}
+	// Without engines.v1 a list is refused.
+	noCap := beat()
+	noCap.Capabilities = []string{"peers.v1"}
+	if _, err := agent.client.Heartbeat(ctx, noCap); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("engines without the capability: %v", err)
+	}
+	if _, err := agent.client.Heartbeat(ctx, beat()); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	var err error
+	if agent.stream, err = agent.client.Connect(ctx); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	go agent.serve()
+	must(t, call(t, "POST", "/api/v1/admin/nodes/"+nodeID+"/enable", access, nil), 200, "")
+	stopBeats := make(chan struct{})
+	go func() {
+		tick := time.NewTicker(5 * time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stopBeats:
+				return
+			case <-tick.C:
+				_, _ = agent.client.Heartbeat(ctx, beat())
+			}
+		}
+	}()
+	defer close(stopBeats)
+
+	// A gold-tier customer with two devices.
+	cust, custID := verifiedCustomer(t, "ds")
+	plan := must(t, call(t, "POST", "/api/v1/admin/plans", access, map[string]any{"code": "e2e-gold-" + randomSuffix(),
+		"name": "Gold", "duration_days": 30, "device_limit": 2, "tier": "gold"}), 201, "").data()["id"].(string)
+	must(t, call(t, "POST", "/api/v1/admin/subscriptions", access, map[string]string{"user_id": custID, "plan_id": plan}), 201, "")
+	device := func() string {
+		return must(t, call(t, "POST", "/api/v1/devices", cust, map[string]string{"name": "Phone", "platform": "android",
+			"public_key": publicKey(t)}), 201, "").data()["id"].(string)
+	}
+	connect := func(devID string) (string, map[string]any, map[string]any) {
+		var conn map[string]any
+		waitFor(t, "an eligible server", func() bool {
+			r := call(t, "POST", "/api/v1/vpn/connect", cust, map[string]string{"device_id": devID, "region_code": region})
+			conn = r.data()
+			return r.status == 201 || r.status == 200
+		})
+		id := conn["id"].(string)
+		var view map[string]any
+		waitFor(t, "the connection to become active", func() bool {
+			view = must(t, call(t, "GET", "/api/v1/vpn/connections/"+id, cust, nil), 200, "").data()
+			return view["status"] == "active"
+		})
+		cfg, _ := view["config"].(map[string]any)
+		return id, view, cfg
+	}
+
+	dev1 := device()
+	c1, v1, cfg1 := connect(dev1)
+	sent := agent.lastSent(c1)
+	if v1["address"] != "10.79.0.2/32" || v1["address_v6"] != "fd79::2/128" || cfg1["address"] != "10.79.0.2/32, fd79::2/128" ||
+		cfg1["endpoint"] != name+".example.net:51830" || sent == nil || sent.GetEngineId() != "eu2" ||
+		strings.Join(sent.GetAllowedIps(), ",") != "10.79.0.2/32,fd79::2/128" {
+		t.Fatalf("dual-stack connection: %v %v sent=%v", v1, cfg1, sent)
+	}
+
+	// The Agent now reports only an IPv4 "default" engine: "eu2" is
+	// withdrawn and gets no new peers.
+	mu.Lock()
+	engines = []*agentv1.EngineInfo{{EngineId: "default", Kind: "amneziawg", ServerPublicKey: defKey, ListenPort: 51820,
+		Ipv4Subnet: "10.78.0.0/24", Params: e2eEngineParams}}
+	mu.Unlock()
+	if _, err := agent.client.Heartbeat(ctx, beat()); err != nil {
+		t.Fatalf("Heartbeat: %v", err)
+	}
+	node := must(t, call(t, "GET", "/api/v1/admin/nodes/"+nodeID, access, nil), 200, "").data()
+	var withdrawn bool
+	for _, e := range node["engines"].([]any) {
+		e := e.(map[string]any)
+		if e["engine_id"] == "eu2" && e["withdrawn_at"] != nil {
+			withdrawn = true
+		}
+	}
+	if !withdrawn || node["engine"] == nil {
+		t.Fatalf("engines after withdrawal: %v", node["engines"])
+	}
+	dev2 := device()
+	c2, v2, cfg2 := connect(dev2)
+	if v2["address"] != "10.78.0.2/32" || v2["address_v6"] != nil || cfg2["endpoint"] != name+".example.net:51820" ||
+		agent.lastSent(c2).GetEngineId() != "" {
+		t.Fatalf("IPv4 connection on the default engine: %v %v", v2, cfg2)
+	}
+
+	for _, d := range []string{dev1, dev2} {
+		must(t, call(t, "POST", "/api/v1/vpn/disconnect", cust, map[string]string{"device_id": d}), 204, "")
+	}
+	waitFor(t, "both peers to be revoked", func() bool { return !agent.has(c1) && !agent.has(c2) })
 }

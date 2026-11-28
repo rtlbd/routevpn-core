@@ -71,11 +71,16 @@ message Peer {
   string peer_id = 1;
   // The client's public key, 32 bytes. Never a private key.
   bytes public_key = 2;
-  // The client's tunnel addresses (CIDRs, /32 for IPv4).
+  // The client's tunnel addresses: one IPv4 /32, then one IPv6 /128 when
+  // the engine is dual stack (EngineInfo.ipv6_subnet). Inside the engine's
+  // subnets; the Agent applies them exactly and in this order.
   repeated string allowed_ips = 3;
   // Increases with every change of the peer's desired state. The Agent
   // ignores commands with a lower generation than the last it applied.
   uint64 generation = 4;
+  // The engine (EngineInfo.engine_id) the peer belongs to. Empty means
+  // "default", the only engine of an Agent that reports one engine.
+  string engine_id = 5;
 }
 
 // EnsurePeer creates the peer, or updates it if it differs. Idempotent.
@@ -282,8 +287,15 @@ message HeartbeatRequest {
   NodeMetrics metrics = 4;
   repeated string capabilities = 5;
   // The engine's client-facing configuration. Required before the node
-  // receives peers; send it in every heartbeat (it may change).
+  // receives peers; send it in every heartbeat (it may change). An Agent
+  // with one engine sends it here; its engine_id is "default".
   EngineInfo engine = 6;
+  // Every engine of the node, for Agents managing several (for example two
+  // 3x-ui inbounds with different ports or obfuscation). When non-empty it
+  // replaces `engine`. Requires the capability "engines.v1". Engine IDs and
+  // listen ports must be unique, and subnets must not overlap. An engine
+  // missing from a heartbeat is withdrawn: it gets no new peers.
+  repeated EngineInfo engines = 7;
 }
 
 // EngineInfo describes the VPN engine clients connect to.
@@ -302,6 +314,15 @@ message EngineInfo {
   // Core places peers on the node only while its address pool equals this
   // subnet (3x-ui silently replaces addresses outside it).
   string ipv4_subnet = 5;
+  // Identifies the engine on the node: 1-32 characters of a-z, 0-9, "_"
+  // and "-", starting with a letter or digit. Empty means "default". Peers
+  // name it in Peer.engine_id.
+  string engine_id = 6;
+  // The engine's IPv6 tunnel subnet (for example "fd86:ea04:1115::/64"),
+  // empty when the engine has no IPv6. IPv6 is an addition to IPv4, never
+  // instead of it. Peers get an IPv6 address only while the node's IPv6
+  // pool for the engine equals this subnet.
+  string ipv6_subnet = 7;
 }
 
 // NodeMetrics is a point-in-time sample of node resource use.

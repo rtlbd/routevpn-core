@@ -13,6 +13,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/backups"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/payments"
@@ -86,7 +87,7 @@ func NewMailer(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*auth.M
 // PeriodicTasks are the maintenance tasks every worker runs (each guarded
 // by an advisory lock, so one run at a time across workers).
 func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Service, prov *provisioning.Provisioner,
-	sess *sessions.Service, pay *payments.Service, ret *retention.Service, auditVerify periodic.Task, log *slog.Logger) []periodic.Task {
+	sess *sessions.Service, pay *payments.Service, ret *retention.Service, observers []periodic.Task, log *slog.Logger) []periodic.Task {
 	return append([]periodic.Task{
 		auth.CleanupTask(pool, log),
 		subs.SweepTask(log),
@@ -97,8 +98,7 @@ func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Ser
 		notifications.ReminderTask(pool),
 		pay.ExpireTask(),
 		ret.Task(),
-		auditVerify,
-	}, prov.Tasks()...)
+	}, append(observers, prov.Tasks()...)...)
 }
 
 // RunnerConfig maps process configuration to queue runner configuration.
@@ -188,7 +188,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, ret, auditVerify, log), log, reg)
+	backupStatus, err := backups.Task(pool, reg)
+	if err != nil {
+		return err
+	}
+	observers := []periodic.Task{auditVerify, backupStatus}
+	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, ret, observers, log), log, reg)
 	if err != nil {
 		return err
 	}

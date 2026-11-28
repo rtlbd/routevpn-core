@@ -127,6 +127,9 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/nodes/{nodeID}/heartbeats", admin.PermNodesRead, h.adminListNodeHeartbeats},
 		{http.MethodGet, "/nodes/{nodeID}/ip-pool", admin.PermNodesRead, h.adminGetNodePool},
 		{http.MethodPut, "/nodes/{nodeID}/ip-pool", admin.PermNodesWrite, h.adminSetNodePool},
+		{http.MethodGet, "/nodes/{nodeID}/ip-pools", admin.PermNodesRead, h.adminListNodePools},
+		{http.MethodPut, "/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}", admin.PermNodesWrite, h.adminSetEnginePool},
+		{http.MethodDelete, "/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}", admin.PermNodesWrite, h.adminDeleteEnginePool},
 		{http.MethodPost, "/nodes/{nodeID}/reconcile", admin.PermNodesWrite, h.adminReconcileNode},
 
 		{http.MethodGet, "/peers", admin.PermPeersRead, h.adminListPeers},

@@ -1,14 +1,18 @@
 package v1
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
@@ -101,6 +105,19 @@ func TestAPIErrorMapping(t *testing.T) {
 	}
 	if !errors.Is(admin.ValidateRole("Bad Name", "", nil), admin.ErrInvalidRole) {
 		t.Error("role validation errors must still match ErrInvalidRole")
+	}
+	// The database cannot be reached (a failover): 503 with Retry-After. An
+	// error on an open connection is not: the outcome of a write is unknown.
+	_, connErr := pgconn.Connect(context.Background(), "postgres://u@127.0.0.1:1/x?connect_timeout=2")
+	if he = nil; !errors.As(apiError(fmt.Errorf("auth: load principal: %w", connErr)), &he) ||
+		he.Status != 503 || he.Code != httpx.CodeServiceUnavailable || he.RetryAfter != "5" {
+		t.Errorf("unreachable database → %+v", he)
+	}
+	if he = nil; !errors.As(apiError(&pgconn.PgError{Code: "57P03"}), &he) || he.Status != 503 {
+		t.Errorf("cannot_connect_now → %+v", he)
+	}
+	if he = nil; errors.As(apiError(fmt.Errorf("query: %w", io.ErrUnexpectedEOF)), &he) {
+		t.Errorf("a broken open connection must stay an internal error: %+v", he)
 	}
 	// Unknown errors are left for WriteError to turn into internal_error.
 	plain := errors.New("db exploded")

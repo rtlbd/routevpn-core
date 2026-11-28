@@ -7,6 +7,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rtlbd/routevpn-core/internal/ipam"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
@@ -54,6 +56,7 @@ type connectionView struct {
 	DeviceID    uuid.UUID               `json:"device_id"`
 	Status      provisioning.PeerStatus `json:"status"`
 	Address     string                  `json:"address"`
+	AddressV6   *string                 `json:"address_v6"`
 	Server      *serverRefView          `json:"server,omitempty"`
 	CreatedAt   time.Time               `json:"created_at"`
 	ActivatedAt *time.Time              `json:"activated_at"`
@@ -68,8 +71,16 @@ type serverRefView struct {
 }
 
 func newConnectionView(p *provisioning.Peer) connectionView {
-	return connectionView{ID: p.ID, DeviceID: p.DeviceID, Status: p.Status, Address: p.Address.String(),
+	return connectionView{ID: p.ID, DeviceID: p.DeviceID, Status: p.Status, Address: p.Address.String(), AddressV6: addressV6(p),
 		CreatedAt: p.CreatedAt, ActivatedAt: p.ActivatedAt, RevokedAt: p.RevokedAt}
+}
+
+func addressV6(p *provisioning.Peer) *string {
+	if p.AddressV6 == nil {
+		return nil
+	}
+	s := p.AddressV6.String()
+	return &s
 }
 
 func newConnectionDetailView(c *vpn.Connection) connectionView {
@@ -85,7 +96,9 @@ type adminPeerView struct {
 	DeviceID          uuid.UUID               `json:"device_id"`
 	DeviceKeyID       uuid.UUID               `json:"device_key_id"`
 	NodeID            uuid.UUID               `json:"node_id"`
+	EngineID          string                  `json:"engine_id"`
 	Address           string                  `json:"address"`
+	AddressV6         *string                 `json:"address_v6"`
 	Status            provisioning.PeerStatus `json:"status"`
 	Generation        int64                   `json:"generation"`
 	AppliedGeneration int64                   `json:"applied_generation"`
@@ -100,7 +113,7 @@ type adminPeerView struct {
 
 func newAdminPeerView(p *provisioning.Peer) adminPeerView {
 	return adminPeerView{ID: p.ID, UserID: p.UserID, DeviceID: p.DeviceID, DeviceKeyID: p.DeviceKeyID, NodeID: p.NodeID,
-		Address: p.Address.String(), Status: p.Status, Generation: p.Generation, AppliedGeneration: p.AppliedGeneration,
+		EngineID: p.EngineID, Address: p.Address.String(), AddressV6: addressV6(p), Status: p.Status, Generation: p.Generation, AppliedGeneration: p.AppliedGeneration,
 		RevokeReason: p.RevokeReason, LastError: p.LastError, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 		ActivatedAt: p.ActivatedAt, RevokeRequestedAt: p.RevokeRequestedAt, RevokedAt: p.RevokedAt}
 }
@@ -138,6 +151,7 @@ type adminVPNSessionView struct {
 
 type poolView struct {
 	NodeID        uuid.UUID `json:"node_id"`
+	EngineID      string    `json:"engine_id"`
 	CIDR          string    `json:"cidr"`
 	Family        int       `json:"family"`
 	ServerAddress string    `json:"server_address"`
@@ -149,7 +163,7 @@ type poolView struct {
 }
 
 func newPoolView(v *vpn.PoolView) poolView {
-	return poolView{NodeID: v.Pool.NodeID, CIDR: v.Pool.Prefix.String(), Family: v.Pool.Family,
+	return poolView{NodeID: v.Pool.NodeID, EngineID: v.Pool.EngineID, CIDR: v.Pool.Prefix.String(), Family: v.Pool.Family,
 		ServerAddress: v.Pool.ServerAddress().String(), Size: v.Pool.Size(), Live: v.Live, Quarantined: v.Quarantined,
 		CreatedAt: v.Pool.CreatedAt, UpdatedAt: v.Pool.UpdatedAt}
 }
@@ -460,6 +474,93 @@ func (h *handlers) adminSetNodePool(w http.ResponseWriter, r *http.Request) erro
 		return err
 	}
 	return writeData(w, r, http.StatusOK, newPoolView(v))
+}
+
+func (h *handlers) adminListNodePools(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	list, err := h.VPN.AdminPools(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	out := make([]poolView, len(list))
+	for i, v := range list {
+		out[i] = newPoolView(v)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+// enginePoolParams reads {engineID} and {family} ("ipv4" or "ipv6"); an
+// unknown engine ID or family is a missing resource.
+func enginePoolParams(r *http.Request) (string, int, error) {
+	engineID := chiURLParam(r, "engineID")
+	if !nodes.ValidEngineID(engineID) {
+		return "", 0, httpx.ErrNotFound()
+	}
+	switch chiURLParam(r, "family") {
+	case "ipv4":
+		return engineID, ipam.IPv4, nil
+	case "ipv6":
+		return engineID, ipam.IPv6, nil
+	}
+	return "", 0, httpx.ErrNotFound()
+}
+
+func (h *handlers) adminSetEnginePool(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	engineID, family, err := enginePoolParams(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		CIDR string `json:"cidr"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("cidr", req.CIDR, 64)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	v, err := h.VPN.AdminSetEnginePool(r.Context(), p, id, engineID, family, req.CIDR)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newPoolView(v))
+}
+
+func (h *handlers) adminDeleteEnginePool(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	engineID, family, err := enginePoolParams(r)
+	if err != nil {
+		return err
+	}
+	if err := h.VPN.AdminDeleteEnginePool(r.Context(), p, id, engineID, family); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }
 
 func (h *handlers) adminReconcileNode(w http.ResponseWriter, r *http.Request) error {

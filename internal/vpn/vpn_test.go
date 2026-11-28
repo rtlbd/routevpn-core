@@ -46,8 +46,10 @@ func (allow) Hit(context.Context, ratelimit.Rule, string) (ratelimit.Decision, e
 
 // fakeAgent is an in-memory Agent behind the command mailbox interface.
 type fakeAgent struct {
-	mu      sync.Mutex
-	peers   map[uuid.UUID]map[string]uint64 // node -> peer -> generation
+	mu    sync.Mutex
+	peers map[uuid.UUID]map[string]uint64 // node -> peer -> generation
+	// sent is the last definition of each peer (EnsurePeer or Reconcile).
+	sent    map[string]*agentv1.Peer
 	offline atomic.Bool
 	reject  atomic.Bool
 	calls   atomic.Int64
@@ -58,7 +60,16 @@ type fakeAgent struct {
 	beforeEnsure func()
 }
 
-func newFakeAgent() *fakeAgent { return &fakeAgent{peers: map[uuid.UUID]map[string]uint64{}} }
+func newFakeAgent() *fakeAgent {
+	return &fakeAgent{peers: map[uuid.UUID]map[string]uint64{}, sent: map[string]*agentv1.Peer{}}
+}
+
+// lastSent returns the last definition of a peer the Agent received.
+func (a *fakeAgent) lastSent(peerID uuid.UUID) *agentv1.Peer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sent[peerID.String()]
+}
 
 func (a *fakeAgent) Execute(_ context.Context, nodeID uuid.UUID, _ string, msg *agentv1.ConnectResponse) (*agentv1.CommandResult, error) {
 	a.calls.Add(1)
@@ -89,6 +100,7 @@ func (a *fakeAgent) Execute(_ context.Context, nodeID uuid.UUID, _ string, msg *
 	switch c := msg.GetCommand().(type) {
 	case *agentv1.ConnectResponse_EnsurePeer:
 		p := c.EnsurePeer.GetPeer()
+		a.sent[p.GetPeerId()] = p
 		if g := node[p.GetPeerId()]; g < p.GetGeneration() {
 			node[p.GetPeerId()] = p.GetGeneration()
 		}
@@ -102,6 +114,7 @@ func (a *fakeAgent) Execute(_ context.Context, nodeID uuid.UUID, _ string, msg *
 		next := map[string]uint64{}
 		res := &agentv1.ReconcileResult{}
 		for _, p := range c.Reconcile.GetDesired() {
+			a.sent[p.GetPeerId()] = p
 			if _, had := node[p.GetPeerId()]; !had {
 				res.Created++
 			}
@@ -268,7 +281,7 @@ func (f *fixture) node(name string, o nodeOpts) uuid.UUID {
 		f.t.Fatal(err)
 	}
 	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
-		_, _, err := ipam.Set(f.ctx, tx, id, netip.MustParsePrefix(o.cidr), f.boss.UserID)
+		_, _, err := ipam.Set(f.ctx, tx, id, "default", netip.MustParsePrefix(o.cidr), f.boss.UserID)
 		return err
 	}); err != nil {
 		f.t.Fatal(err)
@@ -997,13 +1010,13 @@ func TestLockReleasesIneligibleNode(t *testing.T) {
 		_, err = o.Exec(f.ctx, `SELECT 1 FROM vpn_nodes WHERE id = $1 FOR UPDATE NOWAIT`, nodeID)
 		return err
 	}
-	if _, err := scheduler.Lock(f.ctx, tx, nodeID, scheduler.Request{Region: "de"}); !errors.Is(err, scheduler.ErrNotEligible) {
+	if _, err := scheduler.Lock(f.ctx, tx, scheduler.Placement{NodeID: nodeID, EngineID: "default"}, scheduler.Request{Region: "de"}); !errors.Is(err, scheduler.ErrNotEligible) {
 		t.Fatalf("ineligible: %v", err)
 	}
 	if err := other(); err != nil {
 		t.Fatalf("an ineligible node stays locked: %v", err)
 	}
-	if _, err := scheduler.Lock(f.ctx, tx, nodeID, scheduler.Request{Region: "sg"}); err != nil {
+	if _, err := scheduler.Lock(f.ctx, tx, scheduler.Placement{NodeID: nodeID, EngineID: "default"}, scheduler.Request{Region: "sg"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := other(); err == nil {

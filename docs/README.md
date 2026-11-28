@@ -16,7 +16,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [project-overview.md](project-overview.md) | What RouteVPN Core is, scope, and current status |
 | [requirements.md](requirements.md) | Functional and non-functional requirements |
 | [development/development-setup.md](development/development-setup.md) | Run the stack and tests locally |
-| [roadmap/implementation-plan.md](roadmap/implementation-plan.md) | Phased plan and Phase 1 report |
+| [roadmap/implementation-plan.md](roadmap/implementation-plan.md) | Phased plan and the report of each phase |
 | [roadmap/known-limitations.md](roadmap/known-limitations.md) | What does not exist yet, and known risks |
 
 ## Architecture
@@ -89,6 +89,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [operations/deployment.md](operations/deployment.md)
 - [operations/backup-restore.md](operations/backup-restore.md)
 - [operations/disaster-recovery.md](operations/disaster-recovery.md)
+- [operations/high-availability.md](operations/high-availability.md): the HA overlay, failover and rebuild runbook, drill results
 - [operations/monitoring.md](operations/monitoring.md)
 - [operations/troubleshooting.md](operations/troubleshooting.md)
 

@@ -297,11 +297,20 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 	}
 	var engine *nodes.EngineReport
 	if e := req.GetEngine(); e != nil {
-		engine = &nodes.EngineReport{Kind: e.GetKind(), ServerPublicKey: e.GetServerPublicKey(), ListenPort: e.GetListenPort(),
-			IPv4Subnet: e.GetIpv4Subnet(), Params: e.GetParams()}
+		r := engineReport(e)
+		engine = &r
+	}
+	// Bounded before conversion; nodes validates the set.
+	if len(req.GetEngines()) > nodes.MaxEngines {
+		return nil, status.Errorf(codes.InvalidArgument, "at most %d engines", nodes.MaxEngines)
+	}
+	var engines []nodes.EngineReport
+	for _, e := range req.GetEngines() {
+		engines = append(engines, engineReport(e))
 	}
 	r, err := s.nodes.Heartbeat(ctx, identityFrom(ctx), nodes.HeartbeatInput{
 		Engine:           engine,
+		Engines:          engines,
 		AgentVersion:     req.GetAgentVersion(),
 		Capabilities:     req.GetCapabilities(),
 		EngineStatus:     engineStatus[req.GetEngineStatus()],
@@ -324,4 +333,9 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 		Health:                healthState[r.Health],
 		CertificateRenewAfter: timestamppb.New(r.RenewAfter),
 	}, nil
+}
+
+func engineReport(e *agentv1.EngineInfo) nodes.EngineReport {
+	return nodes.EngineReport{ID: e.GetEngineId(), Kind: e.GetKind(), ServerPublicKey: e.GetServerPublicKey(), ListenPort: e.GetListenPort(),
+		IPv4Subnet: e.GetIpv4Subnet(), IPv6Subnet: e.GetIpv6Subnet(), Params: e.GetParams()}
 }

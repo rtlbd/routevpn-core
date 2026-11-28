@@ -13,6 +13,7 @@ package vpn
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -150,7 +152,7 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		if devStatus != "active" || keyID == nil {
 			return ErrDeviceRevoked
 		}
-		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region}
+		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier}
 
 		cur, err := provisioning.LivePeerForDevice(ctx, tx, deviceID, true)
 		switch {
@@ -158,11 +160,11 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		case err != nil:
 			return err
 		default:
-			req.PreviousNode = cur.NodeID
+			req.PreviousNode, req.PreviousEngine = cur.NodeID, cur.EngineID
 			if cur.DeviceKeyID == *keyID {
 				keep := req
 				keep.HoldsSlot = true
-				if _, lerr := scheduler.Lock(ctx, tx, cur.NodeID, keep); lerr == nil {
+				if _, lerr := scheduler.Lock(ctx, tx, scheduler.Placement{NodeID: cur.NodeID, EngineID: cur.EngineID}, keep); lerr == nil {
 					out = cur
 					return nil
 				} else if !errors.Is(lerr, scheduler.ErrNotEligible) {
@@ -180,8 +182,8 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 			}
 		}
 		if req.PreviousNode == uuid.Nil {
-			if err := tx.QueryRow(ctx, `SELECT node_id FROM vpn_peers WHERE device_id = $1 ORDER BY created_at DESC LIMIT 1`,
-				deviceID).Scan(&req.PreviousNode); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if err := tx.QueryRow(ctx, `SELECT node_id, engine_id FROM vpn_peers WHERE device_id = $1 ORDER BY created_at DESC LIMIT 1`,
+				deviceID).Scan(&req.PreviousNode, &req.PreviousEngine); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
 		}
@@ -207,10 +209,11 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
-// place selects a node, locks it, allocates an address and creates the
-// peer, retrying with other nodes when the choice became ineligible.
+// place selects a node and engine, locks the node, allocates addresses and
+// creates the peer, retrying with other placements when the choice became
+// ineligible.
 func (s *Service) place(ctx context.Context, tx pgx.Tx, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, error) {
-	excluded := map[uuid.UUID]bool{}
+	excluded := map[scheduler.Placement]bool{}
 	for range maxPlacementAttempts {
 		cands, err := scheduler.Candidates(ctx, tx)
 		if err != nil {
@@ -218,20 +221,20 @@ func (s *Service) place(ctx context.Context, tx pgx.Tx, req scheduler.Request, n
 		}
 		filtered := cands[:0]
 		for _, c := range cands {
-			if !excluded[c.NodeID] {
+			if !excluded[scheduler.Placement{NodeID: c.NodeID, EngineID: c.EngineID}] {
 				filtered = append(filtered, c)
 			}
 		}
-		nodeID, err := s.sched.Pick(filtered, req)
+		pl, err := s.sched.Pick(filtered, req)
 		if errors.Is(err, scheduler.ErrNoEligibleNode) {
 			return nil, ErrNoServer
 		}
 		if err != nil {
 			return nil, err
 		}
-		peer, err := s.placeOn(ctx, tx, nodeID, req, n)
+		peer, err := s.placeOn(ctx, tx, pl, req, n)
 		if errors.Is(err, scheduler.ErrNotEligible) || errors.Is(err, ipam.ErrPoolExhausted) {
-			excluded[nodeID] = true
+			excluded[pl] = true
 			continue
 		}
 		return peer, err
@@ -239,20 +242,23 @@ func (s *Service) place(ctx context.Context, tx pgx.Tx, req scheduler.Request, n
 	return nil, ErrNoServer
 }
 
-// placeOn locks the node and its pool and creates the peer, in a savepoint:
-// if the node cannot take the peer, rolling back releases its locks, so a
-// transaction never holds a node it does not use (two connects trying
-// nodes in opposite orders cannot deadlock).
-func (s *Service) placeOn(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, error) {
+// placeOn locks the node and the engine's pools and creates the peer, in a
+// savepoint: if the engine cannot take the peer, rolling back releases its
+// locks, so a transaction never holds a node it does not use (two connects
+// trying nodes in opposite orders cannot deadlock). On a dual-stack engine
+// the peer gets an IPv4 and an IPv6 address; the IPv4 pool is locked
+// before the IPv6 pool (the ipam locking order).
+func (s *Service) placeOn(ctx context.Context, tx pgx.Tx, pl scheduler.Placement, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = sp.Rollback(ctx) }()
-	if _, err := scheduler.Lock(ctx, sp, nodeID, req); err != nil {
+	cand, err := scheduler.Lock(ctx, sp, pl, req)
+	if err != nil {
 		return nil, err
 	}
-	pool, err := ipam.ForNode(ctx, sp, nodeID, false)
+	pool, err := ipam.Get(ctx, sp, pl.NodeID, pl.EngineID, ipam.IPv4, false)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +266,18 @@ func (s *Service) placeOn(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, req 
 	if err != nil {
 		return nil, err
 	}
-	n.NodeID, n.PoolID, n.Address = nodeID, pool.ID, addr
+	n.NodeID, n.EngineID, n.PoolID, n.Address = pl.NodeID, pl.EngineID, pool.ID, addr
+	if cand.DualStack {
+		pool6, err := ipam.Get(ctx, sp, pl.NodeID, pl.EngineID, ipam.IPv6, false)
+		if err != nil {
+			return nil, err
+		}
+		addr6, err := ipam.Allocate(ctx, sp, pool6.ID)
+		if err != nil {
+			return nil, err
+		}
+		n.PoolV6ID, n.AddressV6 = &pool6.ID, &addr6
+	}
 	peer, err := provisioning.CreatePeer(ctx, sp, n)
 	if err != nil {
 		return nil, err
@@ -336,9 +353,14 @@ func (s *Service) connection(ctx context.Context, peer *provisioning.Peer) (*Con
 	if peer.Status != provisioning.PeerActive {
 		return c, nil
 	}
-	eng, err := loadEngine(ctx, s.pool, peer.NodeID)
+	eng, err := loadEngine(ctx, s.pool, peer.NodeID, peer.EngineID)
 	if err != nil {
 		return nil, err
+	}
+	// The default engine keeps the node's configured public port (which may
+	// be NAT-mapped); other engines are reached on their own listen port.
+	if peer.EngineID != nodes.DefaultEngineID {
+		port = eng.ListenPort
 	}
 	cfg, err := s.client.Build(peer, host, port, eng)
 	if err != nil {
@@ -387,10 +409,31 @@ func (s *Service) Servers(ctx context.Context, p *authctx.Principal) ([]Server, 
 	}
 	byRegion := map[string]*agg{}
 	var order []string
+	// Candidates are per engine; a node counts once: its live peers, and
+	// the smaller of max_peers and its eligible engines' pool room.
+	type nodeAgg struct {
+		c         scheduler.Candidate
+		poolRoom  int64
+		maxPeers  int64
+		livePeers int64
+	}
+	byNode := map[uuid.UUID]*nodeAgg{}
+	var nodeOrder []uuid.UUID
 	for _, c := range cands {
 		if !scheduler.Eligible(c, scheduler.Request{}) {
 			continue
 		}
+		n, ok := byNode[c.NodeID]
+		if !ok {
+			n = &nodeAgg{c: c, maxPeers: int64(c.MaxPeers), livePeers: int64(c.LivePeers)}
+			byNode[c.NodeID] = n
+			nodeOrder = append(nodeOrder, c.NodeID)
+		}
+		n.poolRoom += c.Capacity() - int64(c.EngineLivePeers)
+	}
+	for _, id := range nodeOrder {
+		n := byNode[id]
+		c := n.c
 		a, ok := byRegion[c.RegionCode]
 		if !ok {
 			a = &agg{s: Server{RegionCode: c.RegionCode, CountryCode: c.CountryCode,
@@ -401,8 +444,8 @@ func (s *Service) Servers(ctx context.Context, p *authctx.Principal) ([]Server, 
 		if !contains(a.s.Cities, c.City) {
 			a.s.Cities = append(a.s.Cities, c.City)
 		}
-		a.used += int64(c.LivePeers)
-		a.capacity += c.Capacity()
+		a.used += n.livePeers
+		a.capacity += min(n.maxPeers, n.livePeers+n.poolRoom)
 	}
 	sortStrings(order)
 	out := make([]Server, 0, len(order))
@@ -527,64 +570,128 @@ func (s *Service) AdminReconcile(ctx context.Context, actor *authctx.Principal, 
 // ErrNodeNotFound is returned for an unknown node.
 var ErrNodeNotFound = errors.New("vpn: node not found")
 
-// PoolView is a node's address pool with its usage.
+// PoolView is an engine's address pool with its usage.
 type PoolView struct {
 	Pool        *ipam.Pool
 	Live        int64
 	Quarantined int64
 }
 
-// AdminPool returns a node's address pool (nodes:read).
-func (s *Service) AdminPool(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID) (*PoolView, error) {
-	if !actor.Has(PermNodesRead) {
-		return nil, ErrForbidden
-	}
-	if err := s.nodeExists(ctx, s.pool, nodeID, false); err != nil {
-		return nil, err
-	}
-	p, err := ipam.ForNode(ctx, s.pool, nodeID, false)
-	if err != nil {
-		return nil, err
-	}
-	live, q, err := ipam.Usage(ctx, s.pool, p.ID)
+func poolView(ctx context.Context, db database.DBTX, p *ipam.Pool) (*PoolView, error) {
+	live, q, err := ipam.Usage(ctx, db, p)
 	if err != nil {
 		return nil, err
 	}
 	return &PoolView{Pool: p, Live: live, Quarantined: q}, nil
 }
 
-// AdminSetPool creates or changes a node's address pool (nodes:write). The
-// prefix must match the tunnel subnet configured in the node's engine; the
-// first host is the node's own tunnel address.
+// AdminPool returns the IPv4 pool of a node's "default" engine (nodes:read).
+func (s *Service) AdminPool(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID) (*PoolView, error) {
+	return s.AdminEnginePool(ctx, actor, nodeID, nodes.DefaultEngineID, ipam.IPv4)
+}
+
+// AdminEnginePool returns one pool of a node's engine (nodes:read).
+func (s *Service) AdminEnginePool(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID, engineID string, family int) (*PoolView, error) {
+	if !actor.Has(PermNodesRead) {
+		return nil, ErrForbidden
+	}
+	if err := s.nodeExists(ctx, s.pool, nodeID, false); err != nil {
+		return nil, err
+	}
+	p, err := ipam.Get(ctx, s.pool, nodeID, engineID, family, false)
+	if err != nil {
+		return nil, err
+	}
+	return poolView(ctx, s.pool, p)
+}
+
+// AdminPools lists a node's pools with their usage (nodes:read).
+func (s *Service) AdminPools(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID) ([]*PoolView, error) {
+	if !actor.Has(PermNodesRead) {
+		return nil, ErrForbidden
+	}
+	if err := s.nodeExists(ctx, s.pool, nodeID, false); err != nil {
+		return nil, err
+	}
+	pools, err := ipam.List(ctx, s.pool, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*PoolView, 0, len(pools))
+	for _, p := range pools {
+		v, err := poolView(ctx, s.pool, p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// AdminSetPool creates or changes the IPv4 pool of a node's "default"
+// engine (nodes:write).
 func (s *Service) AdminSetPool(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID, cidr string) (*PoolView, error) {
+	return s.AdminSetEnginePool(ctx, actor, nodeID, nodes.DefaultEngineID, ipam.IPv4, cidr)
+}
+
+// AdminSetEnginePool creates or changes one pool of a node's engine
+// (nodes:write). The prefix must be of the given family, must match the
+// tunnel subnet the engine reports (or peers are not placed on it), must
+// not overlap the node's other pools, and can only change while no live
+// peer uses the pool. The first host is the engine's own tunnel address.
+func (s *Service) AdminSetEnginePool(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID, engineID string, family int, cidr string) (*PoolView, error) {
 	if !actor.Has(PermNodesWrite) {
 		return nil, ErrForbidden
+	}
+	if !nodes.ValidEngineID(engineID) {
+		return nil, fmt.Errorf("%w: invalid engine ID", ipam.ErrInvalidPrefix)
 	}
 	prefix, err := ipam.ParsePrefix(strings.TrimSpace(cidr))
 	if err != nil {
 		return nil, err
+	}
+	if ipam.FamilyOf(prefix) != family {
+		return nil, fmt.Errorf("%w: an IPv%d prefix is required here", ipam.ErrInvalidPrefix, family)
 	}
 	var out *PoolView
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := s.nodeExists(ctx, tx, nodeID, true); err != nil {
 			return err
 		}
-		p, changed, err := ipam.Set(ctx, tx, nodeID, prefix, actor.UserID)
+		p, changed, err := ipam.Set(ctx, tx, nodeID, engineID, prefix, actor.UserID)
 		if err != nil {
 			return err
 		}
-		live, q, err := ipam.Usage(ctx, tx, p.ID)
-		if err != nil {
+		if out, err = poolView(ctx, tx, p); err != nil {
 			return err
 		}
-		out = &PoolView{Pool: p, Live: live, Quarantined: q}
 		if !changed {
 			return nil
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_ip_pool_set").Target("vpn_node", nodeID.String()).
-			With("cidr", prefix.String()))
+			With("engine_id", engineID).With("family", family).With("cidr", prefix.String()))
 	})
 	return out, err
+}
+
+// AdminDeleteEnginePool removes one pool of a node's engine (nodes:write),
+// while no live peer uses it. Removing the IPv6 pool turns IPv6 off for the
+// engine; an IPv4 pool that earlier peers used cannot be removed.
+func (s *Service) AdminDeleteEnginePool(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID, engineID string, family int) error {
+	if !actor.Has(PermNodesWrite) {
+		return ErrForbidden
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.nodeExists(ctx, tx, nodeID, true); err != nil {
+			return err
+		}
+		p, err := ipam.Delete(ctx, tx, nodeID, engineID, family)
+		if err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_ip_pool_deleted").Target("vpn_node", nodeID.String()).
+			With("engine_id", engineID).With("family", family).With("cidr", p.Prefix.String()))
+	})
 }
 
 func (s *Service) nodeExists(ctx context.Context, db database.DBTX, nodeID uuid.UUID, lock bool) error {

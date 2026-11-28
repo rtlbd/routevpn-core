@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"regexp"
 	"time"
 )
@@ -28,6 +29,9 @@ type NodeGatewayConfig struct {
 	MinAgentVersion string
 	ShutdownTimeout time.Duration
 	DrainDelay      time.Duration
+	// ProxyProtocolFrom lists the layer-4 load balancers (CIDRs) that send
+	// a PROXY protocol header; empty means none (NODEGW_PROXY_PROTOCOL_FROM).
+	ProxyProtocolFrom []netip.Prefix
 }
 
 func loadNodeGateway(l *loader, c *Config) {
@@ -39,6 +43,8 @@ func loadNodeGateway(l *loader, c *Config) {
 		MinAgentVersion: l.str("NODEGW_MIN_AGENT_VERSION", "0.1.0"),
 		ShutdownTimeout: l.duration("NODEGW_SHUTDOWN_TIMEOUT", 20*time.Second, time.Second, 10*time.Minute),
 		DrainDelay:      l.duration("NODEGW_DRAIN_DELAY", 0, 0, 5*time.Minute),
+
+		ProxyProtocolFrom: l.prefixes("NODEGW_PROXY_PROTOCOL_FROM"),
 	}
 	g := &c.NodeGateway
 	validateListenAddr(l, "NODEGW_GRPC_ADDR", g.Addr)

@@ -416,7 +416,51 @@ type nodeAgent struct {
 	peers map[string]*peerCounters
 	seq   uint64
 
-	commands atomic.Int64
+	// smu guards stream: gRPC allows one sender at a time, and the stream is
+	// replaced when it is opened again after a gateway went away.
+	smu    sync.Mutex
+	stream grpc.BidiStreamingClient[agentv1.ConnectRequest, agentv1.ConnectResponse]
+
+	commands   atomic.Int64
+	reconnects atomic.Int64
+}
+
+// send writes one message on the current Connect stream.
+func (na *nodeAgent) send(m *agentv1.ConnectRequest) error {
+	na.smu.Lock()
+	defer na.smu.Unlock()
+	return na.stream.Send(m)
+}
+
+// keepConnected serves the Connect stream and, like a real Agent, opens a
+// new one (through the balancer, possibly to another gateway replica)
+// whenever it ends, until ctx is done.
+func (na *nodeAgent) keepConnected(ctx context.Context, stream grpc.BidiStreamingClient[agentv1.ConnectRequest, agentv1.ConnectResponse]) {
+	for {
+		na.serve(stream)
+		if ctx.Err() != nil {
+			return
+		}
+		backoff := 500 * time.Millisecond
+		for {
+			s, err := na.client.Connect(ctx)
+			if err == nil {
+				stream = s
+				break
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("connect %s: %v (retrying in %s)", na.node.Name, err, backoff)
+			time.Sleep(backoff)
+			backoff = min(2*backoff, 10*time.Second)
+		}
+		na.smu.Lock()
+		na.stream = stream
+		na.smu.Unlock()
+		na.reconnects.Add(1)
+		log.Printf("node %s: Connect stream opened again", na.node.Name)
+	}
 }
 
 type peerCounters struct{ rx, tx uint64 }
@@ -499,8 +543,9 @@ func agents(args []string) error {
 		if err != nil {
 			return fmt.Errorf("connect %s: %w", na.node.Name, err)
 		}
-		go na.serve(stream)
-		go na.loop(ctx, stream, *usageEvery)
+		na.stream = stream
+		go na.keepConnected(ctx, stream)
+		go na.loop(ctx, *usageEvery)
 	}
 	// Enable the nodes (enrolment is complete now).
 	a := api{base: env("LOAD_API_URL", "http://api:8080")}
@@ -517,7 +562,7 @@ func agents(args []string) error {
 	<-ctx.Done()
 	for _, na := range list {
 		na.mu.Lock()
-		log.Printf("node %s: %d commands, %d peers at the end", na.node.Name, na.commands.Load(), len(na.peers))
+		log.Printf("node %s: %d commands, %d peers, %d reconnects at the end", na.node.Name, na.commands.Load(), len(na.peers), na.reconnects.Load())
 		na.mu.Unlock()
 	}
 	return nil
@@ -570,7 +615,9 @@ func (na *nodeAgent) serve(stream grpc.BidiStreamingClient[agentv1.ConnectReques
 			res.Result = &agentv1.CommandResult_Reconcile{Reconcile: r}
 		}
 		na.mu.Unlock()
-		if err := stream.Send(&agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Result{Result: res}}); err != nil {
+		// A failed send ends this stream; Recv then fails too and
+		// keepConnected opens a new one.
+		if err := na.send(&agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Result{Result: res}}); err != nil {
 			return
 		}
 	}
@@ -578,7 +625,7 @@ func (na *nodeAgent) serve(stream grpc.BidiStreamingClient[agentv1.ConnectReques
 
 // loop sends heartbeats every 5 s and PeerUsage for every peer each interval
 // (counters grow by about 1 MB per peer and interval).
-func (na *nodeAgent) loop(ctx context.Context, stream grpc.BidiStreamingClient[agentv1.ConnectRequest, agentv1.ConnectResponse], every time.Duration) {
+func (na *nodeAgent) loop(ctx context.Context, every time.Duration) {
 	beat := time.NewTicker(5 * time.Second)
 	defer beat.Stop()
 	usage := time.NewTicker(every)
@@ -604,7 +651,7 @@ func (na *nodeAgent) loop(ctx context.Context, stream grpc.BidiStreamingClient[a
 			if len(samples) == 0 {
 				continue
 			}
-			if err := stream.Send(&agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{
+			if err := na.send(&agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{
 				Event: &agentv1.Event_PeerUsage{PeerUsage: &agentv1.PeerUsage{Samples: samples}}}}}); err != nil && ctx.Err() == nil {
 				log.Printf("usage %s: %v", na.node.Name, err)
 			}

@@ -52,7 +52,7 @@ token in the body) is not 400 `invalid_request` (a malformed request).
 | `unsupported_media_type` | 415 | `Content-Type` is not `application/json` | Fix the client |
 | `rate_limited` | 429 | Too many requests (Nginx or API). Has `Retry-After` in whole seconds: the API rounds up and sends at least 1; Nginx sends 1. See the limits in [endpoint-reference.md](endpoint-reference.md#common-rules). | Back off for `Retry-After` seconds |
 | `internal_error` | 500 | Unexpected server failure. No details exposed. The `request_id` lets operators find the log entry. | Retry with backoff. Report the `request_id`. |
-| `service_unavailable` | 503 | Dependency unavailable or upstream down (Nginx, `Retry-After: 5`). Also returned by every rate-limited endpoint (the identity endpoints, and since Phase 3 device registration and key rotation) when the rate limiter (Valkey) is unavailable: these fail closed, the request is not processed, and the response has `Retry-After: 5`. | Retry with backoff, honouring `Retry-After` |
+| `service_unavailable` | 503 | Dependency unavailable or upstream down (Nginx, `Retry-After: 5`). Also returned by every rate-limited endpoint (the identity endpoints, and since Phase 3 device registration and key rotation) when the rate limiter (Valkey) is unavailable: these fail closed, the request is not processed, and the response has `Retry-After: 5`. Phase 8: also on any endpoint when the database cannot be reached: no connection could be established (refused, unknown host, or only a read-only standby answered, as during a failover until the standby is promoted), or the server refused new connections (SQLSTATE `57P03`, starting up or shutting down). The failing statement did not run; `Retry-After: 5`. An error on a connection that was already open stays 500 `internal_error`, since the outcome of a write is then unknown. | Retry with backoff, honouring `Retry-After` |
 | `timeout` | 503 | Server deadline exceeded while processing | Retry with backoff. On the endpoints that honour `Idempotency-Key`, retry with the same key: a stored response is replayed instead of running the operation again, an outcome the server could not record returns 409 `conflict`, and a 5xx is not stored, so the retry runs the request. Any other POST may already have taken effect: re-read state first. |
 
 Domain modules add specific codes in their phases and list them here.
@@ -61,3 +61,5 @@ added none; Phase 5 added `no_server_available`; Phase 6 added
 `payment_provider_unavailable`, `invalid_voucher`, `insufficient_balance`
 and `bandwidth_limit_reached`. The `voucher_already_redeemed` code that
 was planned is **not** used: every unusable code gives `invalid_voucher`.
+Phase 8 added none; it returns `service_unavailable` for an unreachable
+database (previously 500 `internal_error`).

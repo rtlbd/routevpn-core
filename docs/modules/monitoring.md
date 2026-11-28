@@ -148,13 +148,43 @@ Phase 7 metrics (worker):
   `routevpn_audit_chain_verified_timestamp_seconds`, set by the daily
   `audit_chain_verify` task ([audit-logs.md](audit-logs.md)).
 
+Phase 8 metrics (worker), set every minute by the `backup_status` periodic
+task (`internal/backups`) from `pg_stat_archiver` of the server the worker
+is connected to (the primary) and from the backup catalogue `backup_runs`
+(migration 00022, written by `scripts/pitr-backup.sh` and
+`scripts/backup.sh`):
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `routevpn_wal_archive_enabled` | gauge | — | 1 when PostgreSQL archives WAL (`archive_mode` `on` or `always`), else 0 |
+| `routevpn_wal_archive_last_success_timestamp_seconds` | gauge (Unix time) | — | When a WAL file was last archived; 0 if never since the statistics were reset |
+| `routevpn_wal_archive_last_failure_timestamp_seconds` | gauge (Unix time) | — | When archiving a WAL file last failed; 0 if never since the statistics were reset |
+| `routevpn_wal_archive_failures` | gauge | — | Failed archive attempts since the statistics were reset (PostgreSQL's `failed_count`, so a gauge, not a counter) |
+| `routevpn_backup_last_success_timestamp_seconds` | gauge (Unix time) | kind (`full`, `incremental`, `logical`) | When the newest recorded backup of each kind finished; 0 if none. Every kind is published, so a missing one is visible. |
+
+The task only observes: the backups are taken by the scripts
+([operations/backup-restore.md](../operations/backup-restore.md#point-in-time-recovery)).
+Like every periodic task it runs under an advisory lock. With several
+workers each one exports its own values: a run skipped because another
+worker held the lock leaves them unchanged, and a worker that has not run
+the task yet exports 0. The alerts therefore take `max()` across workers.
+
+Prometheus finds every replica through Docker's DNS (`dns_sd_configs` in
+`configs/prometheus/prometheus.yml`, refreshed every 15 s). The `instance`
+label is the replica's address, the `component` label names the service
+([operations/monitoring.md](../operations/monitoring.md#replicas-phase-8)).
+A stopped container drops out of the targets instead of reporting `up` 0,
+so `RouteVPNTargetsMissing` (`absent(up{job=...})` for the three jobs, for
+2 minutes) catches a service with no running replica; it has promtool
+tests.
+
 Dashboards are provisioned from `configs/grafana/dashboards`
 ([operations/monitoring.md](../operations/monitoring.md)).
 
 ## Alerting
 
 Baseline rules are in `configs/prometheus/alerts.yml` (validated with
-`promtool`): target down, dependency down, 5xx ratio above 5%, dead jobs,
+`promtool`; unit tests in `alerts_test.yml`, see below): target down, dependency down, 5xx ratio above 5%, dead jobs,
 queue backlog above 10 minutes, lease expiries, DB pool above 90%; and for
 the nodes (Phase 4): an enabled node unhealthy for 2 minutes
 (`RouteVPNNodeUnhealthy`), an enabled node with no heartbeat since enrolment
@@ -163,8 +193,18 @@ for 5 minutes (`RouteVPNNodeNeverReported`), a gateway certificate expiring with
 certificates in 15 minutes (`RouteVPNNodeAuthenticationFailures`) and more
 than 3 rejected enrolments in 15 minutes (`RouteVPNNodeEnrolmentRejected`). Phase 7 adds a broken audit
 chain (`RouteVPNAuditChainBroken`) and no successful verification for 2
-days (`RouteVPNAuditChainNotVerified`).
-Prometheus scrapes the gateway as job `routevpn-nodegw` (`nodegw:9091`).
+days (`RouteVPNAuditChainNotVerified`). Phase 8 adds the group
+`routevpn-recovery`:
+
+| Alert | Severity | Condition |
+|---|---|---|
+| `RouteVPNWALArchiveFailing` | critical | `max(…_last_failure_timestamp_seconds) > max(…_last_success_timestamp_seconds)` for 10 minutes |
+| `RouteVPNWALArchiveStale` | warning | archiving enabled and no WAL archived for over 1800 s (30 minutes), for 10 minutes |
+| `RouteVPNBackupStale` | warning | archiving enabled and the newest `full` or `incremental` backup older than 26 hours, for 1 hour (logical dumps do not count) |
+
+Both staleness alerts are silent while `routevpn_wal_archive_enabled` is 0.
+Prometheus scrapes the gateway as job `routevpn-nodegw` (every replica,
+port 9091).
 First responses: [operations/monitoring.md](../operations/monitoring.md#alerts-and-first-response).
 
 ## Tests
@@ -175,3 +215,11 @@ tests. They cover no-leak readiness bodies, timeouts and panics, redaction
 (including groups), access logs without query strings, route-pattern
 labels and metric lint. `tests/e2e` verifies edge behaviour against a
 running stack.
+
+`TestObserveAndExport` (`internal/backups`, integration) reads the archiver
+statistics and the catalogue as the application role and checks the
+exported values, including 0 for a kind with no backup.
+`make prom-check` runs `promtool check rules` and the `promtool` unit tests
+in `configs/prometheus/alerts_test.yml` (the three recovery alerts, also
+with archiving off and with only a logical dump, and
+`RouteVPNAuditChainBroken`); CI runs it in `.github/workflows/docker.yml`.

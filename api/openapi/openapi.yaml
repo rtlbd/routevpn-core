@@ -2172,11 +2172,13 @@ paths:
       operationId: adminSetNodeIPPool
       summary: Set a node's tunnel address pool
       description: |
-        Permission: `nodes:write`. Creates the node's IPv4 pool or changes its
-        prefix (only while no live connection uses it). The prefix must be a
-        private range (10/8, 172.16/12, 192.168/16, 100.64/10), /16 to /29,
-        and match the tunnel subnet of the node's engine; its first host is
-        the node's own address.
+        Permission: `nodes:write`. Creates or changes the IPv4 pool of the
+        node's `default` engine (as
+        `PUT /admin/nodes/{nodeID}/engines/default/ip-pools/ipv4`): only while no
+        live connection uses it. The prefix must be a private range (10/8,
+        172.16/12, 192.168/16, 100.64/10), /16 to /29, must not overlap the
+        node's other pools, and must match the engine's tunnel subnet; its
+        first host is the engine's own address.
       requestBody:
         required: true
         content:
@@ -2196,6 +2198,92 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/nodes/{nodeID}/ip-pools:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    get:
+      tags: [Admin]
+      operationId: adminListNodeIPPools
+      summary: All tunnel address pools of a node
+      description: "Permission: `nodes:read`. One pool per engine and address family, with usage."
+      responses:
+        "200":
+          description: The pools, by engine and family.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/IPPool" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+      - name: engineID
+        in: path
+        required: true
+        description: The engine ID the Agent reports (`default` for a single engine).
+        schema: { type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,31}$" }
+      - name: family
+        in: path
+        required: true
+        schema: { type: string, enum: [ipv4, ipv6] }
+    put:
+      tags: [Admin]
+      operationId: adminSetEngineIPPool
+      summary: Set an engine's tunnel address pool
+      description: |
+        Permission: `nodes:write`. Creates or changes one pool of an engine,
+        only while no live connection uses it. IPv4: a private range /16 to
+        /29. IPv6: inside `fd00::/8` (unique local addresses), /64 to /120;
+        with an IPv6 pool equal to the engine's reported IPv6 subnet, new
+        connections get an IPv6 address too. The prefix must match the
+        family, must not overlap the node's other pools, and should equal
+        the engine's subnet (otherwise the engine gets no new peers). The
+        first host is the engine's own address.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cidr]
+              properties:
+                cidr: { type: string, example: "fd86:ea04:1115::/64" }
+      responses:
+        "200": { $ref: "#/components/responses/IPPool" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteEngineIPPool
+      summary: Remove an engine's tunnel address pool
+      description: |
+        Permission: `nodes:write`. Only while no live connection uses it.
+        Removing the IPv6 pool turns IPv6 off for the engine's new
+        connections; finished connections keep their addresses as history.
+        An IPv4 pool that earlier connections used cannot be removed (`409`);
+        change its prefix instead.
+      responses:
+        "204": { description: Removed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
 
   /api/v1/admin/nodes/{nodeID}/reconcile:
     parameters:
@@ -4999,8 +5087,17 @@ components:
         region_code: { type: string, pattern: "^[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?$", description: "Region code such as sg or us-east; lower-cased." }
         public_host: { type: string, maxLength: 253, description: DNS name or IP address clients connect to. }
         vpn_port: { type: integer, minimum: 1, maximum: 65535 }
-        max_peers: { type: integer, minimum: 1, maximum: 20000 }
+        max_peers: { type: integer, minimum: 1, maximum: 20000, description: "Shared by all of the node's engines." }
         bandwidth_mbps: { type: integer, minimum: 1, maximum: 1000000 }
+        tiers:
+          type: array
+          minItems: 1
+          maxItems: 16
+          description: |
+            Plan tiers the node serves (default `["standard"]`): a subscription
+            is placed only on nodes that serve its tier. Lower-cased,
+            de-duplicated and sorted.
+          items: { type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$" }
     NodeCreate:
       allOf:
         - { $ref: "#/components/schemas/NodeWritable" }
@@ -5034,7 +5131,7 @@ components:
     Node:
       type: object
       additionalProperties: false
-      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, engine, created_by, created_at, updated_at]
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, tiers, engine, engines, created_by, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -5061,25 +5158,40 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/NodeHeartbeat" }
             - { type: "null" }
+        tiers: { type: array, items: { type: string }, description: Plan tiers the node serves. }
         engine:
-          description: The VPN engine the node's Agent last reported; null until it reports one.
+          description: |
+            The node's `default` engine as its Agent last reported it; null until
+            it reports one, or when its engines all have other IDs. Kept for
+            clients of single-engine nodes; `engines` lists them all.
           oneOf:
             - { $ref: "#/components/schemas/NodeEngine" }
             - { type: "null" }
+        engines:
+          type: array
+          description: Every engine the Agent reported, withdrawn ones included, by engine ID.
+          items: { $ref: "#/components/schemas/NodeEngine" }
         created_by: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
     NodeEngine:
       type: object
       additionalProperties: false
-      required: [kind, server_public_key, listen_port, ipv4_subnet, params, reported_at]
+      required: [engine_id, kind, server_public_key, listen_port, ipv4_subnet, ipv6_subnet, params, reported_at, withdrawn_at]
       properties:
+        engine_id: { type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,31}$", description: "`default` for an Agent with one engine." }
         kind: { type: string, enum: [amneziawg] }
         server_public_key: { type: string, format: byte, description: The engine's public key (base64, 32 bytes). }
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
         ipv4_subnet:
           type: string
-          description: The engine's IPv4 tunnel subnet. The node receives peers only while its IP pool equals it.
+          description: The engine's IPv4 tunnel subnet. The engine receives peers only while its IPv4 pool equals it.
+        ipv6_subnet:
+          type: [string, "null"]
+          description: |
+            The engine's IPv6 tunnel subnet, null without IPv6. Peers get an IPv6
+            address while the engine's IPv6 pool equals it; an IPv6 pool the
+            engine does not report makes the engine unusable for new peers.
         params:
           type: array
           description: Client-relevant engine parameters in configuration-file order.
@@ -5091,6 +5203,10 @@ components:
               key: { type: string }
               value: { type: string }
         reported_at: { type: string, format: date-time }
+        withdrawn_at:
+          type: [string, "null"]
+          format: date-time
+          description: Set when the Agent stopped reporting the engine; a withdrawn engine gets no new peers.
     NodeEnvelope:
       type: object
       required: [data]
@@ -5140,7 +5256,10 @@ components:
       required: [address, dns, mtu, obfuscation, server_public_key, endpoint, allowed_ips, persistent_keepalive, text]
       description: The tunnel configuration without the private key (the app adds the device's own key).
       properties:
-        address: { type: string, example: "10.8.0.2/32" }
+        address:
+          type: string
+          description: The interface addresses, comma-separated (IPv4 first, then IPv6 on a dual-stack server).
+          example: "10.8.0.2/32, fd86:ea04:1115::2/128"
         dns: { type: array, items: { type: string } }
         mtu: { type: integer }
         obfuscation:
@@ -5161,12 +5280,13 @@ components:
     VPNConnection:
       type: object
       additionalProperties: false
-      required: [id, device_id, status, address, created_at, activated_at, revoked_at, config]
+      required: [id, device_id, status, address, address_v6, created_at, activated_at, revoked_at, config]
       properties:
         id: { type: string, format: uuid }
         device_id: { type: string, format: uuid }
         status: { $ref: "#/components/schemas/PeerStatus" }
-        address: { type: string }
+        address: { type: string, description: The IPv4 tunnel address (/32). }
+        address_v6: { type: [string, "null"], description: "The IPv6 tunnel address (/128) on a dual-stack server, else null." }
         server:
           type: object
           additionalProperties: false
@@ -5222,14 +5342,16 @@ components:
     AdminPeer:
       type: object
       additionalProperties: false
-      required: [id, user_id, device_id, device_key_id, node_id, address, status, generation, applied_generation, revoke_reason, last_error, created_at, updated_at, activated_at, revoke_requested_at, revoked_at]
+      required: [id, user_id, device_id, device_key_id, node_id, engine_id, address, address_v6, status, generation, applied_generation, revoke_reason, last_error, created_at, updated_at, activated_at, revoke_requested_at, revoked_at]
       properties:
         id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
         device_id: { type: string, format: uuid }
         device_key_id: { type: string, format: uuid }
         node_id: { type: string, format: uuid }
+        engine_id: { type: string }
         address: { type: string }
+        address_v6: { type: [string, "null"] }
         status: { $ref: "#/components/schemas/PeerStatus" }
         generation: { type: integer, minimum: 1 }
         applied_generation: { type: integer, minimum: 0 }
@@ -5256,13 +5378,14 @@ components:
     IPPool:
       type: object
       additionalProperties: false
-      required: [node_id, cidr, family, server_address, size, live, quarantined, created_at, updated_at]
+      required: [node_id, engine_id, cidr, family, server_address, size, live, quarantined, created_at, updated_at]
       properties:
         node_id: { type: string, format: uuid }
+        engine_id: { type: string }
         cidr: { type: string }
-        family: { type: integer, enum: [4] }
-        server_address: { type: string, description: The node's own tunnel address (first host). }
-        size: { type: integer, description: Addresses available to peers. }
+        family: { type: integer, enum: [4, 6] }
+        server_address: { type: string, description: The engine's own tunnel address (first host). }
+        size: { type: integer, description: "Addresses available to peers (for very large IPv6 pools, the allocation bound)." }
         live: { type: integer, description: Addresses held by live peers. }
         quarantined: { type: integer, description: Released addresses not reusable for 24 hours. }
         created_at: { type: string, format: date-time }

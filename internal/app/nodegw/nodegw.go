@@ -12,12 +12,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/pires/go-proxyproto"
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -70,6 +72,35 @@ type Options struct {
 	Sessions HandshakeRecorder
 	Usage    UsageRecorder
 	ID       string
+	// ProxyProtocolFrom are the load balancers that send a PROXY protocol
+	// header (v1 or v2) carrying the Agent's address; empty disables it.
+	ProxyProtocolFrom []netip.Prefix
+}
+
+// proxyHeaderTimeout bounds how long a trusted load balancer may take to
+// send the PROXY header.
+const proxyHeaderTimeout = 5 * time.Second
+
+// proxyListener wraps ln for a gateway behind layer-4 load balancers
+// (TLS is end to end, so the balancer cannot add X-Forwarded-For). A
+// connection from a trusted balancer must start with a PROXY header, whose
+// source address then becomes the peer address (enrolment rate limits and
+// logs see the Agent, not the balancer). A connection from anywhere else
+// must not send one: it is refused, so the header cannot be spoofed.
+// Direct connections without a header keep working.
+func proxyListener(ln net.Listener, trusted []netip.Prefix) (net.Listener, error) {
+	if len(trusted) == 0 {
+		return ln, nil
+	}
+	ranges := make([]string, len(trusted))
+	for i, p := range trusted {
+		ranges[i] = p.String()
+	}
+	policy, err := proxyproto.PolicyFromRanges(ranges, proxyproto.REQUIRE, proxyproto.REJECT)
+	if err != nil {
+		return nil, fmt.Errorf("node gateway: PROXY protocol sources: %w", err)
+	}
+	return &proxyproto.Listener{Listener: ln, ConnPolicy: policy, ReadHeaderTimeout: proxyHeaderTimeout}, nil
 }
 
 // NewID returns a gateway identity: the host name and a random suffix.
@@ -121,9 +152,14 @@ func New(o Options) (*Gateway, *metrics, error) {
 		grpc.ChainStreamInterceptor(s.streamInterceptor),
 	)
 	agentv1.RegisterAgentServiceServer(srv, s)
-	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", o.Addr)
+	raw, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", o.Addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("node gateway: listen on %s: %w", o.Addr, err)
+	}
+	ln, err := proxyListener(raw, o.ProxyProtocolFrom)
+	if err != nil {
+		_ = raw.Close()
+		return nil, nil, err
 	}
 	return &Gateway{srv: srv, ln: ln, log: o.Log, hub: h}, m, nil
 }
@@ -223,7 +259,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	g, m, err := New(Options{
 		Addr: gw.Addr, CertFile: gw.TLSCertFile, KeyFile: gw.TLSKeyFile, ClientCAs: roots,
 		Nodes: svc, Limiter: ratelimit.New(vk, reg), Log: log, Registerer: reg,
-		Pool: pool, Sessions: sess, Usage: use,
+		Pool: pool, Sessions: sess, Usage: use, ProxyProtocolFrom: gw.ProxyProtocolFrom,
 	})
 	if err != nil {
 		return err

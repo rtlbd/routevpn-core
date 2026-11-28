@@ -16,7 +16,7 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 
 | Table | Holds |
 |---|---|
-| `vpn_nodes` | Inventory and administrative state: unique `name`, `country_code` (ISO 3166-1 alpha-2), `city`, `region_code` (same format as plan regions), `public_host` (DNS name or IP address), `vpn_port`, capacity (`max_peers`, `bandwidth_mbps`), enrolment status, `admin_state` with reason |
+| `vpn_nodes` | Inventory and administrative state: unique `name`, `country_code` (ISO 3166-1 alpha-2), `city`, `region_code` (same format as plan regions), `public_host` (DNS name or IP address), `vpn_port`, capacity (`max_peers`, `bandwidth_mbps`), `tiers` (Phase 8), enrolment status, `admin_state` with reason |
 | `vpn_node_status` | Live state, one row per node: `health`, `health_reason`, `consecutive_ok`, `last_heartbeat_at`, the Agent's version and capabilities. Separate so heartbeats never rewrite the inventory row. |
 | `vpn_node_enrolment_tokens` | SHA-256 of single-use tokens, expiry, used or revoked time |
 | `vpn_node_certificates` | Every issued client certificate: serial, SHA-256 fingerprint (identity lookup), SPKI fingerprint (unique: a key is used once), validity, revocation |
@@ -25,8 +25,7 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 Nodes are never deleted (no endpoint); disable them instead.
 
 **Engine info (Phase 5).** The Agent reports its VPN engine in heartbeats.
-This is stored in `vpn_node_engines` and shown as `engine` in the admin
-node view:
+This is stored in `vpn_node_engines`:
 - the kind;
 - the server public key;
 - the listen port;
@@ -38,7 +37,45 @@ values clients receive always match the engine. Their validation follows
 what 3x-ui v3.10.0 enforces, verified in
 [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md);
 the protocol side is in [agent-protocol.md](../grpc/agent-protocol.md#engine-info-heartbeatrequestengine).
-The node's address pool is set separately ([ipam.md](ipam.md)).
+The address pools are set separately, per engine ([ipam.md](ipam.md)).
+
+**Several engines (Phase 8).** A node may run up to 16 engines, for example
+two 3x-ui AmneziaWG inbounds with different ports, subnets or obfuscation
+([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
+- **Identity.** Each engine has an `engine_id` chosen by the Agent: 1–32
+  characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or
+  digit. A single engine reported without an ID is `default`; so are all
+  engines from before Phase 8. Rows are keyed by `(node_id, engine_id)`.
+- **Capability.** Reporting an engine list, or one engine with an ID other
+  than `default`, needs the capability `engines.v1`. Without it the
+  heartbeat is refused (`INVALID_ARGUMENT`).
+- **IPv6.** An engine may report an IPv6 tunnel subnet (`/64` to `/120`)
+  in addition to its IPv4 subnet, never instead of it.
+- **Set rules.** Engine IDs and listen ports must be unique within a
+  heartbeat, and subnets of the same family must not overlap (3x-ui
+  enforces address uniqueness across the whole instance). An invalid set
+  is refused as a whole, and the stored engines are kept.
+- **Withdrawal.** An engine missing from a heartbeat's set is withdrawn
+  (`withdrawn_at`). It keeps its row while a peer (live or finished) or an
+  administrator's pool refers to it, but gets no new peers. A withdrawn
+  engine nothing refers to is deleted, so a node cannot grow the table by
+  reporting ever new engine ids (tested: 20 heartbeats with 16 new ids each
+  leave the latest 16 plus the referenced ones).
+  Reporting it again clears `withdrawn_at`. Two engines may swap listen
+  ports in one heartbeat. A heartbeat with no engine at all keeps the
+  stored engines as they are.
+- **Admin view.** `engines` lists every engine, withdrawn ones included,
+  by engine ID. `engine` is still the `default` engine (or `null`), for
+  clients of single-engine nodes.
+
+**Tiers (Phase 8).** `tiers` is the set of plan tiers the node serves; a
+subscription is placed only on nodes that serve its tier
+([scheduler.md](scheduler.md)). It holds 1–16 names in the plans' tier
+format (`^[a-z][a-z0-9_-]{0,31}$`). Input is trimmed, lower-cased,
+de-duplicated and sorted. A node created without `tiers` serves
+`["standard"]`, the default tier of plans; existing nodes got the same
+default from migration 00023. The tiers are recorded in the
+`admin.node_created` audit entry.
 
 ## States
 
@@ -137,6 +174,7 @@ stateDiagram-v2
 | `GET /api/v1/admin/nodes/{id}/certificates` | `nodes:read` |
 | `POST /api/v1/admin/nodes/{id}/certificates/{certificateID}/revoke` | `nodes:enrol` |
 | `GET /api/v1/admin/nodes/{id}/heartbeats?limit=` (1–500, default 100) | `nodes:read` |
+| `GET /api/v1/admin/nodes/{id}/ip-pools`; `PUT`, `DELETE /api/v1/admin/nodes/{id}/engines/{engineID}/ip-pools/{family}` (Phase 8, [ipam.md](ipam.md)) | `nodes:read` / `nodes:write` |
 
 `support` holds `nodes:read`; `admin` and `superadmin` hold all three.
 Details: [endpoint-reference.md](../api/endpoint-reference.md).
@@ -177,6 +215,11 @@ gateway metrics in [monitoring.md](monitoring.md).
   nodes and on renewal, authentication failures (unknown, revoked, expired,
   identity mismatch), renewal policy and supersession, re-enrolment, the
   health state machine, the sweep, the fleet gauge and pruning.
+  `TestHeartbeatEngineSetsAndTiers` covers engine sets: the `engines.v1`
+  rule, each invalid set (duplicate ID or port, overlapping IPv4 or IPv6
+  subnets, bad IPv6 prefixes, a bad engine ID, IPv6 without IPv4, more
+  than 16 engines), withdrawal and return, swapped ports, a heartbeat
+  without engines, and tier normalisation and validation.
 - `internal/app/nodegw/nodegw_test.go`: real gRPC over TLS 1.3 with a test
   PKI — enrolment, mTLS heartbeats, revocation on an open connection,
   TLS 1.2 refused, foreign CA and server certificates refused as client

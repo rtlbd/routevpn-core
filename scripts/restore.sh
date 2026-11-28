@@ -18,7 +18,8 @@
 #
 # Afterwards: reconcile every node, and re-apply revocations made after the
 # backup (see the procedure). Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES,
-# AGE_IDENTITY_FILE (to decrypt a .dump.age).
+# AGE_IDENTITY_FILE (to decrypt a .dump.age), POSTGRES_SERVICE (default: the
+# current primary, scripts/lib/postgres.sh).
 #
 # If a step before the swap fails, the current database is untouched and the
 # stopped services are started again. The SHA-256 check detects corruption,
@@ -34,9 +35,14 @@ meta="${file%.age}"
 meta="${meta%.dump}.json"
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
-psql_owner() { dc exec -T postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -At "$@"' -- "$@"; }
-psql_db() { local db=$1; shift; dc exec -T postgres sh -c 'db=$1; shift; psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$db" -At "$@"' -- "$db" "$@"; }
-dbname=$(dc exec -T postgres sh -c 'printf %s "$POSTGRES_DB"')
+# shellcheck source=scripts/lib/postgres.sh
+. scripts/lib/postgres.sh
+# The node to restore into: the primary (compose.ha.yaml runs two); its
+# standby follows the restore through replication.
+pgsvc=$(pg_target)
+psql_owner() { dc exec -T "$pgsvc" sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -At "$@"' -- "$@"; }
+psql_db() { local db=$1; shift; dc exec -T "$pgsvc" sh -c 'db=$1; shift; psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$db" -At "$@"' -- "$db" "$@"; }
+dbname=$(dc exec -T "$pgsvc" sh -c 'printf %s "$POSTGRES_DB"')
 start=$(date +%s)
 
 [ -f "$meta" ] || { echo "restore: metadata $meta not found" >&2; exit 1; }
@@ -82,14 +88,14 @@ for svc in api worker nodegw nginx; do
     exit 1
   fi
 done
-dc up -d --wait postgres >/dev/null
+dc up -d --wait "$pgsvc" >/dev/null
 
 # The application group role is cluster-wide: a fresh cluster lacks it, and
 # the dump's GRANTs refer to it.
 psql_owner -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'routevpn_app') THEN CREATE ROLE routevpn_app NOLOGIN; END IF; END \$\$;"
 psql_owner -c "DROP DATABASE IF EXISTS routevpn_restore" -c "CREATE DATABASE routevpn_restore"
 echo "restore: restoring into routevpn_restore"
-reader | dc exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d routevpn_restore --no-owner --exit-on-error'
+reader | dc exec -T "$pgsvc" sh -c 'pg_restore -U "$POSTGRES_USER" -d routevpn_restore --no-owner --exit-on-error'
 
 # Row counts must match what was backed up.
 for t in users subscriptions devices vpn_peers audit_logs transactions usage_ledger jobs; do

@@ -9,7 +9,7 @@
 
 | Part | Location | Role |
 |---|---|---|
-| Harness | `tests/load/harness` (Go) | `prepare` creates a plan, nodes with IP pools, and verified customers, each with a subscription and a device, all through the public and admin APIs and Mailpit. `agents` enrols the nodes and plays their Agents: heartbeats, the `Connect` stream (applying peer commands), and `PeerUsage` every 10 s. |
+| Harness | `tests/load/harness` (Go) | `prepare` creates a plan, nodes with IP pools, and verified customers, each with a subscription and a device, all through the public and admin APIs and Mailpit. `agents` enrols the nodes and plays their Agents: heartbeats, the `Connect` stream (applying peer commands; reopened with backoff when it ends, as a real Agent does, since Phase 8), and `PeerUsage` every 10 s. `LOAD_NODEGW_ADDR` points the Agents at another gateway address, such as `nodegw-lb:9443` with the HA overlay. |
 | Scenarios | `tests/load/scenarios.js` (k6 1.4.2) | HTTP load with thresholds |
 | Runner | `tests/load/run.sh` | Runs both in containers on the stack's networks and writes `summary.json`, `k6.txt` and `agents.log` |
 
@@ -54,6 +54,25 @@ secret in `state.json`, so run it again with the same output directory.
 | Connections that never became active | 0 (activation p95 < 10 s) |
 | Database pool use | < 80 % |
 | Job queue | no unbounded growth |
+
+## Results (2026-11-28, Phase 8)
+
+The same test (200 customers, 4 nodes, 3 minutes, single-instance stack from
+empty volumes), run twice on the final Phase 8 code. Every threshold passed.
+
+| Measure | First run | Second run |
+|---|---|---|
+| Requests | 10 030, **0 failed** | 10 103, **0 failed** |
+| Reads, p95 | 4.9 ms | 4.9 ms |
+| Connect status polls, p95 | 27.8 ms | 13.4 ms |
+| Writes and connect, p95 (threshold 500 ms) | 416 ms | 248 ms |
+| Login and refresh, p95 | 124 ms | 126 ms |
+| Checks | 8 681/8 681 | 8 683/8 683 |
+
+The first run started right after the stack and its harness came up; the
+second is close to Phase 7 (230 ms for writes and connect). Placement now
+reads (node, engine) candidates; with one engine per node, as here, that is
+one row per node as before. Several engines per node were not load tested.
 
 ## Results (2026-11-27, Phase 7)
 

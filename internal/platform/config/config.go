@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -134,6 +135,13 @@ type ValkeyConfig struct {
 	TLS           bool
 	TLSServerName string
 	DialTimeout   time.Duration
+	// SentinelMaster, when set, makes Addrs the Sentinel addresses: the
+	// client asks them for the current primary of this master set and
+	// follows failovers. Username/Password authenticate to Valkey itself;
+	// SentinelUsername/SentinelPassword to the Sentinels.
+	SentinelMaster   string
+	SentinelUsername string
+	SentinelPassword Secret
 }
 
 // WorkerConfig configures the background job worker.
@@ -312,6 +320,16 @@ func loadValkey(l *loader, c *Config) {
 		TLS:           l.boolean("VALKEY_TLS_ENABLED", false),
 		TLSServerName: l.str("VALKEY_TLS_SERVER_NAME", ""),
 		DialTimeout:   l.duration("VALKEY_DIAL_TIMEOUT", 5*time.Second, 100*time.Millisecond, time.Minute),
+
+		SentinelMaster:   l.str("VALKEY_SENTINEL_MASTER", ""),
+		SentinelUsername: l.str("VALKEY_SENTINEL_USERNAME", ""),
+		SentinelPassword: l.secret("VALKEY_SENTINEL_PASSWORD", false),
+	}
+	if m := c.Valkey.SentinelMaster; m != "" && !sentinelMasterPattern.MatchString(m) {
+		l.errorf("VALKEY_SENTINEL_MASTER: must be 1-64 letters, digits, '.', '_' or '-'")
+	}
+	if c.Valkey.SentinelMaster == "" && (c.Valkey.SentinelUsername != "" || c.Valkey.SentinelPassword.IsSet()) {
+		l.errorf("VALKEY_SENTINEL_USERNAME/VALKEY_SENTINEL_PASSWORD are set but VALKEY_SENTINEL_MASTER is not")
 	}
 	if len(c.Valkey.Addrs) == 0 {
 		c.Valkey.Addrs = []string{"localhost:6379"}
@@ -435,3 +453,6 @@ func printableASCII(s string) bool {
 	}
 	return true
 }
+
+// sentinelMasterPattern bounds a Valkey Sentinel master set name.
+var sentinelMasterPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)

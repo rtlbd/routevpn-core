@@ -13,6 +13,8 @@
 #   ROUTEVPN_IMAGE         image to run the harness in (default routevpn-core:dev)
 #   LOAD_USERS, LOAD_NODES customers and nodes to prepare (200, 4)
 #   DURATION, READ_RATE, AUTH_RATE   k6 settings (3m, 40/s, 3/s)
+#   LOAD_NODEGW_ADDR       gateway address for the agents (default nodegw:9443;
+#                          nodegw-lb:9443 with compose.ha.yaml)
 #   K6_IMAGE               default grafana/k6:1.4.2 (pinned by digest)
 set -euo pipefail
 
@@ -45,7 +47,7 @@ run_harness() {
   shift
   docker rm -f "$name" >/dev/null 2>&1 || true
   docker create --name "$name" --user "$uid" --network "${project}_${nets[0]}" -v "$out:/load" -v "$bin:/bin-load:ro" \
-    -e LOAD_TEST_NOT_PRODUCTION -e LOAD_ADMIN_EMAIL -e LOAD_ADMIN_PASSWORD -e LOAD_NODE_CA_FILE=/load/ca.crt \
+    -e LOAD_TEST_NOT_PRODUCTION -e LOAD_ADMIN_EMAIL -e LOAD_ADMIN_PASSWORD -e LOAD_NODE_CA_FILE=/load/ca.crt -e LOAD_NODEGW_ADDR \
     --entrypoint /bin-load/harness "$image" "$@" >/dev/null
   for n in "${nets[@]:1}"; do docker network connect "${project}_${n}" "$name"; done
 }

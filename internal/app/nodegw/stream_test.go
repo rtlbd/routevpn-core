@@ -60,7 +60,7 @@ func (h *harness) peerOn(nodeID uuid.UUID) uuid.UUID {
 	q(`INSERT INTO users (email, password_hash) VALUES ($1, '!') RETURNING id`, &userID, uuid.NewString()+"@example.com")
 	q(`INSERT INTO devices (user_id, name, platform) VALUES ($1, 'd', 'linux') RETURNING id`, &deviceID, userID)
 	q(`INSERT INTO device_keys (device_id, public_key) VALUES ($1, decode(md5(random()::text) || md5(random()::text), 'hex')) RETURNING id`, &keyID, deviceID)
-	q(`INSERT INTO ip_pools (node_id, family, cidr) VALUES ($1, 4, '10.90.0.0/24') ON CONFLICT (node_id, family) DO UPDATE SET cidr = EXCLUDED.cidr RETURNING id`, &poolID, nodeID)
+	q(`INSERT INTO ip_pools (node_id, family, cidr) VALUES ($1, 4, '10.90.0.0/24') ON CONFLICT (node_id, engine_id, family) DO UPDATE SET cidr = EXCLUDED.cidr RETURNING id`, &poolID, nodeID)
 	q(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address, status, activated_at)
 		VALUES ($1, $2, $3, $4, $5, ('10.90.0.' || (2 + floor(random() * 200))::int || '/32')::inet, 'active', now()) RETURNING id`,
 		&peerID, userID, deviceID, keyID, nodeID, poolID)
