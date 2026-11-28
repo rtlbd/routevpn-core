@@ -191,7 +191,8 @@ func validateEngines(reports []EngineReport) ([]*Engine, error) {
 }
 
 // storeEngines records the node's current engine set: reported engines
-// are inserted or updated, engines no longer reported are withdrawn. All
+// are inserted or updated, engines no longer reported are withdrawn (and
+// deleted when nothing refers to them). All
 // present engines are withdrawn first, so that engines swapping listen
 // ports in one heartbeat do not collide on the unique port index.
 func storeEngines(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engines []*Engine) error {
@@ -221,7 +222,15 @@ func storeEngines(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engines []*E
 			return err
 		}
 	}
-	return nil
+	// A withdrawn engine is kept only while something refers to it (a peer,
+	// live or finished, or an administrator's pool). Otherwise a node could
+	// grow the table without bound by reporting new engine ids.
+	_, err := tx.Exec(ctx, `
+		DELETE FROM vpn_node_engines e
+		WHERE e.node_id = $1 AND e.withdrawn_at IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM vpn_peers v WHERE v.node_id = e.node_id AND v.engine_id = e.engine_id)
+		  AND NOT EXISTS (SELECT 1 FROM ip_pools p WHERE p.node_id = e.node_id AND p.engine_id = e.engine_id)`, nodeID)
+	return err
 }
 
 const engineColumns = `engine_id, kind, server_public_key, listen_port, ipv4_subnet, ipv6_subnet, params, reported_at, withdrawn_at`

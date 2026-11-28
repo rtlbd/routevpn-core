@@ -69,6 +69,10 @@ CREATE INDEX vpn_peers_pool_v6_released_idx ON vpn_peers (pool_v6_id, address_v6
     WHERE address_v6 IS NOT NULL AND status IN ('revoked', 'failed');
 CREATE INDEX vpn_peers_engine_live_idx ON vpn_peers (node_id, engine_id)
     WHERE status IN ('provisioning', 'active', 'revoking');
+-- Quarantine is per node and address (ipam.Allocate), across pools.
+CREATE INDEX vpn_peers_node_released_idx ON vpn_peers (node_id, address) WHERE status IN ('revoked', 'failed');
+CREATE INDEX vpn_peers_node_v6_released_idx ON vpn_peers (node_id, address_v6)
+    WHERE status IN ('revoked', 'failed') AND address_v6 IS NOT NULL;
 
 -- Tiers ----------------------------------------------------------------------
 ALTER TABLE vpn_nodes
@@ -97,6 +101,8 @@ $$;
 
 ALTER TABLE vpn_nodes DROP CONSTRAINT vpn_nodes_tiers_valid, DROP COLUMN tiers;
 
+DROP INDEX vpn_peers_node_v6_released_idx;
+DROP INDEX vpn_peers_node_released_idx;
 DROP INDEX vpn_peers_engine_live_idx;
 DROP INDEX vpn_peers_pool_v6_released_idx;
 DROP INDEX vpn_peers_live_address_v6_uq;

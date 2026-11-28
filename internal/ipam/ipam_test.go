@@ -349,3 +349,65 @@ func TestLiveIPv6AddressNeedsItsPool(t *testing.T) {
 		t.Fatal("deleted the IPv6 pool of a live peer")
 	}
 }
+
+// TestQuarantineSpansThePoolsOfANode: a released address stays quarantined
+// on its node even when its prefix moves to another engine or its pool is
+// deleted and created again (the old peer may still be on the engine), and
+// renumbering a pool far away does not break allocation (offsets of
+// addresses outside the prefix used to overflow).
+func TestQuarantineSpansThePoolsOfANode(t *testing.T) {
+	f, p4 := newFixture(t, "10.60.0.0/24")
+	addr, id, err := f.allocate(p4.ID)
+	if err != nil || addr.String() != "10.60.0.2/32" {
+		t.Fatalf("first: %v %v", addr, err)
+	}
+	f.revoke(id, "1 minute")
+
+	// The prefix moves from the default engine to "alt".
+	if _, err := f.set("default", "10.61.0.0/24"); err != nil {
+		t.Fatalf("renumber: %v", err)
+	}
+	alt, err := f.set("alt", "10.60.0.0/24")
+	if err != nil {
+		t.Fatalf("alt pool: %v", err)
+	}
+	if addr, _, err := f.allocate(alt.ID); err != nil || addr.String() != "10.60.0.3/32" {
+		t.Fatalf("quarantined address handed to another engine's pool: %v %v", addr, err)
+	}
+
+	// An IPv6 pool deleted and created again (a new pool id).
+	p6, err := f.set("default", "fd60::/120")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr6, id6, err := f.allocateV6(p4.ID, p6.ID)
+	if err != nil || addr6.String() != "fd60::2/128" {
+		t.Fatalf("v6 first: %v %v", addr6, err)
+	}
+	f.revoke(id6, "1 minute")
+	if err := f.del("default", ipam.IPv6); err != nil {
+		t.Fatalf("delete v6: %v", err)
+	}
+	p6b, err := f.set("default", "fd60::/120")
+	if err != nil || p6b.ID == p6.ID {
+		t.Fatalf("recreate v6: %+v %v", p6b, err)
+	}
+	addr6, id6, err = f.allocateV6(p4.ID, p6b.ID)
+	if err != nil || addr6.String() != "fd60::3/128" {
+		t.Fatalf("quarantined IPv6 address handed out by a recreated pool: %v %v", addr6, err)
+	}
+	if live, q, err := ipam.Usage(f.ctx, f.pool, p6b); err != nil || live != 1 || q != 1 {
+		t.Fatalf("usage of the recreated pool: live %d quarantined %d %v", live, q, err)
+	}
+
+	// Renumbered far away (2^64 and more from the old addresses): the old,
+	// quarantined addresses are outside the new prefix and do not count.
+	f.revoke(id6, "1 minute")
+	far, err := f.set("default", "fd70::/64")
+	if err != nil || far.ID != p6b.ID {
+		t.Fatalf("renumber v6: %+v %v", far, err)
+	}
+	if addr6, _, err := f.allocateV6(p4.ID, far.ID); err != nil || addr6.String() != "fd70::2/128" {
+		t.Fatalf("allocation after renumbering: %v %v", addr6, err)
+	}
+}

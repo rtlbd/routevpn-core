@@ -854,6 +854,14 @@ func TestHeartbeatStoresEngine(t *testing.T) {
 	}
 }
 
+// The provisioning package cannot import nodes (nodes imports it), so it
+// keeps its own copies of these constants.
+func TestEngineConstantsMatchProvisioning(t *testing.T) {
+	if provisioning.CapabilityEngines != nodes.CapabilityEngines || provisioning.DefaultEngineID != nodes.DefaultEngineID {
+		t.Fatal("provisioning's engine constants differ from nodes'")
+	}
+}
+
 func TestHeartbeatEngineSetsAndTiers(t *testing.T) {
 	f := newFixture(t)
 	n := f.node("sg-multi")
@@ -931,6 +939,10 @@ func TestHeartbeatEngineSetsAndTiers(t *testing.T) {
 		got.Engine.IPv6Subnet.String() != "fd86:ea04:1115::/64" || got.Engines[0].ID != "alt" || got.Engines[0].WithdrawnAt != nil {
 		t.Fatalf("engines: %+v %v", got, err)
 	}
+	// alt has an administrator's pool, so it is kept when withdrawn.
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO ip_pools (node_id, engine_id, family, cidr) VALUES ($1, 'alt', 4, '10.9.0.0/24')`, n.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.svc.Heartbeat(f.ctx, id, multi(eng("default", 51821, "10.8.1.0/24", ""))); err != nil {
 		t.Fatal(err)
 	}
@@ -946,6 +958,46 @@ func TestHeartbeatEngineSetsAndTiers(t *testing.T) {
 	if got.Engines[0].WithdrawnAt != nil || got.Engines[0].ListenPort != 51821 || got.Engine.ListenPort != 51820 {
 		t.Fatalf("back again: %+v %+v", got.Engines[0], got.Engine)
 	}
+	// "hist" is referenced only by a finished peer (its configuration and
+	// history need the engine): it must survive its withdrawal too.
+	if _, err := f.svc.Heartbeat(f.ctx, id, multi(eng("default", 51820, "10.8.1.0/24", ""), eng("hist", 51822, "10.7.0.0/24", ""))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `
+		WITH u AS (INSERT INTO users (email, password_hash) VALUES ($2, '!') RETURNING id),
+		     d AS (INSERT INTO devices (user_id, name, platform) SELECT id, 'd', 'linux' FROM u RETURNING id, user_id),
+		     k AS (INSERT INTO device_keys (device_id, public_key) SELECT id, decode(repeat('ab', 32), 'hex') FROM d RETURNING id, device_id)
+		INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, engine_id, pool_id, address, status, revoke_reason, revoke_requested_at, revoked_at)
+		SELECT d.user_id, d.id, k.id, $1, 'hist', (SELECT id FROM ip_pools WHERE node_id = $1 AND engine_id = 'alt'), '10.9.0.9/32',
+		       'revoked', 'disconnected', now(), now()
+		FROM d JOIN k ON k.device_id = d.id`, n.ID, uuid.NewString()+"@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	// Withdrawn engines nothing refers to are deleted, so a node reporting
+	// ever new engine ids cannot grow the table: after 20 heartbeats with 16
+	// fresh ids each, only the latest set and the referenced alt and hist
+	// remain.
+	for round := range 20 {
+		set := make([]nodes.EngineReport, nodes.MaxEngines)
+		for i := range set {
+			set[i] = eng(fmt.Sprintf("r%d-%d", round, i), uint32(52000+i), fmt.Sprintf("10.%d.0.0/24", 120+i), "")
+		}
+		if _, err := f.svc.Heartbeat(f.ctx, id, multi(set...)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if total := f.count(`SELECT count(*) FROM vpn_node_engines WHERE node_id = $1`, n.ID); total != nodes.MaxEngines+2 {
+		t.Fatalf("engine rows after a flood of new ids: %d, want %d", total, nodes.MaxEngines+2)
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_engines WHERE node_id = $1 AND engine_id = 'hist' AND withdrawn_at IS NOT NULL`, n.ID) != 1 {
+		t.Fatal("a withdrawn engine with a (finished) peer was deleted")
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_engines WHERE node_id = $1 AND engine_id = 'alt' AND withdrawn_at IS NOT NULL`, n.ID) != 1 {
+		t.Fatal("a withdrawn engine with a pool was deleted")
+	}
+	if _, err := f.svc.Heartbeat(f.ctx, id, multi(eng("default", 51820, "10.8.1.0/24", ""), eng("alt", 51821, "10.9.0.0/24", ""))); err != nil {
+		t.Fatal(err)
+	}
 	// A heartbeat without engines keeps them as they are.
 	if _, err := f.svc.Heartbeat(f.ctx, id, okBeat()); err != nil {
 		t.Fatal(err)
@@ -953,9 +1005,9 @@ func TestHeartbeatEngineSetsAndTiers(t *testing.T) {
 	if f.count(`SELECT count(*) FROM vpn_node_engines WHERE node_id = $1 AND withdrawn_at IS NULL`, n.ID) != 2 {
 		t.Fatal("a heartbeat without engines withdrew them")
 	}
-	// The list view carries the engines too.
+	// The list view carries the engines too, withdrawn ones included (hist).
 	list, err := f.svc.AdminList(f.ctx, f.boss, nodes.Filter{})
-	if err != nil || len(list) != 1 || len(list[0].Engines) != 2 {
+	if err != nil || len(list) != 1 || len(list[0].Engines) != 3 {
 		t.Fatalf("list engines: %v %v", list, err)
 	}
 

@@ -285,9 +285,18 @@ func Delete(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engineID string, f
 
 // Allocate returns the lowest free peer address of the pool (/32 or /128).
 // It locks the pool row; call it in the transaction that inserts the peer.
+//
+// An address is taken while a live peer of the pool holds it, and for
+// Quarantine after a peer anywhere on the node released it. Quarantine is
+// per node and address, not per pool: a pool that was deleted and created
+// again, or a prefix moved to another engine of the node, must not hand out
+// an address whose old peer may still be on the engine (3x-ui enforces
+// uniqueness per instance). Only addresses inside the pool's current prefix
+// count, so peers from before a renumbering are ignored.
 func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, error) {
 	var prefix netip.Prefix
-	if err := tx.QueryRow(ctx, `SELECT cidr FROM ip_pools WHERE id = $1 FOR UPDATE`, poolID).Scan(&prefix); err != nil {
+	var nodeID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT cidr, node_id FROM ip_pools WHERE id = $1 FOR UPDATE`, poolID).Scan(&prefix, &nodeID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return netip.Prefix{}, ErrNoPool
 		}
@@ -303,10 +312,13 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 			WHERE NOT EXISTS (
 				SELECT 1 FROM vpn_peers v
 				WHERE v.pool_id = $1 AND v.address = set_masklen(network($2::cidr) + g, 32)
-				  AND (v.status IN ('provisioning', 'active', 'revoking')
-				       OR (v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3))))
+				  AND v.status IN ('provisioning', 'active', 'revoking'))
+			  AND NOT EXISTS (
+				SELECT 1 FROM vpn_peers v
+				WHERE v.node_id = $4 AND v.address = set_masklen(network($2::cidr) + g, 32)
+				  AND v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3))
 			ORDER BY g
-			LIMIT 1`, poolID, prefix, Quarantine.Seconds()).Scan(&addr)
+			LIMIT 1`, poolID, prefix, Quarantine.Seconds(), nodeID).Scan(&addr)
 	} else {
 		// Offsets 0 (network) and 1 (the node) are skipped. A /64 is far too
 		// large to enumerate: the lowest free offset is 2 or one above a
@@ -314,10 +326,15 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 		maxOff := PoolSize(prefix) + 1
 		err = tx.QueryRow(ctx, `
 			WITH used AS (
+				-- Containment first: the offset of an address outside the
+				-- prefix can exceed bigint.
 				SELECT v.address_v6 - network($2::cidr) AS off FROM vpn_peers v
-				WHERE v.pool_v6_id = $1 AND v.address_v6 IS NOT NULL
-				  AND (v.status IN ('provisioning', 'active', 'revoking')
-				       OR (v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3)))
+				WHERE v.pool_v6_id = $1 AND v.address_v6 << $2::cidr
+				  AND v.status IN ('provisioning', 'active', 'revoking')
+				UNION
+				SELECT v.address_v6 - network($2::cidr) FROM vpn_peers v
+				WHERE v.node_id = $5 AND v.address_v6 << $2::cidr
+				  AND v.status IN ('revoked', 'failed') AND COALESCE(v.revoked_at, v.updated_at) > now() - make_interval(secs => $3)
 			), cand AS (
 				SELECT 2::bigint AS off UNION SELECT off + 1 FROM used
 			)
@@ -325,7 +342,7 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 			FROM cand c
 			WHERE c.off BETWEEN 2 AND $4 AND NOT EXISTS (SELECT 1 FROM used u WHERE u.off = c.off)
 			ORDER BY c.off
-			LIMIT 1`, poolID, prefix, Quarantine.Seconds(), maxOff).Scan(&addr)
+			LIMIT 1`, poolID, prefix, Quarantine.Seconds(), maxOff, nodeID).Scan(&addr)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return netip.Prefix{}, ErrPoolExhausted
@@ -336,15 +353,19 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 	return addr, nil
 }
 
-// Usage counts the addresses of the pool held by live or quarantined peers.
+// Usage counts the addresses of the pool held by live peers, and those in
+// quarantine: released on the node within the pool's prefix (as Allocate
+// sees them).
 func Usage(ctx context.Context, db database.DBTX, p *Pool) (live, quarantined int64, err error) {
 	poolCol, addrCol := "pool_id", "address"
 	if p.Family == IPv6 {
 		poolCol, addrCol = "pool_v6_id", "address_v6"
 	}
 	err = db.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE status IN ('provisioning', 'active', 'revoking')),
-		       count(DISTINCT `+addrCol+`) FILTER (WHERE status IN ('revoked', 'failed') AND COALESCE(revoked_at, updated_at) > now() - make_interval(secs => $2))
-		FROM vpn_peers WHERE `+poolCol+` = $1`, p.ID, Quarantine.Seconds()).Scan(&live, &quarantined)
+		SELECT (SELECT count(*) FROM vpn_peers WHERE `+poolCol+` = $1 AND status IN ('provisioning', 'active', 'revoking')),
+		       (SELECT count(DISTINCT `+addrCol+`) FROM vpn_peers
+		         WHERE node_id = $3 AND `+addrCol+` << $4::cidr AND status IN ('revoked', 'failed')
+		           AND COALESCE(revoked_at, updated_at) > now() - make_interval(secs => $2))`,
+		p.ID, Quarantine.Seconds(), p.NodeID, p.Prefix).Scan(&live, &quarantined)
 	return live, quarantined, err
 }

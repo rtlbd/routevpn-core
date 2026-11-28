@@ -25,6 +25,7 @@
 | 5. VPN provisioning | 3x-ui/AWG verification gate, IPAM, scheduler, Agent adapter, provisioning state machine, reconciliation, sessions | 3, 4 |
 | 6. Business features | payments, billing, usage ledger, reseller, vouchers, notifications | 3, 5 |
 | 7. Hardening | security review, load tests, backup/DR drills, HA, least-privilege DB roles, dashboards, deploy workflow | all |
+| 8. Capability and resilience | several engines per node, dual-stack tunnel addresses, node tiers; point-in-time recovery; an HA topology (database standby, Valkey Sentinel, replicated services) with failover drills | 5, 7 |
 
 Each phase: detailed design (update module docs and ADRs) → migrations →
 domain + repositories → handlers/jobs → tests (unit, integration,

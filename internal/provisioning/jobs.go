@@ -80,11 +80,19 @@ func (p *Provisioner) Handle(ctx context.Context, job *queue.Job) error {
 	return h(ctx, job)
 }
 
+// The Agent capability for several engines, and the engine of Agents
+// without it. They equal nodes.CapabilityEngines and nodes.DefaultEngineID
+// (nodes imports this package; a test keeps them equal).
+const (
+	CapabilityEngines = "engines.v1"
+	DefaultEngineID   = "default"
+)
+
 func protoPeer(peer *Peer) *agentv1.Peer {
 	// An Agent with one engine knows only "default" and may not know the
 	// field at all; it is sent for every other engine.
 	engine := ""
-	if peer.EngineID != "default" {
+	if peer.EngineID != DefaultEngineID {
 		engine = peer.EngineID
 	}
 	return &agentv1.Peer{PeerId: peer.ID.String(), PublicKey: peer.PublicKey, EngineId: engine,
@@ -320,6 +328,16 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 	if err := job.DecodePayload(&r); err != nil {
 		return err
 	}
+	// An Agent without engines.v1 (one that was downgraded, for example)
+	// has one engine and ignores engine_id: it would put every peer on that
+	// engine, with other engines' addresses. Peers of other engines are left
+	// out for it, so it removes them; their devices are placed again on
+	// their next connect.
+	var multiEngine bool
+	if err := p.pool.QueryRow(ctx, `SELECT COALESCE((SELECT $2 = ANY(capabilities) FROM vpn_node_status WHERE node_id = $1), false)`,
+		r.NodeID, CapabilityEngines).Scan(&multiEngine); err != nil {
+		return err
+	}
 	rows, err := p.pool.Query(ctx, `SELECT `+peerColumns+peerFrom+`
 		WHERE p.node_id = $1 AND p.status IN ('provisioning', 'active', 'revoking') ORDER BY p.id`, r.NodeID)
 	if err != nil {
@@ -334,7 +352,7 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 			return err
 		}
 		snap = append(snap, peer)
-		if peer.Status != PeerRevoking {
+		if peer.Status != PeerRevoking && (multiEngine || peer.EngineID == DefaultEngineID) {
 			desired = append(desired, protoPeer(peer))
 		}
 	}

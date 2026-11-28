@@ -146,6 +146,22 @@ func TestDualStackEnginesAndTiers(t *testing.T) {
 	if f.agent.lastSent(peer.ID).GetEngineId() != "" || f.agent.lastSent(peer2.ID).GetEngineId() != "alt" {
 		t.Fatal("reconcile engine IDs")
 	}
+	// An Agent that loses engines.v1 (downgraded) has one engine: the
+	// reconcile leaves the other engine's peers out, so the Agent removes
+	// them instead of putting them on its only engine.
+	f.capabilities(nodeID, "peers.v1")
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		return provisioning.EnqueueReconcileNode(f.ctx, tx, provisioning.ReconcileNode{NodeID: nodeID, Reason: provisioning.ReconcileNodeAdmin})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if errs := f.run(); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	if !f.agent.has(nodeID, peer.ID) || f.agent.has(nodeID, peer2.ID) {
+		t.Fatalf("reconcile for a single-engine Agent: default peer %v, alt peer %v", f.agent.has(nodeID, peer.ID), f.agent.has(nodeID, peer2.ID))
+	}
+	f.capabilities(nodeID, "peers.v1", "engines.v1")
 
 	// An IPv6 pool the engine does not report (here: another subnet) makes
 	// the engine ineligible: 3x-ui would replace every address of the peer.

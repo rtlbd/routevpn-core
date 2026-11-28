@@ -263,7 +263,9 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 // Candidates loads the enrolled, enabled nodes (eligibility is decided by
 // Eligible, not by this query).
 func Candidates(ctx context.Context, db database.DBTX) ([]Candidate, error) {
-	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled'`,
+	// Withdrawn engines are never eligible; leaving them out keeps the query
+	// proportional to the engines nodes actually report.
+	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled' AND e.withdrawn_at IS NULL`,
 		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines)
 	if err != nil {
 		return nil, err
