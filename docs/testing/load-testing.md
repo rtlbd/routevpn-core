@@ -55,6 +55,25 @@ secret in `state.json`, so run it again with the same output directory.
 | Database pool use | < 80 % |
 | Job queue | no unbounded growth |
 
+## Results (2026-11-28, Phase 8)
+
+The same test (200 customers, 4 nodes, 3 minutes, single-instance stack from
+empty volumes), run twice on the final Phase 8 code. Every threshold passed.
+
+| Measure | First run | Second run |
+|---|---|---|
+| Requests | 10 030, **0 failed** | 10 103, **0 failed** |
+| Reads, p95 | 4.9 ms | 4.9 ms |
+| Connect status polls, p95 | 27.8 ms | 13.4 ms |
+| Writes and connect, p95 (threshold 500 ms) | 416 ms | 248 ms |
+| Login and refresh, p95 | 124 ms | 126 ms |
+| Checks | 8 681/8 681 | 8 683/8 683 |
+
+The first run started right after the stack and its harness came up; the
+second is close to Phase 7 (230 ms for writes and connect). Placement now
+reads (node, engine) candidates; with one engine per node, as here, that is
+one row per node as before. Several engines per node were not load tested.
+
 ## Results (2026-11-27, Phase 7)
 
 The setup: 200 customers, 4 nodes (250 peers each), and a stack built from

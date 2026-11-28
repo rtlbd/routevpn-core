@@ -67,12 +67,12 @@ A compose overlay, `compose.ha.yaml`, on top of `compose.yaml`:
 
 - **Measured on one Docker host** (Phase 8 report):
   - **PostgreSQL:**
-    - promotion in 3.2–3.4 s, with no acknowledged write lost in a crash
+    - promotion in 3.2–3.6 s, with no acknowledged write lost in a crash
       or a switchover;
     - writes fail for about 1.5 s in a switchover, and in a crash until the
       operator runs the script;
     - the API answers `503 service_unavailable` with `Retry-After` meanwhile.
-  - **Valkey:** failover in 6.4 s, with no failed request.
+  - **Valkey:** failover in 6.4–7.0 s, with no failed request.
   - **API replica loss:** no failed request.
   - **Gateway replica loss:** its Agent streams reopened on the other one
     within 0.4 s.

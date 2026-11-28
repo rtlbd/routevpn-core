@@ -100,7 +100,7 @@ guaranteed. They stay in the old node's data directory until it is rebuilt
      (and the mark `routevpn.fenced`) into its data directory, so even
      `docker compose up` brings it back read-only, and a later failover
      will not promote it;
-   - promotes the standby and waits until it accepts writes (3.2–3.4 s in
+   - promotes the standby and waits until it accepts writes (3.2–3.6 s in
      the drills).
 
    The services reconnect by themselves.
@@ -208,13 +208,18 @@ business state).
 | Kill one API replica (8 + 8 req/s) | 640/640 requests succeeded |
 | Kill a worker holding 4 running jobs (SMTP paused) | The other worker re-ran them after their lease expired: all done 94 s after the kill, 6/6 e-mails delivered |
 | Kill the gateway holding 3 of 6 Agent streams | All 3 reopened on the other gateway within 0.4 s; no Agent errors |
-| Kill the Valkey primary (4 + 4 req/s) | Sentinel switched to the replica 6.4 s after the kill; 480/480 requests succeeded; the old primary rejoined as a replica |
+| Kill the Valkey primary (4 + 4 req/s) | Sentinel switched to the replica 6.4–7.0 s after the kill; 480/480 requests succeeded; the old primary rejoined as a replica |
 | Kill the PostgreSQL primary, promote after 8 s | Promotion 3.2 s; writes failed for 10.5 s, mostly while waiting for the operator (`503`); 0 of 258 acknowledged writes lost |
-| Planned switchover | Promotion 3.4 s; writes failed for 1.5 s; 0 of 174 lost |
+| Planned switchover | Promotion 3.4–3.6 s; writes failed for 1.5 s; 0 of 174 lost |
 | Rebuild a standby (57 MB cluster) | 3–4 s |
 | Point-in-time restore (`--latest`) | 35 s in total; all 60 writes made after the base backup kept; the other node rebuilt and streaming; audit chain verified |
 | Delete a node's data volume while the other is primary | The node refused to start; the application kept working (40/40 requests); rebuilt in 4 s |
+| Before the old primary is rebuilt, `ha-failover.sh` again | Refused: the node was fenced and never rebuilt (exit 1); roles unchanged |
 | e2e suite (13 tests) on the HA topology | Passed (Agents through `nodegw-lb` with the PROXY protocol) |
+
+Every drill was repeated after the review fixes, on an HA stack created
+from empty volumes, with the same results (Valkey 7.0 s, switchover 3.6 s,
+worker re-run 92 s).
 
 **Fixed during the drills:**
 - **Nginx did not retry a timed-out connection** to a dead replica. Fix:

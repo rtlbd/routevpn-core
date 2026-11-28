@@ -1010,3 +1010,190 @@ See [known-limitations.md](known-limitations.md#operations).
   - someone who registers an address they don't own still knows the
     password, if the owner clicks the verification link.
 - **Production readiness is not claimed.**
+
+## Phase 8 report
+
+Scope as agreed:
+- **Ops: PITR and HA.**
+  - Point-in-time recovery with a drill. pgBackRest was the first choice
+    but could not be installed here (package mirrors refused by the
+    network proxy), so the agreed fallback is PostgreSQL's own tools.
+  - Two replicas of the API, the gateway and the worker behind the edge,
+    with failover tests.
+  - Valkey Sentinel.
+  - A PostgreSQL standby with a scripted, manual promotion and a failover
+    drill.
+- **IPv6 and node capability.**
+  - Dual-stack tunnel addresses.
+  - Several engines (inbounds) per node, as an additive protocol v1
+    change: old Agents are engine `default`.
+  - Nodes list the plan tiers they serve (default `standard`).
+  - Checked against two real 3x-ui inbounds first.
+
+### Delivered
+
+| # | Deliverable | Location |
+|---|---|---|
+| 1 | **Engine gate.** 3x-ui v3.10.0 with IPv6 dual-stack peers and two AmneziaWG inbounds on one instance, run in containers with a real data path. 12 findings bind the design: IPv4 mandatory, silent address replacement, unreserved server addresses, per-instance Xray restarts and more. | [ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md) |
+| 2 | **Protocol (additive v1).** `Peer.engine_id`, `HeartbeatRequest.engines` (behind the `engines.v1` capability), `EngineInfo.engine_id` and `ipv6_subnet`. `buf breaking` passes against `main`. | `api/proto/routevpn/agent/v1/agent.proto`, [agent-protocol.md](../grpc/agent-protocol.md) |
+| 3 | **Engines, IPv6 and tiers.** Migration 00023: engines keyed by node and id (withdrawn, not deleted); pools per engine and family (IPv6 in `fd00::/8`, /64–/120, no overlap within a node); dual-stack peers with IPv6 quarantine; `vpn_nodes.tiers`. The scheduler places on (node, engine) with node-wide and pool capacity, tiers, and sticky engines. Client configurations get both addresses. New admin pool endpoints. | `migrations/00023_engines_ipv6_tiers.sql`, `internal/{ipam,scheduler,nodes,vpn,provisioning}`, [ipam.md](../modules/ipam.md), [scheduler.md](../modules/scheduler.md) |
+| 4 | **Point-in-time recovery.** WAL archiving (zstd, atomic, never overwrites). Full and incremental base backups verified with `pg_verifybackup`. A restore to a time or to the end of the archive with `pg_combinebackup`. Pruning. A backup catalogue (migration 00022, read-only for the application role). Archiver and backup metrics, and three alerts with promtool tests. | `configs/postgres`, `scripts/pitr-*.sh`, `internal/backups`, [ADR-0026](../architecture/architecture-decisions/0026-native-postgresql-pitr.md), [backup-restore.md](../operations/backup-restore.md#point-in-time-recovery) |
+| 5 | **HA overlay.** A PostgreSQL standby (dedicated replication role, archive fallback); a multi-host `DATABASE_URL` with `target_session_attrs=read-write`; failover with fencing and standby rebuild scripts; refusal of an empty node next to a running one. Valkey replica and three Sentinels, with separate least-privilege users. Two replicas each of api, worker and nodegw. Nginx re-resolving and retrying safely; an nginx stream balancer for the gateway with the PROXY protocol. Prometheus discovers replicas by DNS. | `compose.ha.yaml`, `configs/{postgres,valkey,nginx}`, `scripts/ha-*.sh`, `scripts/lib/postgres.sh`, [ADR-0027](../architecture/architecture-decisions/0027-ha-compose-topology.md), [high-availability.md](../operations/high-availability.md) |
+| 6 | **Application changes for HA.** Valkey Sentinel client support (`VALKEY_SENTINEL_*`). PROXY protocol on the gateway (`NODEGW_PROXY_PROTOCOL_FROM`: required from the balancer, refused from everyone else). `503 service_unavailable` with `Retry-After` when the database cannot be reached (was 500). `RouteVPNTargetsMissing` for a service with no running replica. | `internal/platform/{config,cache,database}`, `internal/app/nodegw`, `internal/app/api/v1/errors.go`, `configs/prometheus` |
+| 7 | **Drills.** Every failover scenario under load on one host, with acknowledged writes counted against the audit log. | [high-availability.md](../operations/high-availability.md#drill-results), [backup-restore.md](../operations/backup-restore.md#testing) |
+| 8 | **Docs.** Three ADRs (0025–0027); the HA runbook; PITR, DR, deployment and configuration; monitoring; module, protocol, schema and endpoint references; the threat model (T42–T45); known limitations; milestones; READMEs. | `docs/` |
+
+### Drill results (2026-11-28, one Docker host)
+
+| Drill | Result |
+|---|---|
+| PITR to a time (full + incremental chain) | 28 s; the markers before the target present and the one after it absent; timeline 2; archiving continued |
+| PITR `--latest` inside the HA topology | 35 s; 60/60 writes made after the base backup kept; standby rebuilt |
+| PostgreSQL primary killed under load | Promotion 3.2 s; 0 of 258 (and, with the final code, 0 of 256) acknowledged writes lost; `503` while waiting; a second failover then refused the fenced, unrebuilt node |
+| Planned switchover | Promotion 3.4–3.6 s; writes failed for 1.5 s; 0 of 174 lost |
+| Valkey primary killed under load | Failover 6.4–7.0 s after the kill; 480/480 requests succeeded |
+| API replica killed under load | 640/640 requests succeeded |
+| Gateway replica killed (3 of 6 Agent streams) | Reopened on the other replica within 0.4 s |
+| Worker killed while holding running jobs | Re-run by the other worker after the lease (92–94 s); all delivered |
+| A node's data volume deleted | Refused to start as an empty primary; rebuilt in 4 s |
+| e2e suite on the HA topology | 13/13 passed |
+
+### Verification results (executed 2026-11-28, all observed)
+
+| Check | Command | Result |
+|---|---|---|
+| Formatting, modules, vet | `make fmt-check tidy-check vet` (vet incl. `-tags e2e`) | **pass** |
+| Static analysis | `make staticcheck`; staticcheck v0.8.2 `-tags e2e ./tests/...` | **pass** |
+| Lint | `make golangci-lint` (v2.15.0) | **pass**, 0 issues |
+| Dependency CVEs | `make vuln` | **pass**: "No vulnerabilities found." (new dependency: `github.com/pires/go-proxyproto` v0.16.0) |
+| Protocol | `make proto-check` (buf lint, breaking check against `origin/main`) | **pass**: additive only |
+| Tests | `go test -race -count=1 -coverpkg=./... ./...` against PostgreSQL + Valkey, as the application role | **pass**: 350 top-level tests (plus 95 subtests) passed, 0 failed, **0 skipped**. Statement coverage 76.4%. ipam 89.5%, nodes 86.3%, scheduler 85.6% (with the vpn and api tests), cache 84.6%, backups 83.7%, database 81.9%, nodegw 79.1%, vpn 77.0%. |
+| Flakiness | ipam, scheduler, nodes, nodegw, cache, database, backups, and the new vpn/api tests, `-race -count=5` | **pass** |
+| Mutation checks | each new check or fix reverted on its own | **every one fails without it**: tiers; IPv6 mismatch; engine capability; withdrawn engines; node-wide capacity; IPv6 allocation; engine id in commands; PROXY header required/refused; 503 mapping (connect error, 57P03); quarantine across pools (IPv4 and IPv6) and renumbering (reproduces SQLSTATE 22003); engine-row pruning (by pool and by peer); single-engine reconcile; `RouteVPNTargetsMissing`. The SQL-side filter of withdrawn engines is an optimisation: `Eligible` rejects them too (tested). |
+| Migrations | `TestMigrationsUpDownUpAndSchemaChecker`, `TestAppRolePrivileges` (backup_runs read-only for the app role), `make migrate-validate` | **pass** |
+| OpenAPI | `TestOpenAPICoversRoutes`, `TestOpenAPIErrorCodesMatchCatalogue`; `docs/api` copy identical | **pass** |
+| Prometheus, Compose, workflows, scripts | `make prom-check` (32 rules, promtool unit tests); `make compose-config` (base, observability, production, HA, production + HA); actionlint v1.7.12; shellcheck v0.11.0 on every script | **pass** (shellcheck excludes only SC2016, for variables that expand inside the containers) |
+| Secrets | `make gitleaks`, full history | **pass** |
+| Links | every relative Markdown link | **pass**, 0 broken |
+| Stack startup | single instance and HA overlay, each from empty volumes | **pass**: 24 s and 35 s to healthy |
+| E2E | `make e2e` on the single-instance stack and on the HA stack | **pass**, 13/13 on each (Agents through `nodegw-lb` with the PROXY protocol on the HA stack) |
+| Load | `tests/load/run.sh` (200 customers, 4 nodes, 3 min), twice | **pass**, 0 failed requests of 10 030 and 10 103. p95: reads 4.9 ms, polls 27.8 / 13.4 ms, writes and connect 416 / 248 ms (threshold 500), auth 124 / 126 ms. The first run followed the stack start directly; the second matches Phase 7 (230 ms). |
+| Logs | every container of the stack after e2e and two load runs | 26 399 lines, 0 errors, 0 panics; no password, admin password or private key in them |
+| HA and PITR drills | drill scripts against the HA stack | see the drill results above; all repeated with the final code |
+
+
+### Defects found and fixed
+
+- **During the drills:**
+  - **Nginx did not retry on another replica.** A connection to a killed
+    API replica timed out, and nginx returned 503 for 5 s. Fixed:
+    `proxy_next_upstream error timeout`, and a 2 s connect timeout (also on
+    the gateway balancer).
+  - **The API answered 500 during a database failover.** Fixed: connection
+    failures and SQLSTATE 57P03 now map to 503 with `Retry-After`.
+    Unit-tested and mutation-checked.
+  - **A promotion took 16.5 s.** It waited for the idle WAL summarizer
+    (`summarize_wal=on`). Fixed: `ha-failover.sh` promotes without waiting
+    and reloads the configuration once a second, which wakes the
+    summarizer: 3.2–3.4 s.
+  - **`ha-failover.sh` reported the old timeline**, read from the last
+    checkpoint. It now reads it from the current WAL file name, as
+    `pitr-restore.sh` does.
+  - **`pitr-restore.sh` with HA failed after a successful recovery.** It
+    started the stack before rebuilding the fenced node, which cannot follow
+    the new timeline and blocked `depends_on`. It now rebuilds first.
+  - **`pitr-restore.sh` could miss up to `archive_timeout` of WAL.** It now
+    archives the newest WAL before stopping PostgreSQL.
+  - **The load harness's Agents never reopened a closed `Connect`
+    stream**, and two goroutines sent on one stream concurrently. Fixed:
+    one serialised sender, and reconnection with backoff.
+- **Alerting gap from DNS discovery.** Found while documenting: a service
+  with every replica stopped has no `up` series, so `RouteVPNTargetDown`
+  could never fire. Confirmed live on the HA stack, then fixed with
+  `RouteVPNTargetsMissing` (promtool-tested, mutation-checked).
+- **Valkey through Sentinel.** The client confirms the primary with `ROLE`,
+  which `-@dangerous` denied. Found when the HA stack first started; the HA
+  ACL allows `ROLE`.
+- **Earlier in the phase** (unit and integration tests):
+  - a scheduler tie that made engine choice nondeterministic;
+  - an IPAM delete that returned a raw foreign-key error;
+  - same-second PITR backups colliding;
+  - `pg_combinebackup` warning about metadata inside backup directories;
+  - a backup metadata file left world-readable.
+
+### Independent review
+
+Two reviews of the Phase 8 diff, each by a separate agent given the code and
+no conclusions: one for correctness, one for security. Every finding was
+checked against the code; all were real, and all are fixed with a test or a
+drill:
+
+| Finding | Severity | Fix | Evidence |
+|---|---|---|---|
+| IPv6 allocation failed with "result is out of range" for 24 h after an IPv6 pool was renumbered (offsets of the old addresses exceed 64 bits); Connect returned 500 | high | Only addresses inside the current prefix count | `TestQuarantineSpansThePoolsOfANode`; the mutant reproduces SQLSTATE 22003 |
+| A failed point-in-time restore could start the stack on an empty data directory while saying nothing changed | high | The swap step puts the old data directory back; the script verifies that before restarting anything, and otherwise leaves the stack stopped | Drill: backup made unreadable; data and audit log unchanged |
+| A compromised node could grow the engine table without bound (16 new ids per heartbeat), slowing placement for every node | medium | Withdrawn engines nothing refers to are deleted; placement reads only current engines | `TestHeartbeatEngineSetsAndTiers` (20 floods: 18 rows, not 322); threat T46 |
+| The application's Valkey user could publish on Sentinel's hello channel, redirecting the Sentinels to a fake primary and capturing the data tier's credentials | medium | No Pub/Sub channels for the application user | `PUBLISH __sentinel__:hello` refused (NOPERM) on the HA stack |
+| A corrupt archived WAL file silently ended recovery | medium | `restore-wal.sh` exits 126 (fatal) | Drill: corrupt, missing and valid files |
+| A base backup from the standby failed after being written and was never catalogued | medium | Recorded on the primary; a catalogue failure only warns | Drill: `POSTGRES_SERVICE=postgres-standby` |
+| `ha-failover.sh` could promote a fenced node that was never rebuilt, losing everything since the first failover | medium | A fence mark; such a node is refused (`--force` overrides) | Drill: refused with exit 1 |
+| Quarantine was per pool: a recreated pool, or a prefix moved to another engine, reused addresses still held on the engine | low | Quarantine per node and address | `TestQuarantineSpansThePoolsOfANode` |
+| The replication password was in `postgresql.auto.conf`, so in every base backup and moved-aside directory | low | A mode-600 password file outside the data directory | Checked on a fresh HA stack: 0 occurrences in the data directory |
+| PROXY headers were trusted from the whole balancer subnet, including the host's bridge address | low | The balancer gets a fixed address; only that /32 is trusted | Checked on the HA stack |
+| `nodegw-lb` could be filled with idle connections | low | 16 384 worker connections, at most 1 024 per address; the published port must be firewalled to the nodes (documented) | Configuration |
+| Reconcile sent other engines' peers to an Agent without `engines.v1` (downgraded), which would put them on its only engine | low | They are left out for such an Agent | `TestDualStackEnginesAndTiers` |
+| Backups of an abandoned timeline could be chosen by a later restore | low | Backups that finished after the target are moved to `superseded-<ts>` | Drill: restore to a time |
+
+Also accepted from the security review, not changed:
+- **`pg_hba.conf` allows replication for any role with REPLICATION**, the
+  owner superuser included. The replication role name is configurable, so
+  the file does not name it. The owner's password is already needed for
+  everything else.
+- **Heartbeats are not rate limited per node.** That predates Phase 8; the
+  engine table is now bounded (T46).
+
+**The mutation tool had a flaw**, found while checking these fixes: with
+several packages it passed them to `go test` as one argument, so the
+command failed and the mutant counted as "killed". Two earlier checks were
+affected and were redone. The tool now runs `go vet` first and counts a
+mutant as killed only when a test fails.
+
+
+### Deviations from the plan
+
+- **pgBackRest became PostgreSQL's own tools** (ADR-0026). This was agreed
+  after pgBackRest proved impossible to install here.
+- **Automatic database failover is not implemented.** The agreed scope was
+  a standby plus a manual promotion.
+
+### Not verified / known limitations
+
+See [known-limitations.md](known-limitations.md#engines-ipv6-and-tiers-phase-8)
+and [known-limitations.md](known-limitations.md#high-availability-phase-8).
+- **One host.**
+  - Every HA drill ran on one Docker host. Fencing relies on Docker there;
+    across hosts it needs STONITH or a cloud API.
+  - Network partitions were not tested.
+  - One nginx and one `nodegw-lb`.
+- **Asynchronous replication.** A crash can lose transactions the standby
+  had not received; none were lost in the drills.
+- **The WAL archive is not copied off the host** by the scripts, and is
+  not encrypted at rest. The 5-minute RPO holds for a host loss only once
+  that is done.
+- **IPv6:**
+  - real IPv6 egress, ICMPv6 and the official clients are not verified;
+  - existing peers get no IPv6 back-fill;
+  - several engines on one 3x-ui instance share its Xray restarts.
+- **The Agent side is not in this repository:** read-back per inbound,
+  per-instance batching and several engines are the Agent's work.
+- **No external security review.**
+- **CI** for this change had not run when this was written.
+- **Production readiness is not claimed.**
+
+### Next step
+
+1. **Review Phase 8.**
+2. **Agent repository.** Several inbounds, IPv6 read-back and per-instance
+   batching, against the findings in ADR-0025.
+3. **Off-host archive copying and a multi-host HA trial**, with real
+   fencing.
