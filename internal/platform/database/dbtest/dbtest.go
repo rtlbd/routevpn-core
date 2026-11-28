@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"sync"
@@ -94,7 +95,8 @@ var (
 )
 
 // ensureAppRole creates the test login role once per admin URL. Several test
-// processes may race on a shared cluster, so conflicts are retried.
+// processes (go test ./... runs packages in parallel) share one cluster, so
+// they take turns (setupAppRole) and transient errors are retried.
 func ensureAppRole(t testing.TB, admin string) {
 	t.Helper()
 	appRoleMu.Lock()
@@ -102,16 +104,11 @@ func ensureAppRole(t testing.TB, admin string) {
 	if appRoleReady[admin] {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, admin)
-	if err != nil {
-		t.Fatalf("dbtest: connect admin: %v", err)
-	}
-	defer func() { _ = conn.Close(context.Background()) }()
+	var err error
 	for attempt := 1; ; attempt++ {
-		err = database.EnsureAppLogin(ctx, conn, AppUser, appPassword)
-		if err == nil {
+		if err = setupAppRole(ctx, admin); err == nil {
 			break
 		}
 		if attempt == 10 {
@@ -120,6 +117,26 @@ func ensureAppRole(t testing.TB, admin string) {
 		time.Sleep(time.Duration(attempt) * 50 * time.Millisecond)
 	}
 	appRoleReady[admin] = true
+}
+
+// appRoleLock is the advisory lock key that serialises setupAppRole across
+// processes ("routevpn" in ASCII).
+const appRoleLock int64 = 0x726f75746576706e
+
+// setupAppRole creates or updates the test login role while holding a
+// session advisory lock on the admin database. The role is cluster-wide:
+// concurrent ALTER ROLE on it fails with "tuple concurrently updated".
+func setupAppRole(ctx context.Context, admin string) error {
+	conn, err := pgx.Connect(ctx, admin)
+	if err != nil {
+		return fmt.Errorf("connect admin: %w", err)
+	}
+	// Closing the connection also releases the lock.
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, appRoleLock); err != nil {
+		return fmt.Errorf("lock: %w", err)
+	}
+	return database.EnsureAppLogin(ctx, conn, AppUser, appPassword)
 }
 
 // AppURL returns dsn with the credentials of the test application role.

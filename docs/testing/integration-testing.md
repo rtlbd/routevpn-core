@@ -159,6 +159,7 @@ Each check is its own workflow file in `.github/workflows/`:
 | `build.yml` | `make build` (every binary in `CMDS`: api, worker, nodegw, migrate, admin), smoke check of api, worker, migrate | `Build binaries` |
 | `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |
 | `e2e.yml` | full compose stack (including `nodegw` with a throwaway development PKI) and black-box tests, audit chain check, log scans for leaked secrets | `End-to-end (compose stack)` |
+| `agent-e2e.yml` | this Core's compose stack with the real node Agent (routevpn-agent `main`), a real 3x-ui v3.10.0 node and a real AmneziaWG client: enrolment, provisioning, traffic through the tunnel, sessions and usage, drift, restarts, revocation (the test lives in routevpn-agent's `test/e2e`) | `End-to-end with the Agent` |
 
 The workflows are independent. They run in parallel, and there is no ordering
 between them (GitHub `needs` works only inside one file). Use branch
@@ -180,7 +181,27 @@ Parallel jobs on one Docker host do not collide: service containers in
 (`job.services.<name>.ports[...]`), and `e2e.yml` uses a unique Compose
 project name, a unique image tag and non-default host ports (HTTP 18080,
 PostgreSQL 15432, Valkey 16379, Mailpit 18025/11025, node gateway 19443).
-Images built by `docker.yml` and `e2e.yml` are removed at the end.
+`agent-e2e.yml` does the same with ports 38080, 35432, 36379, 38025/31025,
+39443, 39090 (Prometheus) and 33000 (Grafana), and its own container names
+and tunnel network (`rv-core-e2e`, 10.251.0.0/24); routevpn-agent's own
+`e2e.yml` uses the 28xxx ports, `rv-agent-e2e` and 10.250.0.0/24, so the
+two can run at once. Images built by `docker.yml`, `e2e.yml` and
+`agent-e2e.yml` are removed at the end.
+
+### Access to routevpn-agent in `agent-e2e.yml`
+
+routevpn-agent is a private repository, and `agent-e2e.yml` uses no key or
+token for it: routevpn-agent's `.github/actions/agent-source` action copies
+its files into the workspace, and GitHub downloads the repository to run the
+action. In the other direction, routevpn-agent's `e2e.yml` uses this
+repository's `.github/actions/core-source`. That needs, once, in **each** of
+the two repositories:
+
+> Settings → Actions → General → Access → "Accessible from repositories
+> owned by rtlbd"
+
+Without it the job fails at the step that uses the other repository's
+action ("Unable to resolve action" / "repository not found").
 
 ### Log scans in `e2e.yml`
 
