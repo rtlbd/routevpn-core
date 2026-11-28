@@ -1,4 +1,4 @@
-# Baseline alerts for the Phase 1-7 components. Thresholds are starting points and
+# Baseline alerts for the Phase 1-8 components. Thresholds are starting points and
 # must be tuned with production data (docs/operations/monitoring.md).
 groups:
   - name: routevpn-foundation
@@ -207,3 +207,34 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "The audit log chain has not been verified for over two days"
+
+  - name: routevpn-recovery
+    rules:
+      - alert: RouteVPNWALArchiveFailing
+        # archive_command keeps failing (full archive volume, permissions,
+        # an existing file with different content). WAL accumulates in
+        # pg_wal and point-in-time recovery stops at the last archived file.
+        expr: max(routevpn_wal_archive_last_failure_timestamp_seconds) > max(routevpn_wal_archive_last_success_timestamp_seconds)
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "PostgreSQL cannot archive WAL; check pg_stat_archiver and the PostgreSQL log"
+
+      - alert: RouteVPNWALArchiveStale
+        # With archive_timeout (default 300 s) and constant background
+        # writes, a file is archived every few minutes. 30 minutes without
+        # one means archiving has stalled, so the RPO is growing.
+        expr: max(routevpn_wal_archive_enabled) == 1 and on() (time() - max(routevpn_wal_archive_last_success_timestamp_seconds) > 1800)
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "No WAL archived for over 30 minutes"
+
+      - alert: RouteVPNBackupStale
+        # Base backups bound the recovery time: WAL is replayed from the
+        # newest one. Expected at least daily (scripts/pitr-backup.sh).
+        expr: max(routevpn_wal_archive_enabled) == 1 and on() (time() - max(routevpn_backup_last_success_timestamp_seconds{kind=~"full|incremental"}) > 26 * 3600)
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "No physical base backup in over 26 hours"

@@ -116,4 +116,18 @@ cat >| "$base.json" <<EOF
  "schema_version": $version, "encrypted": $([ -n "${BACKUP_AGE_RECIPIENT:-}" ] && echo true || echo false), "row_counts": $counts}
 EOF
 complete=1
+# Recorded in the backup catalogue (migration 00022) for the backup alerts.
+# The row is not part of this dump, which is already complete.
+started_iso=$(date -u -d "@$start" +%Y-%m-%dT%H:%M:%SZ)
+if ! dc exec -T postgres sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -v label="$1" -v started="$2" -v bytes="$3"' -- "routevpn-$ts" "$started_iso" "$size" <<'SQL'
+SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog \gset
+\if :has_catalog
+INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes)
+VALUES ('logical', :'label', :'started'::timestamptz, now(), :'bytes'::bigint);
+\endif
+SQL
+then
+  echo "backup: WARNING: the backup is complete, but recording it in backup_runs failed" >&2
+fi
 echo "backup: wrote $file ($size bytes, schema $version, ${elapsed}s)"
