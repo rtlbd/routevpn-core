@@ -19,3 +19,7 @@ secrets/
 .vscode/
 *.swp
 .DS_Store
+
+# `go build` output of ./cmd/admin and ./tests/load/harness at the repository root
+/admin
+/harness
