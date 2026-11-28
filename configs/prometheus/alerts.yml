@@ -10,6 +10,16 @@ groups:
         annotations:
           summary: "{{ $labels.job }} target {{ $labels.instance }} is down"
 
+      # Targets come from DNS (prometheus.yml): a stopped container drops out
+      # of the target list instead of reporting up == 0, so a service with
+      # every replica gone has no series at all.
+      - alert: RouteVPNTargetsMissing
+        expr: absent(up{job="routevpn-api"}) or absent(up{job="routevpn-worker"}) or absent(up{job="routevpn-nodegw"})
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} has no scrape target: no replica is running"
+
       - alert: RouteVPNDependencyDown
         expr: routevpn_dependency_up == 0
         for: 2m

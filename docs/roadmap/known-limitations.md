@@ -112,12 +112,10 @@ Kept current at the end of each phase. As of **Phase 7**:
   3x-ui 3.1 fields are rejected until a 3.1-capable official client is
   verified. Interoperability with the official Amnezia clients has **not**
   been verified at all.
-- **IPv4 only.** One pool per node and no IPv6 tunnel addresses. The
-  configuration still routes `::/0` into the tunnel, so the client's IPv6
-  traffic is blocked rather than leaked outside it. IPv6 at runtime is not
-  verified.
-- **One engine per node.** A node is one 3x-ui inbound: one port, one
-  subnet, one parameter set. Multiple inbounds per node are not modelled.
+- **IPv6 tunnel addresses and several engines per node** were added in
+  Phase 8 (see [below](#engines-ipv6-and-tiers-phase-8)). The configuration
+  routes `::/0` into the tunnel, so an IPv4-only peer's IPv6 traffic is
+  blocked rather than leaked.
 - **The client fetches its configuration by polling.**
   `GET /api/v1/vpn/connections/{id}` returns it once the connection is
   active; there is no push.
@@ -137,8 +135,8 @@ Kept current at the end of each phase. As of **Phase 7**:
   later phase).
 - **The connect rate limit** (60 per account per hour) is per account, not
   per device.
-- **Plan tiers do not affect node selection.** Nodes have no tier yet; only
-  allowed regions are enforced.
+- **Plan tiers select nodes since Phase 8** (`vpn_nodes.tiers`); allowed
+  regions are enforced as before.
 - **An invalid `EngineInfo` rejects the whole heartbeat.** This is
   deliberate (fail closed), but a misconfigured Agent therefore also loses
   its health.
@@ -153,8 +151,8 @@ Kept current at the end of each phase. As of **Phase 7**:
     subscription, and no future start dates.
   - Expiry reminders are e-mailed 7 days and 1 day before the end.
 - Bandwidth limits are enforced per term from Phase 6, given Agent usage
-  reports. Tiers are stored but have no effect. Allowed regions are
-  enforced by the scheduler (Phase 5).
+  reports. Since Phase 8 the plan's tier must be one the node serves, and
+  allowed regions are enforced by the scheduler (Phase 5).
 - `devices.last_seen_at` is set from handshake telemetry (Phase 5); devices
   that never connected keep it null.
 - Device listings return at most 500 devices; subscription history at most
@@ -210,9 +208,12 @@ Kept current at the end of each phase. As of **Phase 7**:
 - 3x-ui **v3.10.0** was verified on 2026-11-27 in containers: API, auth,
   peers, counters, and a real handshake between two 3x-ui instances
   ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md)).
+- Phase 8 re-ran the gate for IPv6 and two inbounds per instance: IPv6
+  inside the tunnel worked between two 3x-ui instances
+  ([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
 - **Not verified:**
   - the official Amnezia clients;
-  - IPv6 at runtime;
+  - real IPv6 egress from a node, ICMPv6, and an IPv6 outer transport;
   - 3x-ui's release notes;
   - the bulk client endpoints;
   - versions other than v3.10.0. The Agent must pin it.
@@ -220,13 +221,16 @@ Kept current at the end of each phase. As of **Phase 7**:
 
 ## Operations
 
-- **Single host.** Only the single-host Compose topology is supported.
-  The HA design ([high-availability.md](../architecture/high-availability.md))
-  is not deployed.
-- **Backups.** `scripts/backup.sh` and `scripts/restore.sh` exist and were
-  drilled, but nothing schedules backups: run `backup.sh` from cron or a
-  timer, and copy the files off the host. **WAL archiving / PITR is not set
-  up**, so the RPO is the backup interval.
+- **Single host.** The supported topologies are the single-host compose
+  stack and the HA overlay **on one host**
+  ([high-availability.md](../operations/high-availability.md)). See
+  [High availability (Phase 8)](#high-availability-phase-8).
+- **Backups.** Nothing schedules backups: run `backup.sh` and the PITR
+  scripts from cron or a timer (suggested schedule in
+  [backup-restore.md](../operations/backup-restore.md#point-in-time-recovery)).
+  **Nothing copies backups or the WAL archive off the host.** Until that is
+  done, a host loss also loses them, and the RPO is the newest off-host
+  copy.
 - **Alert thresholds** are initial guesses; tune them with production
   data.
 - **Plaintext inside Docker.** PostgreSQL and Valkey traffic inside the
@@ -247,6 +251,54 @@ Kept current at the end of each phase. As of **Phase 7**:
 - GitHub Actions are pinned to commit SHAs (Phase 7). Docker images in workflows and compose are pinned by tag, not digest.
 - Branch protection and required checks are repository settings for the owner to enable.
 - `github.com/sethvargo/go-retry` is held at v0.6.0: v0.7.0 removed `retry.BackoffFunc`, which goose v3.30.1 needs (Dependabot is told to ignore it).
+
+## Engines, IPv6 and tiers (Phase 8)
+
+- **No IPv6 back-fill.** Existing peers stay IPv4 only; only new placements
+  on an engine with an IPv6 pool get an IPv6 address. Enabling IPv6 on an
+  existing 3x-ui inbound also resets that inbound's sessions.
+- **IPv6 pools are `fd00::/8` only**, so tunnel IPv6 needs NAT66 or routing
+  on the node. Neither is verified, and real IPv6 egress was not possible in
+  the gate.
+- **Engines on one 3x-ui instance share its Xray restarts.** A peer change on
+  any inbound restarts Xray within 30 s and cuts in-flight relayed TCP on
+  every inbound. A second engine does not isolate its users from the first
+  one's changes.
+- **3x-ui does not reject wrong addresses**: it silently replaces or keeps
+  them. The Core detects a reported subnet that differs from its pools, but
+  checking each peer's addresses after a change is the Agent's job.
+- **Rolling back migration 00023** refuses while non-default engines or IPv6
+  data exist, and drops node tiers.
+- **The connection response still has one endpoint**: a client cannot be
+  offered several engines of the same node to choose from.
+
+## High availability (Phase 8)
+
+- **Drilled on one host only.** Fencing uses `docker compose stop` and
+  `standby.signal`. Across hosts this is not enough: it needs STONITH or a
+  cloud API, and the nodes need a network between them.
+- **Database failover is manual.** No writes are possible until an operator
+  runs `scripts/ha-failover.sh`. Replication is asynchronous: a crash can
+  lose transactions the standby had not received. In the drills, none were
+  lost.
+- **A network partition was not tested.** A primary cut off from the
+  standby, but still reachable by some services, keeps accepting their
+  writes.
+- **A fenced old primary blocks `docker compose up`** (through `depends_on`)
+  when it cannot follow the new timeline, until it is rebuilt with
+  `scripts/ha-rebuild-standby.sh`.
+- **One `nginx` and one `nodegw-lb`.** They are still single instances.
+- **No TLS between the services and the database nodes** in the overlay
+  (`DATABASE_SSLMODE=disable` by default); each node would need its own
+  certificate.
+- **Valkey keeps no data on disk.** A primary that restarts before the
+  Sentinels notice comes back empty, and the replica re-syncs that empty
+  state, so rate-limit counters reset.
+- **A promotion waits for the WAL summarizer** (`summarize_wal=on`, for
+  incremental backups). `ha-failover.sh` wakes it with configuration
+  reloads. A manual `pg_promote` without that can take up to about 30 s.
+- **The first base backup after a failover should be a full one**: WAL
+  summaries are local to each node.
 
 ## Job queue
 

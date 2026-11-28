@@ -13,7 +13,7 @@ and `description`, and the entitlement it grants:
 | `duration_days` | length of one subscription period | 1–3660 |
 | `device_limit` | maximum active devices | 1–100 |
 | `bandwidth_limit_bytes` | data per subscription period; `null` = unlimited | > 0 |
-| `tier` | node tier for node selection (stored; not used yet: nodes have no tier) | `^[a-z][a-z0-9_-]{0,31}$`, default `standard` |
+| `tier` | node tier for node selection: the node must list it in its `tiers` (since Phase 8, [ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)) | `^[a-z][a-z0-9_-]{0,31}$`, default `standard` |
 | `allowed_regions` | regions such as `sg`, `us-east`; empty = every region (enforced by the scheduler since Phase 5) | ≤ 50, normalised, sorted, unique |
 | `prices` | one integer amount in minor units per ISO 4217 currency | ≤ 20 currencies, 0–10¹² |
 | `public` | listed in the public catalogue | default `true` |
@@ -39,8 +39,8 @@ repeats every rule as a CHECK constraint
   grant reads the plan `FOR SHARE`, so an edit cannot interleave with the
   snapshot.
 - Bandwidth enforcement needs the usage ledger (Phase 6). Allowed regions
-  are enforced by the scheduler (Phase 5). Tiers are stored and snapshotted
-  but not used for node selection yet, because nodes have no tier.
+  are enforced by the scheduler (Phase 5), and so are tiers since Phase 8:
+  a subscription is placed only on nodes that serve its tier.
 
 ## API
 

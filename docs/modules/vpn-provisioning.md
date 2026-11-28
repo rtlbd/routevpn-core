@@ -8,6 +8,12 @@
   the separate `routevpn-agent` repository and are not tested here
   ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md)).
 - **Purpose:** Make each node's peer set match the database, reliably.
+- **Phase 8:** several engines per node, dual-stack (IPv4 + IPv6) peers
+  and node tiers
+  ([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
+  Tested against the Agent double and end to end
+  (`TestDualStackEnginesThroughAgent`), not against a real Agent or a real
+  client; see [Limitations](#limitations-phase-8).
 
 Related: [control-plane.md](../architecture/control-plane.md) (state machine),
 [ipam.md](ipam.md), [scheduler.md](scheduler.md), [sessions.md](sessions.md),
@@ -15,8 +21,10 @@ Related: [control-plane.md](../architecture/control-plane.md) (state machine),
 
 ## Peers
 
-A **peer** is one device key configured on one node with one tunnel address
-(`vpn_peers`).
+A **peer** is one device key configured on one engine of one node
+(`vpn_peers.node_id`, `engine_id`), with one IPv4 tunnel address and, on a
+dual-stack engine, one IPv6 tunnel address (`address`, `address_v6`).
+Peers created before Phase 8 are on engine `default` and IPv4 only.
 - A device has at most one `provisioning` or `active` peer
   (`vpn_peers_one_live_per_device_uq`).
 - While a device moves, its old peer may still be `revoking` next to the
@@ -52,7 +60,7 @@ A **peer** is one device key configured on one node with one tunnel address
 ### Connect (`POST /api/v1/vpn/connect`, Idempotency-Key)
 
 One transaction, in the lock order **user → subscription → device → peer →
-node → pool**:
+node → IPv4 pool → IPv6 pool**:
 
 1. **Account and subscription.** The account must be `active` (FOR SHARE).
    The user must have an active subscription (FOR UPDATE); a requested
@@ -65,24 +73,30 @@ node → pool**:
    statement that waited for the lock would otherwise return the key rows
    of its old snapshot, so a key rotated meanwhile could still connect.
 3. **Existing peer.** If the device has a live peer with the current key on
-   a node that is still eligible, that peer is returned (`200`). A node
+   an engine that is still eligible, that peer is returned (`200`). A node
    that is full still counts as eligible for it, because the peer already
    holds a slot there. Otherwise the existing peer is revoked with reason
-   `moved` (another region, a rotated key, or the node is no longer
-   eligible) and a new one is placed. The reason is `key_rotated` for a
-   rotated key, `moved` otherwise.
+   `moved` (another region, a rotated key, or the engine is no longer
+   eligible, for example withdrawn or with an IPv6 mismatch) and a new one
+   is placed. The reason is `key_rotated` for a rotated key, `moved`
+   otherwise. An existing peer is returned as it is: it does not gain an
+   IPv6 address when its engine has become dual stack since.
 4. **Placement.**
-   - The scheduler picks a node, preferring the device's previous one
-     ([scheduler.md](scheduler.md)).
+   - The scheduler picks a node and engine, preferring the device's
+     previous engine, then its previous node. The node must serve the
+     subscription's tier ([scheduler.md](scheduler.md)).
    - `scheduler.Lock` re-checks eligibility under the node row lock. The
-     lock is taken in a savepoint and released again when the node does
+     lock is taken in a savepoint and released again when the engine does
      not qualify, so a connect holds at most the node it uses. Connects
      trying nodes in opposite orders therefore cannot deadlock.
-   - IPAM allocates the lowest free address under the pool lock.
-   - The peer is inserted in `provisioning`, and `vpn.provision_peer` is
-     queued in the same transaction.
-   - Up to 3 nodes are tried. With no eligible node the request fails with
-     `503 no_server_available` (`Retry-After: 30`).
+   - IPAM allocates the lowest free IPv4 address under the IPv4 pool lock
+     and, on a dual-stack engine, the lowest free IPv6 address under the
+     IPv6 pool lock ([ipam.md](ipam.md)).
+   - The peer is inserted in `provisioning` with its engine, and
+     `vpn.provision_peer` is queued in the same transaction.
+   - Up to 3 placements are tried; one that fails the re-check or has an
+     exhausted pool is not tried again. With no eligible engine the request
+     fails with `503 no_server_available` (`Retry-After: 30`).
 5. **Rate limit.** 60 connects per account per hour (`vpn.connect.user`),
    which fails closed.
 
@@ -111,13 +125,17 @@ is a no-op. The response is `204` either way.
 
 Built on read from:
 - the peer;
-- the node's `public_host` and `vpn_port`;
-- the engine info the Agent reported (server public key and AmneziaWG
-  parameters, [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md));
+- the node's `public_host`, and the port: the node's `vpn_port` for the
+  `default` engine (it may be a NAT-mapped public port), the engine's own
+  `listen_port` for any other engine;
+- the peer's engine as the Agent reported it (server public key and
+  AmneziaWG parameters, [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md));
 - the API settings `VPN_CLIENT_DNS`, `VPN_CLIENT_MTU` and
   `VPN_CLIENT_KEEPALIVE` ([configuration.md](../operations/configuration.md)).
 
-The rendered `text` is a wg-quick/AmneziaWG file with `AllowedIPs = 0.0.0.0/0, ::/0`.
+The `Address` line lists the IPv4 `/32` and, on a dual-stack engine, the
+IPv6 `/128`: `Address = 10.8.1.2/32, fd86:ea04:1115::2/128`. The rendered
+`text` is a wg-quick/AmneziaWG file with `AllowedIPs = 0.0.0.0/0, ::/0`.
 **It never contains a private key.** The app inserts the device's own key,
 which the Core never sees ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)).
 
@@ -128,7 +146,10 @@ which the Core never sees ([ADR-0007](../architecture/architecture-decisions/000
 | `GET /api/v1/admin/peers`, `GET /api/v1/admin/peers/{peerID}` (with events) | `peers:read` | — |
 | `POST /api/v1/admin/peers/{peerID}/revoke` | `peers:revoke` + may manage the owner | `admin.peer_revoked` |
 | `GET /api/v1/admin/vpn-sessions` | `peers:read` | — |
-| `GET/PUT /api/v1/admin/nodes/{nodeID}/ip-pool` | `nodes:read` / `nodes:write` | `admin.node_ip_pool_set` (PUT) |
+| `GET/PUT /api/v1/admin/nodes/{nodeID}/ip-pool` (the `default` engine's IPv4 pool) | `nodes:read` / `nodes:write` | `admin.node_ip_pool_set` (PUT) |
+| `GET /api/v1/admin/nodes/{nodeID}/ip-pools` | `nodes:read` | — |
+| `PUT /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | `nodes:write` | `admin.node_ip_pool_set` |
+| `DELETE /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | `nodes:write` | `admin.node_ip_pool_deleted` |
 | `POST /api/v1/admin/nodes/{nodeID}/reconcile` | `nodes:write` | `admin.node_reconcile_requested` |
 
 ## Jobs (queue `provisioning`)
@@ -138,7 +159,7 @@ which the Core never sees ([ADR-0007](../architecture/architecture-decisions/000
 | `vpn.provision_peer` | 40 | 30 | Sends `EnsurePeer`. **OK** with the right generation activates the peer; if it was revoked meanwhile, a `snapshot_superseded` reconciliation is queued instead, in case the `EnsurePeer` reached the Agent after the `RevokePeer`. **`INVALID_ARGUMENT`** fails it at once. Other errors retry; the last attempt fails the peer. |
 | `vpn.revoke_peer` | 50 | 100 | Sends `RevokePeer`. **OK** marks the peer `revoked` and closes its open session. **`INVALID_ARGUMENT`** leaves the peer `revoking` for reconciliation. Other errors retry. |
 | `vpn.revoke_peers` | 50 | 100 | The fan-out above. |
-| `vpn.reconcile_node` | 20 | 50 | Sends the node's full desired set (`provisioning` + `active` peers) as `Reconcile`; see below. |
+| `vpn.reconcile_node` | 20 | 50 | Sends the node's full desired set (`provisioning` + `active` peers, of every engine) as `Reconcile`; see below. |
 
 When the node has no Agent stream (`ErrNodeOffline`):
 - **provision and revoke** jobs retry after 30 s;
@@ -201,7 +222,29 @@ permanently (`ErrMessageTooLarge`).
 - **No private keys** are received, stored, logged or rendered. Device
   public keys are globally unique (Phase 3).
 - **Commands carry only what the Agent needs:** the peer ID, public key,
-  `/32` address and generation.
+  addresses (`allowed_ips`: the IPv4 `/32`, then the IPv6 `/128` on a
+  dual-stack engine), generation and, for an engine other than `default`,
+  `engine_id` ([command-reference.md](../grpc/command-reference.md)).
+
+## Limitations (Phase 8)
+
+- **No IPv6 back-fill.** IPv6 is given only to new peers, when the engine
+  reports an IPv6 subnet and has an equal IPv6 pool. Existing peers keep
+  IPv4 only until the device is placed again. Adding IPv6 to existing
+  3x-ui clients would need one update per client, and enabling IPv6 on an
+  inbound recreates its device.
+- **Live peers are not moved automatically.** A peer on an engine that was
+  withdrawn, or that now has an IPv6 mismatch, stays until the device's
+  next connect, which moves it (`moved`). Reconciliations still include
+  it.
+- **Several engines do not isolate peer changes.** With 3x-ui v3.10.0,
+  adding or changing a peer resets sessions only on its own inbound, but
+  every peer change triggers a full Xray restart within 30 s. That
+  restart closes in-flight relayed TCP connections on every inbound of the
+  instance. Batching therefore has to be per instance, not per engine.
+- **Not verified end to end:** real IPv6 egress from a node, ICMPv6, and
+  official Amnezia clients. The Phase 8 gate carried IPv6 TCP only inside
+  the tunnel, between two 3x-ui instances (ADR-0025).
 
 ## Metrics
 
@@ -232,5 +275,16 @@ Alerts: [monitoring.md](../operations/monitoring.md).
   real gRPC stream.
 - `internal/app/api/vpn_integration_test.go` covers the HTTP flow with a
   queue runner.
+- `internal/vpn/engines_test.go`:
+  - `TestDualStackEnginesAndTiers`: dual-stack addresses (`::2` first),
+    the `allowed_ips` order sent to the Agent, the `Address` line and the
+    endpoint port per engine, `engine_id` in commands and reconciliations,
+    stickiness, IPv6 mismatch, IPv6 pool removal refused while in use,
+    tiers and withdrawn engines;
+  - `TestIPv6AllocationIsUniqueUnderConcurrencyAndQuarantined`.
+- `internal/app/api/engines_integration_test.go` (`TestDualStackHTTPFlow`)
+  covers the Phase 8 admin and client HTTP surface.
 - `tests/e2e/vpn_test.go` runs the whole flow against the compose stack
-  with a test Agent.
+  with a test Agent. `TestDualStackEnginesThroughAgent` reports a
+  dual-stack engine `eu2` with `engines.v1` through the real gateway,
+  places a tier-`gold` customer on it, then withdraws it.

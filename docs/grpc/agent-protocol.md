@@ -5,6 +5,11 @@
   - Phase 5: the `Connect` stream with `EnsurePeer`, `RevokePeer`,
     `Reconcile`, events, and the heartbeat's `EngineInfo`. These were
     additive changes; `buf breaking` checks them against `main`.
+  - Phase 8: several engines per node and IPv6 tunnel subnets
+    (`HeartbeatRequest.engines = 7`, `EngineInfo.engine_id = 6`,
+    `EngineInfo.ipv6_subnet = 7`, `Peer.engine_id = 5`), with the
+    capability `engines.v1`. Also additive
+    ([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
 - **Contract (canonical):** [`api/proto/routevpn/agent/v1/agent.proto`](../../api/proto/routevpn/agent/v1/agent.proto),
   linted with `buf` (`STANDARD` rules). Generated Go code is committed under
   `api/gen/go/routevpn/agent/v1` (package `agentv1`) and checked for drift in
@@ -77,15 +82,48 @@ advertises the capability `peers.v1`.
 |---|---|
 | `kind` | `amneziawg` |
 | `server_public_key` | 32 bytes |
-| `listen_port` | 1–65535; the port clients connect to is the node's `vpn_port`, set by the operator |
-| `ipv4_subnet` | The engine's IPv4 tunnel subnet in CIDR form (no host bits). The node gets peers only while its Core IP pool equals it. |
+| `engine_id` | Empty, or 1–32 characters of `a-z`, `0-9`, `_` and `-`, starting with a letter or digit. Empty means `default`. Any other value needs `engines.v1`. Peers name it in `Peer.engine_id`. |
+| `listen_port` | 1–65535. For the `default` engine, the port clients connect to is the node's `vpn_port`, set by the operator (it may be NAT-mapped). For any other engine, clients connect to `listen_port`. |
+| `ipv4_subnet` | The engine's IPv4 tunnel subnet in CIDR form (no host bits). Required. The engine gets peers only while its Core IPv4 pool equals it. |
+| `ipv6_subnet` | Empty when the engine has no IPv6. Otherwise an IPv6 network in CIDR form, `/64` to `/120`, no host bits. IPv6 is an addition to IPv4, never instead of it (3x-ui has no IPv6-only inbound). Peers get an IPv6 address only while the Core's IPv6 pool for the engine equals it; an IPv6 pool the engine does not report takes the engine out of scheduling ([scheduler.md](../modules/scheduler.md)). |
 | `params` | AmneziaWG client parameters by configuration-file key: `Jc`, `Jmin`, `Jmax`, `S1`, `S2` (required), `S3`, `S4`, `H1`–`H4`, `I1`–`I5` (optional). The rules are in [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#parameter-rules-as-enforced-by-3x-ui-v3100-and-by-the-core); any other key is rejected. |
 
 - **An invalid `EngineInfo` rejects the whole heartbeat** with
   `INVALID_ARGUMENT`, and the stored engine info is kept. Missed
   heartbeats then make the node unhealthy, which takes it out of
   scheduling.
-- **A heartbeat without `engine`** keeps the last reported one.
+- **A heartbeat without `engine`** (and without `engines`) keeps the last
+  reported engines.
+
+### Several engines (`HeartbeatRequest.engines`, Phase 8)
+
+An Agent that manages several engines (for example two 3x-ui inbounds
+with different ports or obfuscation) advertises `engines.v1` and sends
+all of them in `engines`. When `engines` is non-empty it replaces
+`engine`.
+- **Set rules.** At most 16 engines. Engine IDs and listen ports are
+  unique, and subnets of the same family do not overlap: 3x-ui enforces
+  address uniqueness across a whole instance. A set that breaks a rule is
+  refused as a whole with `INVALID_ARGUMENT`; the stored engines are kept.
+- **Capability.** `engines`, or an `engine` with an ID other than
+  `default`, without `engines.v1` is refused with `INVALID_ARGUMENT`. The
+  Core places peers on engines other than `default` only while the Agent
+  advertises `engines.v1`: an older Agent would ignore `Peer.engine_id` and put every
+  peer on its one inbound.
+- **Withdrawal.** An engine missing from a heartbeat's set is withdrawn:
+  it gets no new peers, and its history is kept. Reporting it again
+  restores it.
+- **Peers.** Each `Peer` carries `engine_id`, empty for `default`.
+  `allowed_ips` holds one IPv4 `/32`, then one IPv6 `/128` on a
+  dual-stack engine, inside that engine's subnets. The Agent applies them
+  exactly and in this order ([command-reference.md](command-reference.md)).
+
+With 3x-ui, the Agent must read back each client's addresses per inbound
+and compare them exactly. On add, one address outside the inbound's
+subnets makes 3x-ui silently replace the whole list; on update it is
+silently ignored. Also, every peer change on any inbound restarts Xray for
+the whole instance within 30 s, which closes in-flight relayed TCP
+connections on all inbounds (ADR-0025).
 
 ### PeerUsage
 
@@ -122,7 +160,7 @@ Accounting and limit enforcement lag by that interval.
 |---|---|---|---|
 | `RegisterNode` | not required | `enrolment_token`, `csr_der` (PKCS#10, ECDSA P-256/P-384 or Ed25519), `agent_version`, `capabilities` | `node_id`, `certificate` (leaf DER, chain DER, `not_after`, `renew_after`), `heartbeat_interval` |
 | `RenewCertificate` | required | `csr_der` for a **new** key pair | `certificate` |
-| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities`, `engine` (optional, see above) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
+| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities`, `engine` or `engines` (optional, see above) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
 
 The Core ignores everything in a CSR except its public key: subject, SANs
 and extensions of the issued certificate are set by the Core.
@@ -137,7 +175,7 @@ its administrative state, so a node in `maintenance` or `draining` knows it
 | gRPC code | When | Agent should |
 |---|---|---|
 | `UNAUTHENTICATED` | Enrolment token unknown, used, revoked or expired; no client certificate; certificate unknown, revoked, expired or bound to another node | Stop; an operator must issue a new token (re-enrolment) |
-| `INVALID_ARGUMENT` | Malformed CSR or unsupported key type; malformed version or capabilities; heartbeat without `metrics`, with `ENGINE_STATUS_UNSPECIFIED`, out-of-range values, or a too-long message | Fix the request; do not retry unchanged |
+| `INVALID_ARGUMENT` | Malformed CSR or unsupported key type; malformed version or capabilities; heartbeat without `metrics`, with `ENGINE_STATUS_UNSPECIFIED`, out-of-range values, or a too-long message; an invalid `engine` or `engines` set, or engines without `engines.v1` | Fix the request; do not retry unchanged |
 | `ALREADY_EXISTS` | The CSR's key was already used for a certificate | Generate a new key pair |
 | `FAILED_PRECONDITION` | Agent version below the minimum; renewal before half of the lifetime | Upgrade; renew later (after `renew_after`) |
 | `RESOURCE_EXHAUSTED` | More than 10 `RegisterNode` calls per minute from one address | Back off |
@@ -155,6 +193,7 @@ its administrative state, so a node in `maintenance` or `draining` knows it
 - **Peer commands need `peers.v1`.** The Core places peers only on nodes
   whose Agent advertises `peers.v1` (and reports `EngineInfo`). It sends
   peer commands only to those nodes' peers.
+- **Engines other than `default` need `engines.v1`** (Phase 8, above).
 
 ## Observability
 

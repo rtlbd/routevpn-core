@@ -240,6 +240,44 @@ the root is described in [pki.md](pki.md).
   GROUP BY u.email;
   ```
 
+### Upgrading to Phase 8
+
+- **Migrations 00022 and 00023** (backup catalogue; engines, IPv6 and
+  tiers) are additive. Existing nodes keep one engine, `default`, IPv4 only,
+  and get the tier `standard`. Plans with any other tier find **no node**
+  until nodes list that tier: check before upgrading.
+
+  ```sql
+  SELECT DISTINCT tier FROM plans WHERE tier <> 'standard';
+  ```
+
+  Then `PATCH /api/v1/admin/nodes/{id}` with `"tiers"`.
+- **WAL archiving starts** on the compose PostgreSQL. It needs the new
+  `pgarchive` volume and the `configs/postgres` mount, both in
+  `compose.yaml`. Plan the archive's disk space, schedule the base backups,
+  and copy `/archive` off the host
+  ([backup-restore.md](backup-restore.md#point-in-time-recovery)). To keep
+  it off, set `POSTGRES_ARCHIVE_MODE=off`. The PostgreSQL container
+  restarts with the new settings.
+- **Configuration files changed:**
+  - `configs/nginx/nginx.conf`: Docker's resolver, and `resolve` on the API
+    upstream;
+  - `configs/nginx/proxy.conf`: retries on another replica;
+  - `configs/prometheus/prometheus.yml`: DNS discovery, so the `instance`
+    label becomes `<address>:9091`;
+  - `configs/prometheus/alerts.yml`: the recovery alerts and
+    `RouteVPNTargetsMissing`.
+
+  If you run copies of these files, merge the changes.
+- **API behaviour.** Requests that cannot reach the database now get `503
+  service_unavailable` with `Retry-After`, not `500`.
+- **Protocol** (additive, v1): Agents may report several engines
+  (`engines.v1`) and an IPv6 subnet. Old Agents are unaffected.
+- **The HA overlay is optional**
+  ([high-availability.md](high-availability.md)). Before using it, run
+  `scripts/gen-dev-env.sh`: it adds the replication and Sentinel secrets to
+  an existing `.env`. Production `.env` files need them set by hand.
+
 ## Rollback
 
 - Application: redeploy the previous image digest. This is safe because

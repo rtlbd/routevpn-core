@@ -17,9 +17,21 @@
 
 | Command | Input | Agent behaviour | Result |
 |---|---|---|---|
-| `EnsurePeer` | `Peer{peer_id, public_key (32 bytes), allowed_ips (one /32), generation}` | If `generation` is below the last applied, or not above a tombstone: no-op, report the current state. Otherwise create the peer in the engine, or update it if it differs. With 3x-ui: read back the assigned address and fail if it differs ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#peer-findings-that-bind-the-agent-design)). | `applied_generation` |
+| `EnsurePeer` | `Peer{peer_id, public_key (32 bytes), allowed_ips, generation, engine_id}` (see below) | If `generation` is below the last applied, or not above a tombstone: no-op, report the current state. Otherwise create the peer in the engine, or update it if it differs. With 3x-ui: read back the assigned address and fail if it differs ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#peer-findings-that-bind-the-agent-design)). | `applied_generation` |
 | `RevokePeer` | `peer_id`, `generation` | Remove the peer if present. Record a tombstone with `generation`, so a late `EnsurePeer` or `Reconcile` with a lower generation cannot re-add it. Removing an absent peer succeeds. | `removed` (false = already absent) |
 | `Reconcile` | `desired` (the node's full set: `provisioning` and `active` peers) and `snapshot_id` | Make the RouteVPN-managed peers equal to `desired`: create missing, update changed, remove extras. Skip desired peers whose generation is not above a tombstone. Never touch peers RouteVPN does not manage. | `created`, `updated`, `removed`, `applied[]` (every applied peer with its generation) |
+
+**`Peer` fields** (also used in `Reconcile.desired`):
+- `allowed_ips`: one IPv4 `/32`, then one IPv6 `/128` when the peer's
+  engine is dual stack (Phase 8). Both lie inside the engine's subnets.
+  Apply them exactly and in this order; 3x-ui keeps the order as sent.
+- `engine_id` (Phase 8): the engine the peer belongs to
+  (`EngineInfo.engine_id`). Empty means `default`; the Core leaves it
+  empty for `default` peers, so an Agent with one engine need not know the
+  field. The Core places peers on other engines only while the Agent
+  advertises `engines.v1`
+  ([agent-protocol.md](agent-protocol.md#several-engines-heartbeatrequestengines-phase-8)).
+  A `Reconcile` carries the peers of every engine of the node.
 
 The Core's use of each result is described in
 [vpn-provisioning.md](../modules/vpn-provisioning.md#jobs-queue-provisioning).

@@ -417,6 +417,8 @@ Migration `00013_provisioning` (`00014_vpn_permissions` only seeds
 permissions). It also adds `stream_gateway` and `stream_seen_at` to
 `vpn_node_status` and lowers `max_peers` to 20 000. Columns, constraints
 and indexes: [schema-reference.md](schema-reference.md#00013_provisioning).
+Phase 8 changed engines, pools and peers; see
+[Phase 8](#implemented-phase-8-engines-ipv6-tiers-backup-catalogue).
 
 ```mermaid
 erDiagram
@@ -602,6 +604,68 @@ erDiagram
     timestamptz read_at
   }
 ```
+
+## Implemented (Phase 8: engines, IPv6, tiers, backup catalogue)
+
+Migrations `00022_backup_catalog` and `00023_engines_ipv6_tiers`. A node
+has several engines; each engine has one IPv4 pool and at most one IPv6
+pool; a peer belongs to one engine and may have an IPv6 address from its
+engine's IPv6 pool. Only the changed tables and columns are shown.
+Columns, constraints and indexes:
+[schema-reference.md](schema-reference.md#00023_engines_ipv6_tiers).
+
+`engine_id` on `ip_pools` and `vpn_peers` is not a foreign key to
+`vpn_node_engines`; the application matches them by `(node_id,
+engine_id)`. Pools of one node must not overlap; the application checks
+this under the node's row lock.
+
+```mermaid
+erDiagram
+  vpn_nodes ||--o{ vpn_node_engines : "node_id, CASCADE (one row per engine)"
+  vpn_nodes ||--o{ ip_pools : "node_id, CASCADE (one per engine and family)"
+  ip_pools ||--o{ vpn_peers : "pool_id, RESTRICT (IPv4 address)"
+  ip_pools |o--o{ vpn_peers : "pool_v6_id, SET NULL (IPv6 address)"
+  vpn_nodes {
+    uuid id PK
+    text_array tiers "1-16 plan tiers, default {standard}"
+  }
+  vpn_node_engines {
+    uuid node_id PK, FK
+    text engine_id PK "default for a single engine"
+    int listen_port "unique among present engines"
+    cidr ipv4_subnet "must equal the IPv4 pool"
+    cidr ipv6_subnet "nullable, /64-/120"
+    timestamptz withdrawn_at "nullable"
+  }
+  ip_pools {
+    uuid id PK
+    uuid node_id FK "unique with engine_id, family"
+    text engine_id
+    smallint family "4 or 6"
+    cidr cidr "IPv4 /16-/29 private, IPv6 /64-/120 in fd00::/8"
+  }
+  vpn_peers {
+    uuid id PK
+    uuid node_id FK
+    text engine_id
+    uuid pool_id FK
+    inet address "/32"
+    uuid pool_v6_id FK "nullable; required while live with address_v6"
+    inet address_v6 "nullable, /128, unique among live peers of the pool"
+  }
+  backup_runs {
+    bigint id PK
+    text kind "full|incremental|logical"
+    text label "unique"
+    timestamptz started_at
+    timestamptz finished_at
+    bigint bytes
+    pg_lsn start_lsn "null for logical"
+  }
+```
+
+`backup_runs` has no relationships. The backup scripts write it as the
+database owner; the application role can only read it.
 
 ## Planned domain model
 

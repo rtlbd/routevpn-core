@@ -911,6 +911,7 @@ review, reproduced by `TestConcurrentHeartbeatsAndAdminWrites`.
 | `vpn_port` | integer | no | | 1…65535 |
 | `max_peers` | integer | no | | 1…20000 (1…100000 before 00013) |
 | `bandwidth_mbps` | integer | no | | 1…1000000 |
+| `tiers` | text[] | no | `'{standard}'` | Added by [00023](#00023_engines_ipv6_tiers) |
 | `enrolment_status` | text | no | `'pending'` | `pending`, `enrolled`. Never returns to `pending`. |
 | `enrolled_at` | timestamptz | yes | | Set exactly when `enrolment_status = 'enrolled'`; first enrolment time (kept on re-enrolment) |
 | `admin_state` | text | no | `'disabled'` | `enabled`, `disabled`, `maintenance`, `draining`. `enabled` only when enrolled. |
@@ -1211,10 +1212,12 @@ File: `migrations/00013_provisioning.sql`. Design:
 ### `vpn_node_engines`
 
 What the Agent last reported about its VPN engine (heartbeat `EngineInfo`).
+Since [00023](#00023_engines_ipv6_tiers): one row per engine, with
+`engine_id`, `ipv6_subnet` and `withdrawn_at`.
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
-| `node_id` | uuid | no | | PK. FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `node_id` | uuid | no | | PK (`(node_id, engine_id)` since 00023). FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
 | `kind` | text | no | | `amneziawg` |
 | `server_public_key` | bytea | no | | exactly 32 bytes |
 | `listen_port` | integer | no | | 1…65535 |
@@ -1227,9 +1230,9 @@ What the Agent last reported about its VPN engine (heartbeat `EngineInfo`).
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
-| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE**. Unique with `family` (`ip_pools_node_family_uq`). |
-| `family` | smallint | no | | `4` only (`ip_pools_family_supported`); equals `family(cidr)` |
-| `cidr` | cidr | no | | `/16`…`/29` (`ip_pools_prefix_range`). The private-range rule is checked by the application. |
+| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE**. Unique with `family` (`ip_pools_node_family_uq`; with `engine_id` and `family` since 00023). |
+| `family` | smallint | no | | `4` only (`ip_pools_family_supported`; `4` or `6` since 00023); equals `family(cidr)` |
+| `cidr` | cidr | no | | `/16`…`/29` (`ip_pools_prefix_range`; IPv6 `/64`…`/120` since 00023). The private-range rule is checked by the application. |
 | `created_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
 | `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `ip_pools_set_updated_at` |
 
@@ -1239,7 +1242,7 @@ What the Agent last reported about its VPN engine (heartbeat `EngineInfo`).
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK. The application supplies a UUIDv7. Also the Agent's `peer_id` and the API's connection ID. |
 | `user_id`, `device_id`, `device_key_id`, `node_id`, `pool_id` | uuid | no | | FKs → `users`, `devices`, `device_keys`, `vpn_nodes`, `ip_pools`, all **ON DELETE RESTRICT** |
-| `address` | inet | no | | IPv4 `/32` (`vpn_peers_address_host`) |
+| `address` | inet | no | | IPv4 `/32` (`vpn_peers_address_host`). 00023 adds `engine_id`, `pool_v6_id` and `address_v6`. |
 | `status` | text | no | `'provisioning'` | `provisioning`, `active`, `revoking`, `revoked`, `failed` |
 | `generation` | bigint | no | 1 | ≥ 1; incremented by a revocation request |
 | `applied_generation` | bigint | no | 0 | 0 … `generation`; the generation the Agent confirmed |
@@ -1711,3 +1714,126 @@ File: `migrations/00021_retention.sql`. Design:
 
 **Down** drops the function, restores the original trigger and drops the
 indexes.
+
+## 00022_backup_catalog
+
+File: `migrations/00022_backup_catalog.sql`. Design:
+[ADR-0026](../architecture/architecture-decisions/0026-native-postgresql-pitr.md),
+[backup-restore.md](../operations/backup-restore.md).
+
+### `backup_runs`
+
+A catalogue of completed backups. The backup scripts
+(`scripts/pitr-backup.sh` for physical base backups, `scripts/backup.sh`
+for logical dumps) insert one row per successful run, as the database
+owner. The worker exports the newest run per kind
+(`routevpn_backup_last_success_timestamp_seconds`, `internal/backups`), so
+an alert fires when backups stop. The services only read it.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint identity | no | | PK |
+| `kind` | text | no | | `full`, `incremental`, `logical` |
+| `label` | text | no | | `^[A-Za-z0-9._-]{1,100}$`. Unique (`backup_runs_label_uq`). |
+| `started_at` | timestamptz | no | | |
+| `finished_at` | timestamptz | no | | `>= started_at` |
+| `bytes` | bigint | no | | ≥ 0 |
+| `start_lsn` | pg_lsn | yes | | Where WAL replay starts for a physical backup. Null exactly for `logical` (`backup_runs_lsn_matches_kind`). |
+| `recorded_at` | timestamptz | no | `now()` | |
+
+Constraints: `backup_runs_kind_valid`, `backup_runs_label_format`,
+`backup_runs_label_uq`, `backup_runs_times_ordered`,
+`backup_runs_bytes_nonnegative`, `backup_runs_lsn_matches_kind`.
+
+Index: `backup_runs_kind_finished_idx (kind, finished_at DESC)`, for the
+newest run per kind.
+
+**Privileges.** INSERT, UPDATE and DELETE are revoked from `routevpn_app`
+(00020's default privileges had granted them), so the application role
+can only read the table. `TestAppRolePrivileges` pins this, including a
+refused INSERT.
+
+Down: drops the table.
+
+## 00023_engines_ipv6_tiers
+
+File: `migrations/00023_engines_ipv6_tiers.sql`. Design:
+[ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md),
+[nodes](../modules/nodes.md), [ipam](../modules/ipam.md),
+[scheduler](../modules/scheduler.md),
+[vpn-provisioning](../modules/vpn-provisioning.md).
+
+Several engines per node, IPv6 tunnel addresses, and node tiers. Existing
+rows become engine `default`, IPv4 only, tier `standard`.
+
+**Engine IDs.** `engine_id` is `text NOT NULL DEFAULT 'default'` on
+`vpn_node_engines`, `ip_pools` and `vpn_peers`, each with a CHECK
+`engine_id ~ '^[a-z0-9][a-z0-9_-]{0,31}$'`
+(`vpn_node_engines_engine_id_format`, `ip_pools_engine_id_format`,
+`vpn_peers_engine_id_format`). There is no foreign key from pools or peers
+to `vpn_node_engines`: a pool can be set before its engine is first
+reported.
+
+### `vpn_node_engines` (changed)
+
+| Change | Notes |
+|---|---|
+| `engine_id` text, default `'default'` | The engine's ID on the node, chosen by the Agent |
+| `ipv6_subnet` cidr, nullable | The engine's IPv6 tunnel subnet. IPv6, `/64`…`/120` (`vpn_node_engines_subnet_v6`). Null without IPv6. |
+| `withdrawn_at` timestamptz, nullable | Set when the Agent stops reporting the engine; cleared when it reports it again |
+| PK `vpn_node_engines_pkey` | `(node_id, engine_id)` (was `(node_id)`) |
+| `vpn_node_engines_port_uq` | UNIQUE `(node_id, listen_port) WHERE withdrawn_at IS NULL`: two present engines of a node cannot share a port |
+
+### `ip_pools` (changed)
+
+| Change | Notes |
+|---|---|
+| `engine_id` text, default `'default'` | The pool's engine |
+| `ip_pools_family_supported` | `family IN (4, 6)` (was `4`) |
+| `ip_pools_prefix_range` | `(family = 4 AND masklen BETWEEN 16 AND 29) OR (family = 6 AND masklen BETWEEN 64 AND 120)` |
+| `ip_pools_node_engine_family_uq` | UNIQUE `(node_id, engine_id, family)`; replaces `ip_pools_node_family_uq` |
+
+Pools of one node must not overlap, also across engines. The database does
+not enforce this; `ipam.Set` checks it under the node's row lock. The
+`fd00::/8` rule for IPv6 pools is checked by the application too.
+
+### `vpn_peers` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `engine_id` | text | no | `'default'` | The engine the peer lives on |
+| `pool_v6_id` | uuid | yes | | FK → `ip_pools(id)` **ON DELETE SET NULL (`pool_v6_id`)**: deleting an IPv6 pool clears only this column of finished peers |
+| `address_v6` | inet | yes | | IPv6 `/128` (`vpn_peers_address_v6_host`); null on an IPv4-only peer |
+
+Constraints:
+
+| Name | Rule |
+|---|---|
+| `vpn_peers_address_v6_host` | `address_v6 IS NULL OR (family = 6 AND masklen = 128)` |
+| `vpn_peers_v6_pool_needs_address` | `pool_v6_id IS NULL OR address_v6 IS NOT NULL` |
+| `vpn_peers_live_v6_has_pool` | A peer in `provisioning`, `active` or `revoking` with an `address_v6` has a `pool_v6_id`. A finished peer may keep its address as history after its pool was deleted. This also makes the database refuse to delete the IPv6 pool of a live peer. |
+
+Indexes:
+
+| Name | Definition | Serves |
+|---|---|---|
+| `vpn_peers_live_address_v6_uq` | UNIQUE `(pool_v6_id, address_v6)` WHERE `address_v6 IS NOT NULL` and live | no duplicate IPv6 addresses |
+| `vpn_peers_pool_v6_released_idx` | `(pool_v6_id, address_v6)` WHERE `address_v6 IS NOT NULL` and `revoked` or `failed` | IPv6 quarantine |
+| `vpn_peers_engine_live_idx` | `(node_id, engine_id)` over live statuses | per-engine capacity counts |
+
+### `vpn_nodes` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `tiers` | text[] | no | `'{standard}'` | The plan tiers the node serves |
+
+`vpn_nodes_tiers_valid`: 1…16 elements, no NULL element, each matching the
+plans' tier format `^[a-z][a-z0-9_-]{0,31}$`. The application also
+lower-cases, de-duplicates and sorts the list.
+
+**Down** refuses (raises an exception) while a non-default engine, an IPv6
+or non-default pool, or a peer with a non-default engine or an IPv6
+address exists; remove them first. Otherwise it drops the tiers, the new
+peer columns and indexes, restores `ip_pools_node_family_uq` and the
+IPv4-only CHECKs, and restores the `(node_id)` primary key of
+`vpn_node_engines`.

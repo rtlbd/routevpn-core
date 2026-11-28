@@ -6,6 +6,38 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
+  # Every replica of the API is gone (no series); worker and gateway run.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="routevpn-worker", instance="10.0.0.2:9091"}'
+        values: '1x10'
+      - series: 'up{job="routevpn-nodegw", instance="10.0.0.3:9091"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RouteVPNTargetsMissing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: RouteVPNTargetsMissing
+        exp_alerts:
+          - exp_labels: { severity: critical, job: routevpn-api }
+            exp_annotations:
+              summary: "routevpn-api has no scrape target: no replica is running"
+
+  # All three services have a target: nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="routevpn-api", instance="10.0.0.1:9091"}'
+        values: '0x10'
+      - series: 'up{job="routevpn-worker", instance="10.0.0.2:9091"}'
+        values: '1x10'
+      - series: 'up{job="routevpn-nodegw", instance="10.0.0.3:9091"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RouteVPNTargetsMissing
+        exp_alerts: []
+
   # Archiving fails: the last failure is newer than the last success.
   - interval: 1m
     input_series:

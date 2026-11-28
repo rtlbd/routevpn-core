@@ -9,7 +9,7 @@
 
 | Part | Location | Role |
 |---|---|---|
-| Harness | `tests/load/harness` (Go) | `prepare` creates a plan, nodes with IP pools, and verified customers, each with a subscription and a device, all through the public and admin APIs and Mailpit. `agents` enrols the nodes and plays their Agents: heartbeats, the `Connect` stream (applying peer commands), and `PeerUsage` every 10 s. |
+| Harness | `tests/load/harness` (Go) | `prepare` creates a plan, nodes with IP pools, and verified customers, each with a subscription and a device, all through the public and admin APIs and Mailpit. `agents` enrols the nodes and plays their Agents: heartbeats, the `Connect` stream (applying peer commands; reopened with backoff when it ends, as a real Agent does, since Phase 8), and `PeerUsage` every 10 s. `LOAD_NODEGW_ADDR` points the Agents at another gateway address, such as `nodegw-lb:9443` with the HA overlay. |
 | Scenarios | `tests/load/scenarios.js` (k6 1.4.2) | HTTP load with thresholds |
 | Runner | `tests/load/run.sh` | Runs both in containers on the stack's networks and writes `summary.json`, `k6.txt` and `agents.log` |
 

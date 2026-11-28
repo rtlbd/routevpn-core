@@ -65,13 +65,23 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T39 | Money | Double spending: two fulfilments for one payment or code, or a wallet overdraw (T) | One success per invoice (a unique index plus the invoice row lock); webhook events deduplicated; voucher row lock with a conditional update; wallet `CHECK (balance >= 0)` plus the reseller row lock; a consistent lock order (tested for deadlocks); append-only ledgers with reconciliation. | **M** (tested under concurrency) |
 | T40 | Money | Insider misuse: an administrator grants themselves service, refunds to themselves, or credits a wallet they control (E) | Self-administration is refused for payments, refunds and wallets; an administrator cannot redeem their own batch; every money action is audited with amount and reason. Collusion between two staff members is not prevented (see A13). | **M** (tested) |
 | T41 | Internet → API | Webhook flooding or forgery (S/D) | 64 KiB bodies; signatures verified before anything is stored; only normalised fields kept; invalid signatures counted and alerted; edge rate limits. | **M** (with the test double) |
+| T42 | Agents → gateway (HA) | A forged PROXY header makes an Agent's connection look as if it came from another address (S/R) | The gateways honour a PROXY header only from `NODEGW_PROXY_PROTOCOL_FROM` (the balancer's fixed subnet) and require one there; from any other source a header is refused. Header read timeout 5 s. Node identity still comes from the mTLS certificate only. | **M** (tested in both directions: `TestProxyListener`) |
+| T43 | Data tier (HA) | Misuse of replication or Sentinel credentials (E) | Separate least-privilege users: a PostgreSQL replication role (REPLICATION, not a superuser); a Valkey `replicator` (PSYNC, REPLCONF and PING only); a Sentinel user for the data nodes with only the commands Sentinel needs; the application's Sentinel user can only look up the primary and watch events (no FAILOVER, SET or RESET). Valkey passwords are stored as SHA-256 in ACL files; the replication password is in `postgresql.auto.conf` (mode 600). | **M** (ACL refusals checked by hand in the Phase 8 drills) |
+| T44 | Data tier (HA) | Split brain: two read-write primaries after a failover, a restore or a lost volume, so writes land in two databases (T) | `ha-failover.sh` fences the old primary (stopped, `standby.signal`); a node with an empty data directory refuses to create a cluster while its peer runs; `pitr-restore.sh` fences the other node; the backup and HA scripts refuse to act with two primaries. | **M** on one host (drilled); across hosts it needs fencing outside Docker (A1) |
+| T45 | Backups | The WAL archive or base backups are tampered with, lost, or silently incomplete (T/D) | `archive-wal.sh` never overwrites a different file and tests each file; backups are verified (`pg_verifybackup`) and appear only when complete; archive failures and stale backups alert; the application role cannot write `backup_runs`. **Not** encrypted at rest and **not** copied off the host by the scripts. | **M** (integrity), **P** (off-host copy, encryption) |
 
 ## Residual and accepted risks
 
-- **A1:** Single-host deployment is a single point of failure. The HA
-  design ([high-availability.md](../architecture/high-availability.md)) is
-  not deployed. A host loss is recovered from backup (drilled: 28.6 s and 31 s
-  restores, RPO up to a day without WAL archiving).
+- **A1:** Single-host deployment is a single point of failure.
+  - The HA overlay ([high-availability.md](../operations/high-availability.md))
+    removes the single instances, but runs on one host. Running it across
+    hosts needs fencing outside Docker.
+  - A host loss is recovered from backup (logical restores drilled in 28.6 s
+    and 31 s).
+  - The RPO is `archive_timeout` (5 min) only if `/archive` is copied off
+    the host. The scripts do not do that.
+  - Database failover is manual and replication is asynchronous: a crash can
+    lose the transactions the standby had not received.
 - **A2:** In-container PostgreSQL and Valkey traffic is plaintext on a
   private Docker network (`DATABASE_ALLOW_INSECURE=true` must be set
   explicitly in production). Since Phase 7, a remote database must use

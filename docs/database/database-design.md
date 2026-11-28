@@ -43,7 +43,7 @@ Retention of detail rows: [ADR-0023](../architecture/architecture-decisions/0023
 
 ## Current schema (Phases 1–4)
 
-Later migrations (00013–00021) are listed in
+Later migrations (00013–00023) are listed in
 [migration-policy.md](migration-policy.md#migration-log) and described in
 [schema-reference.md](schema-reference.md).
 
