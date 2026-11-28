@@ -185,8 +185,9 @@ func TestPickWithSeveralEngines(t *testing.T) {
 	if pl, _ := Pick(fleet, Request{PreviousNode: node.NodeID}, rnd); pl != (Placement{node.NodeID, DefaultEngineID}) {
 		t.Fatalf("legacy previous engine: %+v", pl)
 	}
-	// The score uses the scarcer of node and engine room: the node is 30 %
-	// used, its engines' pools hold 253 each, so the empty node scores best.
+	// The score multiplies node and engine room: the node is 30 % used, so
+	// the empty node scores best; on that node "alt" (fewer peers) beats
+	// "default".
 	counts := map[Placement]int{}
 	for range 2000 {
 		pl, err := Pick(fleet, Request{}, rnd)
@@ -195,7 +196,8 @@ func TestPickWithSeveralEngines(t *testing.T) {
 		}
 		counts[pl]++
 	}
-	if counts[Placement{other.NodeID, DefaultEngineID}] <= counts[Placement{node.NodeID, "alt"}] {
+	if counts[Placement{other.NodeID, DefaultEngineID}] <= counts[Placement{node.NodeID, "alt"}] ||
+		counts[Placement{node.NodeID, "alt"}] <= counts[Placement{node.NodeID, DefaultEngineID}] {
 		t.Fatalf("distribution %v", counts)
 	}
 	// A node's max_peers is shared by all its engines.

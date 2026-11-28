@@ -273,7 +273,9 @@ func Delete(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engineID string, f
 	defer func() { _ = sp.Rollback(ctx) }()
 	if _, err := sp.Exec(ctx, `DELETE FROM ip_pools WHERE id = $1`, cur.ID); err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		// ON DELETE RESTRICT raises restrict_violation (23001); NO ACTION
+		// would raise foreign_key_violation (23503).
+		if errors.As(err, &pgErr) && (pgErr.Code == "23001" || pgErr.Code == "23503") {
 			return nil, ErrPoolHistory
 		}
 		return nil, err

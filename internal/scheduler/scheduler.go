@@ -148,10 +148,11 @@ func Eligible(c Candidate, r Request) bool {
 	return true
 }
 
-// score is the free share of the node and of the engine's pools, whichever
-// is smaller (higher is better).
+// score combines the free share of the node and of the engine's pools
+// (higher is better): equally loaded nodes still prefer their emptier
+// engine, and a nearly full pool weighs as much as a nearly full node.
 func score(c Candidate) float64 {
-	return min(1-float64(c.LivePeers)/float64(c.MaxPeers), 1-float64(c.EngineLivePeers)/float64(c.poolCapacity()))
+	return (1 - float64(c.LivePeers)/float64(c.MaxPeers)) * (1 - float64(c.EngineLivePeers)/float64(c.poolCapacity()))
 }
 
 // Placement is a chosen node and engine.

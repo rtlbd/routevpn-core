@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
@@ -850,5 +851,125 @@ func TestHeartbeatStoresEngine(t *testing.T) {
 	}
 	if got, _ := f.svc.AdminGet(f.ctx, f.boss, n.ID); got.Engine == nil || got.Engine.ListenPort != 443 || got.Engine.IPv4Subnet.String() != "10.9.0.0/16" {
 		t.Fatalf("engine after update: %+v", got.Engine)
+	}
+}
+
+func TestHeartbeatEngineSetsAndTiers(t *testing.T) {
+	f := newFixture(t)
+	n := f.node("sg-multi")
+	if len(n.Tiers) != 1 || n.Tiers[0] != nodes.DefaultTier {
+		t.Fatalf("default tiers: %v", n.Tiers)
+	}
+	e, _ := f.enrol(n.ID)
+	id := f.identity(e.Cert.Cert)
+	eng := func(engineID string, port uint32, v4, v6 string) nodes.EngineReport {
+		key := make([]byte, 32)
+		key[1] = byte(port)
+		return nodes.EngineReport{ID: engineID, Kind: nodes.EngineAmneziaWG, ServerPublicKey: key, ListenPort: port,
+			IPv4Subnet: v4, IPv6Subnet: v6, Params: map[string]string{"Jc": "4", "Jmin": "40", "Jmax": "70", "S1": "15", "S2": "35"}}
+	}
+	multi := func(es ...nodes.EngineReport) nodes.HeartbeatInput {
+		in := okBeat()
+		in.Capabilities = append(in.Capabilities, nodes.CapabilityEngines)
+		in.Engines = es
+		return in
+	}
+
+	// Without engines.v1, neither a list nor a named engine is accepted.
+	noCap := okBeat()
+	noCap.Engines = []nodes.EngineReport{eng("default", 51820, "10.8.1.0/24", "")}
+	if _, err := f.svc.Heartbeat(f.ctx, id, noCap); !errors.Is(err, nodes.ErrInvalidHeartbeat) {
+		t.Fatalf("engines without capability: %v", err)
+	}
+	named := okBeat()
+	one := eng("alt", 51820, "10.8.1.0/24", "")
+	named.Engine = &one
+	if _, err := f.svc.Heartbeat(f.ctx, id, named); !errors.Is(err, nodes.ErrInvalidHeartbeat) {
+		t.Fatalf("named engine without capability: %v", err)
+	}
+
+	// Invalid sets are refused as a whole, each for its own reason.
+	many := make([]nodes.EngineReport, nodes.MaxEngines+1)
+	for i := range many {
+		many[i] = eng(fmt.Sprintf("e%d", i), uint32(51000+i), fmt.Sprintf("10.%d.0.0/24", 100+i), "")
+	}
+	for name, c := range map[string]struct {
+		in   nodes.HeartbeatInput
+		want string
+	}{
+		"duplicate id":      {multi(eng("a", 51820, "10.8.1.0/24", ""), eng("a", 51821, "10.8.2.0/24", "")), "reported twice"},
+		"duplicate port":    {multi(eng("a", 51820, "10.8.1.0/24", ""), eng("b", 51820, "10.8.2.0/24", "")), "used by two engines"},
+		"overlapping v4":    {multi(eng("a", 51820, "10.8.0.0/16", ""), eng("b", 51821, "10.8.2.0/24", "")), "overlap"},
+		"overlapping v6":    {multi(eng("a", 51820, "10.8.1.0/24", "fd00::/64"), eng("b", 51821, "10.8.2.0/24", "fd00::/120")), "overlap"},
+		"v6 host bits":      {multi(eng("a", 51820, "10.8.1.0/24", "fd00::5/64")), "ipv6_subnet"},
+		"v6 too large":      {multi(eng("a", 51820, "10.8.1.0/24", "fd00::/48")), "ipv6_subnet"},
+		"v6 /128":           {multi(eng("a", 51820, "10.8.1.0/24", "fd00::/128")), "ipv6_subnet"},
+		"v4 as v6":          {multi(eng("a", 51820, "10.8.1.0/24", "10.9.0.0/24")), "ipv6_subnet"},
+		"mapped v6 address": {multi(eng("a", 51820, "10.8.1.0/24", "::ffff:10.0.0.0/120")), "ipv6_subnet"},
+		"bad engine id":     {multi(eng("Alt!", 51820, "10.8.1.0/24", "")), "engine_id must be"},
+		"v6 without v4":     {multi(eng("a", 51820, "", "fd00::/64")), "ipv4_subnet"},
+		"too many engines":  {multi(many...), "at most"},
+	} {
+		_, err := f.svc.Heartbeat(f.ctx, id, c.in)
+		if !errors.Is(err, nodes.ErrInvalidHeartbeat) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v (want %q)", name, err, c.want)
+		}
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_engines WHERE node_id = $1`, n.ID) != 0 {
+		t.Fatal("a refused engine set was stored")
+	}
+
+	// A valid set is stored; an engine missing from a later set is
+	// withdrawn, and coming back un-withdraws it. Two engines may swap
+	// ports in one heartbeat.
+	if _, err := f.svc.Heartbeat(f.ctx, id, multi(eng("default", 51820, "10.8.1.0/24", "fd86:ea04:1115::/64"),
+		eng("alt", 51821, "10.9.0.0/24", "fd00:9::/64"))); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.svc.AdminGet(f.ctx, f.boss, n.ID)
+	if err != nil || len(got.Engines) != 2 || got.Engine == nil || got.Engine.ID != "default" ||
+		got.Engine.IPv6Subnet.String() != "fd86:ea04:1115::/64" || got.Engines[0].ID != "alt" || got.Engines[0].WithdrawnAt != nil {
+		t.Fatalf("engines: %+v %v", got, err)
+	}
+	if _, err := f.svc.Heartbeat(f.ctx, id, multi(eng("default", 51821, "10.8.1.0/24", ""))); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = f.svc.AdminGet(f.ctx, f.boss, n.ID)
+	if got.Engines[0].ID != "alt" || got.Engines[0].WithdrawnAt == nil || got.Engine.WithdrawnAt != nil ||
+		got.Engine.ListenPort != 51821 || got.Engine.HasIPv6() {
+		t.Fatalf("withdrawal: alt %+v default %+v", got.Engines[0], got.Engine)
+	}
+	if _, err := f.svc.Heartbeat(f.ctx, id, multi(eng("default", 51820, "10.8.1.0/24", ""), eng("alt", 51821, "10.9.0.0/24", ""))); err != nil {
+		t.Fatalf("swap ports: %v", err)
+	}
+	got, _ = f.svc.AdminGet(f.ctx, f.boss, n.ID)
+	if got.Engines[0].WithdrawnAt != nil || got.Engines[0].ListenPort != 51821 || got.Engine.ListenPort != 51820 {
+		t.Fatalf("back again: %+v %+v", got.Engines[0], got.Engine)
+	}
+	// A heartbeat without engines keeps them as they are.
+	if _, err := f.svc.Heartbeat(f.ctx, id, okBeat()); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_engines WHERE node_id = $1 AND withdrawn_at IS NULL`, n.ID) != 2 {
+		t.Fatal("a heartbeat without engines withdrew them")
+	}
+	// The list view carries the engines too.
+	list, err := f.svc.AdminList(f.ctx, f.boss, nodes.Filter{})
+	if err != nil || len(list) != 1 || len(list[0].Engines) != 2 {
+		t.Fatalf("list engines: %v %v", list, err)
+	}
+
+	// Tiers: normalised (lower case, unique, sorted), validated, audited.
+	upd, err := f.svc.Update(f.ctx, f.boss, n.ID, nodes.Fields{Tiers: &[]string{" Premium", "standard", "premium"}})
+	if err != nil || len(upd.Tiers) != 2 || upd.Tiers[0] != "premium" || upd.Tiers[1] != "standard" {
+		t.Fatalf("tiers: %v %v", upd, err)
+	}
+	for name, tiers := range map[string][]string{
+		"empty": {}, "bad name": {"1st"}, "too long": {strings.Repeat("a", 33)},
+		"too many": strings.Split("a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q", ","),
+	} {
+		if _, err := f.svc.Update(f.ctx, f.boss, n.ID, nodes.Fields{Tiers: &tiers}); err == nil {
+			t.Errorf("tiers %s accepted", name)
+		}
 	}
 }

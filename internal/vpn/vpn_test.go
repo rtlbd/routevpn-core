@@ -46,8 +46,10 @@ func (allow) Hit(context.Context, ratelimit.Rule, string) (ratelimit.Decision, e
 
 // fakeAgent is an in-memory Agent behind the command mailbox interface.
 type fakeAgent struct {
-	mu      sync.Mutex
-	peers   map[uuid.UUID]map[string]uint64 // node -> peer -> generation
+	mu    sync.Mutex
+	peers map[uuid.UUID]map[string]uint64 // node -> peer -> generation
+	// sent is the last definition of each peer (EnsurePeer or Reconcile).
+	sent    map[string]*agentv1.Peer
 	offline atomic.Bool
 	reject  atomic.Bool
 	calls   atomic.Int64
@@ -58,7 +60,16 @@ type fakeAgent struct {
 	beforeEnsure func()
 }
 
-func newFakeAgent() *fakeAgent { return &fakeAgent{peers: map[uuid.UUID]map[string]uint64{}} }
+func newFakeAgent() *fakeAgent {
+	return &fakeAgent{peers: map[uuid.UUID]map[string]uint64{}, sent: map[string]*agentv1.Peer{}}
+}
+
+// lastSent returns the last definition of a peer the Agent received.
+func (a *fakeAgent) lastSent(peerID uuid.UUID) *agentv1.Peer {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.sent[peerID.String()]
+}
 
 func (a *fakeAgent) Execute(_ context.Context, nodeID uuid.UUID, _ string, msg *agentv1.ConnectResponse) (*agentv1.CommandResult, error) {
 	a.calls.Add(1)
@@ -89,6 +100,7 @@ func (a *fakeAgent) Execute(_ context.Context, nodeID uuid.UUID, _ string, msg *
 	switch c := msg.GetCommand().(type) {
 	case *agentv1.ConnectResponse_EnsurePeer:
 		p := c.EnsurePeer.GetPeer()
+		a.sent[p.GetPeerId()] = p
 		if g := node[p.GetPeerId()]; g < p.GetGeneration() {
 			node[p.GetPeerId()] = p.GetGeneration()
 		}
@@ -102,6 +114,7 @@ func (a *fakeAgent) Execute(_ context.Context, nodeID uuid.UUID, _ string, msg *
 		next := map[string]uint64{}
 		res := &agentv1.ReconcileResult{}
 		for _, p := range c.Reconcile.GetDesired() {
+			a.sent[p.GetPeerId()] = p
 			if _, had := node[p.GetPeerId()]; !had {
 				res.Created++
 			}

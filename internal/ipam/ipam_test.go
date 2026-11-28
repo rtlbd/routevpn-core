@@ -204,3 +204,148 @@ func TestSetPool(t *testing.T) {
 		t.Fatalf("public prefix: %v", err)
 	}
 }
+
+// allocateV6 allocates an IPv4 and an IPv6 address and records a live
+// dual-stack peer for them.
+func (f *fixture) allocateV6(pool4, pool6 uuid.UUID) (netip.Prefix, uuid.UUID, error) {
+	var addr6 netip.Prefix
+	var peerID uuid.UUID
+	err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		addr4, err := ipam.Allocate(f.ctx, tx, pool4)
+		if err != nil {
+			return err
+		}
+		if addr6, err = ipam.Allocate(f.ctx, tx, pool6); err != nil {
+			return err
+		}
+		var deviceID, keyID uuid.UUID
+		if err := tx.QueryRow(f.ctx, `INSERT INTO devices (user_id, name, platform) VALUES ($1, 'd', 'linux') RETURNING id`, f.userID).Scan(&deviceID); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(f.ctx, `INSERT INTO device_keys (device_id, public_key) VALUES ($1, decode(md5(random()::text) || md5(random()::text), 'hex')) RETURNING id`, deviceID).Scan(&keyID); err != nil {
+			return err
+		}
+		return tx.QueryRow(f.ctx, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address, pool_v6_id, address_v6)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`, f.userID, deviceID, keyID, f.nodeID, pool4, addr4, pool6, addr6).Scan(&peerID)
+	})
+	return addr6, peerID, err
+}
+
+func (f *fixture) set(engineID, cidr string) (*ipam.Pool, error) {
+	var p *ipam.Pool
+	err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		var err error
+		p, _, err = ipam.Set(f.ctx, tx, f.nodeID, engineID, netip.MustParsePrefix(cidr), f.userID)
+		return err
+	})
+	return p, err
+}
+
+func (f *fixture) del(engineID string, family int) error {
+	return pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		_, err := ipam.Delete(f.ctx, tx, f.nodeID, engineID, family)
+		return err
+	})
+}
+
+func TestIPv6PoolsEnginesOverlapAndDeletion(t *testing.T) {
+	f, p4 := newFixture(t, "10.20.0.0/24")
+	p6, err := f.set("default", "fd20::/120")
+	if err != nil || p6.Family != ipam.IPv6 || p6.EngineID != "default" {
+		t.Fatalf("v6 pool: %+v %v", p6, err)
+	}
+	// Lowest free, skipping ::0 (network) and ::1 (server); a gap is reused.
+	var ids []uuid.UUID
+	for i, want := range []string{"fd20::2/128", "fd20::3/128", "fd20::4/128"} {
+		addr, id, err := f.allocateV6(p4.ID, p6.ID)
+		if err != nil || addr.String() != want {
+			t.Fatalf("v6 allocation %d: %s %v", i, addr, err)
+		}
+		ids = append(ids, id)
+	}
+	if _, err := f.pool.Exec(f.ctx, `DELETE FROM vpn_peers WHERE id = $1`, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if addr, _, err := f.allocateV6(p4.ID, p6.ID); err != nil || addr.String() != "fd20::3/128" {
+		t.Fatalf("gap reuse: %s %v", addr, err)
+	}
+	// Quarantine: a revoked address stays unavailable for a day.
+	f.revoke(ids[0], "1 hour")
+	if addr, _, err := f.allocateV6(p4.ID, p6.ID); err != nil || addr.String() != "fd20::5/128" {
+		t.Fatalf("quarantined address reused: %s %v", addr, err)
+	}
+	if live, q, err := ipam.Usage(f.ctx, f.pool, p6); err != nil || live != 3 || q != 1 { // ::3 (reused), ::4, ::5 live; ::2 quarantined
+		t.Fatalf("v6 usage live %d quarantined %d %v", live, q, err)
+	}
+	// Exhaustion of a /120 (254 peer addresses): fill the rest directly.
+	if _, err := f.pool.Exec(f.ctx, `
+		INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address, pool_v6_id, address_v6, status)
+		SELECT p.user_id, p.device_id, p.device_key_id, p.node_id, p.pool_id, p.address, p.pool_v6_id,
+		       set_masklen('fd20::'::inet + g, 128), 'failed'
+		FROM vpn_peers p, generate_series(6, 255) g WHERE p.id = $1`, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.allocateV6(p4.ID, p6.ID); !errors.Is(err, ipam.ErrPoolExhausted) {
+		t.Fatalf("v6 exhaustion: %v", err)
+	}
+
+	// Pools of one node never overlap, across engines and families.
+	if _, err := f.set("alt", "10.20.0.0/25"); !errors.Is(err, ipam.ErrPoolOverlap) {
+		t.Fatalf("v4 overlap across engines: %v", err)
+	}
+	if _, err := f.set("alt", "fd20::/120"); !errors.Is(err, ipam.ErrPoolOverlap) {
+		t.Fatalf("v6 overlap across engines: %v", err)
+	}
+	alt, err := f.set("alt", "10.21.0.0/24")
+	if err != nil || alt.EngineID != "alt" {
+		t.Fatalf("second engine pool: %+v %v", alt, err)
+	}
+	if list, err := ipam.List(f.ctx, f.pool, f.nodeID); err != nil || len(list) != 3 {
+		t.Fatalf("list: %v %v", list, err)
+	}
+
+	// Deletion: refused while live peers use the pool; an IPv4 pool that
+	// earlier peers used is kept; an unused one goes.
+	if err := f.del("default", ipam.IPv6); !errors.Is(err, ipam.ErrPoolInUse) {
+		t.Fatalf("delete a live v6 pool: %v", err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_peers SET status = 'revoked', revoke_reason = 'disconnected', revoke_requested_at = now(), revoked_at = now()
+		WHERE pool_id = $1 AND status IN ('provisioning', 'active')`, p4.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The finished peers keep their IPv6 addresses as history; the pool
+	// reference is cleared.
+	if err := f.del("default", ipam.IPv6); err != nil {
+		t.Fatalf("delete an unused v6 pool: %v", err)
+	}
+	var kept, refs int
+	_ = f.pool.QueryRow(f.ctx, `SELECT count(address_v6), count(pool_v6_id) FROM vpn_peers WHERE pool_id = $1`, p4.ID).Scan(&kept, &refs)
+	if kept == 0 || refs != 0 {
+		t.Fatalf("history after deleting the v6 pool: %d addresses, %d references", kept, refs)
+	}
+	if err := f.del("default", ipam.IPv4); !errors.Is(err, ipam.ErrPoolHistory) {
+		t.Fatalf("delete a v4 pool with history: %v", err)
+	}
+	if err := f.del("alt", ipam.IPv4); err != nil {
+		t.Fatalf("delete an unused v4 pool: %v", err)
+	}
+	if err := f.del("alt", ipam.IPv4); !errors.Is(err, ipam.ErrNoPool) {
+		t.Fatalf("delete twice: %v", err)
+	}
+}
+
+// TestLiveIPv6AddressNeedsItsPool: the database refuses to clear the IPv6
+// pool of a live peer, whatever the application does.
+func TestLiveIPv6AddressNeedsItsPool(t *testing.T) {
+	f, p4 := newFixture(t, "10.22.0.0/24")
+	p6, err := f.set("default", "fd22::/120")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.allocateV6(p4.ID, p6.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `DELETE FROM ip_pools WHERE id = $1`, p6.ID); err == nil {
+		t.Fatal("deleted the IPv6 pool of a live peer")
+	}
+}
