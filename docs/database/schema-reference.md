@@ -1819,6 +1819,8 @@ Indexes:
 |---|---|---|
 | `vpn_peers_live_address_v6_uq` | UNIQUE `(pool_v6_id, address_v6)` WHERE `address_v6 IS NOT NULL` and live | no duplicate IPv6 addresses |
 | `vpn_peers_pool_v6_released_idx` | `(pool_v6_id, address_v6)` WHERE `address_v6 IS NOT NULL` and `revoked` or `failed` | IPv6 quarantine |
+| `vpn_peers_node_released_idx` | `(node_id, address)` WHERE `revoked` or `failed` | IPAM quarantine per node and address, across pools |
+| `vpn_peers_node_v6_released_idx` | `(node_id, address_v6)` WHERE `address_v6 IS NOT NULL` and `revoked` or `failed` | IPv6 quarantine per node and address |
 | `vpn_peers_engine_live_idx` | `(node_id, engine_id)` over live statuses | per-engine capacity counts |
 
 ### `vpn_nodes` (changed)

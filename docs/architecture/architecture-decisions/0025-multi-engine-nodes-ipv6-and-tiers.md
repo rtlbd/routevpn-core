@@ -46,8 +46,12 @@ clients could not be verified in the gate.
    heartbeat (`HeartbeatRequest.engines`, protocol v1, additive). An Agent
    without it reports one engine, stored as `default`, so old Agents keep
    working unchanged. A non-default id or a list without the capability is
-   refused. An engine missing from a report is marked `withdrawn_at`, not
-   deleted, because peers still refer to it.
+   refused. An engine missing from a report is marked `withdrawn_at`. It is
+   kept while peers or pools refer to it, and deleted otherwise, so a node
+   cannot grow the table without bound. For an Agent without `engines.v1`
+   (one that was downgraded), a reconciliation leaves out peers of other
+   engines: such an Agent would put them on its only engine with another
+   engine's addresses.
 2. **IP pools are per `(node, engine, family)`.** IPv4 pools stay private
    ranges. IPv6 pools must be inside `fd00::/8` with a prefix length of
    `/64` to `/120`. Pools of one node may not overlap, checked in Go under the

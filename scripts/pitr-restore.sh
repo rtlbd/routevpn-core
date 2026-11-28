@@ -126,14 +126,24 @@ fi
 
 ts=$(date -u +%Y%m%dt%H%M%Sz)
 aside=/var/lib/postgresql/19/pre_pitr_$ts
-swapped='' recovered=''
+swapping='' swapped='' recovered=''
+fenced=()
 on_exit() {
   status=$?
   [ "$status" -eq 0 ] && return
   if [ -n "$recovered" ]; then
     echo "pitr-restore: the database was recovered, but a later step failed (see above); fix it and run the rest by hand" >&2
   elif [ -z "$swapped" ]; then
+    # The swap step puts the previous data directory back when rebuilding
+    # fails; check that it did before saying nothing changed.
+    if [ -n "$swapping" ] && ! dc run --rm --no-deps -T --entrypoint sh "$pgsvc" -c \
+      '[ -s "$PGDATA/PG_VERSION" ] && [ ! -e "$PGDATA/recovery.signal" ] && [ ! -e "$1" ]' -- "$aside" >/dev/null 2>&1; then
+      echo "pitr-restore: rebuilding the data directory failed and the previous one may not be in place: check $aside" >&2
+      echo "  and the data directory before starting anything. The stack was left stopped." >&2
+      return
+    fi
     echo "pitr-restore: failed before the data directory was replaced; nothing changed. Starting the stack again." >&2
+    for n in "${fenced[@]}"; do pg_unfence "$n" || true; done
     dc up -d >/dev/null 2>&1 || echo "pitr-restore: could not start the stack; run: docker compose up -d" >&2
   else
     echo "pitr-restore: failed after the data directory was replaced. The previous one is $aside." >&2
@@ -176,13 +186,18 @@ fi
 for n in "${others[@]}"; do
   echo "pitr-restore: fencing $n; it is rebuilt as the standby afterwards"
   pg_fence "$n"
+  fenced+=("$n")
 done
+swapping=1
 # shellcheck disable=SC2086 # the chain is a list of backup ids
 dc run --rm --no-deps -T --entrypoint sh -e RECOVERY_CONF="$recovery_conf" "$pgsvc" -c '
   set -eu
   aside=$1; shift
   data=$PGDATA
   mv "$data" "$aside"
+  # On any failure from here on, put the previous data directory back.
+  trap '\''rc=$?; if [ "$rc" -ne 0 ]; then rm -rf "$data" && mv "$aside" "$data" &&
+    echo "pitr-restore: rebuilding failed; the previous data directory is back in place" >&2; fi'\'' EXIT
   install -d -o postgres -g postgres -m 700 "$data"
   set -- $(for id in "$@"; do printf "/archive/base/%s " "$id"; done)
   if [ $# -eq 1 ]; then
@@ -194,6 +209,7 @@ dc run --rm --no-deps -T --entrypoint sh -e RECOVERY_CONF="$recovery_conf" "$pgs
   gosu postgres rm -f "$data/backup_manifest" "$data/postmaster.pid"
   printf "%s\n" "$RECOVERY_CONF" | gosu postgres tee -a "$data/postgresql.auto.conf" >/dev/null
   gosu postgres touch "$data/recovery.signal"
+  trap - EXIT
 ' -- "$aside" $chain
 swapped=1
 echo "pitr-restore: data directory rebuilt; the previous one is $aside"
@@ -224,6 +240,16 @@ reached=$(psql_owner -c "SELECT max(occurred_at) FROM audit_logs")
 echo "pitr-restore: recovered to timeline $timeline; newest audit record $reached"
 
 recovered=1
+# Backups that finished after the target belong to the abandoned timeline:
+# a later restore must not pick them. They are moved aside, not deleted.
+if [ -n "$target" ]; then
+  mapfile -t superseded < <(awk -v t="$target_epoch" '$4 > t { print $1 }' <<<"$backups")
+  if [ "${#superseded[@]}" -gt 0 ]; then
+    dc exec -T -u postgres "$pgsvc" sh -c 'd=/archive/base/superseded-$1; shift; mkdir -p "$d"
+      for id; do mv "/archive/base/$id" "/archive/base/$id.json" "$d/"; done' -- "$ts" "${superseded[@]}"
+    echo "pitr-restore: moved ${#superseded[@]} backup(s) of the abandoned timeline to /archive/base/superseded-$ts"
+  fi
+fi
 # A fenced node holds the abandoned timeline and cannot follow the restored
 # one (it stops at start); rebuild it before anything that depends on it.
 for n in "${others[@]}"; do

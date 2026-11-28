@@ -80,10 +80,17 @@ Rules:
    the IPv4 pool, the IPv6 pool.
 2. It returns the lowest offset from 2 upward whose address is not held.
    An address is held if:
-   - a live peer (`provisioning`, `active`, `revoking`) uses it, or
-   - a `revoked` or `failed` peer released it less than **24 h** ago
-     (quarantine). The release time is `revoked_at`, or for failed peers
-     `updated_at`.
+   - a live peer (`provisioning`, `active`, `revoking`) of the pool uses it,
+     or
+   - a `revoked` or `failed` peer **anywhere on the node** released it less
+     than **24 h** ago (quarantine). The release time is `revoked_at`, or for
+     failed peers `updated_at`. Quarantine is per node and address, not per
+     pool: a pool deleted and created again, or a prefix moved to another
+     engine of the node, does not hand out an address whose old peer may
+     still be on the engine (3x-ui enforces uniqueness per instance). Only
+     addresses inside the pool's current prefix count, so peers from before
+     a renumbering are ignored (and their IPv6 offsets, which can exceed
+     64 bits, are never computed).
 
    An IPv6 pool is too large to enumerate. Only offset 2 and the offsets
    just above held addresses are candidates, which gives the same result:
@@ -112,6 +119,8 @@ address until the device is placed again.
 `internal/ipam/ipam_test.go` covers:
 - prefix validation for both families (`TestParsePrefix`);
 - lowest-free order, quarantine and its expiry, exhaustion
+- quarantine across pools of a node, and allocation after renumbering an
+  IPv6 pool far away (`TestQuarantineSpansThePoolsOfANode`)
   (`TestAllocateLowestFreeQuarantineAndExhaustion`);
 - 20 concurrent allocations that must all be unique
   (`TestConcurrentAllocationIsUnique`);

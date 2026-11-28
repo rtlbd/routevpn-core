@@ -56,7 +56,11 @@ two 3x-ui AmneziaWG inbounds with different ports, subnets or obfuscation
   enforces address uniqueness across the whole instance). An invalid set
   is refused as a whole, and the stored engines are kept.
 - **Withdrawal.** An engine missing from a heartbeat's set is withdrawn
-  (`withdrawn_at`). It keeps its row and history but gets no new peers.
+  (`withdrawn_at`). It keeps its row while a peer (live or finished) or an
+  administrator's pool refers to it, but gets no new peers. A withdrawn
+  engine nothing refers to is deleted, so a node cannot grow the table by
+  reporting ever new engine ids (tested: 20 heartbeats with 16 new ids each
+  leave the latest 16 plus the referenced ones).
   Reporting it again clears `withdrawn_at`. Two engines may swap listen
   ports in one heartbeat. A heartbeat with no engine at all keeps the
   stored engines as they are.

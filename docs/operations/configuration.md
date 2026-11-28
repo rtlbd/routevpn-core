@@ -367,7 +367,9 @@ refuses to start the overlay while a required secret is missing.
 | `HA_API_REPLICAS` | `2` | | Replicas of `api` |
 | `HA_WORKER_REPLICAS` | `2` | | Replicas of `worker` |
 | `HA_NODEGW_REPLICAS` | `2` | | Replicas of `nodegw` |
-| `HA_AGENTS_SUBNET` | `10.247.43.0/27` | IPv4 CIDR | Fixed subnet of the `agents` network that `nodegw-lb` and the gateways share. The gateways get it as `NODEGW_PROXY_PROTOCOL_FROM`. Change it if it overlaps a network of the host. |
+| `HA_AGENTS_SUBNET` | `10.247.43.0/27` | IPv4 CIDR | Fixed subnet of the `agents` network that `nodegw-lb` and the gateways share. Change it (with the next two) if it overlaps a network of the host. |
+| `HA_AGENTS_DYNAMIC_RANGE` | `10.247.43.0/28` | IPv4 CIDR inside the subnet | The range Docker assigns container addresses from; `HA_NODEGW_LB_ADDRESS` must be outside it. |
+| `HA_NODEGW_LB_ADDRESS` | `10.247.43.30` | IPv4 address in the subnet | `nodegw-lb`'s fixed address. The gateways get `<address>/32` as `NODEGW_PROXY_PROTOCOL_FROM`: a PROXY header is accepted (and required) from it only, not from the host's bridge address or other containers. |
 
 The overlay also gives every service a two-host `DATABASE_URL`
 (`postgres` and `postgres-standby`, `target_session_attrs=read-write`,

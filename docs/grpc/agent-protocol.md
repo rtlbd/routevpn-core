@@ -109,10 +109,13 @@ all of them in `engines`. When `engines` is non-empty it replaces
   `default`, without `engines.v1` is refused with `INVALID_ARGUMENT`. The
   Core places peers on engines other than `default` only while the Agent
   advertises `engines.v1`: an older Agent would ignore `Peer.engine_id` and put every
-  peer on its one inbound.
+  peer on its one inbound. For the same reason, a `Reconcile` to an Agent
+  without `engines.v1` (for example after a downgrade) contains only the
+  `default` engine's peers, so the Agent removes the others; their devices
+  are placed again on their next connect.
 - **Withdrawal.** An engine missing from a heartbeat's set is withdrawn:
-  it gets no new peers, and its history is kept. Reporting it again
-  restores it.
+  it gets no new peers. It is kept while peers or pools refer to it, and
+  deleted otherwise. Reporting it again restores it.
 - **Peers.** Each `Peer` carries `engine_id`, empty for `default`.
   `allowed_ips` holds one IPv4 `/32`, then one IPv6 `/128` on a
   dual-stack engine, inside that engine's subnets. The Agent applies them

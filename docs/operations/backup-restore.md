@@ -91,9 +91,19 @@ scripts/pitr-restore.sh --latest                                  # replay every
    timeline.
 6. The script resets the recovery settings, runs migrate, starts the stack
    and verifies the audit chain.
-7. **If recovery fails** (for example, a target after the end of the
-   archive), it stops and prints how to put the previous data directory
-   back.
+7. **If rebuilding the data directory fails** (a damaged backup, a full
+   disk), the previous one is put back and the stack started again; the
+   script checks that before saying nothing changed. **If recovery fails**
+   (for example, a target after the end of the archive), it stops and
+   prints how to put the previous data directory back.
+8. After a restore to a time, backups that finished after the target
+   belong to the abandoned timeline: they are moved to
+   `/archive/base/superseded-<ts>/` so that a later restore cannot pick
+   them. Remove them by hand when they are no longer needed.
+
+A WAL file in the archive that cannot be decompressed **stops recovery
+with an error** (`restore-wal.sh` exits 126): it is not treated as the end
+of the archive, which would silently drop everything after it.
 
 **Afterwards** (as after a logical restore):
 - take a new full backup: the timeline is new;
@@ -218,6 +228,9 @@ stack (`archive_timeout` 60 s for the drill):
 | Archive failure (archive directory made unwritable) | `pg_stat_archiver` failures rose and the metrics showed them; archiving recovered once fixed |
 | Two backups started in the same second | One succeeded, the other refused (names reserved atomically) |
 | `pitr-prune.sh --keep-full 1` | Older chains removed; the WAL archive went from 23 to 8 segments; timeline history files kept |
+| Review fixes, inside the HA topology: a restore to a time with a later backup taken from the standby | 35 s; the 40 writes before the target kept, the 24 after it absent; the standby's backup recorded on the primary and moved to `superseded-<ts>`; standby rebuilt |
+| A corrupt WAL file in the archive | `restore-wal.sh` exits 126 (fatal to recovery) with no partial file left; a missing file still exits 1 |
+| Rebuilding the data directory fails (a backup made unreadable) | The previous data directory was put back, the stack started again, the audit log unchanged (same rows, same newest id), the fenced standby unmarked and streaming |
 | `--latest` inside the HA topology, with writes after the base backup | **35 s**; all 60 acknowledged writes present; the other node rebuilt as standby; audit chain (2 449 records) verified |
 
 The **RPO is `archive_timeout`** (5 minutes by default), as long as the

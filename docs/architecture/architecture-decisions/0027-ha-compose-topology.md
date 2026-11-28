@@ -33,7 +33,8 @@ A compose overlay, `compose.ha.yaml`, on top of `compose.yaml`:
      they can swap roles.
    - `scripts/ha-failover.sh` **fences** the old primary: it stops it and
      writes `standby.signal`, so even `docker compose up` brings it back
-     read-only. Then it promotes the standby.
+     read-only, and a fence mark, so that a later failover refuses to
+     promote it before it is rebuilt. Then it promotes the standby.
    - `scripts/ha-rebuild-standby.sh` turns any non-primary node into the
      standby of the current primary.
    - An **empty data directory next to a running peer is refused** at start,
@@ -57,7 +58,7 @@ A compose overlay, `compose.ha.yaml`, on top of `compose.yaml`:
      a POST, PATCH or LOCK.
    - `nodegw-lb` is an nginx stream (layer 4) balancer. TLS stays end to end
      between the Agent and the gateway. It sends a **PROXY protocol**
-     header, which the gateways require from the balancer's fixed subnet
+     header, which the gateways require from the balancer's fixed address
      (`NODEGW_PROXY_PROTOCOL_FROM`) and refuse from everyone else, so the
      Agent's address cannot be spoofed.
    - Prometheus discovers every replica through DNS.

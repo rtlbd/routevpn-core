@@ -2,7 +2,7 @@
 # Promotes the PostgreSQL standby of the HA overlay to primary
 # (compose.ha.yaml; docs/operations/high-availability.md#postgresql-failover).
 #
-#   COMPOSE_FILES="-f compose.yaml -f compose.ha.yaml" scripts/ha-failover.sh [--yes]
+#   COMPOSE_FILES="-f compose.yaml -f compose.ha.yaml" scripts/ha-failover.sh [--yes] [--force]
 #
 # Steps:
 #   1. find the standby (the running node in recovery) and show how far it
@@ -20,15 +20,21 @@
 #
 # Afterwards: scripts/ha-rebuild-standby.sh <old primary> makes it the new
 # standby.
+#
+# A node fenced by an earlier failover and never rebuilt is refused: its
+# data stopped at that failover. --force promotes it anyway (only when its
+# data is known to be the newest that exists).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-yes=''
-case ${1:-} in
-  --yes) yes=1 ;;
-  '') ;;
-  *) echo "usage: scripts/ha-failover.sh [--yes]" >&2; exit 2 ;;
-esac
+yes='' force=''
+for a in "$@"; do
+  case $a in
+    --yes) yes=1 ;;
+    --force) force=1 ;;
+    *) echo "usage: scripts/ha-failover.sh [--yes] [--force]" >&2; exit 2 ;;
+  esac
+done
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
 # shellcheck source=scripts/lib/postgres.sh
@@ -48,6 +54,14 @@ for n in "${nodes[@]}"; do
 done
 [ -n "$target" ] || { echo "ha-failover: no running standby to promote" >&2; exit 1; }
 for n in "${nodes[@]}"; do [ "$n" = "$target" ] || old=$n; done
+if fenced=$(pg_fenced "$target"); then
+  if [ -z "$force" ]; then
+    echo "ha-failover: $target was fenced at $fenced and not rebuilt since: its data ends there, so promoting it would lose" \
+      "everything written after. Bring back the node holding the newest data, or pass --force if $target holds it." >&2
+    exit 1
+  fi
+  log "WARNING: promoting $target, fenced at $fenced (--force)"
+fi
 
 dc exec -T "$target" sh -c 'psql -X -At -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F " " -c "
   SELECT '\''replayed up to '\'' || coalesce(pg_last_wal_replay_lsn()::text, '\''-'\'') ||

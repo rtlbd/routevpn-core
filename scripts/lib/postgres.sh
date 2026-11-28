@@ -55,13 +55,29 @@ pg_target() {
 
 # pg_fence SERVICE stops the node and marks its cluster as a standby
 # (standby.signal), so that it can never start again as a second read-write
-# primary, even after "docker compose up". Harmless on a standby.
+# primary, even after "docker compose up". It also leaves routevpn.fenced:
+# the node's data may be behind or diverged, so ha-failover.sh refuses to
+# promote it until it is rebuilt (a rebuild starts from a fresh copy).
+# Harmless on a standby.
 pg_fence() {
   dc --progress quiet stop "$1"
   dc --progress quiet run --rm --no-deps -T --entrypoint sh "$1" -c '
     d=${PGDATA:?}
     if [ -s "$d/PG_VERSION" ]; then
       touch "$d/standby.signal"
-      chown postgres:postgres "$d/standby.signal"
+      date -u +%Y-%m-%dT%H:%M:%SZ > "$d/routevpn.fenced"
+      chown postgres:postgres "$d/standby.signal" "$d/routevpn.fenced"
     fi' >/dev/null
+}
+
+# pg_unfence SERVICE removes the mark pg_fence left, for a node fenced
+# moments ago whose data did not change after all (standby.signal stays).
+pg_unfence() {
+  dc --progress quiet run --rm --no-deps -T --entrypoint sh "$1" -c 'rm -f "$PGDATA/routevpn.fenced"' >/dev/null
+}
+
+# pg_fenced SERVICE prints when the running node was fenced, or fails if it
+# was not.
+pg_fenced() {
+  dc exec -T "$1" sh -c 'cat "$PGDATA/routevpn.fenced"' 2>/dev/null
 }

@@ -214,9 +214,9 @@ services:
     ports: !reset []
     environment:
       <<: [*ha-app-db, *ha-valkey]
-      # Only nodegw-lb shares the agents network with the gateways; its
-      # connections must carry a PROXY header, everyone else's must not.
-      NODEGW_PROXY_PROTOCOL_FROM: ${HA_AGENTS_SUBNET:-10.247.43.0/27}
+      # Only nodegw-lb's fixed address may (and must) send a PROXY header;
+      # from any other address one is refused.
+      NODEGW_PROXY_PROTOCOL_FROM: ${HA_NODEGW_LB_ADDRESS:-10.247.43.30}/32
     depends_on: *ha-sentinels-healthy
 
   nodegw-lb:
@@ -227,7 +227,9 @@ services:
       - "${NODEGW_BIND:-127.0.0.1}:${NODEGW_PORT:-9443}:9443"
     volumes:
       - ./configs/nginx/nodegw-lb.conf:/etc/nginx/nginx.conf:ro
-    networks: [agents]
+    networks:
+      agents:
+        ipv4_address: ${HA_NODEGW_LB_ADDRESS:-10.247.43.30}
     read_only: true
     tmpfs: ["/tmp", "/var/cache/nginx"]
     cap_drop: [ALL]
@@ -242,11 +244,14 @@ services:
 
 networks:
   agents:
-    # A fixed subnet: the gateways trust PROXY headers from it only. Change
-    # HA_AGENTS_SUBNET if it overlaps a network of the host.
+    # A fixed subnet, so that nodegw-lb has a fixed address
+    # (HA_NODEGW_LB_ADDRESS, outside the range Docker assigns from): the
+    # gateways trust PROXY headers from that address only. If the subnet
+    # overlaps a network of the host, change all three together.
     ipam:
       config:
         - subnet: ${HA_AGENTS_SUBNET:-10.247.43.0/27}
+          ip_range: ${HA_AGENTS_DYNAMIC_RANGE:-10.247.43.0/28}
 
 volumes:
   pgdata-standby: {}

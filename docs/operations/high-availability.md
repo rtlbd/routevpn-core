@@ -42,8 +42,17 @@ export COMPOSE_FILES="-f compose.yaml -f compose.ha.yaml"   # for scripts/*.sh
   the `routevpn_replicator` role, which the clone creates). It then streams;
   when streaming is not enough, it reads the shared WAL archive.
 - **Switching an existing stack to the overlay** changes the `agents`
-  network's subnet (`HA_AGENTS_SUBNET`, default `10.247.43.0/27`). Run
+  network's subnet (`HA_AGENTS_SUBNET`, default `10.247.43.0/27`, with
+  `nodegw-lb` at `HA_NODEGW_LB_ADDRESS`, `10.247.43.30`). Run
   `docker compose down` first (without `-v`), then `up` with both files.
+- **The replication password** is kept in
+  `/var/lib/postgresql/.pgpass-replication` (mode 600) on each node's
+  volume, outside the data directory, so it is never copied into base
+  backups or the WAL archive. `primary_conninfo` names the file.
+- **Restrict the published gateway port** to the nodes' addresses with the
+  host firewall, as without the overlay ([deployment.md](deployment.md)).
+  `nodegw-lb` limits connections per address (1024) but cannot tell an idle
+  attacker from a slow Agent.
 - **Production:** add `deployments/compose.production.yaml` and set
   `NODEGW_BIND` (the balancer publishes the gateway port; its default is
   loopback).
@@ -84,9 +93,13 @@ guaranteed. They stay in the old node's data directory until it is rebuilt
 
    The script:
    - finds the running standby and shows how far it has replayed;
+   - refuses a standby that an earlier failover fenced and that was never
+     rebuilt: its data stopped there (`--force` overrides, only if it
+     really holds the newest data);
    - **fences** the other node: it stops it and writes `standby.signal`
-     into its data directory, so even `docker compose up` brings it back
-     read-only;
+     (and the mark `routevpn.fenced`) into its data directory, so even
+     `docker compose up` brings it back read-only, and a later failover
+     will not promote it;
    - promotes the standby and waits until it accepts writes (3.2–3.4 s in
      the drills).
 
@@ -124,7 +137,8 @@ coming back as a second, empty primary. Rebuild it:
 
 ### What the scripts refuse
 
-- `ha-failover.sh`: no running standby, or two standbys.
+- `ha-failover.sh`: no running standby, two standbys, or a standby fenced
+  earlier and not rebuilt (without `--force`).
 - `ha-rebuild-standby.sh`: the target is the primary, or no primary or two
   primaries are running.
 - The backup scripts (`POSTGRES_SERVICE` not set): no primary, or two.
@@ -137,6 +151,10 @@ with 2 of 3 Sentinels agreeing, they promote the replica. The API and the
 gateway follow through the Sentinels (`VALKEY_SENTINEL_MASTER`). A data node
 that restarts asks the Sentinels for the current primary and replicates
 from it.
+
+The application's Valkey user has no Pub/Sub channels: a message forged on
+Sentinel's `__sentinel__:hello` channel could otherwise make the Sentinels
+follow another "primary".
 
 Valkey keeps no data on disk. A primary that restarts **before** the
 Sentinels notice comes back empty, and its replica re-syncs that empty
@@ -155,14 +173,16 @@ business state).
 - **nodegw.** An Agent whose gateway dies reconnects through `nodegw-lb` to
   another replica. The stream marker (`vpn_node_status.stream_gateway`)
   moves with it (ADR-0019). The gateways require a PROXY header from
-  `HA_AGENTS_SUBNET` and refuse one from anywhere else, so the logged Agent
-  address cannot be spoofed.
+  `nodegw-lb`'s fixed address and refuse one from anywhere else, so the
+  logged Agent address cannot be spoofed.
 
 ## Backups and point-in-time recovery
 
 - **Backups.** `scripts/backup.sh`, `pitr-backup.sh` and `pitr-prune.sh`
   use the current primary (or `POSTGRES_SERVICE`). Both nodes write WAL and
-  base backups to the same `pgarchive` volume.
+  base backups to the same `pgarchive` volume. A base backup taken from the
+  standby (`POSTGRES_SERVICE=postgres-standby`) is recorded in `backup_runs`
+  on the primary.
 - **Point-in-time restore.** `scripts/pitr-restore.sh` restores into the
   primary.
   - It refuses a target node while another node is the primary.

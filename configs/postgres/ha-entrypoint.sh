@@ -19,14 +19,18 @@
 #           streamed with pg_basebackup.
 #
 # Passwords only travel in the environment (PGPASSWORD), never on a command
-# line. The replication password ends up in primary_conninfo in
-# postgresql.auto.conf, inside the data directory (mode 600).
+# line. The replication password is kept in a password file outside the data
+# directory ($PASSFILE, mode 600), which primary_conninfo names: it is never
+# copied into base backups, the WAL archive or moved-aside data directories.
 set -eu
 
 : "${PGDATA:?}"
 install -d -o postgres -g postgres -m 700 /archive /archive/wal /archive/base
 
 log() { echo "ha-entrypoint: $*" >&2; }
+
+# On the data volume, beside the data directory.
+PASSFILE=$(dirname "$(dirname "$PGDATA")")/.pgpass-replication
 
 # in_recovery HOST prints t or f, or fails when HOST does not answer.
 in_recovery() {
@@ -37,6 +41,11 @@ in_recovery() {
 clone() {
   src=${HA_CLONE_FROM:?HA_CLONE_FROM names the primary to clone}
   : "${POSTGRES_REPLICATION_USER:?}" "${POSTGRES_REPLICATION_PASSWORD:?}"
+  # The user name goes into primary_conninfo: a plain identifier only.
+  printf '%s' "$POSTGRES_REPLICATION_USER" | grep -Eq '^[a-z_][a-z0-9_]{0,62}$' || {
+    log "POSTGRES_REPLICATION_USER must be a lowercase identifier"
+    exit 1
+  }
   # Wait for the source (a new deployment starts both nodes together).
   i=0
   until pg_isready -q -h "$src" -t 3; do
@@ -62,20 +71,26 @@ SELECT format('CREATE ROLE %I', :'repl_user')
 SELECT format('ALTER ROLE %I WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD %L',
               :'repl_user', :'repl_password') \gexec
 SQL
+  # The password file (libpq format: \ and : escaped).
+  esc=$(printf '%s' "$POSTGRES_REPLICATION_PASSWORD" | sed 's/[\\:]/\\&/g')
+  (umask 077 && printf '*:*:*:%s:%s\n' "$POSTGRES_REPLICATION_USER" "$esc" > "$PASSFILE")
+  chown postgres:postgres "$PASSFILE"
   # Clone next to the data directory and rename it into place, so that a
   # failed clone never leaves a half-written cluster behind.
   tmp="$PGDATA.clone"
   rm -rf "$tmp"
   install -d -o postgres -g postgres -m 700 "$tmp"
   log "cloning from $src"
-  PGPASSWORD=$POSTGRES_REPLICATION_PASSWORD gosu postgres pg_basebackup -w -h "$src" \
-    -U "$POSTGRES_REPLICATION_USER" -D "$tmp" -X stream -R --checkpoint=fast
-  # A standby falls back to the shared WAL archive when streaming is not
-  # enough (it was down longer than wal_keep_size covers).
-  printf "restore_command = '/etc/routevpn/postgres/restore-wal.sh %%f %%p'\n" |
+  PGPASSFILE=$PASSFILE gosu postgres pg_basebackup -w -h "$src" \
+    -U "$POSTGRES_REPLICATION_USER" -D "$tmp" -X stream --checkpoint=fast
+  # Streaming from the source, with the password from the file. A standby
+  # falls back to the shared WAL archive when streaming is not enough (it
+  # was down longer than wal_keep_size covers).
+  printf "primary_conninfo = 'host=%s port=5432 user=%s passfile=%s application_name=%s'\nrestore_command = '/etc/routevpn/postgres/restore-wal.sh %%f %%p'\n" \
+    "$src" "$POSTGRES_REPLICATION_USER" "$PASSFILE" "$(hostname)" |
     gosu postgres tee -a "$tmp/postgresql.auto.conf" >/dev/null
+  gosu postgres touch "$tmp/standby.signal"
   rm -f "$tmp/backup_manifest"
-  [ -f "$tmp/standby.signal" ] || { log "pg_basebackup -R wrote no standby.signal"; exit 1; }
   if [ -e "$PGDATA" ]; then
     rmdir "$PGDATA" 2>/dev/null || { log "$PGDATA is not empty"; rm -rf "$tmp"; exit 1; }
   fi

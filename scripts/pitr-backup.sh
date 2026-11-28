@@ -89,8 +89,11 @@ info=$(pg '
 read -r bytes start_lsn finished_at <<<"$info"
 
 # Recorded in the database (migration 00022), so the worker can export the
-# last successful backup time and alert when backups stop.
-dc exec -T "$pgsvc" sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+# last successful backup time and alert when backups stop. On the primary,
+# also when the backup was taken from a standby (POSTGRES_SERVICE). The
+# backup is complete either way, so a failure here only warns.
+catalog=$(POSTGRES_SERVICE='' pg_primary 2>/dev/null) || catalog=$pgsvc
+if dc exec -T "$catalog" sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   -v kind="$1" -v label="$2" -v started="$3" -v finished="$4" -v bytes="$5" -v lsn="$6"' -- \
   "$kind" "$id" "$started_at" "$finished_at" "$bytes" "$start_lsn" <<'SQL'
 SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog \gset
@@ -99,4 +102,7 @@ INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes, start_lsn)
 VALUES (:'kind', :'label', :'started'::timestamptz, :'finished'::timestamptz, :'bytes'::bigint, :'lsn'::pg_lsn);
 \endif
 SQL
+then :; else
+  echo "pitr-backup: WARNING: the backup is complete but could not be recorded in backup_runs (RouteVPNBackupStale may fire)" >&2
+fi
 echo "pitr-backup: wrote /archive/base/$id ($bytes bytes, start $start_lsn, $(( $(date +%s) - start ))s)"
