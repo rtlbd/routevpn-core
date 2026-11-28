@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"time"
 
 	"github.com/valkey-io/valkey-go"
 
@@ -34,8 +35,26 @@ func ClientOption(cfg config.ValkeyConfig, clientName string) valkey.ClientOptio
 	if cfg.TLS {
 		opt.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, ServerName: cfg.TLSServerName}
 	}
+	if cfg.SentinelMaster != "" {
+		// InitAddress then lists the Sentinels. The client follows
+		// +switch-master events and, because one missed event would bind it
+		// to a demoted primary, also re-checks the topology periodically.
+		opt.Sentinel = valkey.SentinelOption{
+			MasterSet:               cfg.SentinelMaster,
+			Username:                cfg.SentinelUsername,
+			Password:                cfg.SentinelPassword.Reveal(),
+			ClientName:              clientName,
+			Dialer:                  net.Dialer{Timeout: cfg.DialTimeout},
+			TLSConfig:               opt.TLSConfig,
+			TopologyRefreshInterval: SentinelRefresh,
+		}
+	}
 	return opt
 }
+
+// SentinelRefresh is how often a Sentinel client re-checks which server is
+// the primary (in addition to failover events).
+const SentinelRefresh = 5 * time.Second
 
 // Connect creates a Valkey client, retrying until the startup dependency
 // timeout elapses. valkey-go reconnects automatically after startup.
@@ -56,7 +75,8 @@ func Connect(ctx context.Context, cfg config.Config, clientName string, log *slo
 	if err != nil {
 		return nil, err
 	}
-	log.Info("connected to valkey", slog.String("addrs", strings.Join(cfg.Valkey.Addrs, ",")), slog.Bool("tls", cfg.Valkey.TLS))
+	log.Info("connected to valkey", slog.String("addrs", strings.Join(cfg.Valkey.Addrs, ",")), slog.Bool("tls", cfg.Valkey.TLS),
+		slog.String("sentinel_master", cfg.Valkey.SentinelMaster))
 	return client, nil
 }
 

@@ -53,11 +53,11 @@ var ErrPeerNotFound = errors.New("provisioning: peer not found")
 
 // Peer is one device key configured on one node.
 type Peer struct {
-	ID                uuid.UUID
-	UserID            uuid.UUID
-	DeviceID          uuid.UUID
-	DeviceKeyID       uuid.UUID
-	NodeID            uuid.UUID
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	DeviceID    uuid.UUID
+	DeviceKeyID uuid.UUID
+	NodeID      uuid.UUID
 	// EngineID is the node's engine the peer lives on ("default" for an
 	// Agent with one engine).
 	EngineID string

@@ -61,11 +61,11 @@ type nodeView struct {
 	Tiers                   []string              `json:"tiers"`
 	// Engine is the "default" engine (kept for clients of a single engine);
 	// Engines lists every engine, withdrawn ones included.
-	Engine  *engineView  `json:"engine"`
-	Engines []engineView `json:"engines"`
-	CreatedBy               *uuid.UUID            `json:"created_by"`
-	CreatedAt               time.Time             `json:"created_at"`
-	UpdatedAt               time.Time             `json:"updated_at"`
+	Engine    *engineView  `json:"engine"`
+	Engines   []engineView `json:"engines"`
+	CreatedBy *uuid.UUID   `json:"created_by"`
+	CreatedAt time.Time    `json:"created_at"`
+	UpdatedAt time.Time    `json:"updated_at"`
 }
 
 func newNodeView(n *nodes.Node) nodeView {
@@ -159,12 +159,12 @@ func newNodeCertificateView(c *nodes.Certificate, now time.Time) nodeCertificate
 // --- handlers -------------------------------------------------------------------
 
 type nodeRequest struct {
-	Name          *string `json:"name"`
-	CountryCode   *string `json:"country_code"`
-	City          *string `json:"city"`
-	RegionCode    *string `json:"region_code"`
-	PublicHost    *string `json:"public_host"`
-	VPNPort       *int    `json:"vpn_port"`
+	Name          *string   `json:"name"`
+	CountryCode   *string   `json:"country_code"`
+	City          *string   `json:"city"`
+	RegionCode    *string   `json:"region_code"`
+	PublicHost    *string   `json:"public_host"`
+	VPNPort       *int      `json:"vpn_port"`
 	MaxPeers      *int      `json:"max_peers"`
 	BandwidthMbps *int      `json:"bandwidth_mbps"`
 	Tiers         *[]string `json:"tiers"`
