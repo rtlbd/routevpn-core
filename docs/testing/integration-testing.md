@@ -190,21 +190,18 @@ two can run at once. Images built by `docker.yml`, `e2e.yml` and
 
 ### Access to routevpn-agent in `agent-e2e.yml`
 
-routevpn-agent is a private repository, so `agent-e2e.yml` needs read
-access to it, once:
+routevpn-agent is a private repository, and `agent-e2e.yml` uses no key or
+token for it: routevpn-agent's `.github/actions/agent-source` action copies
+its files into the workspace, and GitHub downloads the repository to run the
+action. In the other direction, routevpn-agent's `e2e.yml` uses this
+repository's `.github/actions/core-source`. That needs, once, in **each** of
+the two repositories:
 
-1. `ssh-keygen -t ed25519 -N '' -C routevpn-core-agent-e2e -f agent-deploy`
-2. routevpn-agent → Settings → Deploy keys → Add deploy key: paste
-   `agent-deploy.pub`, leave "Allow write access" off.
-3. routevpn-core → Settings → Secrets and variables → Actions → New
-   repository secret `AGENT_DEPLOY_KEY`: paste `agent-deploy`. Delete both
-   files afterwards.
+> Settings → Actions → General → Access → "Accessible from repositories
+> owned by rtlbd"
 
-If the runners cannot reach github.com over SSH, use the secret
-`AGENT_READ_TOKEN` instead: a fine-grained token with Contents: read on
-routevpn-agent only. Without either secret the job fails and says what is
-missing. The repository variables `AGENT_REPOSITORY` and `AGENT_REF` choose
-another repository or ref.
+Without it the job fails at the step that uses the other repository's
+action ("Unable to resolve action" / "repository not found").
 
 ### Log scans in `e2e.yml`
 

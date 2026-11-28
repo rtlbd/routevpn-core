@@ -6,11 +6,13 @@
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
 # defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
 #
-# The Agent is a private repository: this workflow reads it with a read-only
-# deploy key in the secret AGENT_DEPLOY_KEY (or, instead, a token that can
-# only read that repository in AGENT_READ_TOKEN). Repository variables
-# AGENT_REPOSITORY and AGENT_REF choose the Agent and its ref (default
-# rtlbd/routevpn-agent at main). No other secrets are used.
+# The Agent is a private repository. It is read without any key or token:
+# routevpn-agent's agent-source action copies its files here, and GitHub
+# downloads that repository to run the action. That needs routevpn-agent's
+# Settings → Actions → General → Access set to "Accessible from repositories
+# owned by rtlbd" (docs/testing/integration-testing.md#ci). The Agent ref is
+# fixed in `uses:` below (GitHub does not expand expressions there). No
+# secrets are used.
 
 name: agent-e2e
 
@@ -39,10 +41,6 @@ jobs:
     runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 45
     env:
-      AGENT_REPOSITORY: ${{ vars.AGENT_REPOSITORY || 'rtlbd/routevpn-agent' }}
-      AGENT_REF: ${{ vars.AGENT_REF || 'main' }}
-      HAS_AGENT_KEY: ${{ secrets.AGENT_DEPLOY_KEY != '' }}
-      HAS_AGENT_TOKEN: ${{ secrets.AGENT_READ_TOKEN != '' }}
       # A project and host ports of its own, so this job cannot collide with
       # e2e.yml or routevpn-agent's e2e job on the same Docker host.
       COMPOSE_PROJECT_NAME: rv-core-e2e-${{ github.run_id }}
@@ -60,34 +58,16 @@ jobs:
       E2E_PREFIX: rv-core-e2e
       E2E_NET: "10.251.0"
     steps:
-      - name: Check access to the Agent
-        run: |
-          if [ "$HAS_AGENT_KEY" != true ] && [ "$HAS_AGENT_TOKEN" != true ]; then
-            echo "::error::Add a read-only deploy key of $AGENT_REPOSITORY as the secret AGENT_DEPLOY_KEY (docs/testing/integration-testing.md#ci)"
-            exit 1
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: core
           persist-credentials: false
-      - name: Check out the Agent (deploy key)
-        if: env.HAS_AGENT_KEY == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: The Agent
+        # Until routevpn-agent's PR that adds agent-source is merged, its
+        # branch; then main.
+        uses: rtlbd/routevpn-agent/.github/actions/agent-source@claude/routevpn-agent-phase9
         with:
-          repository: ${{ env.AGENT_REPOSITORY }}
-          ref: ${{ env.AGENT_REF }}
-          ssh-key: ${{ secrets.AGENT_DEPLOY_KEY }}
           path: agent
-          persist-credentials: false
-      - name: Check out the Agent (token)
-        if: env.HAS_AGENT_KEY != 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          repository: ${{ env.AGENT_REPOSITORY }}
-          ref: ${{ env.AGENT_REF }}
-          token: ${{ secrets.AGENT_READ_TOKEN }}
-          path: agent
-          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: core/go.mod
@@ -99,9 +79,6 @@ jobs:
           python-version: "3.13"
       - name: Python dependency of the test driver
         run: python -m pip install --disable-pip-version-check cryptography==50.0.1
-      - name: Agent version
-        working-directory: agent
-        run: git log -1 --format='Agent %H (%s)'
       - name: Throwaway secrets and development PKI
         working-directory: core
         run: ./scripts/gen-dev-env.sh
