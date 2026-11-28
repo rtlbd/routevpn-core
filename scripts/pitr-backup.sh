@@ -15,7 +15,8 @@
 # without the ".partial" suffix is complete. Restores to any later point in
 # time replay the archived WAL (scripts/pitr-restore.sh).
 #
-# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES.
+# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES, POSTGRES_SERVICE (default:
+# the current primary; see scripts/lib/postgres.sh).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -23,9 +24,13 @@ kind=${1:?usage: scripts/pitr-backup.sh full|incremental}
 case $kind in full | incremental) ;; *) echo "pitr-backup: kind must be full or incremental" >&2; exit 2 ;; esac
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
+# shellcheck source=scripts/lib/postgres.sh
+. scripts/lib/postgres.sh
+# The node to back up: the primary (compose.ha.yaml runs two).
+pgsvc=$(pg_target)
 # Runs a shell snippet in the postgres container as the postgres user;
 # arguments after the snippet are its $1, $2, ...
-pg() { local script=$1; shift; dc exec -T -u postgres postgres sh -c "$script" -- "$@"; }
+pg() { local script=$1; shift; dc exec -T -u postgres "$pgsvc" sh -c "$script" -- "$@"; }
 
 id="$(date -u +%Y%m%dT%H%M%SZ)-$kind"
 start=$(date +%s)
@@ -85,7 +90,7 @@ read -r bytes start_lsn finished_at <<<"$info"
 
 # Recorded in the database (migration 00022), so the worker can export the
 # last successful backup time and alert when backups stop.
-dc exec -T postgres sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+dc exec -T "$pgsvc" sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   -v kind="$1" -v label="$2" -v started="$3" -v finished="$4" -v bytes="$5" -v lsn="$6"' -- \
   "$kind" "$id" "$started_at" "$finished_at" "$bytes" "$start_lsn" <<'SQL'
 SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog \gset

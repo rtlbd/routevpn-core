@@ -2,10 +2,14 @@ package database_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
@@ -169,5 +173,36 @@ func TestConnectFailsFastOnUnreachableServer(t *testing.T) {
 	_, err := database.Connect(context.Background(), cfg, "", logger.Discard())
 	if err == nil {
 		t.Fatal("expected connection failure")
+	}
+}
+
+// TestIsUnavailable covers the errors a failover produces: the old primary
+// is gone (connection refused) and the standby answers but is read-only
+// (target_session_attrs=read-write rejects it), against errors on open
+// connections and statement errors, which are not "unavailable".
+func TestIsUnavailable(t *testing.T) {
+	ctx := context.Background()
+	_, refused := pgconn.Connect(ctx, "postgres://u@127.0.0.1:1/x?connect_timeout=2")
+	if refused == nil || !database.IsUnavailable(fmt.Errorf("load principal: %w", refused)) {
+		t.Fatalf("refused connection: %v", refused)
+	}
+	// A server that is not a standby, asked for one: the same ValidateConnect
+	// rejection as a standby asked for read-write.
+	u := dbtest.AdminURL(t)
+	sep := "?"
+	if strings.Contains(u, "?") {
+		sep = "&"
+	}
+	_, wrongRole := pgconn.Connect(ctx, u+sep+"target_session_attrs=standby")
+	if wrongRole == nil || !database.IsUnavailable(wrongRole) {
+		t.Fatalf("wrong server role: %v", wrongRole)
+	}
+	if !database.IsUnavailable(&pgconn.PgError{Code: "57P03"}) {
+		t.Error("cannot_connect_now")
+	}
+	for _, err := range []error{nil, errors.New("x"), io.ErrUnexpectedEOF, &pgconn.PgError{Code: "23505"}, &pgconn.PgError{Code: "25006"}} {
+		if database.IsUnavailable(err) {
+			t.Errorf("%v reported as unavailable", err)
+		}
 	}
 }

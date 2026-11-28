@@ -19,6 +19,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
@@ -71,7 +72,9 @@ func apiError(err error) error {
 		e := httpx.NewError(http.StatusTooManyRequests, httpx.CodeRateLimited, "too many requests; retry later")
 		e.RetryAfter = strconv.Itoa(int(math.Max(1, math.Ceil(rl.RetryAfter.Seconds()))))
 		return e
-	case errors.Is(err, auth.ErrUnavailable), errors.Is(err, ratelimit.ErrUnavailable):
+	// The database cannot be reached (for example during a failover, until
+	// the standby is promoted): no statement ran, so retrying is safe.
+	case errors.Is(err, auth.ErrUnavailable), errors.Is(err, ratelimit.ErrUnavailable), database.IsUnavailable(err):
 		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodeServiceUnavailable, "temporarily unavailable; retry later").WithCause(err)
 		e.RetryAfter = "5"
 		return e

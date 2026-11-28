@@ -150,10 +150,12 @@ prom-check: ## Validate the Prometheus alert rules and run their unit tests (pro
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml
 
 .PHONY: compose-config
-compose-config: ## Validate compose files (base, observability, production)
+compose-config: ## Validate compose files (base, observability, production, HA)
 	docker compose --env-file .env.example config --quiet
 	docker compose --env-file .env.example --profile observability config --quiet
 	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
+	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
+	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
 	@echo "compose configuration valid"
 
 .PHONY: deps-up

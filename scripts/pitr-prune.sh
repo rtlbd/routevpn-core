@@ -11,7 +11,8 @@
 # always kept. Recovery is then possible to any point after the oldest kept
 # full backup finished.
 #
-# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES.
+# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES, POSTGRES_SERVICE (default:
+# the current primary; see scripts/lib/postgres.sh).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -26,8 +27,12 @@ case $keep in '' | *[!0-9]*) echo "pitr-prune: --keep-full must be a number" >&2
 [ "$keep" -ge 1 ] || { echo "pitr-prune: keep at least one full backup" >&2; exit 2; }
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
+# shellcheck source=scripts/lib/postgres.sh
+. scripts/lib/postgres.sh
+# Any running node: the archive volume is shared.
+pgsvc=$(pg_target)
 
-dc exec -T -u postgres postgres sh -c '
+dc exec -T -u postgres "$pgsvc" sh -c '
   set -eu
   keep=$1
   cd /archive/base

@@ -10,7 +10,7 @@
 #      after it) that finished before the target; refuse a target before
 #      every backup;
 #   2. stop the services that use the database (api, worker, nodegw, nginx),
-#      then PostgreSQL;
+#      archive the newest WAL when PostgreSQL still runs, then stop it;
 #   3. move the current data directory aside (pre_pitr_<ts>, kept for
 #      inspection; remove it by hand) and rebuild it from the chain
 #      (pg_combinebackup);
@@ -19,9 +19,14 @@
 #      promotes to a new timeline;
 #   5. run migrate, start the stack and verify the audit chain.
 #
+# With the HA overlay (compose.ha.yaml) the restore goes into the current
+# primary (or POSTGRES_SERVICE); the other node is fenced before the data
+# directory is replaced and rebuilt as the new standby once recovery ends
+# (scripts/ha-rebuild-standby.sh): it holds the abandoned timeline.
+#
 # Afterwards: take a new full backup (the new timeline needs one), reconcile
 # every node, and re-apply revocations made after the target time.
-# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES.
+# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES, POSTGRES_SERVICE.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -44,10 +49,36 @@ if [ -n "$target" ] && [ -n "$latest" ]; then
 fi
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
-psql_owner() { dc exec -T postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At "$@"' -- "$@"; }
+# shellcheck source=scripts/lib/postgres.sh
+. scripts/lib/postgres.sh
+# The node to restore: POSTGRES_SERVICE, else the running primary, else
+# "postgres" (nothing runs, for example after the loss of the host). Never a
+# node while another one is the primary.
+mapfile -t pgnodes < <(pg_services)
+primaries=()
+for n in "${pgnodes[@]}"; do
+  if [ "$(pg_role "$n")" = primary ]; then primaries+=("$n"); fi
+done
+[ "${#primaries[@]}" -le 1 ] || { echo "pitr-restore: more than one primary (${primaries[*]}); fence one first" >&2; exit 1; }
+if [ -n "${POSTGRES_SERVICE:-}" ]; then
+  pgsvc=$(pg_target)
+elif [ "${#primaries[@]}" -eq 1 ]; then
+  pgsvc=${primaries[0]}
+else
+  pgsvc=postgres
+fi
+if [ "${#primaries[@]}" -eq 1 ] && [ "${primaries[0]}" != "$pgsvc" ]; then
+  echo "pitr-restore: ${primaries[0]} is the primary; restore into it, not into $pgsvc" >&2
+  exit 1
+fi
+others=()
+for n in "${pgnodes[@]}"; do
+  if [ "$n" != "$pgsvc" ]; then others+=("$n"); fi
+done
+psql_owner() { dc exec -T "$pgsvc" sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At "$@"' -- "$@"; }
 start=$(date +%s)
 
-dc up -d --wait postgres >/dev/null
+dc up -d --wait "$pgsvc" >/dev/null
 # The target as epoch seconds, parsed by PostgreSQL itself (the same
 # parser recovery_target_time uses), so a malformed value fails here.
 if [ -n "$target" ]; then
@@ -58,7 +89,7 @@ else
 fi
 
 # Complete backups: a directory with its .json; "<id> <kind> <parent> <finished epoch>".
-backups=$(dc exec -T -u postgres postgres sh -c '
+backups=$(dc exec -T -u postgres "$pgsvc" sh -c '
   for j in /archive/base/*.json; do
     [ -f "$j" ] || continue
     b=${j%.json}; [ -d "$b" ] || continue
@@ -87,7 +118,7 @@ done
 echo "pitr-restore: chain: $chain"
 echo "pitr-restore: target: ${target:-end of the WAL archive}"
 
-dbname=$(dc exec -T postgres sh -c 'printf %s "$POSTGRES_DB"')
+dbname=$(dc exec -T "$pgsvc" sh -c 'printf %s "$POSTGRES_DB"')
 if [ -z "$yes" ]; then
   read -r -p "Stop the services and replace the whole PostgreSQL cluster? Type the database name ($dbname) to continue: " answer
   [ "$answer" = "$dbname" ] || { echo "pitr-restore: aborted"; exit 1; }
@@ -95,25 +126,43 @@ fi
 
 ts=$(date -u +%Y%m%dt%H%M%Sz)
 aside=/var/lib/postgresql/19/pre_pitr_$ts
-swapped=
+swapped='' recovered=''
 on_exit() {
   status=$?
   [ "$status" -eq 0 ] && return
-  if [ -z "$swapped" ]; then
+  if [ -n "$recovered" ]; then
+    echo "pitr-restore: the database was recovered, but a later step failed (see above); fix it and run the rest by hand" >&2
+  elif [ -z "$swapped" ]; then
     echo "pitr-restore: failed before the data directory was replaced; nothing changed. Starting the stack again." >&2
     dc up -d >/dev/null 2>&1 || echo "pitr-restore: could not start the stack; run: docker compose up -d" >&2
   else
     echo "pitr-restore: failed after the data directory was replaced. The previous one is $aside." >&2
-    echo "  To go back: docker compose stop postgres, then in a helper container (as root):" >&2
+    echo "  To go back: docker compose stop $pgsvc, then in a helper container (as root):" >&2
     echo "    mv /var/lib/postgresql/19/docker /var/lib/postgresql/19/failed_pitr_$ts && mv $aside /var/lib/postgresql/19/docker" >&2
     echo "  then: docker compose up -d" >&2
   fi
 }
 trap on_exit EXIT
 
-echo "pitr-restore: stopping api, worker, nodegw, nginx, then postgres"
+echo "pitr-restore: stopping api, worker, nodegw, nginx, then $pgsvc"
 dc stop api worker nodegw nginx
-dc stop postgres
+# With the old cluster still running, archive its newest WAL first, so that
+# the restore can reach everything written until the services stopped
+# (otherwise up to archive_timeout of WAL is only in the old data directory).
+if [ "$(pg_role "$pgsvc")" = primary ]; then
+  last=$(psql_owner -c "SELECT pg_walfile_name(pg_switch_wal())")
+  archived=''
+  for _ in $(seq 1 60); do
+    if [ "$(psql_owner -c "SELECT coalesce(last_archived_wal >= '$last', false) FROM pg_stat_archiver")" = t ]; then archived=1; break; fi
+    sleep 1
+  done
+  if [ -n "$archived" ]; then
+    echo "pitr-restore: WAL archived up to $last"
+  else
+    echo "pitr-restore: WARNING: $last was not archived within 60 s (is archiving failing?); the restore may miss the newest changes" >&2
+  fi
+fi
+dc stop "$pgsvc"
 
 # A one-off container with the postgres service's volumes; root, so it may
 # rename the data directory (its parent belongs to root in the image).
@@ -124,8 +173,12 @@ if [ -n "$target" ]; then
 recovery_target_time = '$(printf '%s' "$target" | sed "s/'/''/g")'
 recovery_target_action = 'promote'"
 fi
+for n in "${others[@]}"; do
+  echo "pitr-restore: fencing $n; it is rebuilt as the standby afterwards"
+  pg_fence "$n"
+done
 # shellcheck disable=SC2086 # the chain is a list of backup ids
-dc run --rm --no-deps -T --entrypoint sh -e RECOVERY_CONF="$recovery_conf" postgres -c '
+dc run --rm --no-deps -T --entrypoint sh -e RECOVERY_CONF="$recovery_conf" "$pgsvc" -c '
   set -eu
   aside=$1; shift
   data=$PGDATA
@@ -146,15 +199,15 @@ swapped=1
 echo "pitr-restore: data directory rebuilt; the previous one is $aside"
 
 echo "pitr-restore: replaying WAL"
-dc up -d postgres >/dev/null
+dc up -d --no-deps "$pgsvc" >/dev/null
 for _ in $(seq 1 600); do
   state=$(psql_owner -c "SELECT pg_is_in_recovery()" 2>/dev/null || true)
   [ "$state" = "f" ] && break
   # A failed recovery exits; restart: unless-stopped then retries it in a loop.
-  pgstate=$(dc ps -a --format '{{.State}}' postgres 2>/dev/null || true)
+  pgstate=$(dc ps -a --format '{{.State}}' "$pgsvc" 2>/dev/null || true)
   if [ "$pgstate" = exited ] || [ "$pgstate" = restarting ]; then
-    dc stop postgres >/dev/null 2>&1 || true
-    dc logs --tail 20 postgres >&2
+    dc stop "$pgsvc" >/dev/null 2>&1 || true
+    dc logs --tail 20 "$pgsvc" >&2
     echo "pitr-restore: PostgreSQL stopped during recovery (for example: the target is after the end of the archive)" >&2
     exit 1
   fi
@@ -164,10 +217,18 @@ done
 # The recovery settings are only for this recovery.
 psql_owner -c "ALTER SYSTEM RESET restore_command" -c "ALTER SYSTEM RESET recovery_target_timeline" \
   -c "ALTER SYSTEM RESET recovery_target_time" -c "ALTER SYSTEM RESET recovery_target_action" -c "SELECT pg_reload_conf()" >/dev/null
-timeline=$(psql_owner -c "SELECT timeline_id FROM pg_control_checkpoint()")
+# The timeline of the WAL being written (pg_control_checkpoint() can still
+# show the previous one until the end-of-recovery checkpoint completes).
+timeline=$(psql_owner -c "SELECT ('x' || substr(pg_walfile_name(pg_current_wal_lsn()), 1, 8))::bit(32)::int")
 reached=$(psql_owner -c "SELECT max(occurred_at) FROM audit_logs")
 echo "pitr-restore: recovered to timeline $timeline; newest audit record $reached"
 
+recovered=1
+# A fenced node holds the abandoned timeline and cannot follow the restored
+# one (it stops at start); rebuild it before anything that depends on it.
+for n in "${others[@]}"; do
+  scripts/ha-rebuild-standby.sh "$n" --yes
+done
 dc run --rm migrate >/dev/null
 dc up -d --wait
 dc run --rm -T admin audit-verify

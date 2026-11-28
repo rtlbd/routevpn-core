@@ -1,5 +1,7 @@
 # Prometheus configuration for the RouteVPN Compose stack (profile: observability).
 # Scrapes the internal ops listeners, which are never exposed through Nginx.
+# Targets come from Docker's DNS, so every replica of a service is scraped
+# (compose.ha.yaml runs two of each); the instance label is its address.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -10,19 +12,31 @@ rule_files:
 scrape_configs:
   - job_name: routevpn-api
     metrics_path: /metrics
-    static_configs:
-      - targets: ["api:9091"]
-        labels:
-          component: api
+    dns_sd_configs:
+      - names: ["api"]
+        type: A
+        port: 9091
+        refresh_interval: 15s
+    relabel_configs:
+      - target_label: component
+        replacement: api
   - job_name: routevpn-worker
     metrics_path: /metrics
-    static_configs:
-      - targets: ["worker:9091"]
-        labels:
-          component: worker
+    dns_sd_configs:
+      - names: ["worker"]
+        type: A
+        port: 9091
+        refresh_interval: 15s
+    relabel_configs:
+      - target_label: component
+        replacement: worker
   - job_name: routevpn-nodegw
     metrics_path: /metrics
-    static_configs:
-      - targets: ["nodegw:9091"]
-        labels:
-          component: nodegw
+    dns_sd_configs:
+      - names: ["nodegw"]
+        type: A
+        port: 9091
+        refresh_interval: 15s
+    relabel_configs:
+      - target_label: component
+        replacement: nodegw

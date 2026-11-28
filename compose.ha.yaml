@@ -1,0 +1,252 @@
+# RouteVPN Core — high-availability overlay for compose.yaml (Phase 8).
+#
+#   docker compose -f compose.yaml -f compose.ha.yaml up -d --build --wait
+#   export COMPOSE_FILES="-f compose.yaml -f compose.ha.yaml"   # read by scripts/*.sh
+#
+# Adds:
+#   - postgres-standby: a streaming replica of postgres. The services use a
+#     multi-host DATABASE_URL with target_session_attrs=read-write, so they
+#     follow a promotion by themselves. Promotion is manual
+#     (scripts/ha-failover.sh); scripts/ha-rebuild-standby.sh turns the old
+#     primary into the new standby.
+#   - valkey-replica and three Sentinels: Valkey fails over automatically and
+#     the API and the gateway follow it through the Sentinels.
+#   - two replicas of api, worker and nodegw. Nginx balances the API (HTTP)
+#     and nodegw-lb the gateway (TCP, with the PROXY protocol).
+#
+# Everything runs on one Docker host here, so this shows and tests the
+# failover mechanics but does not survive the loss of that host. Running the
+# nodes on separate hosts, and what is not covered, is described in
+# docs/operations/high-availability.md.
+#
+# New secrets in .env (scripts/gen-dev-env.sh adds them):
+# POSTGRES_REPLICATION_PASSWORD, VALKEY_REPLICATION_PASSWORD,
+# VALKEY_SENTINEL_PASSWORD, VALKEY_SENTINEL_ADMIN_PASSWORD.
+
+x-ha-app-db: &ha-app-db
+  # Both nodes; libpq-style fallback keeps only a read-write server.
+  DATABASE_URL: postgres://${POSTGRES_APP_USER:-routevpn_app_user}:${POSTGRES_APP_PASSWORD:?set POSTGRES_APP_PASSWORD in .env}@postgres:5432,postgres-standby:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}&target_session_attrs=read-write&connect_timeout=5
+
+x-ha-valkey: &ha-valkey
+  VALKEY_ADDRS: valkey-sentinel-1:26379,valkey-sentinel-2:26379,valkey-sentinel-3:26379
+  VALKEY_SENTINEL_MASTER: ${VALKEY_SENTINEL_MASTER:-routevpn}
+  VALKEY_SENTINEL_USERNAME: ${VALKEY_SENTINEL_USERNAME:-routevpn}
+  VALKEY_SENTINEL_PASSWORD: ${VALKEY_SENTINEL_PASSWORD:?set VALKEY_SENTINEL_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
+
+x-ha-sentinels-healthy: &ha-sentinels-healthy
+  valkey-sentinel-1: { condition: service_healthy }
+  valkey-sentinel-2: { condition: service_healthy }
+  valkey-sentinel-3: { condition: service_healthy }
+
+x-pg-ha: &pg-ha
+  image: postgres:19.0-alpine3.24
+  restart: unless-stopped
+  entrypoint: ["/bin/sh", "/etc/routevpn/postgres/ha-entrypoint.sh"]
+  # compose.yaml's settings, plus nothing standby-specific: the same command
+  # serves a primary and a standby (standby.signal decides), so the nodes
+  # can swap roles.
+  command:
+    - postgres
+    - -c
+    - hba_file=/etc/routevpn/postgres/pg_hba.conf
+    - -c
+    - archive_mode=${POSTGRES_ARCHIVE_MODE:-on}
+    - -c
+    - archive_command=/etc/routevpn/postgres/archive-wal.sh %p %f
+    - -c
+    - archive_timeout=${POSTGRES_ARCHIVE_TIMEOUT:-300}
+    - -c
+    - summarize_wal=on
+    - -c
+    - wal_compression=zstd
+    - -c
+    - max_wal_senders=10
+    - -c
+    - wal_keep_size=512MB
+  networks: [backend]
+  read_only: true
+  tmpfs: ["/var/run/postgresql", "/tmp"]
+  security_opt: ["no-new-privileges:true"]
+  shm_size: 256m
+  healthcheck:
+    test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+    interval: 5s
+    timeout: 5s
+    retries: 20
+    start_period: 10s
+
+x-pg-ha-env: &pg-ha-env
+  POSTGRES_USER: ${POSTGRES_USER:-routevpn}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+  POSTGRES_DB: ${POSTGRES_DB:-routevpn}
+  POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --data-checksums"
+  POSTGRES_REPLICATION_USER: ${POSTGRES_REPLICATION_USER:-routevpn_replicator}
+  POSTGRES_REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:?set POSTGRES_REPLICATION_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
+
+x-valkey-ha: &valkey-ha
+  image: valkey/valkey:9.2.0-alpine3.24
+  restart: unless-stopped
+  entrypoint: ["/bin/sh", "/etc/routevpn/valkey/ha-entrypoint.sh"]
+  command: !reset []
+  volumes:
+    - ./configs/valkey:/etc/routevpn/valkey:ro
+  networks: [backend]
+  read_only: true
+  tmpfs: ["/data"]
+  cap_drop: [ALL]
+  cap_add: [SETUID, SETGID, CHOWN]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"$${VALKEY_PASSWORD}\" valkey-cli ping | grep -q PONG"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+
+x-valkey-ha-env: &valkey-ha-env
+  VALKEY_PASSWORD: ${VALKEY_PASSWORD:?set VALKEY_PASSWORD in .env}
+  VALKEY_MAXMEMORY: ${VALKEY_MAXMEMORY:-256mb}
+  VALKEY_REPLICATION_PASSWORD: ${VALKEY_REPLICATION_PASSWORD:?set VALKEY_REPLICATION_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
+  VALKEY_SENTINEL_ADMIN_PASSWORD: ${VALKEY_SENTINEL_ADMIN_PASSWORD:?set VALKEY_SENTINEL_ADMIN_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
+  VALKEY_SENTINEL_MASTER: ${VALKEY_SENTINEL_MASTER:-routevpn}
+  VALKEY_INITIAL_PRIMARY: valkey
+  VALKEY_SENTINELS: valkey-sentinel-1:26379 valkey-sentinel-2:26379 valkey-sentinel-3:26379
+
+x-sentinel: &sentinel
+  image: valkey/valkey:9.2.0-alpine3.24
+  restart: unless-stopped
+  entrypoint: ["/bin/sh", "/etc/routevpn/valkey/sentinel-entrypoint.sh"]
+  volumes:
+    - ./configs/valkey:/etc/routevpn/valkey:ro
+  networks: [backend]
+  read_only: true
+  tmpfs: ["/data"]
+  cap_drop: [ALL]
+  cap_add: [SETUID, SETGID, CHOWN]
+  security_opt: ["no-new-privileges:true"]
+  healthcheck:
+    test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"$${VALKEY_SENTINEL_ADMIN_PASSWORD}\" valkey-cli -p 26379 --user routevpn-sentinel ping | grep -q PONG"]
+    interval: 5s
+    timeout: 3s
+    retries: 20
+  depends_on:
+    valkey: { condition: service_healthy }
+    valkey-replica: { condition: service_healthy }
+
+x-sentinel-env: &sentinel-env
+  VALKEY_SENTINEL_USERNAME: ${VALKEY_SENTINEL_USERNAME:-routevpn}
+  VALKEY_SENTINEL_PASSWORD: ${VALKEY_SENTINEL_PASSWORD:?set VALKEY_SENTINEL_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
+  VALKEY_SENTINEL_ADMIN_PASSWORD: ${VALKEY_SENTINEL_ADMIN_PASSWORD:?set VALKEY_SENTINEL_ADMIN_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
+  VALKEY_SENTINEL_MASTER: ${VALKEY_SENTINEL_MASTER:-routevpn}
+  VALKEY_INITIAL_PRIMARY: valkey
+  VALKEY_SENTINEL_QUORUM: "2"
+  VALKEY_SENTINEL_DOWN_AFTER_MS: ${VALKEY_SENTINEL_DOWN_AFTER_MS:-5000}
+
+services:
+  postgres:
+    <<: *pg-ha
+    environment:
+      <<: *pg-ha-env
+      HA_PEER: postgres-standby
+      HA_BOOTSTRAP: initdb
+
+  postgres-standby:
+    <<: *pg-ha
+    environment:
+      <<: *pg-ha-env
+      HA_PEER: postgres
+      HA_BOOTSTRAP: clone
+    volumes:
+      - pgdata-standby:/var/lib/postgresql
+      - pgarchive:/archive
+      - ./configs/postgres:/etc/routevpn/postgres:ro
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  valkey:
+    <<: *valkey-ha
+    environment:
+      <<: *valkey-ha-env
+      VALKEY_ANNOUNCE_HOST: valkey
+
+  valkey-replica:
+    <<: *valkey-ha
+    environment:
+      <<: *valkey-ha-env
+      VALKEY_ANNOUNCE_HOST: valkey-replica
+    depends_on:
+      valkey: { condition: service_healthy }
+
+  valkey-sentinel-1:
+    <<: *sentinel
+    environment: { <<: *sentinel-env, VALKEY_ANNOUNCE_HOST: valkey-sentinel-1 }
+  valkey-sentinel-2:
+    <<: *sentinel
+    environment: { <<: *sentinel-env, VALKEY_ANNOUNCE_HOST: valkey-sentinel-2 }
+  valkey-sentinel-3:
+    <<: *sentinel
+    environment: { <<: *sentinel-env, VALKEY_ANNOUNCE_HOST: valkey-sentinel-3 }
+
+  migrate:
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-routevpn}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432,postgres-standby:5432/${POSTGRES_DB:-routevpn}?sslmode=${DATABASE_SSLMODE:-disable}&target_session_attrs=read-write&connect_timeout=5
+
+  admin:
+    environment:
+      <<: *ha-app-db
+
+  api:
+    deploy:
+      replicas: ${HA_API_REPLICAS:-2}
+    environment:
+      <<: [*ha-app-db, *ha-valkey]
+    depends_on: *ha-sentinels-healthy
+
+  worker:
+    deploy:
+      replicas: ${HA_WORKER_REPLICAS:-2}
+    environment:
+      <<: *ha-app-db
+
+  nodegw:
+    deploy:
+      replicas: ${HA_NODEGW_REPLICAS:-2}
+    # Agents reach the replicas through nodegw-lb.
+    ports: !reset []
+    environment:
+      <<: [*ha-app-db, *ha-valkey]
+      # Only nodegw-lb shares the agents network with the gateways; its
+      # connections must carry a PROXY header, everyone else's must not.
+      NODEGW_PROXY_PROTOCOL_FROM: ${HA_AGENTS_SUBNET:-10.247.43.0/27}
+    depends_on: *ha-sentinels-healthy
+
+  nodegw-lb:
+    image: nginx:1.31.10-alpine3.24
+    user: "101:101"
+    restart: unless-stopped
+    ports:
+      - "${NODEGW_BIND:-127.0.0.1}:${NODEGW_PORT:-9443}:9443"
+    volumes:
+      - ./configs/nginx/nodegw-lb.conf:/etc/nginx/nginx.conf:ro
+    networks: [agents]
+    read_only: true
+    tmpfs: ["/tmp", "/var/cache/nginx"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -w 2 127.0.0.1 9444 | grep -q ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      nodegw: { condition: service_healthy }
+
+networks:
+  agents:
+    # A fixed subnet: the gateways trust PROXY headers from it only. Change
+    # HA_AGENTS_SUBNET if it overlaps a network of the host.
+    ipam:
+      config:
+        - subnet: ${HA_AGENTS_SUBNET:-10.247.43.0/27}
+
+volumes:
+  pgdata-standby: {}

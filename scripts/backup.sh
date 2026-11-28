@@ -14,6 +14,8 @@
 # Environment:
 #   COMPOSE_PROJECT_NAME   the stack's project (default routevpn)
 #   COMPOSE_FILES          extra "-f file" arguments for docker compose
+#   POSTGRES_SERVICE       the node to back up (default: the current primary,
+#                          scripts/lib/postgres.sh)
 #   BACKUP_AGE_RECIPIENT   encrypt with age to this recipient (recommended
 #                          before the file leaves the host); the plaintext
 #                          dump is never written to disk then
@@ -25,7 +27,11 @@ umask 077 # the directory too, when it is created here
 mkdir -p "$out"
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
 dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
-psql_owner() { dc exec -T postgres sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At "$@"' -- "$@"; }
+# shellcheck source=scripts/lib/postgres.sh
+. scripts/lib/postgres.sh
+# The node to back up: the primary (compose.ha.yaml runs two).
+pgsvc=$(pg_target)
+psql_owner() { dc exec -T "$pgsvc" sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At "$@"' -- "$@"; }
 
 ts=$(date -u +%Y%m%dT%H%M%SZ)
 base="$out/routevpn-$ts"
@@ -39,7 +45,7 @@ cleanup() {
   [ -n "$complete" ] && return
   # A failed run leaves no partial dump or metadata behind.
   for f in "${ours[@]}"; do rm -f "$f"; done
-  dc exec -T -e COUNTS_FILE="$counts_file" postgres sh -c 'rm -f "$COUNTS_FILE"' >/dev/null 2>&1 || true
+  dc exec -T -e COUNTS_FILE="$counts_file" "$pgsvc" sh -c 'rm -f "$COUNTS_FILE"' >/dev/null 2>&1 || true
   echo "backup: failed; no backup was written" >&2
 }
 trap cleanup EXIT
@@ -66,7 +72,7 @@ count_sql="SELECT json_build_object('schema_version', (SELECT max(version_id) FR
   'audit_logs', (SELECT count(*) FROM audit_logs), 'transactions', (SELECT count(*) FROM transactions),
   'usage_ledger', (SELECT count(*) FROM usage_ledger), 'jobs', (SELECT count(*) FROM jobs)));"
 snapshot_dump() {
-  dc exec -T -e COUNT_SQL="$count_sql" -e COUNTS_FILE="$counts_file" postgres sh -c '
+  dc exec -T -e COUNT_SQL="$count_sql" -e COUNTS_FILE="$counts_file" "$pgsvc" sh -c '
     set -eu
     d=$(mktemp -d /tmp/backup.XXXXXX)
     mkfifo "$d/in" "$d/out"
@@ -97,7 +103,7 @@ else
   snapshot_dump >| "$file"
   echo "backup: WARNING: the dump is not encrypted; set BACKUP_AGE_RECIPIENT before it leaves this host" >&2
 fi
-info=$(dc exec -T -e COUNTS_FILE="$counts_file" postgres sh -c 'cat "$COUNTS_FILE" && rm -f "$COUNTS_FILE"')
+info=$(dc exec -T -e COUNTS_FILE="$counts_file" "$pgsvc" sh -c 'cat "$COUNTS_FILE" && rm -f "$COUNTS_FILE"')
 version=$(printf '%s' "$info" | sed -n 's/.*"schema_version" *: *\([0-9]*\).*/\1/p')
 counts=$(printf '%s' "$info" | sed -n 's/.*"row_counts" *: *\({[^}]*}\).*/\1/p')
 [ -n "$version" ] && [ -n "$counts" ] || { echo "backup: could not read the snapshot metadata" >&2; exit 1; }
@@ -105,7 +111,7 @@ counts=$(printf '%s' "$info" | sed -n 's/.*"row_counts" *: *\({[^}]*}\).*/\1/p')
 # The archive must be complete and readable (an encrypted one is checked
 # after the decryption step of a restore).
 if [ -z "${BACKUP_AGE_RECIPIENT:-}" ]; then
-  entries=$(dc exec -T postgres pg_restore --list < "$file" | grep -c ';' || true)
+  entries=$(dc exec -T "$pgsvc" pg_restore --list < "$file" | grep -c ';' || true)
   [ "$entries" -gt 100 ] || { echo "backup: archive check failed ($entries entries)" >&2; exit 1; }
 fi
 sum=$(sha256sum "$file" | cut -d' ' -f1)
@@ -119,7 +125,7 @@ complete=1
 # Recorded in the backup catalogue (migration 00022) for the backup alerts.
 # The row is not part of this dump, which is already complete.
 started_iso=$(date -u -d "@$start" +%Y-%m-%dT%H:%M:%SZ)
-if ! dc exec -T postgres sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+if ! dc exec -T "$pgsvc" sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
   -v label="$1" -v started="$2" -v bytes="$3"' -- "routevpn-$ts" "$started_iso" "$size" <<'SQL'
 SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog \gset
 \if :has_catalog

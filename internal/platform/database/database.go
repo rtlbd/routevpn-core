@@ -115,6 +115,22 @@ func checkLeastPrivilege(ctx context.Context, db DBTX, cfg config.Config, log *s
 	return nil
 }
 
+// IsUnavailable reports whether err means that no usable PostgreSQL server
+// could be reached: the connection could not be established (refused,
+// unknown host, or only a read-only standby answered during a failover), or
+// the server refused new connections (57P03, starting up or shutting down).
+// No statement ran, so the request may simply be retried. Errors on a
+// connection that was already open are not included: a write's outcome is
+// unknown then.
+func IsUnavailable(err error) bool {
+	var ce *pgconn.ConnectError
+	if errors.As(err, &ce) {
+		return true
+	}
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "57P03"
+}
+
 // Ping checks connectivity by executing a trivial query (stronger than a
 // protocol-level ping: it proves a connection can run statements).
 func Ping(ctx context.Context, db DBTX) error {
