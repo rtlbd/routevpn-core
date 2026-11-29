@@ -47,8 +47,16 @@ hosts must not build images.
 - **What runs is what was scanned.** The digest ties production to the
   scanned image, and the attestations tie the image to a commit and a
   workflow run.
-- **Not yet exercised.** The release workflow has passed actionlint, but
-  has not run from this environment: it needs a tag push on GitHub.
+- **Attestations depend on the GitHub plan.** For private repositories,
+  GitHub offers artifact attestations only on some plans. The first real
+  release (`v0.0.2`) built, scanned and pushed the image, then failed at
+  "Attest build provenance" ("Feature not available for the rtlbd
+  organization"). The attest steps therefore run only when the repository
+  variable `ATTESTATIONS` is `true`. Without them, the image is still the
+  scanned one pinned by digest, but nothing signed ties it to a commit and a
+  run; the SBOM is kept as an artifact of the release run. Turning them on
+  again is that variable, once the plan allows it or the repository is
+  public.
 - **Repository settings to make.** Protect `v*` tags with a ruleset (only
   maintainers may create them), so that a release always means a reviewed
   commit on `main`.

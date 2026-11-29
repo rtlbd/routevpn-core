@@ -1,7 +1,14 @@
 # Release: on a version tag, build the image, gate it on Trivy, push it to
-# GHCR and attach signed build provenance and an SBOM (GitHub artifact
-# attestations, Sigstore-signed). Deployment pulls the image by digest and
-# stays a manual, documented step (docs/operations/deployment.md).
+# GHCR (ghcr.io/<owner>/<repo>:<tag>) and attach signed build provenance and
+# an SBOM (GitHub artifact attestations, Sigstore-signed). Deployment pulls
+# the image by digest and stays a manual, documented step
+# (docs/operations/deployment.md).
+#
+# The attestations run only when the repository variable ATTESTATIONS is
+# "true". GitHub offers them for private repositories only on some plans;
+# elsewhere the API refuses ("Feature not available"), which failed the
+# v0.0.2 release after its push. Without them, the SBOM is kept as an
+# artifact of the run.
 #
 # Runners: `runs-on` reads the repository variable RELEASE_RUNS_ON (JSON
 # array) and defaults to ["ubuntu-latest"], a fresh GitHub-hosted VM per run.
@@ -92,26 +99,41 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest"; exit 1; }
           echo "DIGEST=$digest" >> "$GITHUB_ENV"
       - name: Attest build provenance
+        if: vars.ATTESTATIONS == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ env.DIGEST }}
           push-to-registry: true
       - name: Attest SBOM
+        if: vars.ATTESTATIONS == 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ env.DIGEST }}
           sbom-path: sbom.spdx.json
           push-to-registry: true
+      - name: Keep the SBOM
+        if: vars.ATTESTATIONS != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sbom-${{ github.ref_name }}
+          path: sbom.spdx.json
+          if-no-files-found: error
       - name: Summary
+        env:
+          ATTESTATIONS: ${{ vars.ATTESTATIONS }}
         run: |
           {
             echo "### $TAG"
             echo
-            echo "Image: \`$IMAGE@$DIGEST\`"
+            echo "Image: \`$IMAGE:$TAG\` = \`$IMAGE@$DIGEST\`"
             echo
-            echo "Verify: \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY\`"
+            if [ "$ATTESTATIONS" = true ]; then
+              echo "Verify: \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY\`"
+            else
+              echo "Attestations: skipped (repository variable ATTESTATIONS is not \"true\"); the SBOM is this run's artifact."
+            fi
             echo
             echo "Deploy by digest: set \`ROUTEVPN_IMAGE=$IMAGE@$DIGEST\` (docs/operations/deployment.md)."
           } >> "$GITHUB_STEP_SUMMARY"

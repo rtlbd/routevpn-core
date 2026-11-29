@@ -16,11 +16,19 @@
   `.github/workflows/release.yml`
   ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).
   - It builds the image, runs the non-root check and the Trivy gate,
-    generates an SPDX SBOM, and pushes to `ghcr.io/<owner>/<repo>:<tag>`.
-  - It attaches signed build-provenance and SBOM attestations.
+    generates an SPDX SBOM, and pushes to `ghcr.io/<owner>/<repo>:<tag>`
+    (here `ghcr.io/rtlbd/routevpn-core`).
+  - **Attestations** (signed build provenance and the SBOM) run only when
+    the repository variable `ATTESTATIONS` is `true`. GitHub offers
+    artifact attestations for private repositories only on some plans;
+    elsewhere the API refuses with "Feature not available", which is what
+    failed the `v0.0.2` release after its push. Set `ATTESTATIONS=true`
+    once the plan allows them (or the repository is public). Until then the
+    SBOM is an artifact of the release run.
   - The run's summary shows the digest to deploy.
-  - Before deploying, verify the image:
+  - Before deploying, with attestations on, verify the image:
     `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`.
+    Without them, deploy only the digest from the release run's summary.
   - **Runner.** It runs on the repository variable `RELEASE_RUNS_ON`,
     default `["ubuntu-latest"]` (GitHub-hosted, fresh per run). Point it
     only at a dedicated, ephemeral runner that never runs pull-request
