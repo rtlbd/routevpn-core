@@ -185,13 +185,26 @@ func TestVPNHTTPFlow(t *testing.T) {
 	s.expect(s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/reconcile", support, nil), 403, "forbidden")
 	s.expect(s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/reconcile", boss, nil), 202, "")
 
-	// Disconnect; an admin revocation of the new connection.
+	// Disconnect keeps the connection on the node (ADR-0028): reconnecting
+	// returns it. An admin revocation removes it; then a new connection,
+	// revoked by an admin too.
 	s.expect(s.do("POST", "/api/v1/vpn/disconnect", cust, map[string]string{"device_id": devID}), 204, "")
 	s.expect(s.do("POST", "/api/v1/vpn/disconnect", cust, map[string]string{"device_id": devID}), 204, "")
+	if c := s.do("GET", "/api/v1/vpn/connections/"+connID, cust, nil); c.data()["status"] != "active" {
+		t.Fatalf("connection after disconnect: %s", c.raw)
+	}
+	r = s.do("POST", "/api/v1/vpn/connect", cust, map[string]string{"device_id": devID})
+	s.expect(r, 200, "")
+	if r.data()["id"] != connID {
+		t.Fatalf("reconnect after disconnect: %s", r.raw)
+	}
+	if p := s.do("POST", "/api/v1/admin/peers/"+connID+"/revoke", support, nil); p.code != 200 || p.data()["status"] != "revoking" {
+		t.Fatalf("admin revoke: %s", p.raw)
+	}
 	deadline = time.Now().Add(10 * time.Second)
 	for s.do("GET", "/api/v1/vpn/connections/"+connID, cust, nil).data()["status"] != "revoked" {
 		if time.Now().After(deadline) {
-			t.Fatal("disconnect not applied")
+			t.Fatal("revocation not applied")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

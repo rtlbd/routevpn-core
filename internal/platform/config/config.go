@@ -156,6 +156,9 @@ type WorkerConfig struct {
 	JobRetention    time.Duration
 	BackoffBase     time.Duration
 	BackoffMax      time.Duration
+	// PeerIdleTTL is how long an active VPN peer may go unused (no connect
+	// and no handshake) before vpn_idle_peer_sweep removes it (ADR-0028).
+	PeerIdleTTL time.Duration
 }
 
 // RetentionConfig sets how many days detail rows are kept before the
@@ -358,6 +361,7 @@ func loadWorker(l *loader, c *Config) {
 		JobRetention:    l.duration("WORKER_JOB_RETENTION", 30*24*time.Hour, time.Hour, 3650*24*time.Hour),
 		BackoffBase:     l.duration("WORKER_BACKOFF_BASE", 2*time.Second, 10*time.Millisecond, time.Hour),
 		BackoffMax:      l.duration("WORKER_BACKOFF_MAX", 30*time.Minute, time.Second, 7*24*time.Hour),
+		PeerIdleTTL:     l.duration("VPN_PEER_IDLE_TTL", 24*time.Hour, time.Hour, 90*24*time.Hour),
 	}
 	c.Retention = RetentionConfig{
 		UsageLedgerDays:   l.retentionDays("RETENTION_USAGE_LEDGER_DAYS", 400, 90),

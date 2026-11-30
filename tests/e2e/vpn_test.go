@@ -210,15 +210,21 @@ func TestVPNConnectThroughAgent(t *testing.T) {
 		return len(list) == 1 && list[0].(map[string]any)["status"] == "connected"
 	})
 
-	// Disconnect removes the peer from the node.
+	// Disconnect keeps the peer on the node (ADR-0028): every peer change
+	// on a 3x-ui inbound resets all its sessions.
 	must(t, call(t, "POST", "/api/v1/vpn/disconnect", cust, map[string]string{"device_id": devID}), 204, "")
+	if r := must(t, call(t, "GET", "/api/v1/vpn/connections/"+connID, cust, nil), 200, "").data(); r["status"] != "active" || !agent.has(connID) {
+		t.Fatalf("connection after disconnect: %v", r)
+	}
+	// Revoking it (here by an administrator) removes it from the node.
+	must(t, call(t, "POST", "/api/v1/admin/peers/"+connID+"/revoke", access, nil), 200, "")
 	waitFor(t, "the peer to be revoked", func() bool {
 		r := must(t, call(t, "GET", "/api/v1/vpn/connections/"+connID, cust, nil), 200, "").data()
 		return r["status"] == "revoked" && !agent.has(connID)
 	})
 	sessions := must(t, call(t, "GET", "/api/v1/vpn/sessions", cust, nil), 200, "").body["data"].([]any)
 	if sessions[0].(map[string]any)["end_reason"] != "peer_revoked" {
-		t.Fatalf("session after disconnect: %v", sessions)
+		t.Fatalf("session after revocation: %v", sessions)
 	}
 	peers := must(t, call(t, "GET", "/api/v1/admin/peers?node_id="+nodeID, access, nil), 200, "").body["data"].([]any)
 	if len(peers) != 1 {
@@ -361,8 +367,8 @@ func TestDualStackEnginesThroughAgent(t *testing.T) {
 		t.Fatalf("IPv4 connection on the default engine: %v %v", v2, cfg2)
 	}
 
-	for _, d := range []string{dev1, dev2} {
-		must(t, call(t, "POST", "/api/v1/vpn/disconnect", cust, map[string]string{"device_id": d}), 204, "")
+	for _, c := range []string{c1, c2} {
+		must(t, call(t, "POST", "/api/v1/admin/peers/"+c+"/revoke", access, nil), 200, "")
 	}
 	waitFor(t, "both peers to be revoked", func() bool { return !agent.has(c1) && !agent.has(c2) })
 }

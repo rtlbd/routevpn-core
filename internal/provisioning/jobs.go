@@ -26,6 +26,9 @@ type Executor interface {
 
 // Provisioner runs the provisioning jobs in the worker.
 type Provisioner struct {
+	// IdleTTL is the idle peer sweep's threshold (DefaultIdleTTL unless
+	// set before Tasks is called).
+	IdleTTL     time.Duration
 	pool        *pgxpool.Pool
 	exec        Executor
 	log         *slog.Logger
@@ -35,7 +38,7 @@ type Provisioner struct {
 
 // NewProvisioner returns a Provisioner; reg may be nil.
 func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg prometheus.Registerer) (*Provisioner, error) {
-	p := &Provisioner{pool: pool, exec: exec, log: log,
+	p := &Provisioner{IdleTTL: DefaultIdleTTL, pool: pool, exec: exec, log: log,
 		transitions: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_transitions_total",
 			Help: "VPN peer status changes made by provisioning jobs, by new status."}, []string{"status"}),
 		commands: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "agent_commands_total",
@@ -503,6 +506,13 @@ func (p *Provisioner) Tasks() []periodic.Task {
 		}},
 		{Name: "agent_command_prune", Interval: time.Hour, Run: func(ctx context.Context) error {
 			_, err := PruneCommands(ctx, p.pool, 24*time.Hour)
+			return err
+		}},
+		{Name: "vpn_idle_peer_sweep", Interval: 5 * time.Minute, Run: func(ctx context.Context) error {
+			n, err := SweepIdlePeers(ctx, p.pool, p.IdleTTL)
+			if n > 0 {
+				p.log.Info("idle peers revoked", slog.Int("peers", n), slog.Duration("idle_ttl", p.IdleTTL))
+			}
 			return err
 		}},
 	}

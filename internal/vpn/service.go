@@ -165,6 +165,10 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 				keep := req
 				keep.HoldsSlot = true
 				if _, lerr := scheduler.Lock(ctx, tx, scheduler.Placement{NodeID: cur.NodeID, EngineID: cur.EngineID}, keep); lerr == nil {
+					// In use again: the idle sweep must not take it.
+					if err := provisioning.TouchPeer(ctx, tx, cur.ID); err != nil {
+						return err
+					}
 					out = cur
 					return nil
 				} else if !errors.Is(lerr, scheduler.ErrNotEligible) {
@@ -285,10 +289,15 @@ func (s *Service) placeOn(ctx context.Context, tx pgx.Tx, pl scheduler.Placement
 	return peer, sp.Commit(ctx)
 }
 
-// Disconnect revokes the device's live peer. It reports false if there was
-// none (disconnecting twice is not an error).
+// Disconnect ends the device's use of its peer without removing it from the
+// node (ADR-0028): every peer change on a 3x-ui inbound resets the sessions
+// of all its clients, so the peer stays for the next connect, and the idle
+// peer sweep removes it once it has been unused for VPN_PEER_IDLE_TTL.
+// Revoking the device (or any loss of entitlement) still removes it at
+// once. It reports whether the device has a live peer; disconnecting twice
+// is not an error.
 func (s *Service) Disconnect(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID) (bool, error) {
-	var revoked bool
+	var live bool
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR SHARE`, p.UserID); err != nil {
 			return err
@@ -301,17 +310,14 @@ func (s *Service) Disconnect(ctx context.Context, p *authctx.Principal, deviceID
 		if err != nil {
 			return err
 		}
-		cur, err := provisioning.LivePeerForDevice(ctx, tx, deviceID, true)
+		_, err = provisioning.LivePeerForDevice(ctx, tx, deviceID, false)
 		if errors.Is(err, provisioning.ErrPeerNotFound) {
 			return nil
 		}
-		if err != nil {
-			return err
-		}
-		revoked, err = provisioning.RequestRevoke(ctx, tx, cur.ID, provisioning.RevokeDisconnected)
+		live = err == nil
 		return err
 	})
-	return revoked, err
+	return live, err
 }
 
 // Connection is a peer with what the client needs once it is active.

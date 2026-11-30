@@ -331,6 +331,38 @@ func (f *fixture) run() map[string][]error {
 	return errs
 }
 
+// revokeLive revokes the device's live peer as an administrator would. A
+// disconnect no longer does (ADR-0028); tests that need a peer gone use
+// this. It reports whether there was a live peer.
+func (f *fixture) revokeLive(dev uuid.UUID) bool {
+	f.t.Helper()
+	var ok bool
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		cur, err := provisioning.LivePeerForDevice(f.ctx, tx, dev, true)
+		if errors.Is(err, provisioning.ErrPeerNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		ok, err = provisioning.RequestRevoke(f.ctx, tx, cur.ID, provisioning.RevokeAdmin)
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+	return ok
+}
+
+// ageUse moves a peer's last use back by d, as if nobody had connected
+// with it since.
+func (f *fixture) ageUse(id uuid.UUID, d time.Duration) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_peers SET last_used_at = last_used_at - make_interval(secs => $2) WHERE id = $1`,
+		id, d.Seconds()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *fixture) peer(id uuid.UUID) *provisioning.Peer {
 	f.t.Helper()
 	p, err := provisioning.GetPeer(f.ctx, f.pool, id, false)
@@ -382,12 +414,36 @@ func TestConnectProvisionDisconnect(t *testing.T) {
 		t.Fatalf("list: %d %v", len(list), err)
 	}
 
-	// Disconnect revokes the peer on the node.
+	// Disconnect leaves the peer on the node (ADR-0028): no change reaches
+	// the Agent, and reconnecting returns the same peer.
 	if ok, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil || !ok {
 		t.Fatalf("disconnect: %v %v", ok, err)
 	}
-	if got := f.peer(peer.ID); got.Status != provisioning.PeerRevoking || got.Generation != 2 || *got.RevokeReason != "disconnected" {
+	if ok, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil || !ok {
+		t.Fatalf("second disconnect: %v %v", ok, err)
+	}
+	if errs := f.run(); len(errs) != 0 {
+		t.Fatalf("jobs: %v", errs)
+	}
+	if got := f.peer(peer.ID); got.Status != provisioning.PeerActive || got.Generation != 1 || !f.agent.has(nodeID, peer.ID) {
 		t.Fatalf("after disconnect: %+v", got)
+	}
+	again, created, err = f.svc.Connect(f.ctx, cust, dev, "")
+	if err != nil || created || again.ID != peer.ID {
+		t.Fatalf("reconnect after disconnect must return the same peer: %+v %v %v", again, created, err)
+	}
+
+	// The idle sweep removes it once nobody has used it for the TTL: not
+	// before, and the reconnect above counts as use.
+	if n, err := provisioning.SweepIdlePeers(f.ctx, f.pool, time.Hour); err != nil || n != 0 {
+		t.Fatalf("sweep of a peer in use: %d %v", n, err)
+	}
+	f.ageUse(peer.ID, 2*time.Hour)
+	if n, err := provisioning.SweepIdlePeers(f.ctx, f.pool, time.Hour); err != nil || n != 1 {
+		t.Fatalf("sweep: %d %v", n, err)
+	}
+	if got := f.peer(peer.ID); got.Status != provisioning.PeerRevoking || got.Generation != 2 || *got.RevokeReason != provisioning.RevokeIdle {
+		t.Fatalf("after the sweep: %+v", got)
 	}
 	if errs := f.run(); len(errs) != 0 {
 		t.Fatalf("jobs: %v", errs)
@@ -395,8 +451,11 @@ func TestConnectProvisionDisconnect(t *testing.T) {
 	if f.agent.has(nodeID, peer.ID) || f.peer(peer.ID).Status != provisioning.PeerRevoked {
 		t.Fatal("not revoked on the node")
 	}
+	if n, err := provisioning.SweepIdlePeers(f.ctx, f.pool, time.Hour); err != nil || n != 0 {
+		t.Fatalf("second sweep: %d %v", n, err)
+	}
 	if ok, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil || ok {
-		t.Fatalf("second disconnect: %v %v", ok, err)
+		t.Fatalf("disconnect without a live peer: %v %v", ok, err)
 	}
 	if _, err := f.svc.Disconnect(f.ctx, other, dev); !errors.Is(err, vpn.ErrDeviceNotFound) {
 		t.Fatalf("disconnect another user's device: %v", err)
@@ -635,9 +694,7 @@ func TestFailuresAndReconcile(t *testing.T) {
 		t.Fatalf("after reconcile: %+v", got)
 	}
 	// A peer the Agent holds but the Core revoked is removed by reconcile.
-	if _, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil {
-		t.Fatal(err)
-	}
+	f.revokeLive(dev)
 	f.agent.offline.Store(true)
 	f.run()
 	f.agent.offline.Store(false)
@@ -670,9 +727,7 @@ func TestFailuresAndReconcile(t *testing.T) {
 	}
 
 	// Exhausted attempts fail the peer too.
-	if _, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil {
-		t.Fatal(err)
-	}
+	f.revokeLive(dev)
 	f.run()
 	f.agent.offline.Store(true)
 	f.attempt = 30
@@ -719,9 +774,7 @@ func TestReconcileSnapshotSuperseded(t *testing.T) {
 	// re-adds A and removes B.
 	var b *provisioning.Peer
 	f.agent.beforeReconcile = func() {
-		if _, err := f.svc.Disconnect(f.ctx, custA, devA); err != nil {
-			t.Error(err)
-		}
+		f.revokeLive(devA)
 		f.runPeerJob(provisioning.KindRevokePeer, a.ID)
 		var err error
 		if b, _, err = f.svc.Connect(f.ctx, custB, devB, ""); err != nil {
@@ -842,9 +895,7 @@ func TestSessionsFromHandshakes(t *testing.T) {
 	if n, _ := sess.Observe(f.ctx, peer.NodeID, []sessions.Handshake{{PeerID: peer.ID, At: time.Now()}}); n != 1 {
 		t.Fatal("no new session after the sweep")
 	}
-	if _, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil {
-		t.Fatal(err)
-	}
+	f.revokeLive(dev)
 	f.run()
 	open, _ := sessions.List(f.ctx, f.pool, sessions.Filter{PeerID: peer.ID, OpenOnly: true})
 	all, _ := sessions.List(f.ctx, f.pool, sessions.Filter{PeerID: peer.ID})
@@ -1073,11 +1124,9 @@ func TestActivationSupersededQueuesReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The device disconnects while EnsurePeer is in flight.
+	// The device's peer is revoked while EnsurePeer is in flight.
 	f.agent.beforeEnsure = func() {
-		if _, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil {
-			t.Error(err)
-		}
+		f.revokeLive(dev)
 	}
 	f.runPeerJob(provisioning.KindProvisionPeer, peer.ID)
 	if got := f.peer(peer.ID); got.Status != provisioning.PeerRevoking {

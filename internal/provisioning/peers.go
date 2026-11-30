@@ -37,9 +37,14 @@ func (s PeerStatus) Live() bool {
 // key_rotated, subscription_suspended, subscription_ended,
 // account_suspended, account_deleted).
 const (
+	// RevokeDisconnected is kept for peers revoked before ADR-0028: a
+	// disconnect no longer removes the peer.
 	RevokeDisconnected = "disconnected"
 	RevokeMoved        = "moved"
 	RevokeAdmin        = "admin"
+	// RevokeIdle: neither a connect nor a handshake for the idle TTL
+	// (vpn_idle_peer_sweep).
+	RevokeIdle = "idle"
 )
 
 // Job kinds handled by this package.

@@ -306,9 +306,7 @@ func TestUsageAndConnectDoNotDeadlock(t *testing.T) {
 		}
 	}()
 	for range 40 {
-		if _, err := f.svc.Disconnect(f.ctx, cust, dev); err != nil {
-			t.Error(err)
-		}
+		f.revokeLive(dev)
 		if _, _, err := f.svc.Connect(f.ctx, cust, dev, "sg"); err != nil {
 			t.Error(err)
 		}
@@ -328,7 +326,7 @@ const (
 
 // A usage report never deadlocks with transactions that lock a user's rows
 // in the global order user → subscription → device → peer (Connect,
-// Disconnect, administrative revocation). Each case holds the first lock,
+// device revocation, administrative revocation). Each case holds the first lock,
 // lets the report start, then takes the later locks.
 func TestUsageLockOrderAgainstOtherTransactions(t *testing.T) {
 	f := newFixture(t)
@@ -340,7 +338,7 @@ func TestUsageLockOrderAgainstOtherTransactions(t *testing.T) {
 		first string
 		then  []string
 	}{
-		{"disconnect: device then peer", true, lockDevice, []string{lockPeer}},
+		{"device revocation: device then peer", true, lockDevice, []string{lockPeer}},
 		{"admin revoke: user then peer", false, lockUser, []string{lockPeer}},
 		{"connect: subscription, device, peer", false, lockSub, []string{lockDevice, lockPeer}},
 	} {

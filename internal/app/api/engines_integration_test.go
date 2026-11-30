@@ -92,14 +92,16 @@ func TestDualStackHTTPFlow(t *testing.T) {
 		t.Fatalf("admin peer: %s", p.raw)
 	}
 
-	// The IPv6 pool cannot be removed while a connection uses it; after the
-	// disconnect it can, and new connections are IPv4 only.
+	// The IPv6 pool cannot be removed while a connection uses it; once the
+	// connection is revoked it can, and new connections are IPv4 only.
 	s.expect(s.do("DELETE", base+"ipv6", boss, nil), 409, "conflict")
-	s.expect(s.do("POST", "/api/v1/vpn/disconnect", cust, map[string]string{"device_id": devID}), 204, "")
+	if p := s.do("POST", "/api/v1/admin/peers/"+connID+"/revoke", boss, nil); p.code != 200 {
+		t.Fatalf("admin revoke: %s", p.raw)
+	}
 	deadline = time.Now().Add(10 * time.Second)
 	for s.do("GET", "/api/v1/vpn/connections/"+connID, cust, nil).data()["status"] != "revoked" {
 		if time.Now().After(deadline) {
-			t.Fatal("disconnect not applied")
+			t.Fatal("revocation not applied")
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

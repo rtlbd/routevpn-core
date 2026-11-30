@@ -276,8 +276,8 @@ func TestIPv6AllocationIsUniqueUnderConcurrencyAndQuarantined(t *testing.T) {
 			owner = i
 		}
 	}
-	if ok, err := f.svc.Disconnect(f.ctx, custs[owner], devs[owner]); err != nil || !ok {
-		t.Fatalf("disconnect: %v %v", ok, err)
+	if !f.revokeLive(devs[owner]) {
+		t.Fatal("no live peer to revoke")
 	}
 	if errs := f.run(); len(errs) != 0 {
 		t.Fatal(errs)
