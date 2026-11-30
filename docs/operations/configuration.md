@@ -170,6 +170,7 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_JOB_RETENTION` | `720h` (30 days) | 1h–87600h | Prune succeeded/cancelled jobs older than this. Dead jobs are kept. |
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
+| `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | A peer with neither a connect nor a handshake for this long is revoked (reason `idle`) by `vpn_idle_peer_sweep`. A disconnect does not remove peers (ADR-0028). |
 
 ### Data retention (worker, Phase 7)
 

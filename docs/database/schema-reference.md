@@ -1246,10 +1246,11 @@ Since [00023](#00023_engines_ipv6_tiers): one row per engine, with
 | `status` | text | no | `'provisioning'` | `provisioning`, `active`, `revoking`, `revoked`, `failed` |
 | `generation` | bigint | no | 1 | ≥ 1; incremented by a revocation request |
 | `applied_generation` | bigint | no | 0 | 0 … `generation`; the generation the Agent confirmed |
-| `revoke_reason` | text | yes | | Set exactly for `revoking` and `revoked`. One of `disconnected`, `moved`, `admin`, `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`, `bandwidth_exceeded` (00017). |
+| `revoke_reason` | text | yes | | Set exactly for `revoking` and `revoked`. One of `disconnected`, `moved`, `admin`, `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`, `bandwidth_exceeded` (00017), `idle` (00024). |
 | `last_error` | text | yes | | Last command error, 1…500 characters |
 | `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `vpn_peers_set_updated_at` |
 | `activated_at` | timestamptz | yes | | required when `active` |
+| `last_used_at` | timestamptz | no | `now()` | 00024: when a connect last created or returned the peer; with the latest handshake it decides the idle sweep (ADR-0028). Index `vpn_peers_active_last_used_idx` (active peers). |
 | `revoke_requested_at` | timestamptz | yes | | set exactly for `revoking` and `revoked` |
 | `revoked_at` | timestamptz | yes | | set exactly for `revoked`; starts the address quarantine |
 
@@ -1312,6 +1313,7 @@ Indexes: `agent_commands_pending_idx (node_id, created_at) WHERE status = 'pendi
 Indexes:
 - `vpn_sessions_one_open_per_peer_uq`: UNIQUE `(peer_id) WHERE ended_at IS NULL`.
 - `vpn_sessions_open_handshake_idx`: `(last_handshake_at) WHERE ended_at IS NULL`, for the sweep.
+- `vpn_sessions_peer_handshake_idx` (00024): `(peer_id, last_handshake_at DESC)`, for the idle peer sweep.
 - `vpn_sessions_user_idx`, `vpn_sessions_node_idx`: `(…, started_at DESC)`.
 - `vpn_sessions_device_idx`: `(device_id)`.
 

@@ -103,11 +103,17 @@ Kept current at the end of each phase. As of **Phase 7**:
 ## Provisioning (Phase 5)
 
 - **3x-ui resets every session on an inbound on any peer change.** That is
-  a property of 3x-ui v3.10.0, measured at 0–28 s of client outage
-  ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#peer-findings-that-bind-the-agent-design)).
-  The Core sends one command per peer change, so frequent connects and
-  disconnects on a node disrupt its other clients. Batching belongs in the
-  Agent; it is not designed yet.
+  a property of 3x-ui v3.10.0: about 15 s without traffic for every client
+  on the inbound, for each change, whether it adds or removes one client or
+  ten in one bulk call
+  ([ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
+  Two measures limit how often it happens: a disconnect no longer removes
+  the peer (unused peers are swept after `VPN_PEER_IDLE_TTL`), and the
+  Agent applies the peer commands that arrive within its `BATCH_WINDOW` in
+  one change. A new device's first connect, a move and every revocation
+  still cost one reset of its inbound (shared with whatever arrives in the
+  same window). More inbounds per node spread the effect: a change resets
+  only its own inbound's sessions.
 - **Only the AmneziaWG 1.x/2.x obfuscation parameters are accepted.** The
   3x-ui 3.1 fields are rejected until a 3.1-capable official client is
   verified. Interoperability with the official Amnezia clients has **not**

@@ -1,4 +1,4 @@
--- Peers outlive a disconnect (ADR-0025).
+-- Peers outlive a disconnect (ADR-0028).
 --
 -- Every peer added to or removed from a 3x-ui AmneziaWG inbound resets the
 -- sessions of every client on it (measured: about 15 s for each change).

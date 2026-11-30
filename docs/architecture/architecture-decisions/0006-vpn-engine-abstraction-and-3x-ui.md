@@ -125,8 +125,11 @@ The Core is stricter than 3x-ui in these places:
    `replace_peers`. The measured client outage was 0–28 s, plus an Xray
    restart within 30 s.
    - This is a property of 3x-ui v3.10.0 that the Core cannot fix.
-   - The Agent should batch changes; the bulk endpoints exist but were
-     **not verified**.
+   - Measured again with a real tunnel: about 15 s per change, the same for a
+     bulk change of ten clients as for one. A disconnect therefore keeps the
+     peer, idle peers are swept, and the Agent applies commands that arrive
+     together in one bulk change
+     ([ADR-0028](0028-peers-outlive-disconnect.md)).
    - See [known-limitations.md](../../roadmap/known-limitations.md).
 7. **Per-client limits remove the peer.** 3x-ui's own `totalGB` and
    `expiryTime` limits remove the peer when reached. The Agent must keep

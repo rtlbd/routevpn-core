@@ -127,9 +127,10 @@ command mailbox and the gateway's stream.
    - **Parameters.** The AmneziaWG parameters are present.
    - **No private key.** There is no `PrivateKey` line.
 6. **Session.** A `PeerHandshakes` event makes the session `connected`.
-7. **Disconnect.** The peer becomes `revoked` and leaves the test Agent.
-   The session ends with `peer_revoked`, and the admin peer list shows the
-   peer.
+7. **Disconnect and revocation.** A disconnect leaves the peer `active`
+   on the test Agent (ADR-0028). An administrator's revocation makes it
+   `revoked` and removes it from the test Agent. The session ends with
+   `peer_revoked`, and the admin peer list shows the peer.
 
 **What it does not cover.** The test Agent applies commands to memory.
 Nothing is configured in AmneziaWG or 3x-ui. That path was verified

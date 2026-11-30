@@ -23,8 +23,8 @@ stateDiagram-v2
   provisioning --> active: Agent confirms EnsurePeer (or Reconcile applies it)
   provisioning --> provisioning: transient failure (retry with backoff)
   provisioning --> failed: Agent rejects it, or attempts exhausted
-  provisioning --> revoking: disconnect / move / entitlement revoked
-  active --> revoking: disconnect / move / entitlement revoked / admin
+  provisioning --> revoking: move / entitlement revoked
+  active --> revoking: move / entitlement revoked / admin / idle (ADR-0028)
   revoking --> revoked: Agent confirms RevokePeer (or Reconcile omits it)
   revoking --> revoking: retry until confirmed
   revoked --> [*]
