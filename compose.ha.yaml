@@ -84,7 +84,7 @@ x-pg-ha-env: &pg-ha-env
   POSTGRES_REPLICATION_PASSWORD: ${POSTGRES_REPLICATION_PASSWORD:?set POSTGRES_REPLICATION_PASSWORD in .env (scripts/gen-dev-env.sh adds it)}
 
 x-valkey-ha: &valkey-ha
-  image: valkey/valkey:9.2.0-alpine3.24
+  image: valkey/valkey:9.2.1-alpine3.24
   restart: unless-stopped
   entrypoint: ["/bin/sh", "/etc/routevpn/valkey/ha-entrypoint.sh"]
   command: !reset []
@@ -112,7 +112,7 @@ x-valkey-ha-env: &valkey-ha-env
   VALKEY_SENTINELS: valkey-sentinel-1:26379 valkey-sentinel-2:26379 valkey-sentinel-3:26379
 
 x-sentinel: &sentinel
-  image: valkey/valkey:9.2.0-alpine3.24
+  image: valkey/valkey:9.2.1-alpine3.24
   restart: unless-stopped
   entrypoint: ["/bin/sh", "/etc/routevpn/valkey/sentinel-entrypoint.sh"]
   volumes:
