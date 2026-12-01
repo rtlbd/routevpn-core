@@ -11,12 +11,15 @@
 # artifact of the run.
 #
 # Runners: `runs-on` reads the repository variable RELEASE_RUNS_ON (JSON
-# array) and defaults to ["ubuntu-latest"], a fresh GitHub-hosted VM per run.
-# Never point it at runners that also run pull-request jobs: code from a pull
-# request could then re-tag the image between the scan and the push, or read
-# this job's token (docs/operations/deployment.md#releases). Only the
-# workflow's GITHUB_TOKEN is used (packages: write, attestations: write,
-# id-token: write).
+# array), then RUNS_ON, and defaults to ["self-hosted","docker-runner"]: the
+# same ephemeral rtlbd/gh-runners pool as the other jobs, to avoid
+# GitHub-hosted minutes (decided 2026-12-01, ADR-0024 amendment). That pool
+# also runs pull-request jobs and keeps each DinD daemon's images and build
+# cache, and a shared tool cache, between jobs, so a pull request could leave
+# a poisoned base image or tool behind for the release. Set RELEASE_RUNS_ON to
+# ["ubuntu-latest"] for a fresh GitHub-hosted VM per release
+# (docs/operations/deployment.md#releases). Only the workflow's GITHUB_TOKEN
+# is used (packages: write, attestations: write, id-token: write).
 
 name: release
 
@@ -34,7 +37,7 @@ concurrency:
 jobs:
   release:
     name: Build, scan, push and attest the image
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 45
     permissions:
       contents: read

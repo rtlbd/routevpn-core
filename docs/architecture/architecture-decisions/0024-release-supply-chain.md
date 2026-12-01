@@ -42,6 +42,23 @@ hosts must not build images.
   ([deployment.md](../../operations/deployment.md)): there is no deploy
   target to automate against yet.
 
+## Amendment (2026-12-01): release runner
+
+To avoid GitHub-hosted minutes, the owner decided that the release job runs
+on the self-hosted `rtlbd/gh-runners` pool like every other job:
+`RELEASE_RUNS_ON`, then `RUNS_ON`, then `["self-hosted","docker-runner"]`.
+
+- This replaces "an isolated runner" above: the job now shares runners with
+  pull-request jobs.
+- Still holding: the runners are ephemeral (one job per runner, so no
+  pull-request job runs beside the release or reads its token), and the push
+  checks that the tag still points to the scanned image ID.
+- Accepted risk: each runner's Docker daemon keeps images and build cache,
+  and the runners share a tool cache, between jobs. A pull request could
+  leave a poisoned base image or tool that a later release builds with.
+- Reverting: set `RELEASE_RUNS_ON` to `["ubuntu-latest"]`, or to a dedicated
+  runner that never runs pull-request jobs.
+
 ## Consequences
 
 - **What runs is what was scanned.** The digest ties production to the
