@@ -103,7 +103,7 @@ services:
       start_period: 10s
 
   valkey:
-    image: valkey/valkey:9.2.0-alpine3.24
+    image: valkey/valkey:9.2.1-alpine3.24
     restart: unless-stopped
     # Cache/coordination only: no persistence, and writes fail instead of
     # silently evicting keys when memory is exhausted.
@@ -348,7 +348,7 @@ services:
 
   grafana:
     profiles: [observability]
-    image: grafana/grafana:13.3.1
+    image: grafana/grafana:13.3.2
     restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}

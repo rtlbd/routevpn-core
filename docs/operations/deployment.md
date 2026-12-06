@@ -29,10 +29,16 @@
   - Before deploying, with attestations on, verify the image:
     `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`.
     Without them, deploy only the digest from the release run's summary.
-  - **Runner.** It runs on the repository variable `RELEASE_RUNS_ON`,
-    default `["ubuntu-latest"]` (GitHub-hosted, fresh per run). Point it
-    only at a dedicated, ephemeral runner that never runs pull-request
-    jobs.
+  - **Runner.** It runs on the repository variable `RELEASE_RUNS_ON`, then
+    `RUNS_ON`, and by default on `["self-hosted","docker-runner"]`: the same
+    ephemeral `rtlbd/gh-runners` pool as pull-request jobs, chosen on
+    2026-12-01 to avoid GitHub-hosted minutes (ADR-0024 amendment). One job
+    runs per runner at a time and the push checks the scanned image ID, but
+    each runner's Docker daemon keeps images and build cache, and the runners
+    share a tool cache, between jobs: a pull request could leave a poisoned
+    base image or tool for the next release. For a release built on a fresh
+    VM, set `RELEASE_RUNS_ON` to `["ubuntu-latest"]` (GitHub-hosted, billed
+    minutes) or to a dedicated runner that never runs pull-request jobs.
   - Protect `v*` tags with a repository ruleset.
   - The workflow has not run yet: it needs a tag push on GitHub.
 
