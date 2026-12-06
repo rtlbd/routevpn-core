@@ -1,6 +1,7 @@
 # End-to-end test of this Core with the real node Agent: the Compose stack
 # built from this commit, the Agent from routevpn-agent (`main`), a real
-# 3x-ui v3.10.0 node and a real AmneziaWG client. The test and its driver
+# 3x-ui node of the version the Agent pins and real AmneziaWG clients (a
+# second 3x-ui and the official awg-quick client). The test and its driver
 # live in routevpn-agent (test/e2e; its docs/testing.md).
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and

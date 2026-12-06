@@ -160,7 +160,7 @@ Each check is its own workflow file in `.github/workflows/`:
 | `build.yml` | `make build` (every binary in `CMDS`: api, worker, nodegw, migrate, admin), smoke check of api, worker, migrate | `Build binaries` |
 | `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |
 | `e2e.yml` | full compose stack (including `nodegw` with a throwaway development PKI) and black-box tests, audit chain check, log scans for leaked secrets | `End-to-end (compose stack)` |
-| `agent-e2e.yml` | this Core's compose stack with the real node Agent (routevpn-agent `main`), a real 3x-ui v3.10.0 node and a real AmneziaWG client: enrolment, provisioning, traffic through the tunnel, sessions and usage, drift, restarts, revocation (the test lives in routevpn-agent's `test/e2e`) | `End-to-end with the Agent` |
+| `agent-e2e.yml` | this Core's compose stack with the real node Agent (routevpn-agent `main`), a real 3x-ui node of the version the Agent pins (v3.12.0 from 2026-12-06) and real AmneziaWG clients (a second 3x-ui and the official awg-quick client): enrolment, provisioning, traffic through the tunnel, sessions and usage, drift, restarts, revocation (the test lives in routevpn-agent's `test/e2e`) | `End-to-end with the Agent` |
 
 The workflows are independent. They run in parallel, and there is no ordering
 between them (GitHub `needs` works only inside one file). Use branch

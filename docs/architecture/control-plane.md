@@ -54,7 +54,10 @@ the Agent's adapter. See [ADR-0006](architecture-decisions/0006-vpn-engine-abstr
 
 ## 3x-ui and AmneziaWG compatibility: verification gate
 
-**The gate was run on 2026-11-27 against 3x-ui v3.10.0.** The full results,
+**The gate was run on 2026-11-27 against 3x-ui v3.10.0.** The Agent has
+required **v3.12.0** since 2026-12-06; what changed is in
+[ADR-0006's amendment](architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#amendment-3x-ui-v3120-2026-12-06).
+The full results of the original gate,
 including what was **not** verified, are in
 [ADR-0006](architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#verification-results-3x-ui-v3100-2026-11-27).
 In short:

@@ -1,0 +1,13 @@
+# When the RouteVPN incremental base backup runs
+# (docs/operations/backup-restore.md#scheduling-with-systemd).
+[Unit]
+Description=RouteVPN incremental base backup, Monday to Saturday at 02:30
+
+[Timer]
+OnCalendar=Mon..Sat *-*-* 02:30:00
+# A run missed while the host was down starts soon after the next boot.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

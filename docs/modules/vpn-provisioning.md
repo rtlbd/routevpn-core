@@ -258,14 +258,18 @@ permanently (`ErrMessageTooLarge`).
   withdrawn, or that now has an IPv6 mismatch, stays until the device's
   next connect, which moves it (`moved`). Reconciliations still include
   it.
-- **Several engines do not isolate peer changes.** With 3x-ui v3.10.0,
+- **Several engines do not isolate peer changes.** With 3x-ui v3.10.0 and
+  v3.12.0,
   adding or changing a peer resets sessions only on its own inbound, but
   every peer change triggers a full Xray restart within 30 s. That
   restart closes in-flight relayed TCP connections on every inbound of the
   instance. Batching therefore has to be per instance, not per engine.
 - **Not verified end to end:** real IPv6 egress from a node, ICMPv6, and
-  official Amnezia clients. The Phase 8 gate carried IPv6 TCP only inside
-  the tunnel, between two 3x-ui instances (ADR-0025).
+  the official Amnezia apps (Android, iOS, Windows, macOS). The Phase 8
+  gate carried IPv6 TCP only inside the tunnel, between two 3x-ui
+  instances (ADR-0025). The official Linux client (amneziawg-go with
+  awg-quick) runs the issued configuration in the Agent's end-to-end test
+  (ADR-0006, amendment).
 
 ## Metrics
 

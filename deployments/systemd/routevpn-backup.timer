@@ -1,0 +1,13 @@
+# When the RouteVPN logical backup runs
+# (docs/operations/backup-restore.md#scheduling-with-systemd).
+[Unit]
+Description=RouteVPN logical backup, daily at 03:45
+
+[Timer]
+OnCalendar=*-*-* 03:45:00
+# A run missed while the host was down starts soon after the next boot.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

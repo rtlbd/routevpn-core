@@ -388,7 +388,7 @@ and `pitr-restore.sh`, not by Compose. `scripts/ha-failover.sh` and
 | Variable | Default | Description |
 |---|---|---|
 | `COMPOSE_PROJECT_NAME` | `routevpn` | The stack's Compose project |
-| `COMPOSE_FILES` | *(empty)* | Extra `-f file` arguments for `docker compose`. With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. |
+| `COMPOSE_FILES` | *(empty)* | Extra arguments for `docker compose`, before its command (`-f file`, `--env-file file`). With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. In production: `--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml`. |
 | `POSTGRES_SERVICE` | the current primary | The PostgreSQL service to work on (`postgres` or, with the overlay, `postgres-standby`). Unset, the scripts find the one read-write node and stop if there is none or more than one (`scripts/lib/postgres.sh`). |
 
 `BACKUP_AGE_RECIPIENT` and `AGE_IDENTITY_FILE` are described in

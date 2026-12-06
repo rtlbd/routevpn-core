@@ -9,11 +9,12 @@ import (
 )
 
 // AmneziaWG client parameters. The accepted set and every rule below follow
-// what 3x-ui v3.10.0 enforces for its native AmneziaWG inbound, verified in
-// the ADR-0006 gate. The 3.1-only fields (headerProtectionKey,
-// contentPaddingAddition, the timing ranges, randomTrailers,
-// disableCookies) are not accepted: client support for them is not
-// verified, so the Agent must leave them blank on the inbound.
+// what 3x-ui enforces for its native AmneziaWG inbound: v3.10.0, verified in
+// the ADR-0006 gate, and v3.12.0, which the Agent now requires and which
+// also bounds Jc, Jmin and Jmax (jcMax, jMax). The 3.1-only fields
+// (headerProtectionKey, contentPaddingAddition, the timing ranges,
+// randomTrailers, disableCookies) are not accepted: client support for them
+// is not verified, so the Agent must leave them blank on the inbound.
 
 // engineParamOrder is the canonical order of AmneziaWG client parameters in
 // a configuration file.
@@ -26,6 +27,14 @@ var requiredEngineParams = []string{"Jc", "Jmin", "Jmax", "S1", "S2"}
 
 // Inbound maxima of the padding sizes (3x-ui: 1700 minus the message size).
 var sMax = map[string]uint64{"S1": 1552, "S2": 1608, "S3": 1636, "S4": 32}
+
+// 3x-ui v3.12.0 refuses more junk packets than AmneziaWG documents (Jc up
+// to 128) and junk packets larger than one datagram (Jmin, Jmax up to
+// 65535), on saving the inbound and on starting its device.
+const (
+	jcMax = 128
+	jMax  = 65535
+)
 
 // maxSignatureLength bounds one I1..I5 value.
 const maxSignatureLength = 1024
@@ -130,6 +139,12 @@ func validateAmneziaWGParams(in map[string]string) ([]EngineParam, error) {
 		}
 		if limit, isS := sMax[k]; isS && n > limit {
 			return nil, fmt.Errorf("%s must be between 0 and %d", k, limit)
+		}
+		if k == "Jc" && n > jcMax {
+			return nil, fmt.Errorf("%s must be between 0 and %d", k, jcMax)
+		}
+		if (k == "Jmin" || k == "Jmax") && n > jMax {
+			return nil, fmt.Errorf("%s must be between 0 and %d", k, jMax)
 		}
 		ints[k] = n
 		canon[k] = strconv.FormatUint(n, 10)

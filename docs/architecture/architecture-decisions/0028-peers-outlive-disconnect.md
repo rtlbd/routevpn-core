@@ -26,6 +26,10 @@ The Xray restarts that followed caused no further gap in this measurement.
 [ADR-0006](0006-vpn-engine-abstraction-and-3x-ui.md) recorded 0–28 s, which
 matches one or two overlapping changes.
 
+**3x-ui v3.12.0 (2026-12-06), which the Agent now requires, behaves the
+same.** The same four changes, measured the same way, gave 15 s, 16 s, 15 s
+and 15 s. Its in-place peer changes apply to plain WireGuard inbounds only.
+
 Until now the Core removed a device's peer on every `POST /vpn/disconnect`. The
 Agent applied each command with its own panel call. One app toggle (off, then
 on) therefore cost every client on the inbound two outages of about 15 s. A
