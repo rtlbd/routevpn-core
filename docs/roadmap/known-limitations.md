@@ -126,9 +126,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in
-  the Agent's end-to-end test. The test's kernel had no IPv6, so the
-  configuration's IPv6 half was left out there; it runs as issued on a
-  kernel with IPv6. **The official Amnezia apps (Android, iOS, Windows,
+  the Agent's end-to-end test. In its CI run (2026-12-06, a kernel with
+  IPv6) the file was used exactly as issued, dual-stack; on a kernel
+  without IPv6 the test leaves the IPv6 half out and says so. **The official Amnezia apps (Android, iOS, Windows,
   macOS) have not been verified.**
 - **IPv6 tunnel addresses and several engines per node** were added in
   Phase 8 (see [below](#engines-ipv6-and-tiers-phase-8)). The configuration

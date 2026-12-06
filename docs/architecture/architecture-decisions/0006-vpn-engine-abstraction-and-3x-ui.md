@@ -185,9 +185,10 @@ containers, by the Agent's integration and end-to-end tests:
   the official AmneziaWG tools (amneziawg-go v3.1.20261116, awg-quick from
   amneziawg-tools v3.1.20260812, built from the upstream sources), with only
   the device's private key added. It completes a handshake, moves 2 MiB,
-  and stops passing traffic once the connection is revoked. Where the test
-  kernel has no IPv6, the IPv6 address and route are left out of the file,
-  and the test says so. The official Amnezia apps (Android, iOS, Windows,
+  and stops passing traffic once the connection is revoked. In the Agent's
+  CI (2026-12-06, a kernel with IPv6) the file was used exactly as issued;
+  where the test kernel has no IPv6, the IPv6 address and route are left
+  out of the file, and the test says so. The official Amnezia apps (Android, iOS, Windows,
   macOS) are **not** verified.
 - **Device failures are logged, not reported.** The API still has no
   per-inbound device state, but `server/amneziawglogs` returns the panel's
