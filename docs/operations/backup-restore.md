@@ -120,7 +120,7 @@ storage with versioning. **This is not automated.** Without it, losing the
 host loses the archive too, and the RPO falls back to the newest copied
 logical backup.
 
-**Suggested schedule** (host cron):
+**Schedule:**
 
 | When | What |
 |---|---|
@@ -128,6 +128,70 @@ logical backup.
 | Monday–Saturday 02:30 | `scripts/pitr-backup.sh incremental` |
 | Daily 03:15 | `scripts/pitr-prune.sh --keep-full 2`, then copy `/archive` off the host |
 | Daily 03:45 | `scripts/backup.sh` (logical, encrypted): a second, independent copy |
+
+### Scheduling with systemd
+
+`deployments/systemd/` holds a service and a timer for each line of the
+schedule above, except the off-host copy:
+
+| Timer | Runs |
+|---|---|
+| `routevpn-pitr-full.timer` | `scripts/pitr-backup.sh full`, Sundays at 02:30 |
+| `routevpn-pitr-incremental.timer` | `scripts/pitr-backup.sh incremental`, Monday to Saturday at 02:30 |
+| `routevpn-pitr-prune.timer` | `scripts/pitr-prune.sh --keep-full 2`, daily at 03:15 |
+| `routevpn-backup.timer` | `scripts/backup.sh /var/backups/routevpn`, daily at 03:45 |
+
+How they run:
+- As root, from the checkout in `/opt/routevpn`. For another path, add a
+  drop-in: `systemctl edit routevpn-backup.service`, then
+  `[Service]` and `WorkingDirectory=<path>` (for each service).
+- With the settings from `/etc/routevpn/backup.env`, if it exists:
+  `COMPOSE_PROJECT_NAME`, `COMPOSE_FILES` (the arguments `docker compose`
+  needs before its command: the production env file and override, the HA
+  overlay), `BACKUP_AGE_RECIPIENT`. Make it readable by root only.
+- One at a time: each service takes the lock
+  `/run/lock/routevpn-backup.lock` (`flock`), so a job that starts while
+  another runs waits for it. A slow full backup therefore cannot overlap
+  the prune.
+- A run missed while the host was down starts after the next boot
+  (`Persistent=true`), up to 5 minutes late (`RandomizedDelaySec`).
+
+Installation:
+
+```bash
+install -m 0644 deployments/systemd/routevpn-*.service deployments/systemd/routevpn-*.timer /etc/systemd/system/
+install -d -m 0700 /etc/routevpn
+# The same files the deployment uses (deployment.md), so that the scripts'
+# docker compose calls see the production configuration:
+cat > /etc/routevpn/backup.env <<'ENV'
+COMPOSE_FILES="--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml"
+BACKUP_AGE_RECIPIENT=age1...
+ENV
+chmod 600 /etc/routevpn/backup.env
+systemctl daemon-reload
+systemctl start routevpn-pitr-full.service   # the first full backup now: incrementals need one
+systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer \
+  routevpn-pitr-prune.timer routevpn-backup.timer
+systemctl list-timers 'routevpn-*'
+```
+
+Each run's output is in the journal (`journalctl -u routevpn-backup`). A
+failed run leaves the service failed (`systemctl --failed`). The
+`RouteVPNBackupStale` alert fires when no base backup was recorded for 26
+hours ([monitoring.md](monitoring.md)), whatever the reason.
+
+**Tested:** the units pass `systemd-analyze verify`. Their commands, with
+the same `flock` wrapper, ran against a Compose stack: a full and an
+incremental backup started together ran one after the other, and the
+incremental was taken from that full backup; then the prune and a logical
+backup. The timers themselves have not run on a host with systemd as
+PID 1.
+
+**The off-host copy is not included.** It depends on where the copies go
+(object storage, another host), which this repository does not choose.
+Add it as your own service, for example one started after the prune
+(`ExecStartPost=` in a drop-in, or a timer at 03:30), and keep its
+credentials out of this repository.
 
 ## Restore: `scripts/restore.sh`
 

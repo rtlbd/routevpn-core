@@ -1,0 +1,21 @@
+# RouteVPN full base backup (docs/operations/backup-restore.md#scheduling-with-systemd).
+# Runs from the RouteVPN checkout in /opt/routevpn; to use another path,
+# add a drop-in (systemctl edit routevpn-pitr-full.service) with
+# [Service] WorkingDirectory=<path>. The settings the scripts read
+# (COMPOSE_PROJECT_NAME, COMPOSE_FILES, BACKUP_AGE_RECIPIENT, ...) go in
+# /etc/routevpn/backup.env.
+[Unit]
+Description=RouteVPN full base backup
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/routevpn
+EnvironmentFile=-/etc/routevpn/backup.env
+# One backup job at a time: a job that starts while another runs waits.
+ExecStart=/usr/bin/flock /run/lock/routevpn-backup.lock scripts/pitr-backup.sh full
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

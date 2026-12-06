@@ -106,8 +106,28 @@ the configuration.
 
 ### Disconnect (`POST /api/v1/vpn/disconnect`)
 
-Revokes the device's live peer (reason `disconnected`); disconnecting twice
-is a no-op. The response is `204` either way.
+Leaves the device's peer on its node ([ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
+Every peer added to or removed from a 3x-ui inbound resets the sessions of
+all its clients for about 15 s, so removing the peer on every disconnect
+would cost everyone on the inbound two outages per app toggle. The next
+connect returns the same peer (`200`) and records the use (`last_used_at`).
+Disconnecting checks that the device is the caller's and changes nothing
+else; the response is `204` whether or not the device has a peer.
+
+Peers that are not used are removed by the idle sweep (below), with reason
+`idle`. Revoking the device, and every loss of entitlement, still removes
+its peer at once.
+
+### Idle sweep (`vpn_idle_peer_sweep`)
+
+Every 5 minutes the worker revokes, with reason `idle`, the `active` peers
+with neither a connect (`last_used_at`) nor a reported handshake
+(`vpn_sessions.last_handshake_at`) for `VPN_PEER_IDLE_TTL` (default 24 h,
+1 h to 90 days). Each transaction takes at most 500 peers, locked with
+`SKIP LOCKED`: a connect that holds a peer keeps it, and a connect that
+comes after the sweep's lock finds the peer `revoking` and places a new
+one. The removals are queued together, so the Agent applies them in one
+3x-ui change.
 
 ### Revocation fan-out (`vpn.revoke_peers`)
 
@@ -207,6 +227,7 @@ permanently (`ErrMessageTooLarge`).
 |---|---|---|
 | `vpn_reconcile_schedule` | 1 min | Queues `periodic` reconciliations, one per node per 15-min bucket. |
 | `agent_command_prune` | 1 h | Deletes `agent_commands` rows older than 24 h. |
+| `vpn_idle_peer_sweep` | 5 min | Revokes peers unused for `VPN_PEER_IDLE_TTL` (see [Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). |
 | `vpn_session_sweep` | 1 min | [sessions.md](sessions.md) |
 
 ## Invariants and security rules
@@ -237,14 +258,18 @@ permanently (`ErrMessageTooLarge`).
   withdrawn, or that now has an IPv6 mismatch, stays until the device's
   next connect, which moves it (`moved`). Reconciliations still include
   it.
-- **Several engines do not isolate peer changes.** With 3x-ui v3.10.0,
+- **Several engines do not isolate peer changes.** With 3x-ui v3.10.0 and
+  v3.12.0,
   adding or changing a peer resets sessions only on its own inbound, but
   every peer change triggers a full Xray restart within 30 s. That
   restart closes in-flight relayed TCP connections on every inbound of the
   instance. Batching therefore has to be per instance, not per engine.
 - **Not verified end to end:** real IPv6 egress from a node, ICMPv6, and
-  official Amnezia clients. The Phase 8 gate carried IPv6 TCP only inside
-  the tunnel, between two 3x-ui instances (ADR-0025).
+  the official Amnezia apps (Android, iOS, Windows, macOS). The Phase 8
+  gate carried IPv6 TCP only inside the tunnel, between two 3x-ui
+  instances (ADR-0025). The official Linux client (amneziawg-go with
+  awg-quick) runs the issued configuration in the Agent's end-to-end test
+  (ADR-0006, amendment).
 
 ## Metrics
 
@@ -258,7 +283,8 @@ Alerts: [monitoring.md](../operations/monitoring.md).
 ## Tests
 
 - `internal/vpn/vpn_test.go` covers:
-  - connect → provision → config → disconnect;
+  - connect → provision → config → disconnect (the peer stays) →
+    reconnect (the same peer) → idle sweep (revoked, removed);
   - every connect rule and every eligibility condition through the
     database;
   - concurrent connects against capacity;

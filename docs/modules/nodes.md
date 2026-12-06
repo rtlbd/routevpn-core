@@ -34,8 +34,10 @@ This is stored in `vpn_node_engines`:
 
 The parameters are reported by the node, not entered by operators, so the
 values clients receive always match the engine. Their validation follows
-what 3x-ui v3.10.0 enforces, verified in
-[ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md);
+what 3x-ui enforces: v3.10.0, verified in
+[ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md),
+and v3.12.0 (the version the Agent requires), which also limits `Jc` to 128
+and `Jmin`/`Jmax` to 65535;
 the protocol side is in [agent-protocol.md](../grpc/agent-protocol.md#engine-info-heartbeatrequestengine).
 The address pools are set separately, per engine ([ipam.md](ipam.md)).
 

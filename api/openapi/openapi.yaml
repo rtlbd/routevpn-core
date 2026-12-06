@@ -2064,8 +2064,13 @@ paths:
       operationId: vpnDisconnect
       summary: Disconnect a device
       description: |
-        Revokes the device's connection; the peer is removed from the server
-        asynchronously. Disconnecting a device without a connection succeeds.
+        Ends the device's use of its connection without removing the peer
+        from its server: every peer change on a 3x-ui inbound interrupts all
+        of its clients for about 15 s, so the next connect returns the same
+        connection. Connections unused (no connect, no handshake) for
+        VPN_PEER_IDLE_TTL (default 24 h) are revoked with reason `idle`.
+        Revoking the device removes its connection at once. Disconnecting a
+        device without a connection succeeds.
       requestBody:
         required: true
         content:
@@ -5357,7 +5362,8 @@ components:
         applied_generation: { type: integer, minimum: 0 }
         revoke_reason:
           type: [string, "null"]
-          enum: [disconnected, moved, admin, device_revoked, key_rotated, subscription_suspended, subscription_ended, account_suspended, account_deleted, null]
+          enum: [disconnected, moved, admin, device_revoked, key_rotated, subscription_suspended, subscription_ended, account_suspended, account_deleted,
+                 bandwidth_exceeded, idle, null]
         last_error: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }

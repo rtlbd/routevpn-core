@@ -1,8 +1,11 @@
 # ADR-0006: VPN engine abstraction; 3x-ui behind the Agent
 
 - **Status:** Accepted. The Phase 5 verification gate was run against
-  **3x-ui v3.10.0** on 2026-11-27. Results and open items are below.
-- **Date:** 2026-11-24, amended 2026-11-27 with the gate results.
+  **3x-ui v3.10.0** on 2026-11-27. Results and open items are below. The
+  Agent moved to **3x-ui v3.12.0** on 2026-12-06
+  ([amendment](#amendment-3x-ui-v3120-2026-12-06)).
+- **Date:** 2026-11-24, amended 2026-11-27 with the gate results and
+  2026-12-06 for 3x-ui v3.12.0.
 
 ## Context
 
@@ -125,8 +128,11 @@ The Core is stricter than 3x-ui in these places:
    `replace_peers`. The measured client outage was 0–28 s, plus an Xray
    restart within 30 s.
    - This is a property of 3x-ui v3.10.0 that the Core cannot fix.
-   - The Agent should batch changes; the bulk endpoints exist but were
-     **not verified**.
+   - Measured again with a real tunnel: about 15 s per change, the same for a
+     bulk change of ten clients as for one. A disconnect therefore keeps the
+     peer, idle peers are swept, and the Agent applies commands that arrive
+     together in one bulk change
+     ([ADR-0028](0028-peers-outlive-disconnect.md)).
    - See [known-limitations.md](../../roadmap/known-limitations.md).
 7. **Per-client limits remove the peer.** 3x-ui's own `totalGB` and
    `expiryTime` limits remove the peer when reached. The Agent must keep
@@ -144,6 +150,55 @@ The Core is stricter than 3x-ui in these places:
   bill from the persistent Xray counters, not the live device counters.
 - The 3.1 obfuscation fields stay off until a 3.1-capable official client
   is verified. Enabling them needs a new gate run and a Core change.
+
+## Amendment: 3x-ui v3.12.0 (2026-12-06)
+
+The Agent supports exactly one 3x-ui version, now **v3.12.0** (release
+tarball sha256
+`1ec662ba9339c97e827e8f6ddf6f3487421203dc95151bb587f68399416bafd2`); its
+`docs/3x-ui.md` has the details. Checked against a real v3.12.0 panel in
+containers, by the Agent's integration and end-to-end tests:
+
+- **Sessions still reset on every client change.** Measured with a real
+  tunnel: about 15 s without traffic for adding one client, adding ten in
+  one bulk call, deleting one and deleting ten, as on v3.10.0. The release's
+  in-place peer changes apply to plain WireGuard inbounds, not to
+  AmneziaWG. Xray still restarts within 30 s of a change. ADR-0028's
+  measures stay.
+- **Updates are partial.** Fields left out of an update are kept, and some
+  cannot be cleared by one (a pre-shared key). Finding 5 above no longer
+  holds; the Agent recreates a client that carries anything it did not set
+  (devices, forwarded ports, a pre-shared key) and reports it as drift.
+- **New modes the Agent refuses.** Kernel mode (the AmneziaWG kernel module,
+  whose traffic bypasses Xray's routing rules) on an inbound; a panel that
+  manages other 3x-ui nodes, or holds an API token that would let another
+  panel manage it. Inbounds of remote nodes are ignored. RouteVPN must be
+  the panel's only manager.
+- **Tighter parameter bounds.** v3.12.0 refuses `Jc` above 128, `Jmin` and
+  `Jmax` above 65535, and `I1`–`I5` chains that build more than 65535 bytes
+  (read in the source diff of `internal/amneziawg/params.go` between the
+  tags). The Core now enforces the `Jc`, `Jmin` and `Jmax` bounds too; the
+  chain size is left to the engine, which refuses such a value before the
+  Agent could report it.
+- **The official Linux client works with the Core's configuration.** The
+  Agent's end-to-end test brings the configuration the Core issues up with
+  the official AmneziaWG tools (amneziawg-go v3.1.20261116, awg-quick from
+  amneziawg-tools v3.1.20260812, built from the upstream sources), with only
+  the device's private key added. It completes a handshake, moves 2 MiB,
+  and stops passing traffic once the connection is revoked. In the Agent's
+  CI (2026-12-06, a kernel with IPv6) the file was used exactly as issued;
+  where the test kernel has no IPv6, the IPv6 address and route are left
+  out of the file, and the test says so. The official Amnezia apps (Android, iOS, Windows,
+  macOS) are **not** verified.
+- **Device failures are logged, not reported.** The API still has no
+  per-inbound device state, but `server/amneziawglogs` returns the panel's
+  AmneziaWG log lines, and 3x-ui logs every failed attempt to bring a
+  device up or apply its clients (every 10 s). The Agent reports an engine
+  whose device keeps failing in its health (DEGRADED; DOWN when all fail),
+  so the Core stops scheduling on the node and reconciles it on recovery;
+  checked against a real panel. A port already taken when an inbound's
+  first client is added is not always logged: the device can start
+  without listening on it. That case stays undetected.
 
 ## Alternatives considered
 

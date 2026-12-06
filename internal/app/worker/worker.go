@@ -149,6 +149,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	prov.IdleTTL = cfg.Worker.PeerIdleTTL
 	// No payment provider is integrated yet (ADR-0020): the registry is
 	// empty, so verified webhooks cannot arrive; the handler stays
 	// registered for when one is.

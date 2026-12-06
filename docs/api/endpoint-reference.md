@@ -1976,9 +1976,13 @@ Content-Type: application/json; charset=utf-8
 
 #### `POST /api/v1/vpn/disconnect` — disconnect a device
 
-Body: `{"device_id": "<uuid>"}`. Revokes the device's live connection; the
-peer is removed from its node asynchronously. Returns 204 also when there
-was nothing to disconnect. Errors: 400, 401, 404 (the device is not the
+Body: `{"device_id": "<uuid>"}`. Ends the device's use of its connection
+**without** removing the peer from its node (ADR-0028): every peer change on
+a 3x-ui inbound interrupts all of its clients for about 15 s, so the next
+connect returns the same connection (`200`). Connections with neither a
+connect nor a handshake for `VPN_PEER_IDLE_TTL` (default 24 h) are revoked
+with reason `idle`; revoking the device removes its connection at once.
+Returns 204 also when there was nothing to disconnect. Errors: 400, 401, 404 (the device is not the
 caller's), 415, 422.
 
 #### `GET /api/v1/vpn/sessions` — connection history
@@ -2012,8 +2016,8 @@ the node's handshake reports, not from connect calls.
   (Phase 8), `address`, `address_v6` (Phase 8; `null` when IPv4 only),
   `status`;
 - `generation` and `applied_generation`;
-- `revoke_reason`: `disconnected`, `moved`, `admin`, or a Phase 3
-  revocation reason;
+- `revoke_reason`: `disconnected` (before ADR-0028), `moved`, `admin`,
+  `idle`, `bandwidth_exceeded`, or a Phase 3 revocation reason;
 - `last_error`;
 - `created_at`, `updated_at`, `activated_at`, `revoke_requested_at`,
   `revoked_at`.

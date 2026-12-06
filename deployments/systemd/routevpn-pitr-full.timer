@@ -1,0 +1,13 @@
+# When the RouteVPN full base backup runs
+# (docs/operations/backup-restore.md#scheduling-with-systemd).
+[Unit]
+Description=RouteVPN full base backup, Sundays at 02:30
+
+[Timer]
+OnCalendar=Sun *-*-* 02:30:00
+# A run missed while the host was down starts soon after the next boot.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -170,6 +170,7 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_JOB_RETENTION` | `720h` (30 days) | 1h–87600h | Prune succeeded/cancelled jobs older than this. Dead jobs are kept. |
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
+| `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | A peer with neither a connect nor a handshake for this long is revoked (reason `idle`) by `vpn_idle_peer_sweep`. A disconnect does not remove peers (ADR-0028). |
 
 ### Data retention (worker, Phase 7)
 
@@ -387,7 +388,7 @@ and `pitr-restore.sh`, not by Compose. `scripts/ha-failover.sh` and
 | Variable | Default | Description |
 |---|---|---|
 | `COMPOSE_PROJECT_NAME` | `routevpn` | The stack's Compose project |
-| `COMPOSE_FILES` | *(empty)* | Extra `-f file` arguments for `docker compose`. With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. |
+| `COMPOSE_FILES` | *(empty)* | Extra arguments for `docker compose`, before its command (`-f file`, `--env-file file`). With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. In production: `--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml`. |
 | `POSTGRES_SERVICE` | the current primary | The PostgreSQL service to work on (`postgres` or, with the overlay, `postgres-standby`). Unset, the scripts find the one read-write node and stop if there is none or more than one (`scripts/lib/postgres.sh`). |
 
 `BACKUP_AGE_RECIPIENT` and `AGE_IDENTITY_FILE` are described in

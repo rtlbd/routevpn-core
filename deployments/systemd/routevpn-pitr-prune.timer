@@ -1,0 +1,13 @@
+# When the RouteVPN base backup and WAL retention runs
+# (docs/operations/backup-restore.md#scheduling-with-systemd).
+[Unit]
+Description=RouteVPN base backup and WAL retention, daily at 03:15
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+# A run missed while the host was down starts soon after the next boot.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -12,7 +12,7 @@ ADR-NNNN*.
 | [0003](0003-postgresql-job-queue.md) | PostgreSQL-backed durable job queue | Accepted |
 | [0004](0004-migrations-with-goose-and-separate-migrate-binary.md) | Migrations with goose and a separate migrate binary | Accepted |
 | [0005](0005-configuration-via-environment-and-secret-files.md) | Configuration via environment variables and secret files | Accepted |
-| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (3x-ui v3.10.0 verified 2026-11-27, with listed gaps) |
+| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (3x-ui v3.10.0 verified 2026-11-27, with listed gaps; amended for v3.12.0 2026-12-06) |
 | [0007](0007-client-generated-keys.md) | Client-generated WireGuard/AWG keys | Accepted |
 | [0008](0008-health-readiness-and-ops-listener.md) | Health, readiness and a separate ops listener | Accepted |
 | [0009](0009-repository-structure.md) | Repository structure deviations | Accepted |
@@ -34,5 +34,6 @@ ADR-NNNN*.
 | [0025](0025-multi-engine-nodes-ipv6-and-tiers.md) | Several engines per node, dual-stack tunnel addresses and node tiers | Accepted |
 | [0026](0026-native-postgresql-pitr.md) | Point-in-time recovery with PostgreSQL's own tools | Accepted |
 | [0027](0027-ha-compose-topology.md) | An HA topology for compose: a manually promoted standby, Sentinel and replicated services | Accepted |
+| [0028](0028-peers-outlive-disconnect.md) | Peers outlive a disconnect; idle peers are swept and the Agent batches peer changes | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

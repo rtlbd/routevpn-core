@@ -1,6 +1,7 @@
 # Known Limitations
 
-Kept current at the end of each phase. As of **Phase 7**:
+Kept current at the end of each phase. As of **Phase 8**, with the changes
+since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 
 ## Functional scope
 
@@ -17,6 +18,10 @@ Kept current at the end of each phase. As of **Phase 7**:
     chain verification, verified PostgreSQL TLS in production, a Valkey ACL,
     dashboards, load tests, backup and restore scripts (drilled), a release
     workflow, Actions pinned to SHAs.
+  - Phase 8: IPv6 tunnel addresses, several engines per node, node tiers,
+    PostgreSQL point-in-time recovery, the single-host HA overlay.
+  - Since: peers outlive a disconnect and idle peers are swept
+    ([ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
 - **Worker jobs:**
   - the authentication e-mail jobs;
   - `subscriptions.expire`;
@@ -24,18 +29,16 @@ Kept current at the end of each phase. As of **Phase 7**:
   - `payments.process` and `notifications.send`.
 - **Periodic tasks:** `auth_cleanup`, `subscription_expiry_sweep`,
   `idempotency_cleanup`, `node_health_sweep`, `node_heartbeat_prune`,
-  `vpn_reconcile_schedule`, `agent_command_prune`, `vpn_session_sweep`,
-  `payments_expire`, `subscription_reminders`, `data_retention` and
-  `audit_chain_verify`. Usage is pushed by
-  Agents, so there is no CollectUsage job.
-- **There is no RouteVPN Agent in this repository.** It is a separate
-  program (`routevpn-agent`). The Core side of the protocol is exercised by
-  test Agents only:
-  - an in-process double over real gRPC;
-  - an e2e test Agent against the compose stack.
-
-  **No real AmneziaWG peer has been provisioned by the Core.** The
-  Agent–3x-ui path was verified separately, by hand, in the ADR-0006 gate.
+  `vpn_reconcile_schedule`, `agent_command_prune`, `vpn_idle_peer_sweep`,
+  `vpn_session_sweep`, `payments_expire`, `subscription_reminders`,
+  `data_retention`, `audit_chain_verify` and `backup_status`. Usage is
+  pushed by Agents, so there is no CollectUsage job.
+- **The RouteVPN Agent is a separate repository** (`routevpn-agent`). This
+  repository tests its side of the protocol with an in-process double over
+  real gRPC and an e2e test Agent against the compose stack. The
+  `agent-e2e` workflow runs the real Agent against this Core, with a real
+  3x-ui node and real AmneziaWG clients: real peers are provisioned, carry
+  traffic, and are reported (sessions and usage) and revoked.
 
 ## Business (Phase 6)
 
@@ -69,13 +72,15 @@ Kept current at the end of each phase. As of **Phase 7**:
 - **Vouchers.** One plan term per voucher. Revoking a reseller's batch
   does not refund the wallet; adjust it by hand.
 - **Usage.**
-  - Accounting and enforcement depend on Agents sending `PeerUsage`. The
-    separate Agent must implement it; until then, nothing is counted and no
-    limit is enforced.
+  - Accounting and enforcement depend on the Agent's `PeerUsage` reports.
+    The Agent sends them; the `agent-e2e` test checks the bytes of a
+    download through the tunnel are counted, in the right direction.
   - Enforcement lags by one report interval plus revocation time.
   - A compromised node can misreport its own peers' traffic (A12).
-  - No retention or partitioning for `usage_ledger` yet. It grows with
-    every report: plan partitioning or roll-up before large fleets.
+  - `usage_ledger` rows are pruned by `data_retention`
+    (`RETENTION_USAGE_LEDGER_DAYS`: 400 days by default, at least 90, or 0
+    to keep them forever), but the table is not partitioned: revisit before
+    large fleets.
   - No per-connection statistics endpoint (`/api/v1/vpn/statistics`) and
     no fleet-wide usage reports.
 - **Notifications.**
@@ -103,19 +108,40 @@ Kept current at the end of each phase. As of **Phase 7**:
 ## Provisioning (Phase 5)
 
 - **3x-ui resets every session on an inbound on any peer change.** That is
-  a property of 3x-ui v3.10.0, measured at 0–28 s of client outage
-  ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#peer-findings-that-bind-the-agent-design)).
-  The Core sends one command per peer change, so frequent connects and
-  disconnects on a node disrupt its other clients. Batching belongs in the
-  Agent; it is not designed yet.
+  a property of 3x-ui v3.10.0 and of v3.12.0, which the Agent now requires
+  (measured the same on both): about 15 s without traffic for every client
+  on the inbound, for each change, whether it adds or removes one client or
+  ten in one bulk call
+  ([ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
+  Two measures limit how often it happens: a disconnect no longer removes
+  the peer (unused peers are swept after `VPN_PEER_IDLE_TTL`), and the
+  Agent applies the peer commands that arrive within its `BATCH_WINDOW` in
+  one change. A new device's first connect, a move and every revocation
+  still cost one reset of its inbound (shared with whatever arrives in the
+  same window). More inbounds per node spread the effect: a change resets
+  only its own inbound's sessions.
 - **Only the AmneziaWG 1.x/2.x obfuscation parameters are accepted.** The
-  3x-ui 3.1 fields are rejected until a 3.1-capable official client is
-  verified. Interoperability with the official Amnezia clients has **not**
-  been verified at all.
+  3x-ui 3.1 fields are rejected until the official clients are verified
+  with them.
+- **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
+  with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
+  configuration up, with only the private key added, and moves traffic, in
+  the Agent's end-to-end test. In its CI run (2026-12-06, a kernel with
+  IPv6) the file was used exactly as issued, dual-stack; on a kernel
+  without IPv6 the test leaves the IPv6 half out and says so. **The official Amnezia apps (Android, iOS, Windows,
+  macOS) have not been verified.**
 - **IPv6 tunnel addresses and several engines per node** were added in
   Phase 8 (see [below](#engines-ipv6-and-tiers-phase-8)). The configuration
   routes `::/0` into the tunnel, so an IPv4-only peer's IPv6 traffic is
   blocked rather than leaked.
+- **A failed AmneziaWG device is seen only when 3x-ui logs it.** 3x-ui
+  v3.12.0 has no per-inbound device state in its API. The Agent reads the
+  failures 3x-ui logs on each retry (every 10 s) and reports the node
+  DEGRADED (some engines) or DOWN (all), which takes it out of scheduling
+  until the failures stop. One case logs nothing: when an inbound's UDP
+  port is already taken as its first client is added, 3x-ui sometimes
+  starts the device without that port, and its clients cannot connect.
+  Keep the engines' ports free of other services.
 - **The client fetches its configuration by polling.**
   `GET /api/v1/vpn/connections/{id}` returns it once the connection is
   active; there is no push.
@@ -211,12 +237,16 @@ Kept current at the end of each phase. As of **Phase 7**:
 - Phase 8 re-ran the gate for IPv6 and two inbounds per instance: IPv6
   inside the tunnel worked between two 3x-ui instances
   ([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
+- **The Agent requires 3x-ui v3.12.0** (from 2026-12-06) and refuses any
+  other version. Its integration and end-to-end tests run against a real
+  v3.12.0 panel, the bulk client endpoints included
+  ([ADR-0006, amendment](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#amendment-3x-ui-v3120-2026-12-06)).
+  A newer 3x-ui needs the Agent's tests re-run and a new Agent release.
 - **Not verified:**
-  - the official Amnezia clients;
+  - the official Amnezia apps (Android, iOS, Windows, macOS);
   - real IPv6 egress from a node, ICMPv6, and an IPv6 outer transport;
-  - 3x-ui's release notes;
-  - the bulk client endpoints;
-  - versions other than v3.10.0. The Agent must pin it.
+  - 3x-ui's release notes (the source of the parameter checks was read
+    instead).
 - The fallback is still direct `awg` management in the Agent.
 
 ## Operations
@@ -225,9 +255,11 @@ Kept current at the end of each phase. As of **Phase 7**:
   stack and the HA overlay **on one host**
   ([high-availability.md](../operations/high-availability.md)). See
   [High availability (Phase 8)](#high-availability-phase-8).
-- **Backups.** Nothing schedules backups: run `backup.sh` and the PITR
-  scripts from cron or a timer (suggested schedule in
-  [backup-restore.md](../operations/backup-restore.md#point-in-time-recovery)).
+- **Backups.** `deployments/systemd/` schedules the base backups, the
+  retention and the logical backup
+  ([backup-restore.md](../operations/backup-restore.md#scheduling-with-systemd));
+  installing them is part of deployment. Their commands were run against a
+  Compose stack; the timers have not run on a systemd host yet.
   **Nothing copies backups or the WAL archive off the host.** Until that is
   done, a host loss also loses them, and the RPO is the newest off-host
   copy.
