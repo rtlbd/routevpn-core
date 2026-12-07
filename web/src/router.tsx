@@ -93,7 +93,8 @@ const admR10 = createRoute({ getParentRoute: () => admin, path: "/vouchers", com
 const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", component: lazyRouteComponent(() => import("@/pages/admin/Resellers")) });
 const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$resellerId", component: lazyRouteComponent(() => import("@/pages/admin/Reseller")) });
 const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
-const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13] as const;
+const admR14 = createRoute({ getParentRoute: () => admin, path: "/pricing", component: lazyRouteComponent(() => import("@/pages/admin/Pricing")) });
+const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14] as const;
 
 const tree = root.addChildren([
   guest.addChildren([login, register, forgot]),

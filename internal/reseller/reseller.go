@@ -90,13 +90,41 @@ type Reseller struct {
 
 // Plan is a plan a reseller may sell.
 type Plan struct {
-	PlanID         uuid.UUID
-	PlanCode       string
-	PlanName       string
-	DurationDays   int
-	PlanStatus     string
+	PlanID       uuid.UUID
+	PlanCode     string
+	PlanName     string
+	DurationDays int
+	PlanStatus   string
+	// WholesaleMinor and RetailMinor are the effective prices: the
+	// reseller's own (Custom) if it has them, else the plan's default for
+	// resellers in its currency (migration 00027).
 	WholesaleMinor int64
 	RetailMinor    *int64
+	Custom         bool
+	// DefaultWholesaleMinor and DefaultRetailMinor are the plan's default
+	// (nil: the plan has no reseller price in this currency).
+	DefaultWholesaleMinor *int64
+	DefaultRetailMinor    *int64
+}
+
+// offersQuery selects the plans a reseller may sell with their effective
+// prices: every plan with its own price for the reseller (reseller_plans),
+// and every active plan with a default reseller price in the reseller's
+// currency. $1 is the reseller, $2 its currency.
+const offersQuery = `SELECT p.id, p.code, p.name, p.duration_days, p.status,
+	COALESCE(rp.wholesale_minor, d.wholesale_minor),
+	CASE WHEN rp.plan_id IS NOT NULL THEN rp.retail_minor ELSE d.retail_minor END,
+	rp.plan_id IS NOT NULL, d.wholesale_minor, d.retail_minor
+	FROM plans p
+	LEFT JOIN reseller_plans rp ON rp.plan_id = p.id AND rp.reseller_id = $1
+	LEFT JOIN plan_reseller_prices d ON d.plan_id = p.id AND d.currency = $2
+	WHERE (rp.plan_id IS NOT NULL OR (d.plan_id IS NOT NULL AND p.status = 'active'))`
+
+func scanOffer(row pgx.Row) (*Plan, error) {
+	var pl Plan
+	err := row.Scan(&pl.PlanID, &pl.PlanCode, &pl.PlanName, &pl.DurationDays, &pl.PlanStatus, &pl.WholesaleMinor, &pl.RetailMinor,
+		&pl.Custom, &pl.DefaultWholesaleMinor, &pl.DefaultRetailMinor)
+	return &pl, err
 }
 
 // Transaction is one wallet ledger row.
@@ -227,15 +255,18 @@ func (s *Service) Me(ctx context.Context, p *authctx.Principal) (*Reseller, erro
 	return me(ctx, s.pool, p, false)
 }
 
-func offered(ctx context.Context, tx pgx.Tx, resellerID, planID uuid.UUID) (*Plan, error) {
-	var pl Plan
-	err := tx.QueryRow(ctx, `SELECT rp.plan_id, p.code, p.name, p.duration_days, p.status, rp.wholesale_minor, rp.retail_minor
-		FROM reseller_plans rp JOIN plans p ON p.id = rp.plan_id WHERE rp.reseller_id = $1 AND rp.plan_id = $2 FOR SHARE OF rp`,
-		resellerID, planID).Scan(&pl.PlanID, &pl.PlanCode, &pl.PlanName, &pl.DurationDays, &pl.PlanStatus, &pl.WholesaleMinor, &pl.RetailMinor)
+// offered loads one plan the reseller may sell, at its effective price,
+// locking the prices it used until tx ends: the reseller's own row (if any)
+// and the plan (whose row a change of its default prices locks for update).
+func offered(ctx context.Context, tx pgx.Tx, r *Reseller, planID uuid.UUID) (*Plan, error) {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM reseller_plans WHERE reseller_id = $1 AND plan_id = $2 FOR SHARE`, r.ID, planID); err != nil {
+		return nil, err
+	}
+	pl, err := scanOffer(tx.QueryRow(ctx, offersQuery+` AND p.id = $3 FOR SHARE OF p`, r.ID, r.Currency, planID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrPlanNotOffered
 	}
-	return &pl, err
+	return pl, err
 }
 
 // debit records a purchase on a locked wallet.
@@ -404,7 +435,7 @@ func (s *Service) SellTerm(ctx context.Context, p *authctx.Principal, customerID
 		if _, err := customer(ctx, tx, r.ID, customerID); err != nil {
 			return err
 		}
-		pl, err := offered(ctx, tx, r.ID, planID)
+		pl, err := offered(ctx, tx, r, planID)
 		if err != nil {
 			return err
 		}
@@ -448,7 +479,7 @@ func (s *Service) BuyVouchers(ctx context.Context, p *authctx.Principal, planID 
 		if err != nil {
 			return err
 		}
-		pl, err := offered(ctx, tx, r.ID, planID)
+		pl, err := offered(ctx, tx, r, planID)
 		if err != nil {
 			return err
 		}
@@ -483,20 +514,19 @@ func (s *Service) Batches(ctx context.Context, p *authctx.Principal, before uuid
 	return vouchers.ListBatches(ctx, s.pool, r.ID, before, limit)
 }
 
-func plansOf(ctx context.Context, db database.DBTX, resellerID uuid.UUID) ([]*Plan, error) {
-	rows, err := db.Query(ctx, `SELECT rp.plan_id, p.code, p.name, p.duration_days, p.status, rp.wholesale_minor, rp.retail_minor
-		FROM reseller_plans rp JOIN plans p ON p.id = rp.plan_id WHERE rp.reseller_id = $1 ORDER BY p.sort_order, p.name`, resellerID)
+func plansOf(ctx context.Context, db database.DBTX, r *Reseller) ([]*Plan, error) {
+	rows, err := db.Query(ctx, offersQuery+` ORDER BY p.sort_order, p.name`, r.ID, r.Currency)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []*Plan{}
 	for rows.Next() {
-		var pl Plan
-		if err := rows.Scan(&pl.PlanID, &pl.PlanCode, &pl.PlanName, &pl.DurationDays, &pl.PlanStatus, &pl.WholesaleMinor, &pl.RetailMinor); err != nil {
+		pl, err := scanOffer(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &pl)
+		out = append(out, pl)
 	}
 	return out, rows.Err()
 }
@@ -507,7 +537,7 @@ func (s *Service) Plans(ctx context.Context, p *authctx.Principal) ([]*Plan, err
 	if err != nil {
 		return nil, err
 	}
-	return plansOf(ctx, s.pool, r.ID)
+	return plansOf(ctx, s.pool, r)
 }
 
 func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, before int64, limit int) ([]*Transaction, error) {
@@ -708,8 +738,9 @@ func (s *Service) change(ctx context.Context, actor *authctx.Principal, id uuid.
 	return out, err
 }
 
-// SetPlan offers a plan to a reseller at a wholesale price (and optional
-// suggested retail price), or changes the prices.
+// SetPlan gives a reseller its own price for a plan (a wholesale price and
+// an optional suggested retail price), overriding the plan's default for
+// resellers, or offers the plan to this reseller only when it has none.
 func (s *Service) SetPlan(ctx context.Context, actor *authctx.Principal, id, planID uuid.UUID, wholesale int64, retail *int64) (*Plan, error) {
 	if wholesale < 0 || wholesale > 1_000_000_000_000 || (retail != nil && (*retail < wholesale || *retail > 1_000_000_000_000)) {
 		return nil, ErrInvalidAmount
@@ -728,7 +759,7 @@ func (s *Service) SetPlan(ctx context.Context, actor *authctx.Principal, id, pla
 			id, planID, wholesale, retail); err != nil {
 			return err
 		}
-		if out, err = offered(ctx, tx, id, planID); err != nil {
+		if out, err = offered(ctx, tx, r, planID); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.reseller_plan_set").Target("reseller", id.String()).
@@ -737,7 +768,9 @@ func (s *Service) SetPlan(ctx context.Context, actor *authctx.Principal, id, pla
 	return out, err
 }
 
-// RemovePlan stops offering a plan to a reseller.
+// RemovePlan removes the reseller's own price for a plan. If the plan has a
+// default reseller price in the reseller's currency, that applies again;
+// otherwise the reseller can no longer sell the plan.
 func (s *Service) RemovePlan(ctx context.Context, actor *authctx.Principal, id, planID uuid.UUID) error {
 	return s.manage(ctx, actor, id, func(tx pgx.Tx, r *Reseller) error {
 		tag, err := tx.Exec(ctx, `DELETE FROM reseller_plans WHERE reseller_id = $1 AND plan_id = $2`, id, planID)
@@ -786,10 +819,11 @@ func (s *Service) AdminPlans(ctx context.Context, actor *authctx.Principal, id u
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
 	}
-	if _, err := get(ctx, s.pool, id); err != nil {
+	r, err := get(ctx, s.pool, id)
+	if err != nil {
 		return nil, err
 	}
-	return plansOf(ctx, s.pool, id)
+	return plansOf(ctx, s.pool, r)
 }
 
 // AdminTransactions lists a reseller's ledger (resellers:read).

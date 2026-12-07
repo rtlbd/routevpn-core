@@ -170,6 +170,11 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/resellers/{resellerID}/customers", admin.PermResellersRead, h.adminResellerCustomers},
 
 		{http.MethodGet, "/users/{userID}/usage", admin.PermUsageRead, h.adminUserUsage},
+
+		// Per-customer prices (00027): plan settings, so plans:* permissions.
+		{http.MethodGet, "/users/{userID}/prices", admin.PermPlansRead, h.adminCustomerPrices},
+		{http.MethodPut, "/users/{userID}/prices/{planID}", admin.PermPlansWrite, h.adminSetCustomerPrice},
+		{http.MethodDelete, "/users/{userID}/prices/{planID}", admin.PermPlansWrite, h.adminDeleteCustomerPrice},
 	}
 }
 
@@ -248,6 +253,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Patch("/profile", h.wrap(h.updateProfile))
 			r.Post("/profile/password", h.wrap(h.changePassword))
 			r.Post("/profile/delete", h.wrap(h.deleteAccount))
+			r.Get("/profile/prices", h.wrap(h.myPrices))
 			r.Get("/profile/sessions", h.wrap(h.listSessions))
 			r.Delete("/profile/sessions/{sessionID}", h.wrap(h.revokeSession))
 			r.Get("/profile/2fa", h.wrap(h.mfaStatus))

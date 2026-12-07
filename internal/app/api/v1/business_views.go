@@ -221,11 +221,16 @@ type resellerPlanView struct {
 	PlanStatus     string    `json:"plan_status"`
 	WholesaleMinor int64     `json:"wholesale_minor"`
 	RetailMinor    *int64    `json:"retail_minor"`
+	// Custom: the reseller's own price (else the plan's default).
+	Custom                bool   `json:"custom"`
+	DefaultWholesaleMinor *int64 `json:"default_wholesale_minor"`
+	DefaultRetailMinor    *int64 `json:"default_retail_minor"`
 }
 
 func newResellerPlanView(p *reseller.Plan) resellerPlanView {
 	return resellerPlanView{PlanID: p.PlanID, PlanCode: p.PlanCode, PlanName: p.PlanName, DurationDays: p.DurationDays, PlanStatus: p.PlanStatus,
-		WholesaleMinor: p.WholesaleMinor, RetailMinor: p.RetailMinor}
+		WholesaleMinor: p.WholesaleMinor, RetailMinor: p.RetailMinor, Custom: p.Custom,
+		DefaultWholesaleMinor: p.DefaultWholesaleMinor, DefaultRetailMinor: p.DefaultRetailMinor}
 }
 
 type walletTransactionView struct {

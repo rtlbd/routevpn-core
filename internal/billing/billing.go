@@ -114,10 +114,11 @@ func loadLines(ctx context.Context, db database.DBTX, inv *Invoice) error {
 	return rows.Err()
 }
 
-// CreatePlanInvoice creates an open invoice for one term of the plan at its
-// price in currency, in tx.
+// CreatePlanInvoice creates an open invoice for one term of the plan at the
+// customer's price in currency (their own price, else the plan's; PriceFor),
+// in tx.
 func CreatePlanInvoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *plans.Plan, currency string) (*Invoice, error) {
-	price, err := Price(p, currency)
+	price, _, err := PriceFor(ctx, tx, userID, p, currency)
 	if err != nil {
 		return nil, err
 	}

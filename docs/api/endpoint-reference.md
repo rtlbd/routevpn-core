@@ -342,6 +342,7 @@ account.
 | `PATCH /api/v1/profile` | 200 profile |
 | `POST /api/v1/profile/password` | 204 |
 | `POST /api/v1/profile/delete` | 204 |
+| `GET /api/v1/profile/prices` | 200 the caller's own prices (00027) |
 | `GET /api/v1/profile/sessions` | 200 session list |
 | `DELETE /api/v1/profile/sessions/{sessionID}` | 204 |
 | `GET /api/v1/profile/2fa` | 200 two-factor status |
@@ -2285,8 +2286,10 @@ Sale:
 | `PATCH /api/v1/admin/resellers/{resellerID}` `{name}` | `resellers:write` | 200 | — |
 | `POST …/suspend` `{reason}`, `POST …/reactivate` | `resellers:write` | 200 | — |
 | `POST …/credit` `{amount_minor, reason}`, `POST …/adjust` `{amount_minor, reason}` | `resellers:write` | 201 ledger row | yes |
-| `PUT …/plans/{planID}` `{wholesale_minor, retail_minor?}`, `DELETE …/plans/{planID}` | `resellers:write` | 200 / 204 | — |
+| `PUT …/plans/{planID}` `{wholesale_minor, retail_minor?}` (the reseller's own price, overriding the plan's default), `DELETE …/plans/{planID}` (back to the default) | `resellers:write` | 200 / 204 | — |
 | `GET /api/v1/admin/users/{userID}/usage?from=&to=` | `usage:read` | 200 as `/usage` | — |
+| `GET /api/v1/admin/users/{userID}/prices` | `plans:read` | 200 the customer's own prices ([pricing.md](../modules/pricing.md)) | — |
+| `PUT /api/v1/admin/users/{userID}/prices/{planID}` `{currency, amount_minor}`, `DELETE …/prices/{planID}?currency=` | `plans:write` | 200 the list / 204 | — |
 
 Errors on the write endpoints:
 - 403 `forbidden`: the permission is missing, or the target is the caller

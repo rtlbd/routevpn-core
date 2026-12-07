@@ -48,6 +48,12 @@ type priceInput struct {
 	AmountMinor int64  `json:"amount_minor"`
 }
 
+type resellerPriceInput struct {
+	Currency       string `json:"currency"`
+	WholesaleMinor int64  `json:"wholesale_minor"`
+	RetailMinor    *int64 `json:"retail_minor"`
+}
+
 type planRequest struct {
 	Name                *string       `json:"name"`
 	Description         *string       `json:"description"`
@@ -59,6 +65,8 @@ type planRequest struct {
 	AllowedRegions      *[]string     `json:"allowed_regions"`
 	SortOrder           *int          `json:"sort_order"`
 	Prices              *[]priceInput `json:"prices"`
+	// ResellerPrices are the default prices for resellers (00027).
+	ResellerPrices *[]resellerPriceInput `json:"reseller_prices"`
 }
 
 func (req planRequest) fields() plans.Fields {
@@ -78,6 +86,13 @@ func (req planRequest) fields() plans.Fields {
 			ps[i] = plans.Price{Currency: p.Currency, AmountMinor: p.AmountMinor}
 		}
 		f.Prices = &ps
+	}
+	if req.ResellerPrices != nil {
+		ps := make([]plans.ResellerPrice, len(*req.ResellerPrices))
+		for i, p := range *req.ResellerPrices {
+			ps[i] = plans.ResellerPrice{Currency: p.Currency, WholesaleMinor: p.WholesaleMinor, RetailMinor: p.RetailMinor}
+		}
+		f.ResellerPrices = &ps
 	}
 	return f
 }

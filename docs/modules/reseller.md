@@ -108,3 +108,10 @@
 - the deleted-account hook.
 
 The HTTP flow and e2e tests cover the 2FA requirement and the endpoints.
+
+## Prices (00027)
+
+A plan's **default reseller price** (Price manager, or the plan's
+`reseller_prices`) offers it to every reseller in that currency; a row in
+`reseller_plans` is the reseller's **own price** and overrides it. See
+[pricing.md](pricing.md).

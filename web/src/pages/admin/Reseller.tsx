@@ -6,7 +6,7 @@ import { api, idem, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, dateTime, money, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
-import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, Input, LoadMore, PageHeader, Panel, Select, Stat, StatRow, cx, useToast } from "@/ui";
+import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, Input, LoadMore, PageHeader, Panel, Select, Stat, StatRow, cx, useToast } from "@/ui";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton, NumberField } from "./common";
@@ -135,14 +135,14 @@ function Rename({ reseller }: { reseller: Schemas["Reseller"] }) {
 function PlanPrices({ reseller }: { reseller: Schemas["Reseller"] }) {
   const { t } = useTranslation();
   const { can } = useAuth();
-  const [edit, setEdit] = useState<{ plan_id: string; wholesale_minor?: number; retail_minor?: number | null } | null>(null);
+  const [edit, setEdit] = useState<Schemas["ResellerPlan"] | "new" | null>(null);
   const prices = useQuery({
     queryKey: ["admin", "reseller", reseller.id, "plans"],
     queryFn: () => unwrap(api.GET("/api/v1/admin/resellers/{resellerID}/plans", { params: { path: { resellerID: reseller.id } } })).then((r) => r.data),
   });
   const cur = reseller.currency;
   return (
-    <Panel title={t("adminRes.prices")} flush actions={can("resellers:write") && <Button size="sm" onClick={() => setEdit({ plan_id: "" })}>{t("adminRes.addPrice")}</Button>}>
+    <Panel title={t("adminRes.prices")} flush actions={can("resellers:write") && <Button size="sm" onClick={() => setEdit("new")}>{t("adminRes.addPrice")}</Button>}>
       <DataTable
         rows={prices.data}
         loading={prices.isLoading}
@@ -155,33 +155,48 @@ function PlanPrices({ reseller }: { reseller: Schemas["Reseller"] }) {
             primary: true,
             cell: (p) => (
               <span className="flex flex-col">
-                <span className="font-medium">{p.plan_name}</span>
+                <span className="flex items-center gap-2 font-medium">
+                  {p.plan_name}
+                  {p.custom ? <Badge tone="info">{t("pricing.custom")}</Badge> : <Badge dot={false}>{t("pricing.default")}</Badge>}
+                </span>
                 <span className="text-[12.5px] text-muted">{t("plans.days", { count: p.duration_days })}{p.plan_status === "archived" && ` · ${t("status.archived")}`}</span>
               </span>
             ),
           },
           { key: "w", header: t("reseller.wholesale"), numeric: true, cell: (p) => money(p.wholesale_minor, cur) },
+          {
+            key: "d",
+            header: t("pricing.defaultPrice"),
+            numeric: true,
+            cell: (p) => (p.default_wholesale_minor != null ? <span className={p.custom ? "text-muted line-through" : "text-muted"}>{money(p.default_wholesale_minor, cur)}</span> : "—"),
+          },
           { key: "r", header: t("reseller.retail"), numeric: true, cell: (p) => (p.retail_minor != null ? money(p.retail_minor, cur) : "—") },
         ]}
         empty={<Empty title={t("adminRes.noPrices")}>{t("adminRes.noPricesBody")}</Empty>}
       />
-      {edit && <PriceEditor reseller={reseller} current={edit} taken={prices.data?.map((p) => p.plan_id) ?? []} onClose={() => setEdit(null)} />}
+      {edit && <PriceEditor reseller={reseller} current={edit === "new" ? null : edit} custom={prices.data?.filter((p) => p.custom).map((p) => p.plan_id) ?? []} onClose={() => setEdit(null)} />}
     </Panel>
   );
 }
 
-function PriceEditor({ reseller, current, taken, onClose }: { reseller: Schemas["Reseller"]; current: { plan_id: string; wholesale_minor?: number; retail_minor?: number | null }; taken: string[]; onClose: () => void }) {
+function PriceEditor({ reseller, current, custom, onClose }: { reseller: Schemas["Reseller"]; current: Schemas["ResellerPlan"] | null; custom: string[]; onClose: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const toast = useToast();
   const cur = reseller.currency;
   const plans = useQuery({ queryKey: ["admin", "plans"], queryFn: () => unwrap(api.GET("/api/v1/admin/plans")).then((r) => r.data) });
-  const choices = plans.data?.filter((p) => p.status === "active" && !taken.includes(p.id)) ?? [];
-  const [planId, setPlanId] = useState(current.plan_id);
-  const [wholesale, setWholesale] = useState(current.wholesale_minor != null ? String(current.wholesale_minor / 100) : "");
-  const [retail, setRetail] = useState(current.retail_minor != null ? String(current.retail_minor / 100) : "");
+  // Any active plan without its own price for this reseller (one with a
+  // default can get its own price too).
+  const choices = plans.data?.filter((p) => p.status === "active" && !custom.includes(p.id)) ?? [];
+  const [planId, setPlanId] = useState(current?.plan_id ?? "");
   const pid = planId || choices[0]?.id || "";
-  const listPrice = plans.data?.find((p) => p.id === pid)?.prices.find((x) => x.currency === cur);
+  const plan = plans.data?.find((p) => p.id === pid);
+  const def = plan?.reseller_prices.find((x) => x.currency === cur);
+  const listPrice = plan?.prices.find((x) => x.currency === cur);
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency: cur }).resolvedOptions().maximumFractionDigits ?? 2;
+  const asMajor = (m: number | null | undefined) => (m != null ? String(m / 10 ** digits) : "");
+  const [wholesale, setWholesale] = useState(asMajor(current?.wholesale_minor));
+  const [retail, setRetail] = useState(asMajor(current?.retail_minor));
   const path = { params: { path: { resellerID: reseller.id, planID: pid } } };
   const done = () => {
     void qc.invalidateQueries({ queryKey: ["admin", "reseller", reseller.id, "plans"] });
@@ -193,10 +208,11 @@ function PriceEditor({ reseller, current, taken, onClose }: { reseller: Schemas[
     onSuccess: done,
   });
   const remove = useMutation({ mutationFn: () => unwrap(api.DELETE("/api/v1/admin/resellers/{resellerID}/plans/{planID}", path)), onSuccess: done });
+  const isCustom = current?.custom ?? false;
   return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={current.plan_id ? t("adminRes.editPrice") : t("adminRes.addPrice")}>
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={current ? t("adminRes.editPriceFor", { plan: current.plan_name }) : t("adminRes.addPrice")}>
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
-        {!current.plan_id && (
+        {!current && (
           <Field label={t("overview.plan")}>
             {(p) => (
               <Select {...p} value={pid} onChange={(e) => setPlanId(e.target.value)}>
@@ -205,14 +221,28 @@ function PriceEditor({ reseller, current, taken, onClose }: { reseller: Schemas[
             )}
           </Field>
         )}
-        {listPrice && <p className="text-sm text-muted">{t("adminRes.listPrice", { price: money(listPrice.amount_minor, cur) })}</p>}
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+          <dt className="text-muted">{t("pricing.defaultPrice")}</dt>
+          <dd className="text-right tabular-nums">{def ? money(def.wholesale_minor, cur) : t("pricing.noDefault")}</dd>
+          {listPrice && (
+            <>
+              <dt className="text-muted">{t("pricing.customerPrice")}</dt>
+              <dd className="text-right tabular-nums">{money(listPrice.amount_minor, cur)}</dd>
+            </>
+          )}
+        </dl>
+        <p className="text-[13px] text-muted">{t("adminRes.ownPriceLead")}</p>
         <div className="grid grid-cols-2 gap-3">
-          <NumberField label={t("reseller.wholesale")} hint={t("adminRes.wholesaleHint")} value={wholesale} onChange={setWholesale} min={0} step="0.01" />
+          <NumberField label={t("adminRes.ownWholesale")} hint={t("adminRes.wholesaleHint")} value={wholesale} onChange={setWholesale} min={0} step="0.01" />
           <Field label={t("reseller.retail")} hint={t("adminRes.retailHint")}>{(p) => <Input {...p} type="number" min={0} step="0.01" value={retail} onChange={(e) => setRetail(e.target.value)} />}</Field>
         </div>
         <ErrorNote error={save.error ?? remove.error} />
         <DialogActions>
-          {current.plan_id && <Button variant="danger" className="sm:mr-auto" busy={remove.isPending} onClick={() => remove.mutate()}>{t("adminRes.removePrice")}</Button>}
+          {isCustom && (
+            <Button variant={def ? "secondary" : "danger"} className="sm:mr-auto" busy={remove.isPending} onClick={() => remove.mutate()}>
+              {def ? t("adminRes.resetPrice") : t("adminRes.removePrice")}
+            </Button>
+          )}
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button type="submit" variant="primary" busy={save.isPending} disabled={!pid}>{t("common.save")}</Button>
         </DialogActions>

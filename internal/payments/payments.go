@@ -213,8 +213,9 @@ func insertPayment(ctx context.Context, tx pgx.Tx, inv *billing.Invoice, provide
 	return p, err
 }
 
-// sellable loads a plan a customer may buy now and its price.
-func sellable(ctx context.Context, tx pgx.Tx, planID uuid.UUID, currency string, public bool) (*plans.Plan, error) {
+// sellable loads a plan the customer may buy now, with a price for them in
+// currency (their own, or the plan's).
+func sellable(ctx context.Context, tx pgx.Tx, userID, planID uuid.UUID, currency string, public bool) (*plans.Plan, error) {
 	if _, err := plans.GetForShare(ctx, tx, planID); err != nil {
 		if errors.Is(err, plans.ErrNotFound) {
 			return nil, ErrPlanUnavailable
@@ -228,7 +229,7 @@ func sellable(ctx context.Context, tx pgx.Tx, planID uuid.UUID, currency string,
 	if p.Status != plans.StatusActive || (public && !p.Public) {
 		return nil, ErrPlanUnavailable
 	}
-	if _, err := billing.Price(p, currency); err != nil {
+	if _, _, err := billing.PriceFor(ctx, tx, userID, p, currency); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -258,11 +259,11 @@ func (s *Service) Checkout(ctx context.Context, p *authctx.Principal, planID uui
 		if status != string(users.StatusActive) {
 			return ErrAccountInactive
 		}
-		plan, err := sellable(ctx, tx, planID, currency, true)
+		plan, err := sellable(ctx, tx, p.UserID, planID, currency, true)
 		if err != nil {
 			return err
 		}
-		if price, _ := billing.Price(plan, currency); price <= 0 {
+		if price, _, _ := billing.PriceFor(ctx, tx, p.UserID, plan, currency); price <= 0 {
 			return ErrPlanUnavailable // free plans are granted, not sold
 		}
 		var curPlan uuid.UUID
@@ -490,7 +491,7 @@ func (s *Service) RecordManual(ctx context.Context, actor *authctx.Principal, us
 		if _, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite); err != nil {
 			return err
 		}
-		plan, err := sellable(ctx, tx, planID, currency, false)
+		plan, err := sellable(ctx, tx, userID, planID, currency, false)
 		if err != nil {
 			return err
 		}
