@@ -501,6 +501,21 @@ func (s *Service) checkSecondFactor(ctx context.Context, tx pgx.Tx, userID uuid.
 // than an immediate retry) revokes the whole session: either the client or
 // an attacker holds a stolen copy, and we cannot tell which.
 func (s *Service) Refresh(ctx context.Context, token string) (*TokenPair, error) {
+	return s.refresh(ctx, token, false)
+}
+
+// RefreshCookie is Refresh for a browser that keeps the token in an HttpOnly
+// cookie (ADR-0029). A browser drops a response, Set-Cookie included, when
+// the page navigates while the refresh is in flight: the rotation commits but
+// the cookie keeps the old token. So within the race window, and only while
+// the successor is still unused, the old token is accepted once more: the
+// unused successor is deleted and a new one issued. A successor that was
+// already used means the chain moved on, and the request fails as before.
+func (s *Service) RefreshCookie(ctx context.Context, token string) (*TokenPair, error) {
+	return s.refresh(ctx, token, true)
+}
+
+func (s *Service) refresh(ctx context.Context, token string, retryRace bool) (*TokenPair, error) {
 	if err := s.hit(ctx, ruleRefreshIP, ipKey(ctx)); err != nil {
 		return nil, err
 	}
@@ -522,7 +537,14 @@ func (s *Service) Refresh(ctx context.Context, token string) (*TokenPair, error)
 			return nil
 		case st.Used && st.UsedWithinRace:
 			result = "race"
-			return nil
+			if !retryRace {
+				return nil
+			}
+			ok, err := s.repo.dropUnusedSuccessor(ctx, tx, st.SessionID, st.TokenID)
+			if err != nil || !ok {
+				return err
+			}
+			result = "race_retried"
 		case st.Used:
 			result = "reused"
 			if _, err := s.repo.RevokeSession(ctx, tx, st.SessionID, ReasonRefreshTokenReuse); err != nil {
@@ -543,8 +565,10 @@ func (s *Service) Refresh(ctx context.Context, token string) (*TokenPair, error)
 			_, err := s.repo.RevokeSession(ctx, tx, st.SessionID, ReasonAccountSuspended)
 			return err
 		}
-		if err := s.repo.markRefreshTokenUsed(ctx, tx, st.TokenID); err != nil {
-			return err
+		if result != "race_retried" {
+			if err := s.repo.markRefreshTokenUsed(ctx, tx, st.TokenID); err != nil {
+				return err
+			}
 		}
 		plain, newHash, err := NewOpaqueToken()
 		if err != nil {
@@ -557,7 +581,10 @@ func (s *Service) Refresh(ctx context.Context, token string) (*TokenPair, error)
 		if err := s.repo.touchSession(ctx, tx, st.SessionID); err != nil {
 			return err
 		}
-		result, userID = "succeeded", u.ID
+		if result != "race_retried" {
+			result = "succeeded"
+		}
+		userID = u.ID
 		pair = &TokenPair{RefreshToken: plain, RefreshExpiresAt: exp, SessionID: st.SessionID}
 		return nil
 	})
@@ -565,7 +592,7 @@ func (s *Service) Refresh(ctx context.Context, token string) (*TokenPair, error)
 		return nil, err
 	}
 	s.observe("refresh", result)
-	if result != "succeeded" {
+	if result != "succeeded" && result != "race_retried" {
 		return nil, ErrInvalidRefreshToken
 	}
 	if err := s.issueAccess(pair, userID); err != nil {

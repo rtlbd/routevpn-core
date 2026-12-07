@@ -239,7 +239,7 @@ are never written to the audit log or to logs.
 - `routevpn_auth_operations_total{operation, result}`: `register`
   (`created`, `existing_account`), `login` (`succeeded`, `failed`,
   `mfa_required`, `suspended`, `rate_limited`), `mfa_verify` (`succeeded`,
-  `failed`), `refresh` (`succeeded`, `invalid`, `race`, `reused`, `expired`,
+  `failed`), `refresh` (`succeeded`, `invalid`, `race`, `race_retried` (cookie mode, ADR-0029), `reused`, `expired`,
   `inactive_account`), `mfa_enable` (`succeeded`).
 - `routevpn_ratelimit_decisions_total{rule, result}` (`allowed`, `limited`, `error`).
 - `routevpn_periodic_runs_total{task, result}`.

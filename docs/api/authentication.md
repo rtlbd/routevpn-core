@@ -33,6 +33,12 @@ To refresh, `POST /api/v1/auth/refresh` with the header and `{}`. A failed
 refresh and logout clear the cookie. Without the header the cookie is
 ignored. The web app must be served from the API's origin.
 
+A browser drops the response to a refresh that a reload or navigation
+interrupts, so its cookie can still hold the token the API has just used.
+In cookie mode, such a token presented again within 2 s is accepted once
+more while its successor is unused; the successor is deleted and a new one
+issued. Clients that send the token in the body are not affected.
+
 ## Sign-in
 
 ```mermaid
@@ -68,6 +74,9 @@ sequenceDiagram
   alt valid and unused
     API->>DB: mark used, insert successor
     API-->>C: 200 new access + refresh tokens
+  else used less than 2 s ago, cookie mode, successor unused
+    API->>DB: delete the unused successor, insert a new one
+    API-->>C: 200 new access token, refresh cookie
   else used less than 2 s ago (retry race)
     API-->>C: 400 invalid_token (session kept)
   else used earlier (reuse)

@@ -177,7 +177,11 @@ func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) error {
 	if err := fc.err(); err != nil {
 		return err
 	}
-	pair, err := h.Auth.Refresh(r.Context(), req.RefreshToken)
+	refresh := h.Auth.Refresh
+	if web {
+		refresh = h.Auth.RefreshCookie
+	}
+	pair, err := refresh(r.Context(), req.RefreshToken)
 	if err != nil {
 		if web {
 			h.clearRefreshCookie(w)
