@@ -1,0 +1,113 @@
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans/400.css";
+@import "@fontsource/ibm-plex-sans/500.css";
+@import "@fontsource/ibm-plex-sans/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
+@import "@fontsource/noto-sans-bengali/400.css";
+@import "@fontsource/noto-sans-bengali/600.css";
+
+/*
+ * Design language: an operator's console, not a landing page.
+ * Warm paper and ink, hairline borders instead of shadows, one signal
+ * colour (green) reserved for "working" states, tabular figures for every
+ * number. No gradients, no glass, no decorative illustration.
+ */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --bg: #f4f3ef;
+  --surface: #ffffff;
+  --surface-2: #ecebe6;
+  --line: #dcd9d0;
+  --line-strong: #b9b5aa;
+  --ink: #16191c;
+  --ink-2: #474b50;
+  --muted: #6b6f74;
+  --signal: #18794e;
+  --signal-soft: #e3f1e9;
+  --warn: #9a5b00;
+  --warn-soft: #fbefd9;
+  --danger: #b42318;
+  --danger-soft: #fbe7e5;
+  --info: #24589e;
+  --info-soft: #e5edf8;
+  --focus: #18794e;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #111315;
+  --surface: #181b1e;
+  --surface-2: #202428;
+  --line: #2c3136;
+  --line-strong: #444a50;
+  --ink: #e9e7e2;
+  --ink-2: #c3c1bb;
+  --muted: #8f949a;
+  --signal: #4ccb8d;
+  --signal-soft: #15291f;
+  --warn: #e3a440;
+  --warn-soft: #2d2313;
+  --danger: #f2766b;
+  --danger-soft: #2f1816;
+  --info: #7aa7e6;
+  --info-soft: #172234;
+  --focus: #4ccb8d;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-signal: var(--signal);
+  --color-signal-soft: var(--signal-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --font-sans: "IBM Plex Sans", "Noto Sans Bengali", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  --radius-sm: 3px;
+  --radius: 5px;
+  --radius-md: 6px;
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-rendering: optimizeLegibility;
+  }
+  html:lang(bn) {
+    --font-sans: "Noto Sans Bengali", "IBM Plex Sans", system-ui, sans-serif;
+  }
+  body {
+    @apply bg-bg text-ink font-sans antialiased;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: var(--signal-soft);
+  }
+}
+
+@utility num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+}
+
+@utility safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}

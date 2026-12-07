@@ -1,0 +1,124 @@
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  lazyRouteComponent,
+  Navigate,
+  Outlet,
+} from "@tanstack/react-router";
+import { useAuth } from "@/auth/session";
+import { AppArea, AdminArea, ResellerArea } from "@/layout/areas";
+
+const root = createRootRoute({ component: Outlet, notFoundComponent: () => <Navigate to="/" /> });
+
+// Public pages. A signed-in visitor to /login goes home.
+const guest = createRoute({ getParentRoute: () => root, id: "guest", component: Guest });
+function Guest() {
+  const { status } = useAuth();
+  if (status === "booting") return <Splash />;
+  if (status === "signed-in" && location.pathname !== "/verify-email") return <Navigate to="/" />;
+  return <Outlet />;
+}
+const login = createRoute({ getParentRoute: () => guest, path: "/login", component: lazyRouteComponent(() => import("@/pages/auth/Login")) });
+const register = createRoute({ getParentRoute: () => guest, path: "/register", component: lazyRouteComponent(() => import("@/pages/auth/Register")) });
+const forgot = createRoute({
+  getParentRoute: () => guest,
+  path: "/forgot-password",
+  component: lazyRouteComponent(() => import("@/pages/auth/Recovery"), "ForgotPassword"),
+});
+const reset = createRoute({
+  getParentRoute: () => root,
+  path: "/reset-password",
+  component: lazyRouteComponent(() => import("@/pages/auth/Recovery"), "ResetPassword"),
+});
+const verify = createRoute({
+  getParentRoute: () => root,
+  path: "/verify-email",
+  component: lazyRouteComponent(() => import("@/pages/auth/Recovery"), "VerifyEmail"),
+});
+
+// Signed-in pages.
+const authed = createRoute({ getParentRoute: () => root, id: "authed", component: Authed });
+function Authed() {
+  const { status } = useAuth();
+  if (status === "booting") return <Splash />;
+  if (status === "anonymous") {
+    const next = location.pathname + location.search;
+    return <Navigate to="/login" search={next !== "/" ? { next } : {}} />;
+  }
+  return <Outlet />;
+}
+const home = createRoute({ getParentRoute: () => authed, path: "/", component: Home });
+function Home() {
+  const { isStaff } = useAuth();
+  return <Navigate to={isStaff ? "/admin" : "/app"} />;
+}
+
+// Customer area.
+const app = createRoute({ getParentRoute: () => authed, path: "/app", component: AppArea });
+const appR0 = createRoute({ getParentRoute: () => app, path: "/", component: lazyRouteComponent(() => import("@/pages/app/Overview")) });
+const appR1 = createRoute({ getParentRoute: () => app, path: "/devices", component: lazyRouteComponent(() => import("@/pages/app/Devices")) });
+const appR2 = createRoute({ getParentRoute: () => app, path: "/servers", component: lazyRouteComponent(() => import("@/pages/app/Servers")) });
+const appR3 = createRoute({ getParentRoute: () => app, path: "/plans", component: lazyRouteComponent(() => import("@/pages/app/Plans")) });
+const appR4 = createRoute({ getParentRoute: () => app, path: "/billing", component: lazyRouteComponent(() => import("@/pages/app/Billing")) });
+const appR5 = createRoute({ getParentRoute: () => app, path: "/notifications", component: lazyRouteComponent(() => import("@/pages/app/Notifications")) });
+const appR6 = createRoute({ getParentRoute: () => app, path: "/account", component: lazyRouteComponent(() => import("@/pages/app/Account")) });
+const appRoutes = [appR0, appR1, appR2, appR3, appR4, appR5, appR6] as const;
+
+// Reseller area.
+const reseller = createRoute({
+  getParentRoute: () => authed,
+  path: "/reseller",
+  component: ResellerArea,
+});
+const resR0 = createRoute({ getParentRoute: () => reseller, path: "/", component: lazyRouteComponent(() => import("@/pages/reseller/Wallet")) });
+const resR1 = createRoute({ getParentRoute: () => reseller, path: "/customers", component: lazyRouteComponent(() => import("@/pages/reseller/Customers")) });
+const resR2 = createRoute({ getParentRoute: () => reseller, path: "/customers/$userId", component: lazyRouteComponent(() => import("@/pages/reseller/Customer")) });
+const resR3 = createRoute({ getParentRoute: () => reseller, path: "/vouchers", component: lazyRouteComponent(() => import("@/pages/reseller/Vouchers")) });
+const resellerRoutes = [resR0, resR1, resR2, resR3] as const;
+
+// Staff area.
+const admin = createRoute({ getParentRoute: () => authed, path: "/admin", component: AdminArea });
+const admR0 = createRoute({ getParentRoute: () => admin, path: "/", component: lazyRouteComponent(() => import("@/pages/admin/Overview")) });
+const admR1 = createRoute({ getParentRoute: () => admin, path: "/users", component: lazyRouteComponent(() => import("@/pages/admin/Users")) });
+const admR2 = createRoute({ getParentRoute: () => admin, path: "/users/$userId", component: lazyRouteComponent(() => import("@/pages/admin/User")) });
+const admR3 = createRoute({ getParentRoute: () => admin, path: "/roles", component: lazyRouteComponent(() => import("@/pages/admin/Roles")) });
+const admR4 = createRoute({ getParentRoute: () => admin, path: "/plans", component: lazyRouteComponent(() => import("@/pages/admin/Plans")) });
+const admR5 = createRoute({ getParentRoute: () => admin, path: "/subscriptions", component: lazyRouteComponent(() => import("@/pages/admin/Subscriptions")) });
+const admR6 = createRoute({ getParentRoute: () => admin, path: "/nodes", component: lazyRouteComponent(() => import("@/pages/admin/Nodes")) });
+const admR7 = createRoute({ getParentRoute: () => admin, path: "/nodes/$nodeId", component: lazyRouteComponent(() => import("@/pages/admin/Node")) });
+const admR8 = createRoute({ getParentRoute: () => admin, path: "/peers", component: lazyRouteComponent(() => import("@/pages/admin/Peers")) });
+const admR9 = createRoute({ getParentRoute: () => admin, path: "/payments", component: lazyRouteComponent(() => import("@/pages/admin/Payments")) });
+const admR10 = createRoute({ getParentRoute: () => admin, path: "/vouchers", component: lazyRouteComponent(() => import("@/pages/admin/Vouchers")) });
+const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", component: lazyRouteComponent(() => import("@/pages/admin/Resellers")) });
+const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$resellerId", component: lazyRouteComponent(() => import("@/pages/admin/Reseller")) });
+const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
+const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13] as const;
+
+const tree = root.addChildren([
+  guest.addChildren([login, register, forgot]),
+  reset,
+  verify,
+  authed.addChildren([
+    home,
+    app.addChildren([...appRoutes]),
+    reseller.addChildren([...resellerRoutes]),
+    admin.addChildren([...adminRoutes]),
+  ]),
+]);
+
+export const router = createRouter({ routeTree: tree, defaultPreload: "intent", scrollRestoration: true });
+
+declare module "@tanstack/react-router" {
+  interface Register {
+    router: typeof router;
+  }
+}
+
+export function Splash() {
+  return (
+    <div className="grid min-h-dvh place-items-center">
+      <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-r-transparent" aria-label="Loading" />
+    </div>
+  );
+}

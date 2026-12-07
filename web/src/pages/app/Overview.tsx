@@ -1,0 +1,124 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
+import { api, unwrap } from "@/api/client";
+import { useAuth } from "@/auth/session";
+import { bytes, date, daysUntil, relative } from "@/lib/format";
+import { Button, DataTable, Empty, PageHeader, Panel, Stat, StatRow } from "@/ui";
+import { Status } from "../status";
+import { UsageChart } from "./UsageChart";
+
+export const useCurrent = () =>
+  useQuery({ queryKey: ["subscription", "current"], queryFn: () => unwrap(api.GET("/api/v1/subscriptions/current")).then((r) => r.data) });
+export const useUsage = () => useQuery({ queryKey: ["usage"], queryFn: () => unwrap(api.GET("/api/v1/usage")).then((r) => r.data) });
+
+export default function Overview() {
+  const { t } = useTranslation();
+  const { profile } = useAuth();
+  const sub = useCurrent();
+  const usage = useUsage();
+  const devices = useQuery({
+    queryKey: ["devices"],
+    queryFn: () => unwrap(api.GET("/api/v1/devices", { params: { query: { status: "active" } } })).then((r) => r.data),
+  });
+
+  const s = sub.data;
+  const term = usage.data?.current_term;
+  const left = s ? daysUntil(s.ends_at) : 0;
+
+  return (
+    <>
+      <PageHeader title={profile?.display_name ? t("overview.titleNamed", { name: profile.display_name }) : t("overview.title")} />
+
+      {!profile?.email_verified && (
+        <p className="mb-4 rounded-[var(--radius)] border border-info/30 bg-info-soft px-3 py-2.5 text-sm text-info">{t("overview.verifyEmail")}</p>
+      )}
+
+      {sub.isSuccess && !s ? (
+        <Panel>
+          <Empty
+            title={t("overview.noPlan")}
+            action={
+              <Link to="/app/plans">
+                <Button variant="primary">{t("overview.choosePlan")}</Button>
+              </Link>
+            }
+          >
+            {t("overview.noPlanBody")}
+          </Empty>
+        </Panel>
+      ) : (
+        <>
+          {s && left <= 7 && s.status === "active" && !s.cancel_at_period_end && (
+            <p className="mb-4 rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
+              {t("overview.endingSoon", { count: left, date: date(s.ends_at) })}{" "}
+              <Link to="/app/plans" className="font-medium underline underline-offset-2">
+                {t("overview.renew")}
+              </Link>
+            </p>
+          )}
+          {term?.limit_reached && (
+            <p className="mb-4 rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger">{t("overview.limitReached")}</p>
+          )}
+
+          <StatRow>
+            <Stat
+              label={t("overview.plan")}
+              value={s?.plan.name ?? "—"}
+              sub={s ? <Status value={s.status} /> : undefined}
+            />
+            <Stat label={t("overview.ends")} value={s ? date(s.ends_at) : "—"} sub={s ? relative(s.ends_at) : undefined} tone={s && left <= 3 ? "warn" : undefined} />
+            <Stat
+              label={t("overview.devices")}
+              value={s ? `${s.devices_used} / ${s.device_limit}` : "—"}
+            />
+            <Stat
+              label={t("overview.dataThisTerm")}
+              value={term ? bytes(term.bytes) : "—"}
+              sub={term ? (term.limit_bytes ? t("overview.ofLimit", { limit: bytes(term.limit_bytes) }) : t("overview.unlimited")) : undefined}
+              tone={term?.limit_reached ? "danger" : undefined}
+            />
+          </StatRow>
+          {term?.limit_bytes ? <Meter value={term.bytes} max={term.limit_bytes} /> : null}
+        </>
+      )}
+
+      <div className="mt-5 grid gap-5 lg:grid-cols-[3fr_2fr]">
+        <Panel title={t("overview.traffic30")}>
+          <UsageChart days={usage.data?.daily} loading={usage.isLoading} />
+        </Panel>
+        <Panel
+          title={t("nav.devices")}
+          flush
+          actions={
+            <Link to="/app/devices">
+              <Button size="sm" variant="ghost">
+                {t("common.manage")}
+              </Button>
+            </Link>
+          }
+        >
+          <DataTable
+            rows={devices.data?.slice(0, 5)}
+            loading={devices.isLoading}
+            rowKey={(d) => d.id}
+            columns={[
+              { key: "name", header: t("devices.name"), cell: (d) => d.name, primary: true },
+              { key: "seen", header: t("devices.lastSeen"), cell: (d) => (d.last_seen_at ? relative(d.last_seen_at) : t("devices.never")) },
+            ]}
+            empty={<Empty title={t("devices.none")}>{t("devices.noneBody")}</Empty>}
+          />
+        </Panel>
+      </div>
+    </>
+  );
+}
+
+function Meter({ value, max }: { value: number; max: number }) {
+  const pct = Math.min(100, (value / max) * 100);
+  return (
+    <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-2" role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+      <div className={`h-full ${pct >= 90 ? "bg-danger" : pct >= 75 ? "bg-warn" : "bg-ink"}`} style={{ width: `${pct}%` }} />
+    </div>
+  );
+}
