@@ -153,9 +153,9 @@ prom-check: ## Validate the Prometheus alert rules and run their unit tests (pro
 compose-config: ## Validate compose files (base, observability, production, HA)
 	docker compose --env-file .env.example config --quiet
 	docker compose --env-file .env.example --profile observability config --quiet
-	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
+	TLS_CERT_DIR=/tmp EDGE_TLS_SERVER_NAME=vpn.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
 	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
-	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
+	TLS_CERT_DIR=/tmp EDGE_TLS_SERVER_NAME=vpn.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
 	@echo "compose configuration valid"
 
 .PHONY: deps-up
