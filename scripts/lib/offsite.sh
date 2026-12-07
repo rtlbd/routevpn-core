@@ -67,7 +67,9 @@ rc() {
     while [ "$1" != -- ]; do opts+=("$1"); shift; done
     shift
   fi
-  docker run --rm -i --read-only --cap-drop ALL --security-opt no-new-privileges \
+  # As the caller: files it downloads belong to them, and it reads only what
+  # they can.
+  docker run --rm -i --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /tmp:size=64m -e HOME=/tmp -e XDG_CONFIG_HOME=/tmp -e XDG_CACHE_HOME=/tmp \
     ${OFFSITE_DOCKER_NETWORK:+--network "$OFFSITE_DOCKER_NETWORK"} \
     -e RCLONE_CONFIG_OFFSITE_TYPE -e RCLONE_CONFIG_OFFSITE_PROVIDER -e RCLONE_CONFIG_OFFSITE_ENV_AUTH \
