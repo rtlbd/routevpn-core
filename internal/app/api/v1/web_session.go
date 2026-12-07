@@ -15,7 +15,7 @@ import (
 // both stop a cross-site request from minting tokens. Clients that do not
 // send the header (the Android app) are unaffected.
 const (
-	TokenTransportHeader = "X-Token-Transport"
+	TokenTransportHeader = "X-Token-Transport" //nolint:gosec // a header name, not a credential
 	tokenTransportCookie = "cookie"
 
 	// The __Secure- prefix makes browsers refuse the cookie unless it is
@@ -46,6 +46,7 @@ func (h *handlers) setRefreshCookie(w http.ResponseWriter, v *tokenView) {
 	if maxAge < 1 {
 		maxAge = 1
 	}
+	//nolint:gosec // HttpOnly and SameSite=Strict always; Secure except on the plain-HTTP development stack (WebCookieInsecure)
 	http.SetCookie(w, &http.Cookie{
 		Name:     h.refreshCookieName(),
 		Value:    v.RefreshToken,
@@ -59,6 +60,7 @@ func (h *handlers) setRefreshCookie(w http.ResponseWriter, v *tokenView) {
 }
 
 func (h *handlers) clearRefreshCookie(w http.ResponseWriter) {
+	//nolint:gosec // clears the cookie set above, with the same attributes
 	http.SetCookie(w, &http.Cookie{
 		Name:     h.refreshCookieName(),
 		Value:    "",
