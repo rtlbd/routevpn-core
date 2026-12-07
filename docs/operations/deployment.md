@@ -301,6 +301,20 @@ the root is described in [pki.md](pki.md).
   `scripts/gen-dev-env.sh`: it adds the replication and Sentinel secrets to
   an existing `.env`. Production `.env` files need them set by hand.
 
+### Upgrading to a fixed edge subnet
+
+`deployments/compose.production.yaml` now gives the `edge` network a fixed
+subnet (`EDGE_SUBNET`, default `172.31.254.0/27`) and sets the API's
+`HTTP_TRUSTED_PROXIES` to it. A production API also refuses trusted proxy
+ranges wider than /24 (IPv4) or /64 (IPv6).
+- Docker does not change the subnet of an existing network, so the edge
+  network is recreated once: `docker compose ... down` (keeps the volumes),
+  then `up -d`. Nginx and the API are down for that time.
+- If `172.31.254.0/27` overlaps a network of the host, set `EDGE_SUBNET`
+  in the production `.env` first.
+- A value of `HTTP_TRUSTED_PROXIES` in the production `.env` is no longer
+  used.
+
 ## Rollback
 
 - Application: redeploy the previous image digests (Core and edge). This is safe because

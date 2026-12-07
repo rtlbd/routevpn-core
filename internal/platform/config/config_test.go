@@ -206,6 +206,29 @@ func TestProductionRules(t *testing.T) {
 			},
 			wantErr: "https",
 		},
+		{
+			name: "broad trusted proxy range rejected",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full", "VALKEY_PASSWORD": "x",
+				"HTTP_TRUSTED_PROXIES": "172.31.254.0/27,172.16.0.0/12",
+			},
+			wantErr: "172.16.0.0/12 is too broad for production",
+		},
+		{
+			name: "broad IPv6 trusted proxy range rejected",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full", "VALKEY_PASSWORD": "x",
+				"HTTP_TRUSTED_PROXIES": "fd00::/8",
+			},
+			wantErr: "fd00::/8 is too broad for production",
+		},
+		{
+			name: "edge subnet and single addresses accepted",
+			env: map[string]string{
+				"DATABASE_URL": "postgres://a:b@db/x?sslmode=verify-full", "VALKEY_PASSWORD": "x",
+				"HTTP_TRUSTED_PROXIES": "172.31.254.0/27, 10.1.2.3, 192.168.7.0/24, fd12:3456::/64",
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
