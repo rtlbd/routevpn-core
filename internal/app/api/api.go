@@ -222,7 +222,8 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Payments: paymentsSvc, Vouchers: vouchersSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
-		Idempotency: idempotency.NewStore(pool)}, nil
+		Idempotency:       idempotency.NewStore(pool),
+		WebCookieInsecure: cfg.Env == config.EnvDevelopment || cfg.Env == config.EnvTest}, nil
 }
 
 // runServers serves public and ops until ctx is cancelled or one fails, then

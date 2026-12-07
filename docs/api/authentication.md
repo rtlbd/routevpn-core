@@ -21,6 +21,24 @@ tokens as opaque.
 Send the access token as `Authorization: Bearer <token>`. Responses that
 carry tokens have `Cache-Control: no-store`.
 
+## Web clients: refresh token in a cookie
+
+Browsers send `X-Token-Transport: cookie` to `login`, `mfa/verify`,
+`refresh` and `logout`
+([ADR-0029](../architecture/architecture-decisions/0029-web-dashboard-and-cookie-token-transport.md)).
+The refresh token is then set as an `HttpOnly`, `Secure`, `SameSite=Strict`
+cookie (`__Secure-routevpn_refresh`, path `/api/v1/auth`; `routevpn_refresh`
+without `Secure` in development) and the body's `refresh_token` is empty.
+To refresh, `POST /api/v1/auth/refresh` with the header and `{}`. A failed
+refresh and logout clear the cookie. Without the header the cookie is
+ignored. The web app must be served from the API's origin.
+
+A browser drops the response to a refresh that a reload or navigation
+interrupts, so its cookie can still hold the token the API has just used.
+In cookie mode, such a token presented again within 2 s is accepted once
+more while its successor is unused; the successor is deleted and a new one
+issued. Clients that send the token in the body are not affected.
+
 ## Sign-in
 
 ```mermaid
@@ -56,6 +74,9 @@ sequenceDiagram
   alt valid and unused
     API->>DB: mark used, insert successor
     API-->>C: 200 new access + refresh tokens
+  else used less than 2 s ago, cookie mode, successor unused
+    API->>DB: delete the unused successor, insert a new one
+    API-->>C: 200 new access token, refresh cookie
   else used less than 2 s ago (retry race)
     API-->>C: 400 invalid_token (session kept)
   else used earlier (reuse)

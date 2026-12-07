@@ -1,0 +1,42 @@
+# Dashboard (web/): lint, type check, unit tests, production build, and a
+# check that src/api/schema.d.ts matches api/openapi/openapi.yaml.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# Node runs in the official image, so the runner needs only Docker.
+# No secrets are used. The browser tests run in e2e.yml against the full stack.
+
+name: web
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Lint, type check, test, build
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Lint, type check, unit tests, build, API types
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src/web -e CI=1 node:22-alpine sh -euc '
+            npm ci --no-audit --no-fund
+            npm run lint
+            npm run typecheck
+            npm test
+            npm run build
+            npm run check:api
+          '

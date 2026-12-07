@@ -35,5 +35,6 @@ ADR-NNNN*.
 | [0026](0026-native-postgresql-pitr.md) | Point-in-time recovery with PostgreSQL's own tools | Accepted |
 | [0027](0027-ha-compose-topology.md) | An HA topology for compose: a manually promoted standby, Sentinel and replicated services | Accepted |
 | [0028](0028-peers-outlive-disconnect.md) | Peers outlive a disconnect; idle peers are swept and the Agent batches peer changes | Accepted |
+| [0029](0029-web-dashboard-and-cookie-token-transport.md) | A web dashboard served from the same origin, with the refresh token in a cookie | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

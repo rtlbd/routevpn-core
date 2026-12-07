@@ -50,6 +50,10 @@ type Deps struct {
 	Idempotency *idempotency.Store
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// WebCookieInsecure drops the Secure attribute and the __Secure- prefix
+	// from the web refresh cookie, for development stacks served over plain
+	// HTTP (ADR-0029). Never set in production.
+	WebCookieInsecure bool
 }
 
 type handlers struct{ Deps }

@@ -601,3 +601,121 @@ func TestRemainingHandlersOverHTTP(t *testing.T) {
 	s.expect(s.do("GET", "/api/v1/admin/audit-logs?actor_id=nope", bossAccess, nil), 422, "validation_failed")
 	s.expect(s.do("GET", "/api/v1/admin/audit-logs?from=yesterday", bossAccess, nil), 422, "validation_failed")
 }
+
+// TestWebCookieRefresh covers the web token transport (ADR-0029): the
+// refresh token travels only in an HttpOnly, SameSite=Strict cookie scoped
+// to /api/v1/auth, never in a body.
+func TestWebCookieRefresh(t *testing.T) {
+	s := newStack(t)
+	email, _, _ := s.signUp("webby")
+	web := map[string]string{"X-Token-Transport": "cookie"}
+
+	cookieOf := func(r response) *http.Cookie {
+		t.Helper()
+		for _, c := range (&http.Response{Header: r.header}).Cookies() {
+			if c.Name == "routevpn_refresh" {
+				return c
+			}
+		}
+		t.Fatalf("no refresh cookie in %v", r.header.Values("Set-Cookie"))
+		return nil
+	}
+
+	r := s.doH("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}, web)
+	s.expect(r, 200, "")
+	tok := r.data()["tokens"].(map[string]any)
+	if tok["refresh_token"] != "" || tok["access_token"] == "" {
+		t.Fatalf("web login body must not carry the refresh token: %v", tok)
+	}
+	c := cookieOf(r)
+	if !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/api/v1/auth" || c.MaxAge < 3600 || len(c.Value) != 43 {
+		t.Fatalf("cookie attributes: %+v", c)
+	}
+
+	// Refresh from the cookie, with an empty object body.
+	r = s.doH("POST", "/api/v1/auth/refresh", "", map[string]string{}, map[string]string{
+		"X-Token-Transport": "cookie", "Cookie": "routevpn_refresh=" + c.Value})
+	s.expect(r, 200, "")
+	if r.data()["refresh_token"] != "" {
+		t.Fatal("web refresh body must not carry the refresh token")
+	}
+	next := cookieOf(r)
+	if next.Value == c.Value {
+		t.Fatal("refresh must rotate the cookie")
+	}
+	access := r.data()["access_token"].(string)
+
+	// Without the header the cookie is ignored (no cross-site use).
+	s.expect(s.doH("POST", "/api/v1/auth/refresh", "", map[string]string{}, map[string]string{
+		"Cookie": "routevpn_refresh=" + next.Value}), 422, "validation_failed")
+
+	// Logout clears the cookie.
+	r = s.doH("POST", "/api/v1/auth/logout", access, nil, web)
+	s.expect(r, 204, "")
+	if cookieOf(r).MaxAge >= 0 {
+		t.Fatal("web logout must clear the cookie")
+	}
+
+	// Reusing the rotated-out cookie fails and clears it.
+	r = s.doH("POST", "/api/v1/auth/refresh", "", map[string]string{}, map[string]string{
+		"X-Token-Transport": "cookie", "Cookie": "routevpn_refresh=" + c.Value})
+	s.expect(r, 400, "invalid_token")
+	if cookieOf(r).MaxAge >= 0 {
+		t.Fatal("a failed web refresh must clear the cookie")
+	}
+}
+
+// A browser that navigates while a refresh is in flight drops the response
+// and keeps the old cookie (ADR-0029). Within the race window the old token
+// is accepted once more while its successor is unused.
+func TestWebCookieRefreshRace(t *testing.T) {
+	s := newStack(t)
+	email, _, _ := s.signUp("racer")
+	web := map[string]string{"X-Token-Transport": "cookie"}
+	cookie := func(r response) string {
+		t.Helper()
+		for _, c := range (&http.Response{Header: r.header}).Cookies() {
+			if c.Name == "routevpn_refresh" && c.MaxAge > 0 {
+				return c.Value
+			}
+		}
+		t.Fatalf("no refresh cookie in %v", r.header.Values("Set-Cookie"))
+		return ""
+	}
+	refresh := func(v string) response {
+		return s.doH("POST", "/api/v1/auth/refresh", "", map[string]string{}, map[string]string{
+			"X-Token-Transport": "cookie", "Cookie": "routevpn_refresh=" + v})
+	}
+	login := func() string {
+		r := s.doH("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}, web)
+		s.expect(r, 200, "")
+		return cookie(r)
+	}
+
+	// The response to c0's refresh is lost; c0 is presented again.
+	c0 := login()
+	r := refresh(c0)
+	s.expect(r, 200, "")
+	c1 := cookie(r)
+	r = refresh(c0)
+	s.expect(r, 200, "")
+	c2 := cookie(r)
+	if c2 == c1 || c2 == c0 {
+		t.Fatal("the retry must issue a new token")
+	}
+	// The lost successor no longer works, without ending the session.
+	s.expect(refresh(c1), 400, "invalid_token")
+	r = refresh(c2)
+	s.expect(r, 200, "")
+	c3 := cookie(r)
+	// Only once: c0 again now meets a successor that was used.
+	s.expect(refresh(c0), 400, "invalid_token")
+	s.expect(refresh(c3), 200, "")
+
+	// Mobile clients (token in the body) keep the strict behaviour.
+	r = s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw})
+	s.expect(r, 200, "")
+	b0 := r.data()["tokens"].(map[string]any)["refresh_token"].(string)
+	s.expect(s.do("POST", "/api/v1/auth/refresh", "", map[string]string{"refresh_token": b0}), 200, "")
+	s.expect(s.do("POST", "/api/v1/auth/refresh", "", map[string]string{"refresh_token": b0}), 400, "invalid_token")
+}

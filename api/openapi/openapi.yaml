@@ -196,6 +196,8 @@ paths:
         per minute per client IP. A suspended account gets `403
         account_suspended` only when the password is correct.
       security: []
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
       requestBody:
         required: true
         content:
@@ -231,6 +233,8 @@ paths:
         The challenge is invalidated after 5 wrong codes. Rate limit: 10 per
         minute per client IP.
       security: []
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
       requestBody:
         required: true
         content:
@@ -263,6 +267,8 @@ paths:
         theft and revokes the whole session. Rate limit: 60 per minute per
         client IP.
       security: []
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
       requestBody:
         required: true
         content:
@@ -270,7 +276,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [refresh_token]
+              description: "`refresh_token` may be omitted (send `{}`) with `X-Token-Transport: cookie`."
               properties:
                 refresh_token: { type: string, maxLength: 128 }
       responses:
@@ -287,6 +293,8 @@ paths:
       operationId: logout
       summary: Sign out the current session
       description: Revokes the session of the access token; its refresh token stops working too.
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
       responses:
         "204": { description: Signed out. }
         "401": { $ref: "#/components/responses/Unauthenticated" }
@@ -4072,6 +4080,18 @@ components:
       in: query
       description: Last UTC day (default today).
       schema: { type: string, format: date }
+    TokenTransport:
+      name: X-Token-Transport
+      in: header
+      required: false
+      description: |
+        `cookie` selects the web token transport (ADR-0029). The refresh token
+        is then set in an HttpOnly, SameSite=Strict cookie scoped to
+        `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in
+        development) and `refresh_token` in the body is empty. Refresh reads
+        the cookie when the body has no `refresh_token`; a failed refresh and
+        logout clear it. Without this header the cookie is ignored.
+      schema: { type: string, enum: [cookie] }
     IdempotencyKey:
       name: Idempotency-Key
       in: header

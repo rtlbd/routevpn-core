@@ -1,0 +1,286 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useParams } from "@tanstack/react-router";
+import { useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
+import { api, unwrap, type Schemas } from "@/api/client";
+import { useAuth } from "@/auth/session";
+import { bytes, date, dateTime, num, relative } from "@/lib/format";
+import { Badge, Button, Copy, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
+import { regionName } from "../app/ConfigFlow";
+import { BackLink } from "../reseller/Customer";
+import { Status } from "../status";
+import { ActionButton } from "./common";
+import { NodeForm } from "./Nodes";
+import { PeerTable } from "./Peers";
+
+const uptime = (s: number) => {
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  return d ? `${d}d ${h}h` : `${h}h ${Math.floor((s % 3600) / 60)}m`;
+};
+
+export default function Node() {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const { nodeId } = useParams({ strict: false }) as { nodeId: string };
+  const [editing, setEditing] = useState(false);
+  const q = useQuery({
+    queryKey: ["admin", "node", nodeId],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/nodes/{nodeID}", { params: { path: { nodeID: nodeId } } })).then((r) => r.data),
+    refetchInterval: 30_000,
+  });
+  const n = q.data;
+  const path = { params: { path: { nodeID: nodeId } } };
+  const inv = [["admin", "node", nodeId], ["admin", "nodes"]];
+  const hb = n?.latest_heartbeat;
+  const states = n && can("nodes:write") && (
+    <>
+      {n.admin_state !== "enabled" && (
+        <ActionButton label={t("nodes.enable")} title={t("nodes.enableTitle", { name: n.name })} body={t("nodes.enableBody")} reason reasonRequired={false} variant="primary"
+          action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/enable", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
+      )}
+      {n.admin_state === "enabled" && (
+        <ActionButton label={t("nodes.drain")} title={t("nodes.drainTitle", { name: n.name })} body={t("nodes.drainBody")} reason reasonRequired={false}
+          action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/drain", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
+      )}
+      {n.admin_state !== "maintenance" && (
+        <ActionButton label={t("nodes.maintenance")} title={t("nodes.maintenanceTitle", { name: n.name })} body={t("nodes.maintenanceBody")} reason reasonRequired={false}
+          action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/maintenance", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
+      )}
+      {n.admin_state !== "disabled" && (
+        <ActionButton label={t("nodes.disable")} variant="danger" title={t("nodes.disableTitle", { name: n.name })} body={t("nodes.disableBody")} reason reasonRequired={false}
+          action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/disable", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
+      )}
+    </>
+  );
+  return (
+    <>
+      <PageHeader
+        back={<BackLink to="/admin/nodes" label={t("nav.nodes")} />}
+        title={n?.name ?? "…"}
+        description={n && `${n.city}, ${regionName(n.country_code)} · ${n.public_host}:${n.vpn_port}`}
+        actions={n && can("nodes:write") && <Button onClick={() => setEditing(true)}>{t("common.edit")}</Button>}
+      />
+      {n && (
+        <>
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            {n.enrolment_status === "pending" ? <Badge tone="info">{t("nodes.notEnrolled")}</Badge> : <Status value={n.health} />}
+            <Status value={n.admin_state} />
+            {n.health_reason && <span className="text-sm text-muted">{t(`admin.healthReason.${n.health_reason}`)}</span>}
+            {n.admin_state_reason && <span className="text-sm text-muted">· {n.admin_state_reason}</span>}
+          </div>
+          {n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />}
+          <StatRow>
+            <Stat label={t("nodes.peers")} value={hb ? `${num(hb.active_peers)} / ${num(n.max_peers)}` : "—"} />
+            <Stat label={t("nodes.cpu")} value={hb ? `${Math.round(hb.cpu_percent)}%` : "—"} sub={hb ? t("nodes.memory", { used: bytes(hb.memory_used_bytes), total: bytes(hb.memory_total_bytes) }) : undefined} />
+            <Stat label={t("nodes.throughput")} value={hb ? `${bytes(hb.tx_bytes_per_second)}/s` : "—"} sub={hb ? t("nodes.inbound", { v: `${bytes(hb.rx_bytes_per_second)}/s` }) : undefined} />
+            <Stat label={t("nodes.lastSeen")} value={n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")} sub={hb ? t("nodes.uptime", { v: uptime(hb.uptime_seconds) }) : undefined} />
+          </StatRow>
+          {states && <div className="mt-4 flex flex-wrap gap-2">{states}</div>}
+
+          <div className="mt-5 grid gap-5 lg:grid-cols-2">
+            <Panel title={t("nodes.details")}>
+              <DefList
+                items={[
+                  [t("nodes.region"), <span className="font-mono">{n.region_code}</span>],
+                  [t("adminPlans.tier"), n.tiers.join(", ") || "—"],
+                  [t("nodes.bandwidth"), num(n.bandwidth_mbps)],
+                  [t("nodes.agent"), n.agent_version ?? "—"],
+                  [t("nodes.enrolled"), n.enrolled_at ? date(n.enrolled_at) : "—"],
+                  [t("nodes.engine"), n.engine ? <span className="font-mono text-[12.5px]">{n.engine.kind} · {n.engine.listen_port}</span> : "—"],
+                  ...(n.engine ? [[t("nodes.serverKey"), <Copy value={n.engine.server_public_key} display={n.engine.server_public_key.slice(0, 16) + "…"} />] as [string, ReactNode]] : []),
+                ]}
+              />
+              {can("nodes:write") && n.enrolment_status === "enrolled" && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <ActionButton size="sm" label={t("nodes.reconcile")} title={t("nodes.reconcile")} body={t("nodes.reconcileBody")}
+                    action={() => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/reconcile", path))} invalidate={[]} done={t("nodes.reconcileQueued")} />
+                  {can("nodes:enrol") && <Enrol node={n} again />}
+                </div>
+              )}
+            </Panel>
+            <Pools node={n} />
+          </div>
+          <Heartbeats nodeId={n.id} />
+          <Panel title={t("nav.peers")} flush className="mt-5">
+            <NodePeers nodeId={n.id} />
+          </Panel>
+          <Certificates nodeId={n.id} />
+        </>
+      )}
+      {q.error && <ErrorNote error={q.error} />}
+      {editing && n && <NodeForm node={n} onClose={() => setEditing(false)} />}
+    </>
+  );
+}
+
+function Enrol({ node, again }: { node: Schemas["Node"]; again?: boolean }) {
+  const { t } = useTranslation();
+  const [tok, setTok] = useState<Schemas["NodeEnrolmentToken"] | null>(null);
+  const m = useMutation({
+    mutationFn: () => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/enrolment-token", { params: { path: { nodeID: node.id } } })).then((r) => r.data),
+    onSuccess: setTok,
+  });
+  const cmd = tok && `routevpn-agent enrol --token ${tok.token}`;
+  const button = (
+    <Button size={again ? "sm" : "md"} variant={again ? "secondary" : "primary"} busy={m.isPending} onClick={() => m.mutate()}>
+      {again ? t("nodes.reEnrol") : t("nodes.issueToken")}
+    </Button>
+  );
+  return (
+    <>
+      {again ? button : (
+        <Panel className="mb-4">
+          <p className="text-sm text-ink-2">{t("nodes.enrolLead")}</p>
+          <div className="mt-3">{button}</div>
+          <ErrorNote error={m.error} />
+        </Panel>
+      )}
+      {tok && cmd && (
+        <Dialog open onOpenChange={(o) => !o && setTok(null)} title={t("nodes.tokenTitle")}>
+          <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("nodes.tokenOnce", { when: dateTime(tok.expires_at) })}</p>
+          <pre className="mt-3 overflow-x-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[12.5px] whitespace-pre-wrap break-all">{cmd}</pre>
+          <div className="mt-3"><Copy value={cmd} display={t("nodes.copyCommand")} className="font-sans text-sm" /></div>
+          <DialogActions><Button onClick={() => setTok(null)}>{t("common.done")}</Button></DialogActions>
+        </Dialog>
+      )}
+    </>
+  );
+}
+
+function Pools({ node }: { node: Schemas["Node"] }) {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const pools = useQuery({
+    queryKey: ["admin", "node", node.id, "pools"],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/nodes/{nodeID}/ip-pools", { params: { path: { nodeID: node.id } } })).then((r) => r.data),
+  });
+  const engine = node.engine?.engine_id;
+  return (
+    <Panel title={t("nodes.pools")} flush actions={engine && can("nodes:write") && <SetPool nodeId={node.id} engineId={engine} />}>
+      <DataTable
+        rows={pools.data}
+        loading={pools.isLoading}
+        rowKey={(p) => `${p.engine_id}/${p.family}`}
+        columns={[
+          { key: "c", header: "CIDR", primary: true, cell: (p) => <span className="font-mono">{p.cidr}</span> },
+          { key: "f", header: t("nodes.family"), cell: (p) => `IPv${p.family}` },
+          { key: "u", header: t("nodes.inUse"), numeric: true, cell: (p) => `${num(p.live)} / ${num(p.size)}` },
+          { key: "q", header: t("nodes.quarantined"), numeric: true, cell: (p) => num(p.quarantined) },
+        ]}
+        empty={<Empty title={t("nodes.noPools")}>{engine ? t("nodes.noPoolsBody") : t("nodes.noEngine")}</Empty>}
+      />
+    </Panel>
+  );
+}
+
+function SetPool({ nodeId, engineId }: { nodeId: string; engineId: string }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [open, setOpen] = useState(false);
+  const [family, setFamily] = useState<"ipv4" | "ipv6">("ipv4");
+  const [cidr, setCidr] = useState("");
+  const m = useMutation({
+    mutationFn: () => unwrap(api.PUT("/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}", { params: { path: { nodeID: nodeId, engineID: engineId, family } }, body: { cidr: cidr.trim() } })),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["admin", "node", nodeId, "pools"] });
+      toast(t("common.saved"));
+      setOpen(false);
+    },
+  });
+  return (
+    <>
+      <Button size="sm" onClick={() => setOpen(true)}>{t("nodes.setPool")}</Button>
+      <Dialog open={open} onOpenChange={setOpen} title={t("nodes.setPool")}>
+        <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+          <div className="grid grid-cols-[7rem_1fr] gap-3">
+            <Field label={t("nodes.family")}>
+              {(p) => (
+                <select {...p} value={family} onChange={(e) => setFamily(e.target.value as "ipv4" | "ipv6")} className="h-10 rounded-[var(--radius)] border border-line-strong bg-surface px-2 text-sm">
+                  <option value="ipv4">IPv4</option>
+                  <option value="ipv6">IPv6</option>
+                </select>
+              )}
+            </Field>
+            <Field label="CIDR" hint={t("nodes.cidrHint")}>{(p) => <Input {...p} value={cidr} onChange={(e) => setCidr(e.target.value)} required className="font-mono" placeholder={family === "ipv4" ? "10.8.0.0/22" : "fd86:ea04::/112"} />}</Field>
+          </div>
+          <ErrorNote error={m.error} />
+          <DialogActions>
+            <Button onClick={() => setOpen(false)}>{t("common.cancel")}</Button>
+            <Button type="submit" variant="primary" busy={m.isPending}>{t("common.save")}</Button>
+          </DialogActions>
+        </form>
+      </Dialog>
+    </>
+  );
+}
+
+function Heartbeats({ nodeId }: { nodeId: string }) {
+  const { t } = useTranslation();
+  const q = useQuery({
+    queryKey: ["admin", "node", nodeId, "heartbeats"],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/nodes/{nodeID}/heartbeats", { params: { path: { nodeID: nodeId }, query: { limit: 10 } } })).then((r) => r.data),
+    refetchInterval: 30_000,
+  });
+  return (
+    <Panel title={t("nodes.heartbeats")} flush className="mt-5">
+      <DataTable
+        rows={q.data}
+        loading={q.isLoading}
+        rowKey={(h) => h.received_at}
+        columns={[
+          { key: "at", header: t("common.date"), primary: true, cell: (h) => dateTime(h.received_at) },
+          { key: "e", header: t("nodes.engine"), cell: (h) => <span className="flex flex-col"><Status value={h.engine_status} />{h.engine_message && <span className="text-[12.5px] text-muted">{h.engine_message}</span>}</span> },
+          { key: "p", header: t("nodes.peers"), numeric: true, cell: (h) => num(h.active_peers) },
+          { key: "c", header: t("nodes.cpu"), numeric: true, cell: (h) => `${Math.round(h.cpu_percent)}%` },
+          { key: "t", header: t("nodes.throughput"), numeric: true, desktopOnly: true, cell: (h) => `${bytes(h.tx_bytes_per_second)}/s` },
+        ]}
+        empty={<Empty title={t("nodes.noHeartbeats")} />}
+      />
+    </Panel>
+  );
+}
+
+function NodePeers({ nodeId }: { nodeId: string }) {
+  const q = useQuery({
+    queryKey: ["admin", "peers", { node_id: nodeId }],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/peers", { params: { query: { node_id: nodeId, status: "live", limit: 50 } } })).then((r) => r.data),
+  });
+  return <PeerTable rows={q.data} loading={q.isLoading} />;
+}
+
+function Certificates({ nodeId }: { nodeId: string }) {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const q = useQuery({
+    queryKey: ["admin", "node", nodeId, "certs"],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/nodes/{nodeID}/certificates", { params: { path: { nodeID: nodeId } } })).then((r) => r.data),
+  });
+  return (
+    <Panel title={t("nodes.certificates")} flush className="mt-5">
+      <DataTable
+        rows={q.data}
+        loading={q.isLoading}
+        rowKey={(c) => c.id}
+        columns={[
+          { key: "s", header: t("nodes.serial"), primary: true, cell: (c) => <span className="font-mono text-[12.5px]">{c.serial.slice(0, 16)}</span> },
+          { key: "v", header: t("nodes.validUntil"), cell: (c) => date(c.not_after) },
+          { key: "via", header: t("nodes.issuedVia"), cell: (c) => t(`nodes.via.${c.issued_via}`) },
+          { key: "st", header: t("common.status"), cell: (c) => <Status value={c.status} /> },
+          {
+            key: "x",
+            header: <span className="sr-only">{t("common.actions")}</span>,
+            cell: (c) =>
+              c.status === "active" && can("nodes:enrol") && (
+                <ActionButton size="sm" variant="danger" label={t("admin.revoke")} title={t("nodes.revokeCert")} body={t("nodes.revokeCertBody")}
+                  action={() => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke", { params: { path: { nodeID: nodeId, certificateID: c.id } } }))}
+                  invalidate={[["admin", "node", nodeId]]} />
+              ),
+          },
+        ]}
+        empty={<Empty title={t("nodes.noCerts")} />}
+      />
+    </Panel>
+  );
+}

@@ -148,6 +148,25 @@ func (Repository) markRefreshTokenUsed(ctx context.Context, tx pgx.Tx, id uuid.U
 	return nil
 }
 
+// dropUnusedSuccessor deletes the unused successor of the used token usedID,
+// for RefreshCookie. It deletes nothing, and reports false, when a token of
+// the session was used at or after usedID: the chain has moved on. The caller
+// holds the session row lock.
+func (Repository) dropUnusedSuccessor(ctx context.Context, tx pgx.Tx, sessionID, usedID uuid.UUID) (bool, error) {
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM refresh_tokens
+		WHERE session_id = $1 AND used_at IS NULL
+		  AND NOT EXISTS (
+		      SELECT 1 FROM refresh_tokens later, refresh_tokens used
+		      WHERE used.id = $2 AND later.session_id = $1 AND later.id <> $2
+		        AND later.used_at IS NOT NULL AND later.used_at >= used.used_at)`,
+		sessionID, usedID)
+	if err != nil {
+		return false, fmt.Errorf("auth: drop unused refresh token: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // RevokeSession revokes one active session; it reports whether it was active.
 func (Repository) RevokeSession(ctx context.Context, db database.DBTX, sessionID uuid.UUID, reason string) (bool, error) {
 	tag, err := db.Exec(ctx, `

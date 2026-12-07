@@ -1,0 +1,74 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { api, unwrap, type Schemas } from "@/api/client";
+import { date, money } from "@/lib/format";
+import { useBeforePages } from "@/lib/paging";
+import { DataTable, Empty, LoadMore, PageHeader, Panel, Select } from "@/ui";
+import { Status } from "../status";
+import { PaymentTable } from "./User";
+
+const STATUSES = ["review", "pending", "succeeded", "failed", "refunded", "returned"] as const;
+
+export default function Payments() {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<string>("");
+  const [tab, setTab] = useState<"payments" | "invoices">("payments");
+  const payments = useBeforePages<Schemas["Payment"], string>(["admin", "payments", status], (before, limit) =>
+    unwrap(api.GET("/api/v1/admin/payments", { params: { query: { before, limit, ...(status ? { status: status as (typeof STATUSES)[number] } : {}) } } })).then((r) => r.data),
+  );
+  const invoices = useBeforePages<Schemas["Invoice"], string>(
+    ["admin", "invoices"],
+    (before, limit) => unwrap(api.GET("/api/v1/admin/invoices", { params: { query: { before, limit } } })).then((r) => r.data),
+    50,
+    tab === "invoices",
+  );
+  return (
+    <>
+      <PageHeader title={t("nav.payments")} description={t("adminPay.lead")} />
+      <div className="mb-3 inline-flex rounded-[var(--radius)] border border-line bg-surface p-0.5" role="tablist">
+        {(["payments", "invoices"] as const).map((x) => (
+          <button key={x} type="button" role="tab" aria-selected={tab === x} onClick={() => setTab(x)}
+            className={`rounded-[var(--radius-sm)] px-3 py-1.5 text-sm ${tab === x ? "bg-ink text-bg" : "text-muted hover:text-ink"}`}>
+            {t(`adminPay.${x}`)}
+          </button>
+        ))}
+      </div>
+      {tab === "payments" ? (
+        <Panel
+          flush
+          actions={
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-auto" aria-label={t("common.status")}>
+              <option value="">{t("admin.anyStatus")}</option>
+              {STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {t(`status.${s}`)}
+                </option>
+              ))}
+            </Select>
+          }
+        >
+          <PaymentTable rows={payments.rows} loading={payments.isLoading} invalidate={[["admin", "payments"]]} />
+          <LoadMore hasMore={!!payments.hasNextPage} loading={payments.isFetchingNextPage} onClick={() => void payments.fetchNextPage()} />
+        </Panel>
+      ) : (
+        <Panel flush>
+          <DataTable
+            rows={invoices.rows}
+            loading={invoices.isLoading}
+            rowKey={(i) => i.id}
+            columns={[
+              { key: "no", header: t("billing.number"), primary: true, cell: (i) => <span className="num font-mono">#{i.number}</span> },
+              { key: "d", header: t("common.date"), cell: (i) => date(i.created_at) },
+              { key: "what", header: t("billing.item"), cell: (i) => i.lines[0]?.description ?? "—" },
+              { key: "u", header: t("admin.user"), cell: (i) => <span className="font-mono text-[12.5px]">{i.user_id.slice(0, 8)}</span> },
+              { key: "s", header: t("common.status"), cell: (i) => <Status value={i.status} /> },
+              { key: "t", header: t("billing.total"), numeric: true, cell: (i) => money(i.total_minor, i.currency) },
+            ]}
+            empty={<Empty title={t("billing.noInvoices")} />}
+            footer={<LoadMore hasMore={!!invoices.hasNextPage} loading={invoices.isFetchingNextPage} onClick={() => void invoices.fetchNextPage()} />}
+          />
+        </Panel>
+      )}
+    </>
+  );
+}
