@@ -16,7 +16,8 @@ control. Design and security decisions are in
 ## Running it
 
 The compose stack builds the dashboard into the edge image
-(`web/Dockerfile`), so `docker compose up` serves it at
+(`web/Dockerfile`; releases publish it as `ghcr.io/rtlbd/routevpn-core-web`,
+deployed by digest through `ROUTEVPN_WEB_IMAGE`), so `docker compose up` serves it at
 <http://127.0.0.1:8080>. For development with hot reload (Node.js 22):
 
 ```bash
@@ -95,5 +96,3 @@ it.
   aggregated statistics endpoint yet, so the figures cover the loaded data.
 - The reseller ledger's "this month" figures are computed from the loaded
   pages of the ledger.
-- The release workflow publishes only the Core image; production builds
-  the edge image from `web/` with `docker compose build`.

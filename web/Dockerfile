@@ -15,7 +15,11 @@ COPY . .
 RUN npm run build
 
 FROM ${NGINX_IMAGE}
+ARG VERSION=dev
+ARG COMMIT=unknown
 LABEL org.opencontainers.image.title="routevpn-web" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${COMMIT}" \
       org.opencontainers.image.description="RouteVPN edge proxy with the web dashboard" \
       org.opencontainers.image.source="https://github.com/rtlbd/routevpn-core"
 # Take the Alpine security fixes published since the base image was built
