@@ -104,8 +104,11 @@ jobs:
         run: |
           . scripts/lib/offsite.sh
           offsite_init
-          for _ in $(seq 1 30); do rc mkdir "offsite:$OFFSITE_S3_BUCKET" && exit 0; sleep 1; done
-          exit 1
+          # The scripts set no_check_bucket (they never create buckets), which
+          # also makes "rclone mkdir" a no-op: allow it for this one call.
+          export RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET=false
+          for _ in $(seq 1 30); do rc mkdir "offsite:$OFFSITE_S3_BUCKET" && break; sleep 1; done
+          rc lsd offsite: | grep -q " $OFFSITE_S3_BUCKET\$"
       - name: Write A, back up, copy everything off the host
         run: |
           sql() { docker compose exec -T postgres sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
