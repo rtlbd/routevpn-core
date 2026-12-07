@@ -277,6 +277,8 @@ const en = {
       password_changed: "Your password was changed ({{occurred_at}}).",
       mfa_enabled: "Two-factor authentication was turned on ({{occurred_at}}).",
       mfa_disabled: "Two-factor authentication was turned off ({{occurred_at}}).",
+      new_sign_in: "New sign-in from {{ip}} ({{device}}) on {{occurred_at}}.",
+      refresh_token_reused: "A session was signed out because an old sign-in token was used again ({{occurred_at}}).",
     },
   },
   reseller: {

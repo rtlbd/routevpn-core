@@ -518,6 +518,12 @@ func TestRefreshRotationAndReuseDetection(t *testing.T) {
 	if !contains(e.auditActions(id.String()), "auth.refresh_token_reused") {
 		t.Fatal("reuse not audited")
 	}
+	// The owner is told, once for the session.
+	var notices int
+	if err := e.pool.QueryRow(context.Background(), `SELECT count(*) FROM notifications WHERE user_id = $1 AND template = $2 AND dedup_key = $3`,
+		id, string(notifications.RefreshTokenReused), first.SessionID.String()).Scan(&notices); err != nil || notices != 1 {
+		t.Fatalf("reuse notices %d %v", notices, err)
+	}
 	for _, bad := range []string{"", "nope", strings.Repeat("A", 43)} {
 		if _, err := e.svc.Refresh(ctx, bad); !errors.Is(err, ErrInvalidRefreshToken) {
 			t.Fatalf("%q: %v", bad, err)
@@ -1075,3 +1081,68 @@ func TestSecurityNotices(t *testing.T) {
 		t.Fatal("no notice after a reset")
 	}
 }
+
+func TestNewSignInNotices(t *testing.T) {
+	e := newEnv(t)
+	id := e.activeUser("nina@example.com")
+	signIn := func(ip, ua string) {
+		t.Helper()
+		ctx := reqctx.WithUserAgent(reqctx.WithClientIP(context.Background(), netip.MustParseAddr(ip)), ua)
+		res, err := e.svc.Login(ctx, "nina@example.com", goodPassword)
+		if err != nil || res.Tokens == nil {
+			t.Fatalf("login from %s: %+v %v", ip, res, err)
+		}
+	}
+	notices := func() []map[string]string {
+		t.Helper()
+		rows, err := e.pool.Query(context.Background(), `SELECT data FROM notifications WHERE user_id = $1 AND template = $2 ORDER BY created_at, id`,
+			id, string(notifications.NewSignIn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out []map[string]string
+		for rows.Next() {
+			var d map[string]string
+			if err := rows.Scan(&d); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, d)
+		}
+		return out
+	}
+
+	signIn("192.0.2.10", "Phone/1.0") // the first sign-in: nothing to compare with
+	signIn("192.0.2.77", "Phone/1.0") // same /24, same device
+	if n := notices(); len(n) != 0 {
+		t.Fatalf("familiar sign-ins noticed: %v", n)
+	}
+	signIn("203.0.113.5", "Phone/1.0") // another network
+	signIn("192.0.2.10", "Laptop/2.0") // another device
+	n := notices()
+	if len(n) != 2 || n[0]["ip"] != "203.0.113.5" || n[0]["device"] != "Phone/1.0" || n[1]["device"] != "Laptop/2.0" || n[0]["occurred_at"] == "" {
+		t.Fatalf("notices %v", n)
+	}
+	// Both are familiar now.
+	signIn("203.0.113.99", "Phone/1.0")
+	signIn("192.0.2.200", "Laptop/2.0")
+	if got := len(notices()); got != 2 {
+		t.Fatalf("%d notices after familiar sign-ins", got)
+	}
+	// IPv6: the same /48 is familiar, another is not.
+	signIn("2001:db8:1:2::1", "Phone/1.0")
+	signIn("2001:db8:1:ffff::9", "Phone/1.0")
+	signIn("2001:db8:2::1", "Phone/1.0")
+	if got := len(notices()); got != 4 {
+		t.Fatalf("%d notices after IPv6 sign-ins, want 4", got)
+	}
+	// Sessions older than the window do not count.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE user_sessions SET created_at = now() - interval '91 days' WHERE user_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	signIn("192.0.2.10", "Phone/1.0")
+	if got := len(notices()); got != 5 {
+		t.Fatalf("%d notices after the window, want 5", got)
+	}
+}
+

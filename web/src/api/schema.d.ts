@@ -2915,7 +2915,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "voucher_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "voucher_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */

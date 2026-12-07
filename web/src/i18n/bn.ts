@@ -279,6 +279,8 @@ const bn: Dict = {
       password_changed: "আপনার পাসওয়ার্ড বদলানো হয়েছে ({{occurred_at}})।",
       mfa_enabled: "টু-ফ্যাক্টর অথেনটিকেশন চালু করা হয়েছে ({{occurred_at}})।",
       mfa_disabled: "টু-ফ্যাক্টর অথেনটিকেশন বন্ধ করা হয়েছে ({{occurred_at}})।",
+      new_sign_in: "{{occurred_at}} তারিখে {{ip}} ({{device}}) থেকে নতুন সাইন-ইন হয়েছে।",
+      refresh_token_reused: "একটি পুরোনো সাইন-ইন টোকেন আবার ব্যবহার করা হয়েছে, তাই একটি সেশন সাইন আউট করা হয়েছে ({{occurred_at}})।",
     },
   },
   reseller: {

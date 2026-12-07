@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"time"
 
 	"github.com/google/uuid"
@@ -354,9 +355,20 @@ func (s *Service) mfaEnabled(ctx context.Context, db database.DBTX, userID uuid.
 // startSession creates a session and its first refresh token inside tx.
 func (s *Service) startSession(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string) (*TokenPair, error) {
 	ip, _ := reqctx.ClientIP(ctx)
-	sess, err := s.repo.CreateSession(ctx, tx, userID, reqctx.UserAgent(ctx), ip, s.sessionMaxAge)
+	ua := reqctx.UserAgent(ctx)
+	// Checked before the new session exists, so it does not match itself.
+	unfamiliar, err := s.repo.unfamiliarSignIn(ctx, tx, userID, ua, ip)
 	if err != nil {
 		return nil, err
+	}
+	sess, err := s.repo.CreateSession(ctx, tx, userID, ua, ip, s.sessionMaxAge)
+	if err != nil {
+		return nil, err
+	}
+	if unfamiliar {
+		if err := newSignInNotice(ctx, tx, userID, sess.ID, ua, ip); err != nil {
+			return nil, err
+		}
 	}
 	plain, hash, err := NewOpaqueToken()
 	if err != nil {
@@ -547,8 +559,17 @@ func (s *Service) refresh(ctx context.Context, token string, retryRace bool) (*T
 			result = "race_retried"
 		case st.Used:
 			result = "reused"
-			if _, err := s.repo.RevokeSession(ctx, tx, st.SessionID, ReasonRefreshTokenReuse); err != nil {
+			revoked, err := s.repo.RevokeSession(ctx, tx, st.SessionID, ReasonRefreshTokenReuse)
+			if err != nil {
 				return err
+			}
+			// Once per session: the account owner may be the victim of a
+			// stolen token, and should know a session was ended.
+			if revoked {
+				if _, err := notifications.Notify(ctx, tx, st.UserID, notifications.RefreshTokenReused, st.SessionID.String(),
+					map[string]string{"occurred_at": time.Now().UTC().Format(time.RFC3339)}); err != nil {
+					return err
+				}
 			}
 			return audit.Record(ctx, tx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.refresh_token_reused"}.
 				Target("session", st.SessionID.String()).With("user_id", st.UserID.String()))
@@ -1002,6 +1023,22 @@ func validateNewPassword(password, email, field string) error {
 			ve.Fields[i].Field = field
 		}
 	}
+	return err
+}
+
+// newSignInNotice tells the user about a sign-in from a device or network
+// the account has not used recently (Repository.unfamiliarSignIn).
+func newSignInNotice(ctx context.Context, tx pgx.Tx, userID, sessionID uuid.UUID, userAgent string, ip netip.Addr) error {
+	addr, device := "unknown", "unknown"
+	if ip.IsValid() {
+		addr = ip.Unmap().String()
+	}
+	if userAgent != "" {
+		device = userAgent
+	}
+	_, err := notifications.Notify(ctx, tx, userID, notifications.NewSignIn, sessionID.String(), map[string]string{
+		"occurred_at": time.Now().UTC().Format(time.RFC3339), "ip": addr, "device": device,
+	})
 	return err
 }
 

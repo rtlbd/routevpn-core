@@ -4392,7 +4392,7 @@ components:
       required: [id, template, channel, data, status, created_at, sent_at, read_at]
       properties:
         id: { type: string, format: uuid }
-        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, voucher_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled] }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, voucher_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused] }
         channel: { type: string, enum: [email, push] }
         data:
           type: object

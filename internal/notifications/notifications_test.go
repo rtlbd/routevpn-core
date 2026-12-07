@@ -249,6 +249,8 @@ func TestEveryTemplateRenders(t *testing.T) {
 		notifications.PasswordChanged:       {"occurred_at": at},
 		notifications.MFAEnabled:            {"occurred_at": at},
 		notifications.MFADisabled:           {"occurred_at": at},
+		notifications.NewSignIn:             {"occurred_at": at, "ip": "203.0.113.9", "device": "Mozilla/5.0 (Android 16)"},
+		notifications.RefreshTokenReused:    {"occurred_at": at},
 	} {
 		m, err := s.Render(&notifications.Notification{Template: tmpl, Data: data})
 		if err != nil || m.Subject == "" || m.Text == "" {
@@ -267,9 +269,14 @@ func TestEveryTemplateRenders(t *testing.T) {
 			if !strings.Contains(m.Text, "JPY 1500") {
 				t.Fatalf("refund amount: %q", m.Text)
 			}
-		case notifications.PasswordChanged:
+		case notifications.PasswordChanged, notifications.RefreshTokenReused:
 			if !strings.Contains(m.Text, "https://app.example.test/forgot-password") {
 				t.Fatalf("security link: %q", m.Text)
+			}
+		case notifications.NewSignIn:
+			if !strings.Contains(m.Text, "Address: 203.0.113.9") || !strings.Contains(m.Text, "Device: Mozilla/5.0 (Android 16)") ||
+				!strings.Contains(m.Text, "/forgot-password") {
+				t.Fatalf("new sign-in: %q", m.Text)
 			}
 		default:
 			// The remaining templates are covered by the checks above.

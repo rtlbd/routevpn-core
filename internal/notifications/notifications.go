@@ -47,6 +47,8 @@ const (
 	PasswordChanged       Template = "password_changed"
 	MFAEnabled            Template = "mfa_enabled"
 	MFADisabled           Template = "mfa_disabled"
+	NewSignIn             Template = "new_sign_in"
+	RefreshTokenReused    Template = "refresh_token_reused"
 )
 
 // params lists the parameters each template accepts (all required).
@@ -59,6 +61,8 @@ var params = map[Template][]string{
 	PasswordChanged:       {"occurred_at"},
 	MFAEnabled:            {"occurred_at"},
 	MFADisabled:           {"occurred_at"},
+	NewSignIn:             {"occurred_at", "ip", "device"},
+	RefreshTokenReused:    {"occurred_at"},
 }
 
 // KindSend delivers one notification.

@@ -83,6 +83,33 @@ func (Repository) CreateSession(ctx context.Context, db database.DBTX, userID uu
 	return &s, nil
 }
 
+// familiarWindow is how far back sessions count as the account's known
+// devices and networks for new sign-in notices.
+const familiarWindow = 90 * 24 * time.Hour
+
+// unfamiliarSignIn reports whether a sign-in with this user agent and
+// address is unlike every session of the account started in the last
+// familiarWindow: no session with the same user agent from the same /24
+// (IPv4) or /48 (IPv6). An unknown address matches on the user agent alone.
+// The account's first sign-in (no earlier session) is not unfamiliar: there
+// is nothing to compare it with, and the owner has just verified the
+// address or accepted an invitation.
+func (Repository) unfamiliarSignIn(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr) (bool, error) {
+	var hasAny, familiar bool
+	err := db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM user_sessions WHERE user_id = $1),
+		       EXISTS (SELECT 1 FROM user_sessions s
+		               WHERE s.user_id = $1 AND s.created_at > now() - make_interval(secs => $4::float8)
+		                 AND s.user_agent IS NOT DISTINCT FROM $2
+		                 AND (s.ip IS NULL OR $3::inet IS NULL
+		                      OR s.ip <<= set_masklen($3::inet, CASE family($3::inet) WHEN 4 THEN 24 ELSE 48 END)))`,
+		userID, strArg(userAgent), ipArg(ip), familiarWindow.Seconds()).Scan(&hasAny, &familiar)
+	if err != nil {
+		return false, fmt.Errorf("auth: compare sign-in with earlier sessions: %w", err)
+	}
+	return hasAny && !familiar, nil
+}
+
 // InsertRefreshToken stores a refresh token hash for a session. The token
 // never outlives its session.
 func (Repository) InsertRefreshToken(ctx context.Context, db database.DBTX, sessionID uuid.UUID, hash []byte, ttl time.Duration) (time.Time, error) {
