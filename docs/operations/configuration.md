@@ -409,6 +409,8 @@ and `pitr-restore.sh`, not by Compose. `scripts/ha-failover.sh` and
 
 ## Nginx
 
+The `nginx` service runs the edge image built from `web/Dockerfile`: the official nginx image plus the dashboard's static build at `/usr/share/routevpn-web` (`ROUTEVPN_WEB_IMAGE`, default `routevpn-web:dev`). Its configuration is not baked in.
+
 Files in `configs/nginx/`:
 
 | File | Mounted at | Contents |
@@ -416,7 +418,8 @@ Files in `configs/nginx/`:
 | `nginx.conf` | `/etc/nginx/nginx.conf` | Main config: JSON access log (no query strings), rate-limit zones (20 r/s per IP, 5 r/s per IP for `/api/v1/auth/`, 50 conns per IP), body limit 1 MiB, timeouts, upstream `api:8080`. Since Phase 8 the upstream has a shared `zone` and `server api:8080 resolve`: Nginx re-resolves `api` through Docker's DNS (`resolver 127.0.0.11`, answers cached 5 s), so every replica is used and replicas that restart with a new address or are added are found without a reload. A replica that fails is skipped for 10 s (`max_fails=1 fail_timeout=10s`). |
 | `site-http.conf` | `/etc/nginx/conf.d/default.conf` (dev) | HTTP server on 8080 |
 | `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | 8080 → HTTPS redirect, TLS server on 8443, HSTS |
-| `locations.conf` | `/etc/nginx/snippets/routevpn-locations.conf` | Hides `/readyz` and `/metrics`. Rate limits. JSON 429/413/503 errors. |
+| `locations.conf` | `/etc/nginx/snippets/routevpn-locations.conf` | Hides `/readyz` and `/metrics`. Rate limits. JSON 429/413/503 errors. `/api/` is proxied to the API; every other path serves the dashboard (a file, or `index.html` for client routes; ADR-0029). |
+| `web-headers.conf` | `/etc/nginx/snippets/routevpn-web-headers.conf` | Dashboard response headers: Content-Security-Policy, `Referrer-Policy: no-referrer`, `X-Frame-Options`, `Permissions-Policy`, and HSTS from `$routevpn_hsts`, which only `site-https.conf` sets. |
 | `proxy.conf` | `/etc/nginx/snippets/routevpn-proxy.conf` | Proxy headers (overwrites `X-Forwarded-For`, sets `X-Request-ID`), timeouts (connect 2 s, send and read 35 s), retries on another replica (below) |
 | `nodegw-lb.conf` | `/etc/nginx/nginx.conf` of `nodegw-lb` (HA overlay only) | Phase 8. Layer-4 (`stream`) balancer in front of the gateway replicas on port 9443. TLS is not terminated: mutual TLS stays end to end between Agent and gateway. Each connection starts with a PROXY protocol v1 header (`NODEGW_PROXY_PROTOCOL_FROM`). Resolves `nodegw:9443` like the API upstream; connect timeout 2 s, idle timeout 10 m, a failed connect goes to the next replica (2 tries within 10 s). Health check on `127.0.0.1:9444`, never forwarded. JSON access log per connection. |
 

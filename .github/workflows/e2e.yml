@@ -33,6 +33,7 @@ jobs:
       # with other jobs or stacks on the same Docker host.
       COMPOSE_PROJECT_NAME: routevpn-e2e-${{ github.run_id }}
       ROUTEVPN_IMAGE: routevpn-core:e2e-${{ github.run_id }}
+      ROUTEVPN_WEB_IMAGE: routevpn-web:e2e-${{ github.run_id }}
       HTTP_PORT: "18080"
       POSTGRES_HOST_PORT: "15432"
       VALKEY_HOST_PORT: "16379"
@@ -58,6 +59,14 @@ jobs:
           echo "::add-mask::$pw"
           echo "E2E_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
           printf '%s' "$pw" | docker compose run --rm -T admin create-superadmin --email "$E2E_ADMIN_EMAIL"
+      # Before the Go tests: registration is limited to 10 per hour per IP.
+      - name: Dashboard browser tests (desktop and phone)
+        run: |
+          docker run --rm --network host --ipc host -v "$PWD/web:/web" -w /web -e CI=1 \
+            -e ROUTEVPN_WEB_URL=http://127.0.0.1:${{ env.HTTP_PORT }} \
+            -e ROUTEVPN_MAIL_URL=http://127.0.0.1:${{ env.MAILPIT_UI_PORT }} \
+            mcr.microsoft.com/playwright:v1.63.0-noble \
+            sh -euc 'npm ci --no-audit --no-fund && npx playwright test --trace off'
       - name: Run e2e tests
         run: >-
           make e2e
@@ -77,7 +86,7 @@ jobs:
           fi
       - name: Check logs for leaked credentials
         run: |
-          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e 'end to end passphrase'; then
+          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e 'end to end passphrase' -e 'e2e dashboard passphrase'; then
             echo "a password leaked into logs"; exit 1
           fi
           if docker compose logs 2>&1 | grep -qF -e 'rvn_enrol_' -e 'PRIVATE KEY'; then
@@ -90,4 +99,4 @@ jobs:
         if: always()
         run: |
           docker compose down -v
-          docker rmi "$ROUTEVPN_IMAGE" || true
+          docker rmi "$ROUTEVPN_IMAGE" "$ROUTEVPN_WEB_IMAGE" || true

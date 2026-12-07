@@ -54,6 +54,20 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make logs` | follow api and worker logs (`docker compose logs -f nodegw` for the gateway) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
 
+## Web dashboard
+
+The dashboard in `web/` needs Node.js 22. `docker compose up` builds it into
+the edge image, so <http://127.0.0.1:8080> serves it next to the API. To
+work on it with hot reload, keep the stack running and start Vite, which
+proxies `/api` to the edge:
+
+```bash
+cd web && npm ci && ROUTEVPN_API=http://127.0.0.1:8080 npm run dev   # http://127.0.0.1:5173
+```
+
+Scripts, layout and the browser tests are described in
+[`web/README.md`](../../web/README.md).
+
 ## Running binaries outside Docker
 
 ```bash
