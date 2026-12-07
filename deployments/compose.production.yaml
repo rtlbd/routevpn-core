@@ -5,7 +5,8 @@
 #
 # Requires TLS certificates in ${TLS_CERT_DIR} (fullchain.pem, privkey.pem) and
 # a production .env (see docs/operations/deployment.md). Images should be
-# pulled from your registry by digest via ROUTEVPN_IMAGE rather than built on
+# pulled from your registry by digest via ROUTEVPN_IMAGE and
+# ROUTEVPN_WEB_IMAGE (the edge: nginx with the dashboard) rather than built on
 # the production host.
 
 services:

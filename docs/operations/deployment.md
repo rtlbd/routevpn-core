@@ -9,15 +9,23 @@
 - One OCI image containing `/app/api`, `/app/worker`, `/app/nodegw`,
   `/app/migrate` and `/app/admin`, built by `make docker-build` or CI. Version metadata is stamped with `-ldflags`
   (`/app/api version`).
+- A second image for the edge: the official nginx image with the web
+  dashboard built in (`web/Dockerfile`, ADR-0029). Its configuration stays
+  in `configs/nginx/` and is mounted.
 - Publish images to a registry and deploy **by digest**
-  (`ROUTEVPN_IMAGE=registry.example.com/routevpn-core@sha256:…`). Never
-  build on production hosts.
+  (`ROUTEVPN_IMAGE=registry.example.com/routevpn-core@sha256:…`,
+  `ROUTEVPN_WEB_IMAGE=registry.example.com/routevpn-core-web@sha256:…`).
+  Never build on production hosts.
 - **Releases (Phase 7).** Pushing a `vX.Y.Z` tag on `main` runs
   `.github/workflows/release.yml`
   ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).
-  - It builds the image, runs the non-root check and the Trivy gate,
-    generates an SPDX SBOM, and pushes to `ghcr.io/<owner>/<repo>:<tag>`
-    (here `ghcr.io/rtlbd/routevpn-core`).
+  - It builds the Core image (non-root and version checks) and the edge
+    image (`web/`; checks that it carries the dashboard and the tag), runs
+    the Trivy gate on both, generates an SPDX SBOM for each, and only then
+    pushes both: `ghcr.io/<owner>/<repo>:<tag>` and
+    `ghcr.io/<owner>/<repo>-web:<tag>` (here `ghcr.io/rtlbd/routevpn-core`
+    and `ghcr.io/rtlbd/routevpn-core-web`). A failed scan of either image
+    publishes neither.
   - **Attestations** (signed build provenance and the SBOM) run only when
     the repository variable `ATTESTATIONS` is `true`. GitHub offers
     artifact attestations for private repositories only on some plans;
@@ -25,10 +33,11 @@
     failed the `v0.0.2` release after its push. Set `ATTESTATIONS=true`
     once the plan allows them (or the repository is public). Until then the
     SBOM is an artifact of the release run.
-  - The run's summary shows the digest to deploy.
+  - The run's summary shows both digests to deploy.
   - Before deploying, with attestations on, verify the image:
-    `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`.
-    Without them, deploy only the digest from the release run's summary.
+    `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`,
+    and the same for `ghcr.io/<owner>/<repo>-web@sha256:…`.
+    Without them, deploy only the digests from the release run's summary.
   - **Runner.** It runs on the repository variable `RELEASE_RUNS_ON`, then
     `RUNS_ON`, and by default on `["self-hosted","docker-runner"]`: the same
     ephemeral `rtlbd/gh-runners` pool as pull-request jobs, chosen on
@@ -64,7 +73,7 @@ environment exists, must:
    the VPN nodes only, see [Node gateway](#node-gateway)), NTP.
 2. Create `/etc/routevpn/` with `.env` (production values, `APP_ENV` is set
    by the override), `PUBLIC_BIND=0.0.0.0`, `TLS_CERT_DIR=/etc/routevpn/tls`,
-   `ROUTEVPN_IMAGE=<digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
+   `ROUTEVPN_IMAGE=<digest>`, `ROUTEVPN_WEB_IMAGE=<edge image digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
    because PostgreSQL is co-located on the internal Docker network).
    Set `POSTGRES_APP_PASSWORD` (`openssl rand -hex 24`): the services
    connect as the least-privileged `POSTGRES_APP_USER`, which `migrate up`
@@ -294,7 +303,7 @@ the root is described in [pki.md](pki.md).
 
 ## Rollback
 
-- Application: redeploy the previous image digest. This is safe because
+- Application: redeploy the previous image digests (Core and edge). This is safe because
   migrations are backward compatible.
 - Schema: prefer a roll-forward fix. If a down migration is unavoidable:
   backup, then `migrate down --confirm` (refused in production without

@@ -55,6 +55,8 @@ sessions included.
 5. **Serving.** The edge image (`web/Dockerfile`) is the official nginx
    image with the production build at `/usr/share/routevpn-web`; the nginx
    configuration stays in `configs/nginx/` and is mounted as before.
+   Releases publish it as `ghcr.io/<owner>/<repo>-web` (ADR-0024
+   amendment), deployed by digest through `ROUTEVPN_WEB_IMAGE`.
    `/api/` and `/healthz` go to the API; any other path serves a file or
    `index.html`. The dashboard's responses carry
    `Content-Security-Policy: default-src 'self'; script-src 'self';

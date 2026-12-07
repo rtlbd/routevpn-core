@@ -84,3 +84,13 @@ on the self-hosted `rtlbd/gh-runners` pool like every other job:
   keyless GitHub attestations need none.
 - **An SSH deploy job.** Rejected for now: it needs a host and secrets that
   do not exist yet, and could not be tested.
+
+## Amendment (2026-12-07): the edge image
+
+Since the web dashboard (ADR-0029), a release has two images: the Core and
+the edge (`ghcr.io/<owner>/<repo>-web`, nginx with the dashboard built from
+`web/`). The same job builds both, checks each, scans both with the Trivy
+gate and generates an SBOM for each before pushing either, so a finding in
+one publishes neither. Each gets its own provenance and SBOM attestation,
+and the run summary gives both digests. Production pins both:
+`ROUTEVPN_IMAGE` and `ROUTEVPN_WEB_IMAGE`.

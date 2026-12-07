@@ -1,6 +1,9 @@
-# Release: on a version tag, build the image, gate it on Trivy, push it to
-# GHCR (ghcr.io/<owner>/<repo>:<tag>) and attach signed build provenance and
-# an SBOM (GitHub artifact attestations, Sigstore-signed). Deployment pulls
+# Release: on a version tag, build the images, gate them on Trivy, push them
+# to GHCR and attach signed build provenance and an SBOM to each (GitHub
+# artifact attestations, Sigstore-signed). Two images:
+#   ghcr.io/<owner>/<repo>:<tag>      the Core (api, worker, nodegw, migrate, admin)
+#   ghcr.io/<owner>/<repo>-web:<tag>  the edge: nginx with the dashboard (web/)
+# Both are built and scanned before either is pushed. Deployment pulls
 # the image by digest and stays a manual, documented step
 # (docs/operations/deployment.md).
 #
@@ -36,7 +39,7 @@ concurrency:
 
 jobs:
   release:
-    name: Build, scan, push and attest the image
+    name: Build, scan, push and attest the images
     runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
     timeout-minutes: 45
     permissions:
@@ -62,6 +65,7 @@ jobs:
         # included (they push with these credentials), and is removed at the end.
         run: |
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          echo "WEB_IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-web" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/docker-config"
           echo "DOCKER_CONFIG=$RUNNER_TEMP/docker-config" >> "$GITHUB_ENV"
       - name: Build image
@@ -76,6 +80,18 @@ jobs:
         run: |
           [ "$(docker image inspect "$IMAGE:$TAG" --format '{{.Config.User}}')" = "nonroot:nonroot" ]
           docker run --rm "$IMAGE:$TAG" /app/api version | grep -F "$TAG"
+      - name: Build the edge image (nginx + dashboard)
+        run: |
+          docker build \
+            --build-arg VERSION="$TAG" \
+            --build-arg COMMIT="$GITHUB_SHA" \
+            -t "$WEB_IMAGE:$TAG" web
+          echo "WEB_IMAGE_ID=$(docker image inspect "$WEB_IMAGE:$TAG" --format '{{.Id}}')" >> "$GITHUB_ENV"
+      - name: Verify the edge image carries the dashboard and its version
+        run: |
+          [ "$(docker image inspect "$WEB_IMAGE:$TAG" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$TAG" ]
+          docker run --rm --user 101:101 "$WEB_IMAGE:$TAG" sh -c \
+            'test -s /usr/share/routevpn-web/index.html && ls /usr/share/routevpn-web/assets/*.js >/dev/null && nginx -v'
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
@@ -83,24 +99,39 @@ jobs:
             --scanners vuln --no-progress \
             --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
             "$IMAGE:$TAG"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL \
+            --scanners vuln --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            "$WEB_IMAGE:$TAG"
       - name: SBOM (SPDX)
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
             aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --format spdx-json --no-progress \
             --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
             "$IMAGE:$TAG" > sbom.spdx.json
-          test -s sbom.spdx.json
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro \
+            aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb image --format spdx-json --no-progress \
+            --db-repository mirror.gcr.io/aquasec/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2 \
+            "$WEB_IMAGE:$TAG" > sbom-web.spdx.json
+          test -s sbom.spdx.json && test -s sbom-web.spdx.json
       - name: Push
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Push exactly the image that was built and scanned.
+          # Push exactly the images that were built and scanned.
           [ "$(docker image inspect "$IMAGE:$TAG" --format '{{.Id}}')" = "$IMAGE_ID" ] || { echo "image changed after the scan"; exit 1; }
+          [ "$(docker image inspect "$WEB_IMAGE:$TAG" --format '{{.Id}}')" = "$WEB_IMAGE_ID" ] || { echo "edge image changed after the scan"; exit 1; }
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$IMAGE:$TAG"
-          digest=$(docker image inspect "$IMAGE:$TAG" --format '{{join .RepoDigests "\n"}}' | grep "^$IMAGE@" | cut -d@ -f2)
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest"; exit 1; }
-          echo "DIGEST=$digest" >> "$GITHUB_ENV"
+          push() { # image, env var for its digest
+            docker push "$1:$TAG"
+            local digest
+            digest=$(docker image inspect "$1:$TAG" --format '{{join .RepoDigests "\n"}}' | grep "^$1@" | cut -d@ -f2)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for $1"; exit 1; }
+            echo "$2=$digest" >> "$GITHUB_ENV"
+          }
+          push "$IMAGE" DIGEST
+          push "$WEB_IMAGE" WEB_DIGEST
       - name: Attest build provenance
         if: vars.ATTESTATIONS == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -116,12 +147,29 @@ jobs:
           subject-digest: ${{ env.DIGEST }}
           sbom-path: sbom.spdx.json
           push-to-registry: true
-      - name: Keep the SBOM
+      - name: Attest build provenance (edge image)
+        if: vars.ATTESTATIONS == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-name: ${{ env.WEB_IMAGE }}
+          subject-digest: ${{ env.WEB_DIGEST }}
+          push-to-registry: true
+      - name: Attest SBOM (edge image)
+        if: vars.ATTESTATIONS == 'true'
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4
+        with:
+          subject-name: ${{ env.WEB_IMAGE }}
+          subject-digest: ${{ env.WEB_DIGEST }}
+          sbom-path: sbom-web.spdx.json
+          push-to-registry: true
+      - name: Keep the SBOMs
         if: vars.ATTESTATIONS != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sbom-${{ github.ref_name }}
-          path: sbom.spdx.json
+          path: |
+            sbom.spdx.json
+            sbom-web.spdx.json
           if-no-files-found: error
       - name: Summary
         env:
@@ -130,18 +178,21 @@ jobs:
           {
             echo "### $TAG"
             echo
-            echo "Image: \`$IMAGE:$TAG\` = \`$IMAGE@$DIGEST\`"
+            echo "Core image: \`$IMAGE:$TAG\` = \`$IMAGE@$DIGEST\`"
+            echo
+            echo "Edge image: \`$WEB_IMAGE:$TAG\` = \`$WEB_IMAGE@$WEB_DIGEST\`"
             echo
             if [ "$ATTESTATIONS" = true ]; then
               echo "Verify: \`gh attestation verify oci://$IMAGE@$DIGEST --repo $GITHUB_REPOSITORY\`"
+              echo "and \`gh attestation verify oci://$WEB_IMAGE@$WEB_DIGEST --repo $GITHUB_REPOSITORY\`"
             else
-              echo "Attestations: skipped (repository variable ATTESTATIONS is not \"true\"); the SBOM is this run's artifact."
+              echo "Attestations: skipped (repository variable ATTESTATIONS is not \"true\"); the SBOMs are this run's artifact."
             fi
             echo
-            echo "Deploy by digest: set \`ROUTEVPN_IMAGE=$IMAGE@$DIGEST\` (docs/operations/deployment.md)."
+            echo "Deploy by digest: set \`ROUTEVPN_IMAGE=$IMAGE@$DIGEST\` and \`ROUTEVPN_WEB_IMAGE=$WEB_IMAGE@$WEB_DIGEST\` (docs/operations/deployment.md)."
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/docker-config"
-          docker rmi "$IMAGE:$TAG" >/dev/null 2>&1 || true
+          docker rmi "$IMAGE:$TAG" "$WEB_IMAGE:$TAG" >/dev/null 2>&1 || true
