@@ -336,7 +336,7 @@ write to the bucket can replace an object and its checksum together. Object
 lock and write-only credentials on the database host are the defence.
 
 **Tested** by the `backups` CI workflow on every change to the scripts, on
-the compose stack with an S3-compatible server (`rclone serve s3`): a
+the compose stack with an S3-compatible server (Versity Gateway): a
 write A, a full backup, an encrypted dump and `offsite-copy.sh all` (twice:
 the second run copies nothing); a write B and `offsite-copy.sh wal`; a
 write C. Every object in the bucket is checked to be age-encrypted

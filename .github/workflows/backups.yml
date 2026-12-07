@@ -1,5 +1,6 @@
 # Backups and off-host copies, end to end, against the compose stack and an
-# S3-compatible server (rclone serve s3, the image the scripts already use):
+# S3-compatible server (Versity Gateway on a directory; it implements
+# multipart uploads, which base backups need):
 # base backup and encrypted logical dump, scripts/offsite-copy.sh all and wal,
 # the loss of every volume, then scripts/offsite-fetch.sh and
 # scripts/pitr-restore.sh --latest must bring back every write that was
@@ -89,8 +90,12 @@ jobs:
             echo "BACKUP_AGE_RECIPIENT=$(age-keygen -y "$work/age.key")"
           } >> "$GITHUB_ENV"
           docker network create "$S3_NETWORK"
-          docker run -d --name "$S3_NAME" --network "$S3_NETWORK" rclone/rclone:1.76.0 \
-            serve s3 --addr :9000 --auth-key "$OFFSITE_S3_ACCESS_KEY_ID,$OFFSITE_S3_SECRET_ACCESS_KEY" /data
+          # Keys by environment, not on the command line; object metadata in a
+          # sidecar directory, so no extended attributes are needed.
+          docker run -d --name "$S3_NAME" --network "$S3_NETWORK" \
+            -e ROOT_ACCESS_KEY_ID="$OFFSITE_S3_ACCESS_KEY_ID" -e ROOT_SECRET_ACCESS_KEY="$OFFSITE_S3_SECRET_ACCESS_KEY" \
+            --entrypoint sh versity/versitygw:v1.12.0 \
+            -c 'mkdir -p /s3/data /s3/meta && exec versitygw --port :9000 posix --sidecar /s3/meta /s3/data'
       - name: Generate throwaway secrets and development PKI
         run: ./scripts/gen-dev-env.sh
       - name: Start stack
@@ -129,14 +134,15 @@ jobs:
           sql "INSERT INTO ci_marker VALUES ('C')"
       - name: Nothing leaves the host unencrypted
         run: |
-          docker cp "$S3_NAME:/data/$OFFSITE_S3_BUCKET" "$WORK/remote"
-          find "$WORK/remote" -type f | sed "s|$WORK/remote/||" | sort
+          docker cp "$S3_NAME:/s3/data/$OFFSITE_S3_BUCKET" "$WORK/remote"
+          r="$WORK/remote/$OFFSITE_S3_PREFIX"
+          find "$r" -type f | sed "s|$r/||" | sort
           # Every data object is age-encrypted; only the metadata (.json) is plain.
-          bad=$(find "$WORK/remote" -type f ! -name '*.json' -exec sh -c 'head -c 21 "$1" | grep -q "^age-encryption.org/v1" || echo "$1"' -- {} \;)
+          bad=$(find "$r" -type f ! -name '*.json' -exec sh -c 'head -c 21 "$1" | grep -q "^age-encryption.org/v1" || echo "$1"' -- {} \;)
           [ -z "$bad" ] || { echo "not encrypted: $bad"; exit 1; }
-          find "$WORK/remote" -path '*/pitr/wal/*' -name '*.zst.age' | grep -q .
-          find "$WORK/remote" -path '*/pitr/base/*' -name '*-full.tar.age' | grep -q .
-          find "$WORK/remote" -path '*/logical/*' -name 'routevpn-*.dump.age' | grep -q .
+          find "$r/pitr/wal" -name '*.zst.age' | grep -q .
+          find "$r/pitr/base" -name '*-full.tar.age' | grep -q .
+          find "$r/logical" -name 'routevpn-*.dump.age' | grep -q .
       - name: Lose the host (every container and volume)
         run: docker compose down -v
       - name: Fetch the logical dump
