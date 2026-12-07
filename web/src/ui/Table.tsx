@@ -89,7 +89,7 @@ export function DataTable<T>({
         {rows.map((r) => {
           const body = (
             <>
-              <div className="mb-1.5 font-medium">{primary.cell(r)}</div>
+              <div className="mb-1.5 font-medium [&_.text-muted]:font-normal">{primary.cell(r)}</div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13.5px]">
                 {rest.map((c) => (
                   <div key={c.key} className="contents">
