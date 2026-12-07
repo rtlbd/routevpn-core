@@ -53,7 +53,8 @@ change as any variable.**
 | `HTTP_DRAIN_DELAY` | `0s` | 0–5m | After SIGTERM, report `draining` for this long before closing listeners (set to around 2× the LB health-check interval) |
 | `HTTP_MAX_BODY_BYTES` | `1048576` | 1024–67108864 | Request body limit |
 | `HTTP_MAX_HEADER_BYTES` | `32768` | 4096–1048576 | Header size limit |
-| `HTTP_TRUSTED_PROXIES` | *(empty)* | comma-separated IPs/CIDRs | Peers whose `X-Forwarded-For` is honoured. Empty means the TCP peer is the client. Compose sets the Docker private ranges. |
+| `HTTP_TRUSTED_PROXIES` | *(empty)* | comma-separated IPs/CIDRs | Peers whose `X-Forwarded-For` is honoured. Empty means the TCP peer is the client. The development compose stack sets the Docker private ranges. **Production** refuses ranges wider than /24 (IPv4) or /64 (IPv6), and `deployments/compose.production.yaml` sets it to `EDGE_SUBNET`. |
+| `EDGE_SUBNET` | `172.31.254.0/27` | IPv4 CIDR, at most /24 | Compose variable, production override only: the fixed subnet of the `edge` network (Nginx and the API only), and the API's `HTTP_TRUSTED_PROXIES`. Change it if it overlaps a network of the host. |
 | `HTTP_CORS_ALLOWED_ORIGINS` | *(empty = CORS off)* | comma-separated `scheme://host[:port]` | Exact origins. `*` is rejected. Production requires `https`. |
 | `HTTP_HSTS_ENABLED` | `false` | bool | Have the API emit HSTS (normally Nginx does) |
 | `VALKEY_ADDRS` | `localhost:6379` | comma-separated host:port | Valkey address(es). With `VALKEY_SENTINEL_MASTER` set, the **Sentinel** addresses instead. |

@@ -209,10 +209,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Reseller invitations reveal registered addresses.** A reseller inviting
   an existing address gets `409`. This is limited to 50 invitations per hour
   per reseller; resellers are vetted partners.
-- **`HTTP_TRUSTED_PROXIES` defaults to every private range** in compose.
-  Anything that can reach the API container directly could then set
-  `X-Forwarded-For`. In production, narrow it to the edge's address or
-  subnet.
+- **`HTTP_TRUSTED_PROXIES` defaults to every private range** in the
+  development compose stack. In production the override trusts only the
+  edge network's fixed subnet (`EDGE_SUBNET`, Nginx and the API), and the
+  API refuses ranges wider than /24 (IPv4) or /64 (IPv6).
 - **Pre-registration.** Anyone can register an address they do not own.
   The account cannot enrol 2FA until verified, and a reset by the owner
   removes anything set up before verification. But if the owner clicks the

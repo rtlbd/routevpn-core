@@ -30,6 +30,9 @@ services:
     environment:
       APP_ENV: production
       HTTP_DRAIN_DELAY: ${HTTP_DRAIN_DELAY:-5s}
+      # Only the edge network (Nginx) may set X-Forwarded-For. Production
+      # refuses ranges wider than /24 (docs/operations/configuration.md).
+      HTTP_TRUSTED_PROXIES: ${EDGE_SUBNET:-172.31.254.0/27}
     deploy:
       resources:
         limits: { cpus: "2", memory: 1g }
@@ -97,3 +100,10 @@ networks:
   # gateway via the agents network (its published gRPC port).
   backend:
     internal: true
+  # A fixed subnet, so the API can trust exactly it for X-Forwarded-For.
+  # Only Nginx and the API are on it. Change EDGE_SUBNET if it overlaps a
+  # network of the host.
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:-172.31.254.0/27}

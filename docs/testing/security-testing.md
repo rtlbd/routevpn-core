@@ -153,7 +153,9 @@ regression test, and each test was checked to fail with the fix reverted.
 - **Reseller invitations reveal whether an address is registered.** This
   is limited to 50 per hour per reseller.
 - **The default `HTTP_TRUSTED_PROXIES` trusts every private range.**
-  Narrow it to the edge in production.
+  Narrow it to the edge in production. *Since fixed:* the production
+  override trusts only `EDGE_SUBNET`, and production refuses ranges wider
+  than /24 or /64 (`TestProductionValidation`).
 - **The lockout can be abused.** Anyone can lock an address out of password
   sign-in for 15 minutes; that is the price of the per-account limit.
 

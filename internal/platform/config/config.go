@@ -312,6 +312,33 @@ func loadHTTP(l *loader, c *Config) {
 	for _, o := range c.HTTP.CORSAllowedOrigin {
 		validateOrigin(l, o, c.Env)
 	}
+	if c.Env.IsProduction() {
+		for _, p := range c.HTTP.TrustedProxies {
+			validateTrustedProxy(l, p)
+		}
+	}
+}
+
+// Trusted proxies may set the client address (X-Forwarded-For), which rate
+// limits, lockout and the audit log rely on. Only the edge connects to the
+// API, so production refuses ranges wider than one subnet: a whole private
+// range would also trust every other container, or anything else on the
+// host's networks, that can reach the API directly.
+const (
+	minTrustedProxyBits4 = 24
+	minTrustedProxyBits6 = 64
+)
+
+func validateTrustedProxy(l *loader, p netip.Prefix) {
+	minBits := minTrustedProxyBits6
+	if p.Addr().Is4() {
+		minBits = minTrustedProxyBits4
+	}
+	if p.Bits() < minBits {
+		l.errorf("HTTP_TRUSTED_PROXIES: %s is too broad for production (at most /%d for IPv4, /%d for IPv6); "+
+			"trust only the edge's address or subnet (EDGE_SUBNET in deployments/compose.production.yaml)",
+			p, minTrustedProxyBits4, minTrustedProxyBits6)
+	}
 }
 
 func loadValkey(l *loader, c *Config) {
