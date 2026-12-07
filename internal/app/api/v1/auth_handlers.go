@@ -129,6 +129,9 @@ func (h *handlers) login(w http.ResponseWriter, r *http.Request) error {
 		v.MFA = &mfaChallengeView{Token: res.MFAToken, ExpiresAt: res.MFAExpiresAt.UTC()}
 	} else {
 		t := newTokenView(res.Tokens, h.Now())
+		if wantsCookieTransport(r) {
+			h.setRefreshCookie(w, &t)
+		}
 		v.Tokens = &t
 	}
 	return writeData(w, r, http.StatusOK, v)
@@ -152,15 +155,22 @@ func (h *handlers) verifyMFA(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newTokenView(pair, h.Now()))
+	return h.writeTokens(w, r, newTokenView(pair, h.Now()))
 }
 
 func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		RefreshToken string `json:"refresh_token"`
 	}
-	if err := decode(r, &req); err != nil {
-		return err
+	web := wantsCookieTransport(r)
+	// A web client may send no body at all: its token is in the cookie.
+	if !web || (r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0) {
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+	}
+	if web && req.RefreshToken == "" {
+		req.RefreshToken = h.refreshCookieValue(r)
 	}
 	var fc fieldCheck
 	fc.required("refresh_token", req.RefreshToken, maxTokenLength)
@@ -169,9 +179,12 @@ func (h *handlers) refresh(w http.ResponseWriter, r *http.Request) error {
 	}
 	pair, err := h.Auth.Refresh(r.Context(), req.RefreshToken)
 	if err != nil {
+		if web {
+			h.clearRefreshCookie(w)
+		}
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newTokenView(pair, h.Now()))
+	return h.writeTokens(w, r, newTokenView(pair, h.Now()))
 }
 
 func (h *handlers) logout(w http.ResponseWriter, r *http.Request) error {
@@ -181,6 +194,9 @@ func (h *handlers) logout(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := h.Auth.Logout(r.Context(), p); err != nil {
 		return err
+	}
+	if wantsCookieTransport(r) {
+		h.clearRefreshCookie(w)
 	}
 	return noContent(w)
 }

@@ -21,6 +21,18 @@ tokens as opaque.
 Send the access token as `Authorization: Bearer <token>`. Responses that
 carry tokens have `Cache-Control: no-store`.
 
+## Web clients: refresh token in a cookie
+
+Browsers send `X-Token-Transport: cookie` to `login`, `mfa/verify`,
+`refresh` and `logout`
+([ADR-0029](../architecture/architecture-decisions/0029-web-dashboard-and-cookie-token-transport.md)).
+The refresh token is then set as an `HttpOnly`, `Secure`, `SameSite=Strict`
+cookie (`__Secure-routevpn_refresh`, path `/api/v1/auth`; `routevpn_refresh`
+without `Secure` in development) and the body's `refresh_token` is empty.
+To refresh, `POST /api/v1/auth/refresh` with the header and `{}`. A failed
+refresh and logout clear the cookie. Without the header the cookie is
+ignored. The web app must be served from the API's origin.
+
 ## Sign-in
 
 ```mermaid
