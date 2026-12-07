@@ -145,6 +145,68 @@ tests:
         alertname: RouteVPNBackupStale
         exp_alerts: []
 
+  # Off-host WAL copies: quiet while recent, firing once they stop.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_wal_archive_enabled{instance="worker"}'
+        values: '1x90'
+      - series: 'routevpn_backup_last_success_timestamp_seconds{instance="worker",kind="offsite_wal"}'
+        values: '0+60x20 1200x70'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: RouteVPNOffsiteWALStale
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: RouteVPNOffsiteWALStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "No WAL copied off the host for over 30 minutes"
+
+  # The daily off-host copy: a deployment that never ran it fires; a recent
+  # copy keeps it quiet; archiving off silences it.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_wal_archive_enabled{instance="worker"}'
+        values: '1x1700'
+      - series: 'routevpn_backup_last_success_timestamp_seconds{instance="worker",kind="offsite"}'
+        values: '0x1700'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: RouteVPNOffsiteBackupStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: RouteVPNOffsiteBackupStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "No backups copied off the host in over 26 hours"
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_wal_archive_enabled{instance="worker"}'
+        values: '1x1700'
+      - series: 'routevpn_backup_last_success_timestamp_seconds{instance="worker",kind="offsite"}'
+        values: '0+60x1700'
+    alert_rule_test:
+      - eval_time: 28h
+        alertname: RouteVPNOffsiteBackupStale
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_wal_archive_enabled{instance="worker"}'
+        values: '0x1700'
+      - series: 'routevpn_backup_last_success_timestamp_seconds{instance="worker",kind="offsite"}'
+        values: '0x1700'
+      - series: 'routevpn_backup_last_success_timestamp_seconds{instance="worker",kind="offsite_wal"}'
+        values: '0x1700'
+    alert_rule_test:
+      - eval_time: 28h
+        alertname: RouteVPNOffsiteBackupStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: RouteVPNOffsiteWALStale
+        exp_alerts: []
+
   # The audit alert keeps firing across a worker restart that reports 1
   # again until the next verification (keep_firing_for).
   - interval: 1m

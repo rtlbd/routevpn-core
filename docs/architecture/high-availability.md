@@ -11,8 +11,8 @@
     ([deployment-architecture.md](deployment-architecture.md)).
 - **Targets:**
   - RPO ≤ 5 min and RTO ≤ 1 h for a lost host. The WAL archive gives the
-    RPO if `/archive` is copied off the host
-    ([backup-restore.md](../operations/backup-restore.md#point-in-time-recovery)).
+    RPO; for a lost host it is about 10 minutes with the off-host WAL copy
+    ([backup-restore.md](../operations/backup-restore.md#off-host-copies)).
   - No single point of failure in the HA topology below.
 
 ## What each component needs

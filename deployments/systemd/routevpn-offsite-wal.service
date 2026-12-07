@@ -1,0 +1,24 @@
+# RouteVPN off-host WAL copy (docs/operations/backup-restore.md#off-host-copies).
+# Runs from the RouteVPN checkout in /opt/routevpn; to use another path,
+# add a drop-in (systemctl edit routevpn-offsite-wal.service) with
+# [Service] WorkingDirectory=<path>. The settings come from
+# /etc/routevpn/backup.env (BACKUP_AGE_RECIPIENT, COMPOSE_FILES, ...) and
+# /etc/routevpn/offsite.env (OFFSITE_S3_*).
+[Unit]
+Description=RouteVPN off-host WAL copy
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/routevpn
+EnvironmentFile=-/etc/routevpn/backup.env
+EnvironmentFile=/etc/routevpn/offsite.env
+# One off-host copy at a time; it does not wait for the backup jobs.
+ExecStart=/usr/bin/flock /run/lock/routevpn-offsite.lock scripts/offsite-copy.sh wal
+StateDirectory=routevpn/offsite
+StateDirectoryMode=0700
+UMask=0077
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

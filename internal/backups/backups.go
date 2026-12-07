@@ -19,7 +19,7 @@ import (
 
 // Kinds are the backup kinds recorded in backup_runs. Each is exported, with
 // 0 while none has been recorded, so a missing kind is visible.
-var Kinds = []string{"full", "incremental", "logical"}
+var Kinds = []string{"full", "incremental", "logical", "offsite", "offsite_wal"}
 
 // Interval is how often the state is refreshed.
 const Interval = time.Minute

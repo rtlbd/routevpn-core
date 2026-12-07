@@ -655,7 +655,7 @@ erDiagram
   }
   backup_runs {
     bigint id PK
-    text kind "full|incremental|logical"
+    text kind "full|incremental|logical|offsite|offsite_wal"
     text label "unique"
     timestamptz started_at
     timestamptz finished_at
