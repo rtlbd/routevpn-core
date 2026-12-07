@@ -500,3 +500,39 @@ func TestValkeySentinelSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestEdgeProbeConfig(t *testing.T) {
+	env := baseEnv()
+	c, err := Load(testSource(t, env, nil), ComponentAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.EdgeProbe.Addr != "" || c.EdgeProbe.Interval != 5*time.Minute {
+		t.Errorf("defaults %+v", c.EdgeProbe)
+	}
+	env["EDGE_TLS_PROBE_ADDR"] = "nginx:8443"
+	env["EDGE_TLS_PROBE_SERVER_NAME"] = "vpn.example.com"
+	env["EDGE_TLS_PROBE_INTERVAL"] = "1m"
+	if c, err = Load(testSource(t, env, nil), ComponentAPI); err != nil {
+		t.Fatal(err)
+	}
+	if c.EdgeProbe != (EdgeProbeConfig{Addr: "nginx:8443", ServerName: "vpn.example.com", Interval: time.Minute}) {
+		t.Errorf("loaded %+v", c.EdgeProbe)
+	}
+	for k, v := range map[string]string{
+		"EDGE_TLS_PROBE_ADDR":     "nginx",
+		"EDGE_TLS_PROBE_INTERVAL": "1s",
+	} {
+		bad := baseEnv()
+		bad["EDGE_TLS_PROBE_ADDR"] = "nginx:8443"
+		bad[k] = v
+		if _, err := Load(testSource(t, bad, nil), ComponentAPI); err == nil || !strings.Contains(err.Error(), k) {
+			t.Errorf("%s=%s: %v", k, v, err)
+		}
+	}
+	bad := baseEnv()
+	bad["EDGE_TLS_PROBE_SERVER_NAME"] = "vpn.example.com"
+	if _, err := Load(testSource(t, bad, nil), ComponentAPI); err == nil || !strings.Contains(err.Error(), "requires EDGE_TLS_PROBE_ADDR") {
+		t.Errorf("server name without address: %v", err)
+	}
+}

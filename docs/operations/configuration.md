@@ -95,6 +95,20 @@ Agent, not from here.
 | `VPN_CLIENT_MTU` | `1280` | 1280–1420 | Client interface MTU. 1280 is safe on every path; raise it only with measurements. |
 | `VPN_CLIENT_KEEPALIVE` | `25` | 0–120 seconds | `PersistentKeepalive`; 0 disables it. Keeps NAT mappings open on mobile networks. |
 
+### Edge certificate probe (API)
+
+The API probes the TLS certificate the edge (Nginx) serves and exports its
+expiry and validity (`internal/platform/tlsprobe`;
+[monitoring.md](monitoring.md)). `deployments/compose.production.yaml`
+sets `EDGE_TLS_PROBE_ADDR=nginx:8443` and the server name from
+`EDGE_TLS_SERVER_NAME`, which production requires.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `EDGE_TLS_PROBE_ADDR` | *(empty = off)* | host:port | The edge's TLS listener, reached from the API |
+| `EDGE_TLS_PROBE_SERVER_NAME` | *(empty)* | host name; requires the address | Sent as SNI; the certificate must cover it to count as valid. Empty checks the chain and expiry only. |
+| `EDGE_TLS_PROBE_INTERVAL` | `5m` | 10s–24h | Time between probes |
+
 ## Authentication (API)
 
 Loaded by `cmd/api` only. There are no production-only rules in this section;

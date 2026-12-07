@@ -301,6 +301,14 @@ the root is described in [pki.md](pki.md).
   `scripts/gen-dev-env.sh`: it adds the replication and Sentinel secrets to
   an existing `.env`. Production `.env` files need them set by hand.
 
+### Upgrading to the edge certificate probe
+
+`deployments/compose.production.yaml` now requires `EDGE_TLS_SERVER_NAME`:
+the public host name of the API, which the edge certificate must cover.
+Set it in the production `.env` before `docker compose up`; the API then
+probes the certificate Nginx serves (`RouteVPNEdgeCertificate*` alerts).
+If you keep copies of `configs/prometheus/alerts.yml`, merge the new rules.
+
 ## Rollback
 
 - Application: redeploy the previous image digests (Core and edge). This is safe because

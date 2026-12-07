@@ -34,6 +34,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/server"
+	"github.com/rtlbd/routevpn-core/internal/platform/tlsprobe"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
@@ -143,6 +144,17 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	opsSrv, err := ops.Listen(cfg.Ops.Addr, log, reg, ready)
 	if err != nil {
 		return err
+	}
+	if cfg.EdgeProbe.Addr != "" {
+		// The certificate the edge serves (alerts RouteVPNEdgeCertificate*).
+		prober, err := tlsprobe.New(tlsprobe.Options{
+			Addr: cfg.EdgeProbe.Addr, ServerName: cfg.EdgeProbe.ServerName, Interval: cfg.EdgeProbe.Interval,
+			Registerer: reg, Log: log,
+		})
+		if err != nil {
+			return err
+		}
+		go prober.Run(ctx)
 	}
 
 	log.Info("routevpn api started",

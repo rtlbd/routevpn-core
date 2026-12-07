@@ -30,6 +30,11 @@ services:
     environment:
       APP_ENV: production
       HTTP_DRAIN_DELAY: ${HTTP_DRAIN_DELAY:-5s}
+      # The certificate Nginx serves, probed over the edge network
+      # (RouteVPNEdgeCertificate* alerts). EDGE_TLS_SERVER_NAME is the
+      # public host name the certificate must cover.
+      EDGE_TLS_PROBE_ADDR: nginx:8443
+      EDGE_TLS_PROBE_SERVER_NAME: ${EDGE_TLS_SERVER_NAME:?set EDGE_TLS_SERVER_NAME to the public host name of the API (the edge certificate must cover it)}
     deploy:
       resources:
         limits: { cpus: "2", memory: 1g }

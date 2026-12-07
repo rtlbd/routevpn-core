@@ -112,6 +112,33 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Node gateway {{ $labels.certificate }} certificate expires in under 14 days"
+      # The edge (Nginx) certificate, as served: probed by the API over the
+      # edge network (EDGE_TLS_PROBE_ADDR; production only). min/max over
+      # the API replicas.
+      - alert: RouteVPNEdgeCertificateExpiring
+        expr: min(routevpn_edge_certificate_expiry_timestamp_seconds) - time() < 14 * 86400
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "The edge TLS certificate expires in under 14 days; renew it and reload Nginx"
+      - alert: RouteVPNEdgeCertificateExpiringSoon
+        expr: min(routevpn_edge_certificate_expiry_timestamp_seconds) - time() < 3 * 86400
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "The edge TLS certificate expires in under 3 days; clients will refuse the API and the dashboard"
+      - alert: RouteVPNEdgeCertificateInvalid
+        expr: max(routevpn_edge_certificate_probe_success) == 1 and on() min(routevpn_edge_certificate_valid) == 0
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "The edge serves a TLS certificate that does not verify (expired, untrusted chain or wrong host name); see the API logs"
+      - alert: RouteVPNEdgeCertificateProbeFailing
+        expr: max(routevpn_edge_certificate_probe_success) == 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "The API cannot complete a TLS handshake with the edge, so the certificate is not being checked"
       - alert: RouteVPNNodeAuthenticationFailures
         expr: increase(routevpn_node_events_total{event="authentication_failed"}[15m]) > 5
         labels: { severity: warning }

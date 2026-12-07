@@ -145,6 +145,68 @@ tests:
         alertname: RouteVPNBackupStale
         exp_alerts: []
 
+  # Edge certificate: 20 days left, then a probe sees one with 2 days left
+  # (test time starts at the epoch).
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_edge_certificate_expiry_timestamp_seconds{instance="api-1"}'
+        values: '1728000x120 172800x120'
+      - series: 'routevpn_edge_certificate_valid{instance="api-1"}'
+        values: '1x240'
+      - series: 'routevpn_edge_certificate_probe_success{instance="api-1"}'
+        values: '1x240'
+    alert_rule_test:
+      - eval_time: 110m
+        alertname: RouteVPNEdgeCertificateExpiring
+        exp_alerts: []
+      - eval_time: 110m
+        alertname: RouteVPNEdgeCertificateExpiringSoon
+        exp_alerts: []
+      - eval_time: 135m
+        alertname: RouteVPNEdgeCertificateExpiringSoon
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "The edge TLS certificate expires in under 3 days; clients will refuse the API and the dashboard"
+      - eval_time: 185m
+        alertname: RouteVPNEdgeCertificateExpiring
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The edge TLS certificate expires in under 14 days; renew it and reload Nginx"
+
+  # Invalid certificate served, then the probe fails altogether.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_edge_certificate_expiry_timestamp_seconds{instance="api-1"}'
+        values: '1728000x120'
+      - series: 'routevpn_edge_certificate_valid{instance="api-1"}'
+        values: '1x10 0x110'
+      - series: 'routevpn_edge_certificate_probe_success{instance="api-1"}'
+        values: '1x60 0x60'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RouteVPNEdgeCertificateInvalid
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: RouteVPNEdgeCertificateInvalid
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "The edge serves a TLS certificate that does not verify (expired, untrusted chain or wrong host name); see the API logs"
+      - eval_time: 80m
+        alertname: RouteVPNEdgeCertificateInvalid
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: RouteVPNEdgeCertificateProbeFailing
+        exp_alerts: []
+      - eval_time: 95m
+        alertname: RouteVPNEdgeCertificateProbeFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The API cannot complete a TLS handshake with the edge, so the certificate is not being checked"
+
   # The audit alert keeps firing across a worker restart that reports 1
   # again until the next verification (keep_firing_for).
   - interval: 1m

@@ -54,9 +54,10 @@ are open.
 - [x] **Backups encrypted and the restore tested.** `scripts/backup.sh`
   (age) and `scripts/restore.sh`, drilled
   ([backup-restore.md](../operations/backup-restore.md#testing)).
-- [ ] **Certificate expiry alerting.** Node gateway certificates: alerted.
-  The edge (Nginx) certificate needs an external probe, which is not
-  included.
+- [x] **Certificate expiry alerting.** Node gateway certificates and the
+  certificate the edge (Nginx) serves, probed by the API
+  ([certificate-management.md](certificate-management.md)). A CDN or load
+  balancer in front of Nginx needs its own external check.
 - [ ] **Incident response.** The runbook is written
   ([incident-response.md](../operations/incident-response.md)); an on-call
   rota is an organisational step.

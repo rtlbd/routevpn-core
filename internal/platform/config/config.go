@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/netip"
 	"net/url"
 	"os"
@@ -68,6 +69,16 @@ type Config struct {
 	NodeGateway NodeGatewayConfig
 	// VPNClient is loaded for ComponentAPI only.
 	VPNClient VPNClientConfig
+	// EdgeProbe is loaded for ComponentAPI only.
+	EdgeProbe EdgeProbeConfig
+}
+
+// EdgeProbeConfig configures the probe of the certificate the edge (Nginx)
+// serves (internal/platform/tlsprobe). Off when Addr is empty.
+type EdgeProbeConfig struct {
+	Addr       string
+	ServerName string
+	Interval   time.Duration
 }
 
 // LogConfig configures structured logging.
@@ -263,6 +274,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadValkey(l, &c)
 		loadAuth(l, &c)
 		loadVPNClient(l, &c)
+		loadEdgeProbe(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)
@@ -311,6 +323,22 @@ func loadHTTP(l *loader, c *Config) {
 	}
 	for _, o := range c.HTTP.CORSAllowedOrigin {
 		validateOrigin(l, o, c.Env)
+	}
+}
+
+func loadEdgeProbe(l *loader, c *Config) {
+	c.EdgeProbe = EdgeProbeConfig{
+		Addr:       l.str("EDGE_TLS_PROBE_ADDR", ""),
+		ServerName: l.str("EDGE_TLS_PROBE_SERVER_NAME", ""),
+		Interval:   l.duration("EDGE_TLS_PROBE_INTERVAL", 5*time.Minute, 10*time.Second, 24*time.Hour),
+	}
+	if a := c.EdgeProbe.Addr; a != "" {
+		if host, port, err := net.SplitHostPort(a); err != nil || host == "" || port == "" {
+			l.errorf("EDGE_TLS_PROBE_ADDR: %q must be host:port", a)
+		}
+	}
+	if c.EdgeProbe.ServerName != "" && c.EdgeProbe.Addr == "" {
+		l.errorf("EDGE_TLS_PROBE_SERVER_NAME requires EDGE_TLS_PROBE_ADDR")
 	}
 }
 

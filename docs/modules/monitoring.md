@@ -88,6 +88,9 @@ All metrics carry the `routevpn_` prefix unless noted.
 | `routevpn_device_events_total` | counter | event (`registered`, `key_rotated`, `revoked`) | api |
 | `routevpn_nodegw_requests_total` | counter | method (`RegisterNode`, `RenewCertificate`, `Heartbeat`), code (gRPC code name, e.g. `OK`, `Unauthenticated`) | nodegw |
 | `routevpn_nodegw_request_duration_seconds` | histogram (5 ms – 10 s) | method | nodegw |
+| `routevpn_edge_certificate_expiry_timestamp_seconds` | gauge (Unix time) | — | api, when `EDGE_TLS_PROBE_ADDR` is set: expiry of the certificate the edge served at the last successful probe |
+| `routevpn_edge_certificate_valid` | gauge (0/1) | — | api: 1 when that certificate verified (trusted chain, not expired, covers `EDGE_TLS_PROBE_SERVER_NAME`) |
+| `routevpn_edge_certificate_probe_success` | gauge (0/1) | — | api: 1 when the last TLS handshake with the edge succeeded |
 | `routevpn_nodegw_certificate_expiry_timestamp_seconds` | gauge (Unix time) | certificate (`server`, `issuing_ca`, `trust_anchor`) | nodegw (`server` updated on every reload) |
 | `routevpn_node_events_total` | counter | event (`created`, `enrolled`, `enrolment_rejected`, `certificate_renewed`, `certificate_revoked`, `authentication_failed`) | api (`created`, `certificate_revoked`), nodegw (the others) |
 | `routevpn_node_health_transitions_total` | counter | health (`healthy`, `unhealthy`), reason (`heartbeat_missed`, `engine_degraded`, `engine_down`, empty when healthy) | nodegw (heartbeat-driven), worker (`heartbeat_missed`) |
@@ -189,7 +192,8 @@ queue backlog above 10 minutes, lease expiries, DB pool above 90%; and for
 the nodes (Phase 4): an enabled node unhealthy for 2 minutes
 (`RouteVPNNodeUnhealthy`), an enabled node with no heartbeat since enrolment
 for 5 minutes (`RouteVPNNodeNeverReported`), a gateway certificate expiring within 14 days
-(`RouteVPNNodeGatewayCertificateExpiring`), more than 5 rejected node
+(`RouteVPNNodeGatewayCertificateExpiring`), the edge certificate expiring
+or invalid (`RouteVPNEdgeCertificate*`, probed by the API), more than 5 rejected node
 certificates in 15 minutes (`RouteVPNNodeAuthenticationFailures`) and more
 than 3 rejected enrolments in 15 minutes (`RouteVPNNodeEnrolmentRejected`). Phase 7 adds a broken audit
 chain (`RouteVPNAuditChainBroken`) and no successful verification for 2

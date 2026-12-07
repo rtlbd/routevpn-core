@@ -270,8 +270,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   `DATABASE_ALLOW_INSECURE=true` waiver for this topology; a remote
   database must use `verify-full`/`verify-ca`. Passwords are still in the
   containers' environment (`docker inspect`).
-- **Edge certificate expiry.** It is not monitored in the stack: that
-  needs an external probe.
+- **Edge certificate.** The API probes the certificate Nginx serves
+  (expiry and validity alerts) from inside the host. A CDN or load
+  balancer in front of Nginx, and public DNS, need an external check.
 - Upgrading an existing PostgreSQL volume to a newer major image (17 → 18 → 19) needs a dump and restore (the new container refuses to start on old data). See [deployment.md](../operations/deployment.md#postgresql-major-version-upgrades).
 - **Owner needs CREATEROLE.** The migration owner needs CREATEROLE to
   provision the application role. On a managed database without it, a DBA

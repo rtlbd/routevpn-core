@@ -10,9 +10,17 @@
   `0644` on a root-only directory).
 - Renewal: ACME (for example certbot or lego on the host, DNS-01 or
   HTTP-01) every 60 days for 90-day certificates. Reload with
-  `docker compose exec nginx nginx -s reload`. Alert when expiry is under
-  14 days. That needs an external probe (for example a blackbox exporter):
-  it is **not included** in the compose stack. The node gateway's own
+  `docker compose exec nginx nginx -s reload`.
+- Monitoring: in production the API probes the certificate Nginx
+  **serves** every 5 minutes over the edge network
+  (`EDGE_TLS_PROBE_ADDR`, `EDGE_TLS_SERVER_NAME`), so a renewed file that
+  Nginx was not reloaded with still alerts. `RouteVPNEdgeCertificateExpiring`
+  (under 14 days), `RouteVPNEdgeCertificateExpiringSoon` (under 3 days,
+  critical), `RouteVPNEdgeCertificateInvalid` (does not verify: expired,
+  untrusted chain or wrong name) and `RouteVPNEdgeCertificateProbeFailing`
+  ([monitoring.md](../operations/monitoring.md)). The probe runs inside the
+  host: a CDN or load balancer in front of Nginx, and DNS, are not checked;
+  an external uptime check covers those. The node gateway's own
   certificates are alerted on (`RouteVPNNodeGatewayCertificateExpiring`).
 
 ## Internal PKI for Core ↔ Agent mTLS (implemented, Phase 4)
