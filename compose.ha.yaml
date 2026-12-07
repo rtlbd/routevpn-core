@@ -66,7 +66,9 @@ x-pg-ha: &pg-ha
   networks: [backend]
   read_only: true
   tmpfs: ["/var/run/postgresql", "/tmp"]
-  security_opt: ["no-new-privileges:true"]
+  # !override: postgres and valkey already exist in compose.yaml, and
+  # Compose appends lists; Compose v5 refuses the repeated item.
+  security_opt: !override ["no-new-privileges:true"]
   shm_size: 256m
   healthcheck:
     test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
@@ -95,7 +97,7 @@ x-valkey-ha: &valkey-ha
   tmpfs: ["/data"]
   cap_drop: [ALL]
   cap_add: [SETUID, SETGID, CHOWN]
-  security_opt: ["no-new-privileges:true"]
+  security_opt: !override ["no-new-privileges:true"]
   healthcheck:
     test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"$${VALKEY_PASSWORD}\" valkey-cli ping | grep -q PONG"]
     interval: 5s
