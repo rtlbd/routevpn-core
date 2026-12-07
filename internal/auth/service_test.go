@@ -1145,4 +1145,3 @@ func TestNewSignInNotices(t *testing.T) {
 		t.Fatalf("%d notices after the window, want 5", got)
 	}
 }
-
