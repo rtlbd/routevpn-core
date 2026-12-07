@@ -160,7 +160,7 @@ is connected to (the primary) and from the backup catalogue `backup_runs`
 | `routevpn_wal_archive_last_success_timestamp_seconds` | gauge (Unix time) | — | When a WAL file was last archived; 0 if never since the statistics were reset |
 | `routevpn_wal_archive_last_failure_timestamp_seconds` | gauge (Unix time) | — | When archiving a WAL file last failed; 0 if never since the statistics were reset |
 | `routevpn_wal_archive_failures` | gauge | — | Failed archive attempts since the statistics were reset (PostgreSQL's `failed_count`, so a gauge, not a counter) |
-| `routevpn_backup_last_success_timestamp_seconds` | gauge (Unix time) | kind (`full`, `incremental`, `logical`) | When the newest recorded backup of each kind finished; 0 if none. Every kind is published, so a missing one is visible. |
+| `routevpn_backup_last_success_timestamp_seconds` | gauge (Unix time) | kind (`full`, `incremental`, `logical`, `offsite`, `offsite_wal`) | When the newest recorded backup of each kind finished; 0 if none. Every kind is published, so a missing one is visible. |
 
 The task only observes: the backups are taken by the scripts
 ([operations/backup-restore.md](../operations/backup-restore.md#point-in-time-recovery)).
@@ -201,8 +201,10 @@ days (`RouteVPNAuditChainNotVerified`). Phase 8 adds the group
 | `RouteVPNWALArchiveFailing` | critical | `max(…_last_failure_timestamp_seconds) > max(…_last_success_timestamp_seconds)` for 10 minutes |
 | `RouteVPNWALArchiveStale` | warning | archiving enabled and no WAL archived for over 1800 s (30 minutes), for 10 minutes |
 | `RouteVPNBackupStale` | warning | archiving enabled and the newest `full` or `incremental` backup older than 26 hours, for 1 hour (logical dumps do not count) |
+| `RouteVPNOffsiteWALStale` | warning | archiving enabled and the newest `offsite_wal` run older than 1800 s (30 minutes), for 10 minutes |
+| `RouteVPNOffsiteBackupStale` | warning | archiving enabled and the newest `offsite` run older than 26 hours, for 1 hour |
 
-Both staleness alerts are silent while `routevpn_wal_archive_enabled` is 0.
+The staleness alerts are silent while `routevpn_wal_archive_enabled` is 0.
 Prometheus scrapes the gateway as job `routevpn-nodegw` (every replica,
 port 9091).
 First responses: [operations/monitoring.md](../operations/monitoring.md#alerts-and-first-response).

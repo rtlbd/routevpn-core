@@ -260,9 +260,13 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   ([backup-restore.md](../operations/backup-restore.md#scheduling-with-systemd));
   installing them is part of deployment. Their commands were run against a
   Compose stack; the timers have not run on a systemd host yet.
-  **Nothing copies backups or the WAL archive off the host.** Until that is
-  done, a host loss also loses them, and the RPO is the newest off-host
-  copy.
+  `scripts/offsite-copy.sh` copies the WAL every 5 minutes and the base
+  backups and dumps daily to S3-compatible storage, encrypted
+  ([off-host copies](../operations/backup-restore.md#off-host-copies)).
+  The round trip (copy, loss of every volume, fetch, recovery) runs in CI
+  against an S3-compatible test server, not against a cloud provider.
+  Object lock, write-only credentials and lifecycle rules are set on the
+  bucket by the operator.
 - **Alert thresholds** are initial guesses; tune them with production
   data.
 - **Plaintext inside Docker.** PostgreSQL and Valkey traffic inside the

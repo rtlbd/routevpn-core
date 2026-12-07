@@ -34,8 +34,9 @@ written. Files and a newly created directory are private to the user
 (umask 077).
 
 What else to do with the files:
-- Copy them to a different failure domain, such as object storage with
-  versioning and object lock.
+- Copy them to a different failure domain:
+  [`scripts/offsite-copy.sh`](#off-host-copies) does it daily, for
+  encrypted dumps only.
 - Retention: 7 daily, 4 weekly and 12 monthly (adjust to legal
   requirements).
 
@@ -115,10 +116,10 @@ fenced and rebuilt as the new standby
 ([high-availability.md](high-availability.md#backups-and-point-in-time-recovery)).
 
 **Off the host.** The archive volume is on the same host as the database.
-Copy `/archive` continuously to another failure domain, such as object
-storage with versioning. **This is not automated.** Without it, losing the
-host loses the archive too, and the RPO falls back to the newest copied
-logical backup.
+[`scripts/offsite-copy.sh`](#off-host-copies) copies the WAL every 5
+minutes and the base backups daily to S3-compatible object storage. Without
+it, losing the host loses the archive too, and the RPO falls back to the
+newest copied logical backup.
 
 **Schedule:**
 
@@ -126,13 +127,15 @@ logical backup.
 |---|---|
 | Sunday 02:30 | `scripts/pitr-backup.sh full` |
 | Monday–Saturday 02:30 | `scripts/pitr-backup.sh incremental` |
-| Daily 03:15 | `scripts/pitr-prune.sh --keep-full 2`, then copy `/archive` off the host |
+| Daily 03:15 | `scripts/pitr-prune.sh --keep-full 2` |
 | Daily 03:45 | `scripts/backup.sh` (logical, encrypted): a second, independent copy |
+| Every 5 minutes | `scripts/offsite-copy.sh wal`: new WAL off the host |
+| Daily 04:15 | `scripts/offsite-copy.sh all`: base backups and dumps off the host |
 
 ### Scheduling with systemd
 
 `deployments/systemd/` holds a service and a timer for each line of the
-schedule above, except the off-host copy:
+schedule above:
 
 | Timer | Runs |
 |---|---|
@@ -140,6 +143,8 @@ schedule above, except the off-host copy:
 | `routevpn-pitr-incremental.timer` | `scripts/pitr-backup.sh incremental`, Monday to Saturday at 02:30 |
 | `routevpn-pitr-prune.timer` | `scripts/pitr-prune.sh --keep-full 2`, daily at 03:15 |
 | `routevpn-backup.timer` | `scripts/backup.sh /var/backups/routevpn`, daily at 03:45 |
+| `routevpn-offsite-wal.timer` | `scripts/offsite-copy.sh wal`, every 5 minutes ([off-host copies](#off-host-copies)) |
+| `routevpn-offsite.timer` | `scripts/offsite-copy.sh all`, daily at 04:15 |
 
 How they run:
 - As root, from the checkout in `/opt/routevpn`. For another path, add a
@@ -187,11 +192,159 @@ incremental was taken from that full backup; then the prune and a logical
 backup. The timers themselves have not run on a host with systemd as
 PID 1.
 
-**The off-host copy is not included.** It depends on where the copies go
-(object storage, another host), which this repository does not choose.
-Add it as your own service, for example one started after the prune
-(`ExecStartPost=` in a drop-in, or a timer at 03:30), and keep its
-credentials out of this repository.
+The two off-host timers need `/etc/routevpn/offsite.env` first: see
+[Off-host copies](#off-host-copies).
+
+## Off-host copies
+
+`scripts/offsite-copy.sh` copies the backups to **S3-compatible object
+storage** (AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO, ...), and
+`scripts/offsite-fetch.sh` brings them back onto a new host. Both run
+rclone in a container (`rclone/rclone:1.76.0`); the host needs Docker,
+`age` and GNU tar.
+
+```bash
+scripts/offsite-copy.sh wal    # new WAL archive files: every 5 minutes
+scripts/offsite-copy.sh all    # WAL, base backups and logical dumps: daily
+```
+
+**Encrypted before it leaves the host.** Every object is encrypted with
+`age` to `BACKUP_AGE_RECIPIENT`, the same recipient as the logical dumps;
+the script refuses to run without it.
+- WAL files go through GNU tar straight into `age`: no WAL is written to
+  this host's disk unencrypted.
+- A base backup is one `tar | age` stream per backup.
+- Logical dumps are copied only when `scripts/backup.sh` already encrypted
+  them (`"encrypted": true`), and only when the file still matches its
+  SHA-256. An unencrypted dump stays on the host with a warning.
+- Only metadata (`.json`: sizes, times, LSNs, checksums, row counts) is
+  stored unencrypted.
+
+**Add-only.** The script never overwrites or deletes an object (`rclone
+copy --immutable`). Retention is the bucket's job; see below.
+
+**Layout** under `OFFSITE_S3_PREFIX`:
+
+| Object | What |
+|---|---|
+| `pitr/wal/<segment>.zst.age` | one archived WAL file (also `.history` and `.backup` files) |
+| `pitr/base/<id>.tar.age` | one base backup: its directory and metadata |
+| `pitr/base/<id>.json` | its metadata plus `archive_sha256`, the SHA-256 of the `.tar.age`. Written last: a backup without it is incomplete and is copied again on the next run. |
+| `logical/routevpn-<UTC>.dump.age`, `.json` | as `scripts/backup.sh` wrote them; the dump first |
+
+**Settings**, in `/etc/routevpn/offsite.env` (root only, `chmod 600`); the
+systemd units also read `/etc/routevpn/backup.env` for
+`BACKUP_AGE_RECIPIENT` and `COMPOSE_FILES`:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OFFSITE_S3_BUCKET` | (required) | Bucket name |
+| `OFFSITE_S3_PREFIX` | `routevpn` | Key prefix inside the bucket |
+| `OFFSITE_S3_ENDPOINT` | empty (AWS) | Endpoint URL, e.g. `https://<account>.r2.cloudflarestorage.com` |
+| `OFFSITE_S3_REGION` | `us-east-1` | Region (`auto` for R2) |
+| `OFFSITE_S3_PROVIDER` | `Other` | rclone's S3 provider: `AWS`, `Cloudflare`, `Wasabi`, `Minio`, `Other`, ... |
+| `OFFSITE_S3_ACCESS_KEY_ID`, `OFFSITE_S3_SECRET_ACCESS_KEY` | (required) | Credentials; or `..._FILE` with a path to read them from |
+| `OFFSITE_LOGICAL_DIR` | `/var/backups/routevpn` | Where `scripts/backup.sh` writes |
+| `OFFSITE_STATE_DIR` | `/var/lib/routevpn/offsite` | The names of the WAL files already copied (rebuilt from the bucket when missing) |
+| `OFFSITE_RCLONE_IMAGE` | `rclone/rclone:1.76.0` | Pin by digest if you prefer |
+
+The credentials reach the rclone container by variable name only, never
+on a command line.
+
+**The bucket.**
+- **Give this host write-only credentials**: list, read and put objects;
+  no delete. Whoever holds them should not be able to destroy the copies.
+- **Turn on versioning and object lock** (compliance or governance mode),
+  with a retention of at least 15 days. Without object lock, credentials
+  that can delete objects can also delete the backups.
+- **Lifecycle:** expire objects after N days, with N at least 15 for the
+  default schedule (`--keep-full 2`, weekly full backups): a full backup
+  must outlive the WAL and incrementals that depend on it. 35 days keeps
+  four weeks of point-in-time recovery.
+- Keep the age **identity** (private key) off this host, for example in a
+  password manager and offline. The host holds only the recipient.
+
+**Installation**, after the backup timers
+([scheduling with systemd](#scheduling-with-systemd)):
+
+```bash
+cat > /etc/routevpn/offsite.env <<'ENV'
+OFFSITE_S3_BUCKET=routevpn-backups
+OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
+OFFSITE_S3_REGION=auto
+OFFSITE_S3_PROVIDER=Cloudflare
+OFFSITE_S3_ACCESS_KEY_ID_FILE=/etc/routevpn/offsite-access-key-id
+OFFSITE_S3_SECRET_ACCESS_KEY_FILE=/etc/routevpn/offsite-secret-access-key
+ENV
+chmod 600 /etc/routevpn/offsite.env /etc/routevpn/offsite-*
+systemctl daemon-reload
+systemctl start routevpn-offsite.service      # the first copy now; check its journal
+systemctl enable --now routevpn-offsite-wal.timer routevpn-offsite.timer
+```
+
+How the units run:
+- `routevpn-offsite-wal` takes the lock `/run/lock/routevpn-offsite.lock`
+  only, so it does not wait behind a long base backup.
+- `routevpn-offsite` takes the backup lock and then the off-host lock: a
+  prune cannot remove a base backup while it is copied, and two copies
+  never run together.
+
+**Monitoring.** Each run is recorded in `backup_runs`: kind `offsite_wal`
+(one row per hour, moved forward by every run) and `offsite` (one per daily
+run). Two alerts watch them ([monitoring.md](monitoring.md)):
+- `RouteVPNOffsiteWALStale`: no successful WAL copy for 30 minutes;
+- `RouteVPNOffsiteBackupStale`: no daily copy for 26 hours. A deployment
+  that never set up off-host copies fires too.
+
+**RPO for the loss of the host:** the WAL is archived after at most
+`archive_timeout` (5 minutes) and copied within the next 5 minutes, so
+about **10 minutes**.
+
+### Restoring from the off-host copies
+
+On a new host (the [host rebuild runbook](disaster-recovery.md#host-rebuild-runbook)),
+with `/etc/routevpn` restored and **nothing started yet**:
+
+```bash
+scripts/offsite-fetch.sh list                  # dumps and base backups in the bucket
+
+# Point-in-time recovery (preferred: everything up to about 10 minutes ago):
+AGE_IDENTITY_FILE=/secure/age.key scripts/offsite-fetch.sh pitr
+scripts/pitr-restore.sh --latest               # or --target-time '...'
+
+# Or a logical dump:
+scripts/offsite-fetch.sh logical routevpn-<UTC> /var/backups/routevpn
+AGE_IDENTITY_FILE=/secure/age.key scripts/restore.sh /var/backups/routevpn/routevpn-<UTC>.dump.age
+```
+
+`offsite-fetch.sh pitr`:
+- downloads every base backup and WAL file the `pgarchive` volume does not
+  hold yet, into `OFFSITE_FETCH_DIR` (default `/var/tmp`; it needs room for
+  the encrypted copies);
+- checks each base backup against `archive_sha256`, refuses archives with
+  paths outside the backup's own directory or with links, and decrypts it
+  into `/archive/base`;
+- decrypts the WAL into `/archive/wal`. Plaintext WAL is written to the
+  private staging directory (mode 700) on the way, and removed at the end.
+- PostgreSQL need not be running. **Fetch before starting it:** a new,
+  empty cluster would archive its own WAL under the same names (the
+  archive refuses to overwrite them, but the fetch then skips the ones it
+  finds).
+
+**Integrity, not authenticity**, as for local backups: anyone who can
+write to the bucket can replace an object and its checksum together. Object
+lock and write-only credentials on the database host are the defence.
+
+**Tested** by the `backups` CI workflow on every change to the scripts, on
+the compose stack with an S3-compatible server (`rclone serve s3`): a
+write A, a full backup, an encrypted dump and `offsite-copy.sh all` (twice:
+the second run copies nothing); a write B and `offsite-copy.sh wal`; a
+write C. Every object in the bucket is checked to be age-encrypted
+(metadata aside). Then **every container and volume is deleted**,
+`offsite-fetch.sh logical` gets back the identical dump, and
+`offsite-fetch.sh pitr` with `pitr-restore.sh --latest` recovers A and B
+(C was written after the last copy and is lost, as expected). It is not
+tested against a cloud provider in CI.
 
 ## Restore: `scripts/restore.sh`
 
@@ -298,5 +451,5 @@ stack (`archive_timeout` 60 s for the drill):
 | `--latest` inside the HA topology, with writes after the base backup | **35 s**; all 60 acknowledged writes present; the other node rebuilt as standby; audit chain (2 449 records) verified |
 
 The **RPO is `archive_timeout`** (5 minutes by default), as long as the
-archive survives. That is demonstrated only on one host: off-host copying of
-`/archive` is not automated.
+archive survives. For the loss of the host it is about 10 minutes with the
+[off-host copies](#off-host-copies) (archive, then copy).

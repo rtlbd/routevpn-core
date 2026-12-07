@@ -1,0 +1,168 @@
+# Backups and off-host copies, end to end, against the compose stack and an
+# S3-compatible server (rclone serve s3, the image the scripts already use):
+# base backup and encrypted logical dump, scripts/offsite-copy.sh all and wal,
+# the loss of every volume, then scripts/offsite-fetch.sh and
+# scripts/pitr-restore.sh --latest must bring back every write that was
+# copied. See docs/operations/backup-restore.md#off-host-copies.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# No secrets are used: the S3 and age keys are generated for this job.
+
+name: backups
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "scripts/**"
+      - "deployments/systemd/**"
+      - "configs/postgres/**"
+      - "migrations/**"
+      - "internal/backups/**"
+      - "compose*.yaml"
+      - ".github/workflows/backups.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backups-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # GOTOOLCHAIN stays "auto" so the `toolchain` directive in go.mod is used.
+  GOFLAGS: -mod=readonly
+
+jobs:
+  backups:
+    name: Off-host backup round trip
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: routevpn-backups-${{ github.run_id }}
+      ROUTEVPN_IMAGE: routevpn-core:backups-${{ github.run_id }}
+      ROUTEVPN_WEB_IMAGE: routevpn-web:backups-${{ github.run_id }}
+      HTTP_PORT: "28080"
+      POSTGRES_HOST_PORT: "25432"
+      VALKEY_HOST_PORT: "26379"
+      MAILPIT_UI_PORT: "28025"
+      MAILPIT_SMTP_PORT: "21025"
+      NODEGW_PORT: "29443"
+      S3_NETWORK: routevpn-backups-s3-${{ github.run_id }}
+      S3_NAME: routevpn-backups-s3-${{ github.run_id }}
+      OFFSITE_DOCKER_NETWORK: routevpn-backups-s3-${{ github.run_id }}
+      OFFSITE_S3_ENDPOINT: http://routevpn-backups-s3-${{ github.run_id }}:9000
+      OFFSITE_S3_PROVIDER: Other
+      OFFSITE_S3_BUCKET: routevpn-ci
+      OFFSITE_S3_PREFIX: ci/run-${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - name: Install age
+        run: |
+          GOFLAGS= go install filippo.io/age/cmd/age@v1.4.0 filippo.io/age/cmd/age-keygen@v1.4.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Paths, keys and the S3 server
+        run: |
+          work="$RUNNER_TEMP/backups-${{ github.run_id }}"
+          mkdir -p "$work/logical" "$work/state" "$work/fetched"
+          age-keygen -o "$work/age.key" 2>/dev/null
+          ak="ci$(openssl rand -hex 8)"
+          sk="ci$(openssl rand -hex 16)"
+          echo "::add-mask::$sk"
+          export OFFSITE_S3_ACCESS_KEY_ID=$ak OFFSITE_S3_SECRET_ACCESS_KEY=$sk
+          {
+            echo "OFFSITE_S3_ACCESS_KEY_ID=$ak"
+            echo "OFFSITE_S3_SECRET_ACCESS_KEY=$sk"
+            echo "WORK=$work"
+            echo "OFFSITE_LOGICAL_DIR=$work/logical"
+            echo "OFFSITE_STATE_DIR=$work/state"
+            echo "OFFSITE_FETCH_DIR=$work"
+            echo "AGE_IDENTITY_FILE=$work/age.key"
+            echo "BACKUP_AGE_RECIPIENT=$(age-keygen -y "$work/age.key")"
+          } >> "$GITHUB_ENV"
+          docker network create "$S3_NETWORK"
+          docker run -d --name "$S3_NAME" --network "$S3_NETWORK" rclone/rclone:1.76.0 \
+            serve s3 --addr :9000 --auth-key "$OFFSITE_S3_ACCESS_KEY_ID,$OFFSITE_S3_SECRET_ACCESS_KEY" /data
+      - name: Generate throwaway secrets and development PKI
+        run: ./scripts/gen-dev-env.sh
+      - name: Start stack
+        run: docker compose up -d --build --wait --wait-timeout 300
+      - name: Create the bucket
+        run: |
+          . scripts/lib/offsite.sh
+          offsite_init
+          for _ in $(seq 1 30); do rc mkdir "offsite:$OFFSITE_S3_BUCKET" && exit 0; sleep 1; done
+          exit 1
+      - name: Write A, back up, copy everything off the host
+        run: |
+          sql() { docker compose exec -T postgres sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
+          sql "CREATE TABLE ci_marker (v text PRIMARY KEY)"
+          sql "INSERT INTO ci_marker VALUES ('A')"
+          scripts/pitr-backup.sh full
+          scripts/backup.sh "$OFFSITE_LOGICAL_DIR"
+          scripts/offsite-copy.sh all
+          # A second run copies nothing new and still succeeds.
+          scripts/offsite-copy.sh all
+      - name: Write B, archive its WAL, copy the WAL off the host
+        run: |
+          sql() { docker compose exec -T postgres sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
+          sql "INSERT INTO ci_marker VALUES ('B')"
+          last=$(sql "SELECT pg_walfile_name(pg_switch_wal())")
+          for _ in $(seq 1 60); do
+            [ "$(sql "SELECT coalesce(last_archived_wal >= '$last', false) FROM pg_stat_archiver")" = t ] && break
+            sleep 1
+          done
+          [ "$(sql "SELECT coalesce(last_archived_wal >= '$last', false) FROM pg_stat_archiver")" = t ]
+          scripts/offsite-copy.sh wal
+          # Recorded for the alerts.
+          [ "$(sql "SELECT count(*) FROM backup_runs WHERE kind = 'offsite'")" -ge 2 ]
+          [ "$(sql "SELECT count(*) FROM backup_runs WHERE kind = 'offsite_wal'")" -ge 1 ]
+          # Writes after the last copy are lost with the host.
+          sql "INSERT INTO ci_marker VALUES ('C')"
+      - name: Nothing leaves the host unencrypted
+        run: |
+          docker cp "$S3_NAME:/data/$OFFSITE_S3_BUCKET" "$WORK/remote"
+          find "$WORK/remote" -type f | sed "s|$WORK/remote/||" | sort
+          # Every data object is age-encrypted; only the metadata (.json) is plain.
+          bad=$(find "$WORK/remote" -type f ! -name '*.json' -exec sh -c 'head -c 21 "$1" | grep -q "^age-encryption.org/v1" || echo "$1"' -- {} \;)
+          [ -z "$bad" ] || { echo "not encrypted: $bad"; exit 1; }
+          find "$WORK/remote" -path '*/pitr/wal/*' -name '*.zst.age' | grep -q .
+          find "$WORK/remote" -path '*/pitr/base/*' -name '*-full.tar.age' | grep -q .
+          find "$WORK/remote" -path '*/logical/*' -name 'routevpn-*.dump.age' | grep -q .
+      - name: Lose the host (every container and volume)
+        run: docker compose down -v
+      - name: Fetch the logical dump
+        run: |
+          scripts/offsite-fetch.sh list
+          name=$(scripts/offsite-fetch.sh list | sed -n 's/^  \(routevpn-[0-9TZ]*\)$/\1/p' | head -n 1)
+          scripts/offsite-fetch.sh logical "$name" "$WORK/fetched"
+          cmp "$WORK/fetched/$name.dump.age" "$OFFSITE_LOGICAL_DIR/$name.dump.age"
+      - name: Fetch the WAL archive and recover to its end
+        run: |
+          scripts/offsite-fetch.sh pitr
+          scripts/pitr-restore.sh --latest --yes
+          sql() { docker compose exec -T postgres sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
+          got=$(sql "SELECT string_agg(v, ',' ORDER BY v) FROM ci_marker")
+          echo "markers after recovery: $got"
+          [ "$got" = "A,B" ]
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          docker compose logs --no-color --tail 200 || true
+          docker logs "$S3_NAME" 2>&1 | tail -50 || true
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose down -v || true
+          docker rm -f "$S3_NAME" || true
+          docker network rm "$S3_NETWORK" || true
+          docker rmi "$ROUTEVPN_IMAGE" "$ROUTEVPN_WEB_IMAGE" || true
+          rm -rf "$WORK"

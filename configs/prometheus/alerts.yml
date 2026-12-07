@@ -248,3 +248,22 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "No physical base backup in over 26 hours"
+
+      - alert: RouteVPNOffsiteWALStale
+        # scripts/offsite-copy.sh wal runs every 5 minutes and records each
+        # successful run, with or without new files. The RPO for the loss of
+        # the host is the age of the newest off-host WAL copy.
+        expr: max(routevpn_wal_archive_enabled) == 1 and on() (time() - max(routevpn_backup_last_success_timestamp_seconds{kind="offsite_wal"}) > 1800)
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "No WAL copied off the host for over 30 minutes"
+
+      - alert: RouteVPNOffsiteBackupStale
+        # scripts/offsite-copy.sh all runs daily: base backups and logical
+        # dumps copied off the host.
+        expr: max(routevpn_wal_archive_enabled) == 1 and on() (time() - max(routevpn_backup_last_success_timestamp_seconds{kind="offsite"}) > 26 * 3600)
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "No backups copied off the host in over 26 hours"

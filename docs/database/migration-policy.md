@@ -80,3 +80,4 @@ before it:
 | 00021 | retention | 7 | indexes for pruning; `usage_ledger_guard()` and the SECURITY DEFINER `prune_usage_ledger()` |
 | 00022 | backup_catalog | 8 | `backup_runs` (written by the backup scripts as owner; read-only for `routevpn_app`) |
 | 00023 | engines_ipv6_tiers | 8 | engines keyed by `(node_id, engine_id)` with `ipv6_subnet` and `withdrawn_at`; `ip_pools` per engine and family (IPv6 `/64`–`/120`); `engine_id`, `pool_v6_id`, `address_v6` on `vpn_peers`; `vpn_nodes.tiers` |
+| 00025 | offsite_backups | after 8 | `backup_runs` kinds `offsite` and `offsite_wal`, written by `scripts/offsite-copy.sh` |

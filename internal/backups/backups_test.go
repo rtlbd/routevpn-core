@@ -42,6 +42,8 @@ func TestObserveAndExport(t *testing.T) {
 		{"full", "20261127T030000Z-full", finished.Add(-24 * time.Hour), "0/3000028"},
 		{"full", "20261128T030000Z-full", finished, "0/9000028"},
 		{"logical", "routevpn-20261128T020000Z", finished.Add(-time.Hour), nil},
+		{"offsite", "offsite-20261128T041500Z", finished.Add(time.Hour), nil},
+		{"offsite_wal", "offsite-wal-20261128T04", finished.Add(2 * time.Hour), nil},
 	} {
 		if _, err := owner.Exec(ctx, `INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes, start_lsn)
 			VALUES ($1, $2, $3, $3, 1, $4::pg_lsn)`, q.kind, q.label, q.at, q.lsn); err != nil {
@@ -51,6 +53,9 @@ func TestObserveAndExport(t *testing.T) {
 	if _, err := owner.Exec(ctx, `INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes) VALUES ('full', 'nolsn', now(), now(), 1)`); err == nil {
 		t.Fatal("a physical backup without a start LSN was accepted")
 	}
+	if _, err := owner.Exec(ctx, `INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes, start_lsn) VALUES ('offsite', 'withlsn', now(), now(), 1, '0/1'::pg_lsn)`); err == nil {
+		t.Fatal("an off-host copy with a start LSN was accepted")
+	}
 	if _, err := pool.Exec(ctx, `INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes) VALUES ('logical', 'forged', now(), now(), 1)`); err == nil {
 		t.Fatal("the application role could record a backup")
 	}
@@ -59,7 +64,8 @@ func TestObserveAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st.LastBackup["full"].Equal(finished) || !st.LastBackup["logical"].Equal(finished.Add(-time.Hour)) || !st.LastBackup["incremental"].IsZero() {
+	if !st.LastBackup["full"].Equal(finished) || !st.LastBackup["logical"].Equal(finished.Add(-time.Hour)) || !st.LastBackup["incremental"].IsZero() ||
+		!st.LastBackup["offsite"].Equal(finished.Add(time.Hour)) || !st.LastBackup["offsite_wal"].Equal(finished.Add(2*time.Hour)) {
 		t.Fatalf("newest per kind: %v", st.LastBackup)
 	}
 
@@ -79,7 +85,9 @@ func TestObserveAndExport(t *testing.T) {
 routevpn_backup_last_success_timestamp_seconds{kind="full"} %d
 routevpn_backup_last_success_timestamp_seconds{kind="incremental"} 0
 routevpn_backup_last_success_timestamp_seconds{kind="logical"} %d
-`, finished.Unix(), finished.Add(-time.Hour).Unix())), "routevpn_backup_last_success_timestamp_seconds"); err != nil {
+routevpn_backup_last_success_timestamp_seconds{kind="offsite"} %d
+routevpn_backup_last_success_timestamp_seconds{kind="offsite_wal"} %d
+`, finished.Unix(), finished.Add(-time.Hour).Unix(), finished.Add(time.Hour).Unix(), finished.Add(2*time.Hour).Unix())), "routevpn_backup_last_success_timestamp_seconds"); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := testutil.GatherAndCount(reg); err != nil || n != 4+len(backups.Kinds) {

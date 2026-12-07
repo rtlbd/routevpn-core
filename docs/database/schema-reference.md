@@ -1735,12 +1735,12 @@ an alert fires when backups stop. The services only read it.
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | bigint identity | no | | PK |
-| `kind` | text | no | | `full`, `incremental`, `logical` |
+| `kind` | text | no | | `full`, `incremental`, `logical`; `offsite`, `offsite_wal` (00025) |
 | `label` | text | no | | `^[A-Za-z0-9._-]{1,100}$`. Unique (`backup_runs_label_uq`). |
 | `started_at` | timestamptz | no | | |
 | `finished_at` | timestamptz | no | | `>= started_at` |
 | `bytes` | bigint | no | | ≥ 0 |
-| `start_lsn` | pg_lsn | yes | | Where WAL replay starts for a physical backup. Null exactly for `logical` (`backup_runs_lsn_matches_kind`). |
+| `start_lsn` | pg_lsn | yes | | Where WAL replay starts for a physical backup. Null exactly for `logical`, `offsite` and `offsite_wal` (`backup_runs_lsn_matches_kind`). |
 | `recorded_at` | timestamptz | no | `now()` | |
 
 Constraints: `backup_runs_kind_valid`, `backup_runs_label_format`,
@@ -1841,3 +1841,23 @@ address exists; remove them first. Otherwise it drops the tiers, the new
 peer columns and indexes, restores `ip_pools_node_family_uq` and the
 IPv4-only CHECKs, and restores the `(node_id)` primary key of
 `vpn_node_engines`.
+
+## 00025_offsite_backups
+
+File: `migrations/00025_offsite_backups.sql`. Design:
+[backup-restore.md](../operations/backup-restore.md#off-host-copies).
+
+Two more `backup_runs` kinds, written by `scripts/offsite-copy.sh` as the
+owner:
+- `offsite`: one row per daily run that copied the base backups and dumps
+  (label `offsite-<UTC>`);
+- `offsite_wal`: the WAL copy, one row per UTC hour (label
+  `offsite-wal-<YYYYMMDDTHH>`). Every run in that hour moves its
+  `finished_at` forward and adds its bytes (`ON CONFLICT (label)`), so the
+  table grows by at most 24 rows a day.
+
+`backup_runs_kind_valid` and `backup_runs_lsn_matches_kind` are replaced:
+`start_lsn` is null exactly for `logical`, `offsite` and `offsite_wal`.
+
+Down: deletes the `offsite` and `offsite_wal` rows and restores both
+constraints.

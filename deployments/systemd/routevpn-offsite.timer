@@ -1,0 +1,14 @@
+# When the backups are copied off the host
+# (docs/operations/backup-restore.md#off-host-copies): after the logical
+# backup (03:45).
+[Unit]
+Description=RouteVPN off-host copy of the backups, daily at 04:15
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+# A run missed while the host was down starts soon after the next boot.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
