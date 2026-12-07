@@ -1,4 +1,170 @@
-// Placeholder: replaced in its phase.
-export default function Page() {
-  return null;
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { api, unwrap, type Schemas } from "@/api/client";
+import { useAuth } from "@/auth/session";
+import { num, relative } from "@/lib/format";
+import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select } from "@/ui";
+import { regionName } from "../app/ConfigFlow";
+import { Status } from "../status";
+import { Filters } from "./common";
+
+const HEALTH = ["healthy", "unhealthy", "unknown"] as const;
+const STATES = ["enabled", "disabled", "maintenance", "draining"] as const;
+
+export const nodesQuery = (filter: { health?: string; admin_state?: string } = {}) => ({
+  queryKey: ["admin", "nodes", filter],
+  queryFn: () =>
+    unwrap(
+      api.GET("/api/v1/admin/nodes", {
+        params: {
+          query: {
+            ...(filter.health ? { health: filter.health as (typeof HEALTH)[number] } : {}),
+            ...(filter.admin_state ? { admin_state: filter.admin_state as (typeof STATES)[number] } : {}),
+          },
+        },
+      }),
+    ).then((r) => r.data),
+  refetchInterval: 30_000,
+});
+
+export function NodeLoad({ n }: { n: Schemas["Node"] }) {
+  const peers = n.latest_heartbeat?.active_peers ?? 0;
+  const pct = n.max_peers ? Math.min(100, Math.round((peers / n.max_peers) * 100)) : 0;
+  return (
+    <span className="inline-flex items-center gap-2">
+      <span className="num">
+        {num(peers)}
+        <span className="text-muted">/{num(n.max_peers)}</span>
+      </span>
+      <span className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-line sm:block" aria-hidden>
+        <span className={`block h-full ${pct > 85 ? "bg-warn" : "bg-ink"}`} style={{ width: `${pct}%` }} />
+      </span>
+    </span>
+  );
+}
+
+export default function Nodes() {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const [health, setHealth] = useState("");
+  const [state, setState] = useState("");
+  const [creating, setCreating] = useState(false);
+  const nodes = useQuery(nodesQuery({ health, admin_state: state }));
+  return (
+    <>
+      <PageHeader title={t("nav.nodes")} description={t("nodes.lead")} actions={can("nodes:write") && <Button variant="primary" onClick={() => setCreating(true)}>{t("nodes.add")}</Button>} />
+      <Panel
+        flush
+        actions={
+          <Filters>
+            <Select value={health} onChange={(e) => setHealth(e.target.value)} className="h-9 w-auto" aria-label={t("nodes.health")}>
+              <option value="">{t("nodes.anyHealth")}</option>
+              {HEALTH.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
+            </Select>
+            <Select value={state} onChange={(e) => setState(e.target.value)} className="h-9 w-auto" aria-label={t("nodes.state")}>
+              <option value="">{t("nodes.anyState")}</option>
+              {STATES.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
+            </Select>
+          </Filters>
+        }
+      >
+        <DataTable
+          rows={nodes.data}
+          loading={nodes.isLoading}
+          rowKey={(n) => n.id}
+          onRowClick={(n) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: n.id } })}
+          columns={[
+            {
+              key: "name",
+              header: t("nodes.node"),
+              primary: true,
+              cell: (n) => (
+                <span className="flex flex-col">
+                  <span className="font-medium">{n.name}</span>
+                  <span className="text-[12.5px] text-muted">
+                    {n.city}, {regionName(n.country_code)} · <span className="font-mono">{n.region_code}</span>
+                  </span>
+                </span>
+              ),
+            },
+            { key: "h", header: t("nodes.health"), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
+            { key: "s", header: t("nodes.state"), cell: (n) => <Status value={n.admin_state} /> },
+            { key: "load", header: t("nodes.peers"), numeric: true, cell: (n) => <NodeLoad n={n} /> },
+            { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
+            { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
+          ]}
+          empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}
+        />
+      </Panel>
+      {creating && <NodeForm onClose={() => setCreating(false)} onCreated={(id) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: id } })} />}
+    </>
+  );
+}
+
+export function NodeForm({ node, onClose, onCreated }: { node?: Schemas["Node"]; onClose: () => void; onCreated?: (id: string) => void }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const [f, setF] = useState({
+    name: node?.name ?? "",
+    country_code: node?.country_code ?? "",
+    city: node?.city ?? "",
+    region_code: node?.region_code ?? "",
+    public_host: node?.public_host ?? "",
+    vpn_port: String(node?.vpn_port ?? 51820),
+    max_peers: String(node?.max_peers ?? 250),
+    bandwidth_mbps: String(node?.bandwidth_mbps ?? 1000),
+    tiers: node?.tiers.join(", ") ?? "standard",
+  });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const body = () => ({
+    name: f.name.trim(),
+    country_code: f.country_code.trim().toUpperCase(),
+    city: f.city.trim(),
+    region_code: f.region_code.trim().toLowerCase(),
+    public_host: f.public_host.trim(),
+    vpn_port: Number(f.vpn_port),
+    max_peers: Number(f.max_peers),
+    bandwidth_mbps: Number(f.bandwidth_mbps),
+    tiers: f.tiers.split(/[\s,]+/).filter(Boolean),
+  });
+  const m = useMutation({
+    mutationFn: () =>
+      node
+        ? unwrap(api.PATCH("/api/v1/admin/nodes/{nodeID}", { params: { path: { nodeID: node.id } }, body: body() })).then((r) => r.data)
+        : unwrap(api.POST("/api/v1/admin/nodes", { body: body() })).then((r) => r.data),
+    onSuccess: (n) => {
+      void qc.invalidateQueries({ queryKey: ["admin", "nodes"] });
+      void qc.invalidateQueries({ queryKey: ["admin", "node", n.id] });
+      onClose();
+      if (!node) onCreated?.(n.id);
+    },
+  });
+  const fe = fieldErrors(m.error);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={node ? node.name : t("nodes.add")} wide>
+      <form className="grid gap-4 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); m.mutate(); }}>
+        <Field label={t("roles.name")} error={fe.name}>{(p) => <Input {...p} value={f.name} onChange={set("name")} required placeholder="sg-1" />}</Field>
+        <Field label={t("nodes.host")} hint={t("nodes.hostHint")} error={fe.public_host}>{(p) => <Input {...p} value={f.public_host} onChange={set("public_host")} required className="font-mono" placeholder="sg1.example.net" />}</Field>
+        <Field label={t("nodes.city")} error={fe.city}>{(p) => <Input {...p} value={f.city} onChange={set("city")} required />}</Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={t("nodes.country")} error={fe.country_code}>{(p) => <Input {...p} value={f.country_code} onChange={set("country_code")} required maxLength={2} className="font-mono uppercase" placeholder="SG" />}</Field>
+          <Field label={t("nodes.region")} error={fe.region_code}>{(p) => <Input {...p} value={f.region_code} onChange={set("region_code")} required className="font-mono" placeholder="sg" />}</Field>
+        </div>
+        <Field label={t("nodes.port")} error={fe.vpn_port}>{(p) => <Input {...p} type="number" min={1} max={65535} value={f.vpn_port} onChange={set("vpn_port")} required />}</Field>
+        <Field label={t("nodes.maxPeers")} error={fe.max_peers}>{(p) => <Input {...p} type="number" min={1} value={f.max_peers} onChange={set("max_peers")} required />}</Field>
+        <Field label={t("nodes.bandwidth")} error={fe.bandwidth_mbps}>{(p) => <Input {...p} type="number" min={1} value={f.bandwidth_mbps} onChange={set("bandwidth_mbps")} required />}</Field>
+        <Field label={t("adminPlans.tier")} hint={t("nodes.tiersHint")} error={fe.tiers}>{(p) => <Input {...p} value={f.tiers} onChange={set("tiers")} className="font-mono" />}</Field>
+        <div className="sm:col-span-2">
+          {!Object.keys(fe).length && <ErrorNote error={m.error} />}
+          <DialogActions>
+            <Button onClick={onClose}>{t("common.cancel")}</Button>
+            <Button type="submit" variant="primary" busy={m.isPending}>{node ? t("common.save") : t("nodes.add")}</Button>
+          </DialogActions>
+        </div>
+      </form>
+    </Dialog>
+  );
 }

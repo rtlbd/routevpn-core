@@ -1,4 +1,112 @@
-// Placeholder: replaced in its phase.
-export default function Page() {
-  return null;
+import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { api, unwrap, type Schemas } from "@/api/client";
+import { useAuth } from "@/auth/session";
+import { relative } from "@/lib/format";
+import { DataTable, Empty, Input, PageHeader, Panel, Select } from "@/ui";
+import { Status } from "../status";
+import { ActionButton, Filters } from "./common";
+import { nodesQuery } from "./Nodes";
+
+export function PeerTable({ rows, loading, nodeName }: { rows: Schemas["AdminPeer"][] | undefined; loading: boolean; nodeName?: (id: string) => string }) {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  return (
+    <DataTable
+      rows={rows}
+      loading={loading}
+      rowKey={(p) => p.id}
+      columns={[
+        {
+          key: "a",
+          header: t("peers.address"),
+          primary: true,
+          cell: (p) => (
+            <span className="flex flex-col">
+              <span className="font-mono text-[13px]">{p.address}</span>
+              {p.address_v6 && <span className="font-mono text-[12px] text-muted">{p.address_v6}</span>}
+            </span>
+          ),
+        },
+        {
+          key: "u",
+          header: t("admin.user"),
+          cell: (p) => (
+            <Link to="/admin/users/$userId" params={{ userId: p.user_id }} className="font-mono text-[12.5px] underline decoration-line-strong underline-offset-2 hover:decoration-ink">
+              {p.user_id.slice(0, 8)}
+            </Link>
+          ),
+        },
+        ...(nodeName ? [{ key: "n", header: t("nodes.node"), cell: (p: Schemas["AdminPeer"]) => nodeName(p.node_id) }] : []),
+        {
+          key: "s",
+          header: t("common.status"),
+          cell: (p) => (
+            <span className="flex flex-col items-start gap-0.5">
+              <Status value={p.status} />
+              {p.revoke_reason && <span className="text-[12px] text-muted">{t(`peers.reason.${p.revoke_reason}`)}</span>}
+              {p.last_error && <span className="text-[12px] text-danger">{p.last_error}</span>}
+            </span>
+          ),
+        },
+        { key: "sync", header: t("peers.sync"), desktopOnly: true, cell: (p) => (p.applied_generation >= p.generation ? t("peers.inSync") : t("peers.behind", { n: p.generation - p.applied_generation })) },
+        { key: "c", header: t("peers.since"), desktopOnly: true, cell: (p) => relative(p.activated_at ?? p.created_at) },
+        {
+          key: "x",
+          header: <span className="sr-only">{t("common.actions")}</span>,
+          cell: (p) =>
+            (p.status === "active" || p.status === "provisioning" || p.status === "failed") &&
+            can("peers:revoke") && (
+              <ActionButton size="sm" variant="danger" label={t("admin.revoke")} title={t("peers.revoke")} body={t("peers.revokeBody")}
+                action={() => unwrap(api.POST("/api/v1/admin/peers/{peerID}/revoke", { params: { path: { peerID: p.id } } }))}
+                invalidate={[["admin", "peers"]]} />
+            ),
+        },
+      ]}
+      empty={<Empty title={t("peers.none")} />}
+    />
+  );
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export default function Peers() {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<"live" | "all">("live");
+  const [node, setNode] = useState("");
+  const [user, setUser] = useState("");
+  const userId = UUID.test(user.trim()) ? user.trim() : undefined;
+  const nodes = useQuery(nodesQuery());
+  const peers = useQuery({
+    queryKey: ["admin", "peers", { status, node, userId }],
+    queryFn: () =>
+      unwrap(api.GET("/api/v1/admin/peers", { params: { query: { status, limit: 200, ...(node ? { node_id: node } : {}), ...(userId ? { user_id: userId } : {}) } } })).then((r) => r.data),
+    refetchInterval: 30_000,
+  });
+  const nodeName = (id: string) => nodes.data?.find((n) => n.id === id)?.name ?? id.slice(0, 8);
+  return (
+    <>
+      <PageHeader title={t("nav.peers")} description={t("peers.lead")} />
+      <Panel
+        flush
+        actions={
+          <Filters>
+            <Input value={user} onChange={(e) => setUser(e.target.value)} placeholder={t("peers.userId")} aria-label={t("peers.userId")} className="h-9 w-full font-mono text-[13px] sm:w-72" />
+            <Select value={node} onChange={(e) => setNode(e.target.value)} className="h-9 w-auto" aria-label={t("nodes.node")}>
+              <option value="">{t("peers.anyNode")}</option>
+              {nodes.data?.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+            </Select>
+            <Select value={status} onChange={(e) => setStatus(e.target.value as "live" | "all")} className="h-9 w-auto" aria-label={t("common.status")}>
+              <option value="live">{t("peers.live")}</option>
+              <option value="all">{t("peers.all")}</option>
+            </Select>
+          </Filters>
+        }
+      >
+        <PeerTable rows={peers.data} loading={peers.isLoading} nodeName={nodeName} />
+      </Panel>
+    </>
+  );
 }

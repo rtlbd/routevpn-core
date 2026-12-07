@@ -1,4 +1,123 @@
-// Placeholder: replaced in its phase.
-export default function Page() {
-  return null;
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { api, unwrap } from "@/api/client";
+import { useAuth } from "@/auth/session";
+import { date, relative } from "@/lib/format";
+import { useCursorPages } from "@/lib/paging";
+import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, LoadMore, PageHeader, Panel, Select, useToast } from "@/ui";
+import { Status } from "../status";
+import { Filters } from "./common";
+
+const STATUSES = ["active", "pending_verification", "suspended", "deleted"] as const;
+
+export default function Users() {
+  const { t } = useTranslation();
+  const { can } = useAuth();
+  const navigate = useNavigate();
+  const [q, setQ] = useState("");
+  const [status, setStatus] = useState<string>("");
+  const [inviting, setInviting] = useState(false);
+  const prefix = q.trim().toLowerCase();
+  const list = useCursorPages(["admin", "users", prefix, status], (cursor) =>
+    unwrap(
+      api.GET("/api/v1/admin/users", {
+        params: { query: { cursor, limit: 50, ...(prefix ? { email_prefix: prefix } : {}), ...(status ? { status: status as (typeof STATUSES)[number] } : {}) } },
+      }),
+    ),
+  );
+  return (
+    <>
+      <PageHeader
+        title={t("nav.users")}
+        actions={
+          can("users:create") && (
+            <Button variant="primary" onClick={() => setInviting(true)}>
+              {t("admin.inviteUser")}
+            </Button>
+          )
+        }
+      />
+      <Panel
+        flush
+        actions={
+          <Filters>
+            <Input type="search" placeholder={t("admin.emailStarts")} aria-label={t("admin.emailStarts")} value={q} onChange={(e) => setQ(e.target.value)} className="h-9 min-w-0 flex-1 sm:w-64" />
+            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-auto" aria-label={t("common.status")}>
+              <option value="">{t("admin.anyStatus")}</option>
+              {STATUSES.map((s) => (
+                <option key={s} value={s}>
+                  {t(`status.${s}`)}
+                </option>
+              ))}
+            </Select>
+          </Filters>
+        }
+      >
+        <DataTable
+          rows={list.rows}
+          loading={list.isLoading}
+          rowKey={(u) => u.id}
+          onRowClick={(u) => void navigate({ to: "/admin/users/$userId", params: { userId: u.id } })}
+          columns={[
+            {
+              key: "email",
+              header: t("auth.email"),
+              primary: true,
+              cell: (u) => (
+                <span className="flex flex-col">
+                  <span className="font-medium">{u.email}</span>
+                  {u.display_name && <span className="text-[12.5px] text-muted">{u.display_name}</span>}
+                </span>
+              ),
+            },
+            { key: "status", header: t("common.status"), cell: (u) => <Status value={u.status} /> },
+            { key: "login", header: t("admin.lastLogin"), cell: (u) => (u.last_login_at ? relative(u.last_login_at) : t("devices.never")) },
+            { key: "created", header: t("admin.created"), cell: (u) => date(u.created_at) },
+          ]}
+          empty={<Empty title={t("admin.noUsers")} />}
+          footer={<LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />}
+        />
+      </Panel>
+      <InviteUser open={inviting} onClose={() => setInviting(false)} />
+    </>
+  );
+}
+
+function InviteUser({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useTranslation();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const [email, setEmail] = useState("");
+  const m = useMutation({
+    mutationFn: () => unwrap(api.POST("/api/v1/admin/users", { body: { email: email.trim() } })),
+    onSuccess: () => {
+      toast(t("reseller.invited", { email }));
+      setEmail("");
+      void qc.invalidateQueries({ queryKey: ["admin", "users"] });
+      onClose();
+    },
+  });
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && (onClose(), m.reset())} title={t("admin.inviteUser")} description={t("admin.inviteUserLead")}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          m.mutate();
+        }}
+      >
+        <Field label={t("auth.email")} error={fieldErrors(m.error).email}>
+          {(p) => <Input {...p} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />}
+        </Field>
+        {!fieldErrors(m.error).email && <ErrorNote error={m.error} className="mt-3" />}
+        <DialogActions>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button type="submit" variant="primary" busy={m.isPending}>
+            {t("reseller.sendInvite")}
+          </Button>
+        </DialogActions>
+      </form>
+    </Dialog>
+  );
 }
