@@ -86,6 +86,9 @@ jobs:
             echo "OFFSITE_LOGICAL_DIR=$work/logical"
             echo "OFFSITE_STATE_DIR=$work/state"
             echo "OFFSITE_FETCH_DIR=$work"
+            # The runner is a container using the host's Docker: bind mounts
+            # resolve on the host, which shares only the runner's work directory.
+            echo "OFFSITE_STAGE_DIR=$work"
             echo "AGE_IDENTITY_FILE=$work/age.key"
             echo "BACKUP_AGE_RECIPIENT=$(age-keygen -y "$work/age.key")"
           } >> "$GITHUB_ENV"

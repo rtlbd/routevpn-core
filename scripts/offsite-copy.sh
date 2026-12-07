@@ -27,7 +27,8 @@
 # Environment: the OFFSITE_S3_* settings (scripts/lib/offsite.sh),
 # BACKUP_AGE_RECIPIENT (required), OFFSITE_LOGICAL_DIR (default
 # /var/backups/routevpn), OFFSITE_STATE_DIR (default /var/lib/routevpn/offsite:
-# the names of the WAL files already copied), COMPOSE_PROJECT_NAME,
+# the names of the WAL files already copied), OFFSITE_STAGE_DIR (default
+# /var/tmp: encrypted WAL before upload), COMPOSE_PROJECT_NAME,
 # COMPOSE_FILES, POSTGRES_SERVICE.
 set -euo pipefail
 
@@ -54,7 +55,9 @@ pgsvc=$(pg_target)
 pg() { local script=$1; shift; dc exec -T -u postgres "$pgsvc" sh -c "$script" -- "$@"; }
 
 started=$(date +%s)
-stage=$(mktemp -d /var/tmp/routevpn-offsite.XXXXXX)
+# Staging is bind-mounted into the rclone container, so it must be a path
+# the Docker daemon sees (with a containerised CI runner, its work directory).
+stage=$(mktemp -d "${OFFSITE_STAGE_DIR:-/var/tmp}/routevpn-offsite.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 bytes_total=0
 add_bytes() { bytes_total=$(( bytes_total + $1 )); }
@@ -88,8 +91,9 @@ copy_wal() {
   [ "$(find "$stage/wal" -type f -name '*.age' | wc -l)" -eq "$n" ] || offsite_fail "WAL: expected $n encrypted files"
   add_bytes "$(du -sb "$stage/wal" | cut -f1)"
   # --immutable: an object that exists with other content is an error, never
-  # overwritten.
-  rc -v "$stage/wal:/src:ro" -- copy --immutable --no-traverse /src "$offsite_dest/pitr/wal"
+  # overwritten. --error-on-no-transfer: files to copy were found, so copying
+  # none means the mount was wrong (an empty directory), not success.
+  rc -v "$stage/wal:/src:ro" -- copy --immutable --no-traverse --error-on-no-transfer /src "$offsite_dest/pitr/wal"
   sort -m "$state" <(printf '%s\n' "$new") | uniq > "$state.tmp"
   mv "$state.tmp" "$state"
   echo "$offsite_name: WAL: copied $n files"
@@ -150,7 +154,7 @@ copy_logical() {
   # The dumps first, then their metadata.
   for list in dumps metas; do
     rc -v "$logical_dir:/src:ro" -v "$stage/$list:/list:ro" -- \
-      copy --immutable --no-traverse --files-from-raw /list /src "$offsite_dest/logical"
+      copy --immutable --no-traverse --error-on-no-transfer --files-from-raw /list /src "$offsite_dest/logical"
   done
   echo "$offsite_name: logical: copied $count dumps"
 }

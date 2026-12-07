@@ -246,6 +246,7 @@ systemd units also read `/etc/routevpn/backup.env` for
 | `OFFSITE_S3_ACCESS_KEY_ID`, `OFFSITE_S3_SECRET_ACCESS_KEY` | (required) | Credentials; or `..._FILE` with a path to read them from |
 | `OFFSITE_LOGICAL_DIR` | `/var/backups/routevpn` | Where `scripts/backup.sh` writes |
 | `OFFSITE_STATE_DIR` | `/var/lib/routevpn/offsite` | The names of the WAL files already copied (rebuilt from the bucket when missing) |
+| `OFFSITE_STAGE_DIR` | `/var/tmp` | Where encrypted WAL waits for upload. It is bind-mounted into the rclone container, so it must be a path the Docker daemon sees (the same on a normal host). |
 | `OFFSITE_RCLONE_IMAGE` | `rclone/rclone:1.76.0` | Pin by digest if you prefer |
 
 The credentials reach the rclone container by variable name only, never
