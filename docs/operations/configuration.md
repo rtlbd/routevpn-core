@@ -409,7 +409,7 @@ and `pitr-restore.sh`, not by Compose. `scripts/ha-failover.sh` and
 
 ## Nginx
 
-The `nginx` service runs the edge image built from `web/Dockerfile`: the official nginx image plus the dashboard's static build at `/usr/share/routevpn-web` (`ROUTEVPN_WEB_IMAGE`, default `routevpn-web:dev`). Its configuration is not baked in.
+The `nginx` service runs the edge image built from `web/Dockerfile`: `imzami/nginx:latest` (Alpine nginx, UID 101; its start-up scripts render no templates, add no IPv6 listener to the mounted site and create no certificate when one is mounted) plus the dashboard's static build at `/usr/share/routevpn-web` (`ROUTEVPN_WEB_IMAGE`, default `routevpn-web:dev`). Its configuration is not baked in.
 
 Files in `configs/nginx/`:
 

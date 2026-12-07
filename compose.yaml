@@ -306,8 +306,8 @@ services:
     image: ${ROUTEVPN_WEB_IMAGE:-routevpn-web:dev}
     build:
       context: ./web
-    # The official image starts as root. Run it as its unprivileged "nginx"
-    # user (UID 101): nginx.conf listens on 8080 and keeps pid/temp files in /tmp.
+    # Run as the unprivileged "nginx" user (UID 101; imzami/nginx's default
+    # too): nginx.conf listens on 8080 and keeps pid/temp files in /tmp.
     user: "101:101"
     restart: unless-stopped
     ports:
