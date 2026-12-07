@@ -18,4 +18,7 @@ FROM ${NGINX_IMAGE}
 LABEL org.opencontainers.image.title="routevpn-web" \
       org.opencontainers.image.description="RouteVPN edge proxy with the web dashboard" \
       org.opencontainers.image.source="https://github.com/rtlbd/routevpn-core"
+# Take the Alpine security fixes published since the base image was built
+# (docker.yml fails on fixable HIGH/CRITICAL findings).
+RUN apk upgrade --no-cache
 COPY --from=build /web/dist /usr/share/routevpn-web

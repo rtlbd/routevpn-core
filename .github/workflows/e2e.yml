@@ -59,14 +59,21 @@ jobs:
           echo "::add-mask::$pw"
           echo "E2E_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
           printf '%s' "$pw" | docker compose run --rm -T admin create-superadmin --email "$E2E_ADMIN_EMAIL"
-      # Before the Go tests: registration is limited to 10 per hour per IP.
+      # The browser runs inside the compose networks, so it reaches Nginx from
+      # its own address: registration is limited per IP, and the Go tests
+      # below need that budget from the host's address.
       - name: Dashboard browser tests (desktop and phone)
         run: |
-          docker run --rm --network host --ipc host -v "$PWD/web:/web" -w /web -e CI=1 \
-            -e ROUTEVPN_WEB_URL=http://127.0.0.1:${{ env.HTTP_PORT }} \
-            -e ROUTEVPN_MAIL_URL=http://127.0.0.1:${{ env.MAILPIT_UI_PORT }} \
+          id=$(docker create --network "${COMPOSE_PROJECT_NAME}_edge" --ipc host \
+            -v "$PWD/web:/web" -w /web -e CI=1 \
+            -e ROUTEVPN_WEB_URL=http://nginx:8080 \
+            -e ROUTEVPN_MAIL_URL=http://mailpit:8025 \
             mcr.microsoft.com/playwright:v1.63.0-noble \
-            sh -euc 'npm ci --no-audit --no-fund && npx playwright test --trace off'
+            sh -euc 'npm ci --no-audit --no-fund && npx playwright test --trace off')
+          docker network connect "${COMPOSE_PROJECT_NAME}_egress" "$id"
+          rc=0; docker start -a "$id" || rc=$?
+          docker rm -f "$id" >/dev/null
+          exit "$rc"
       - name: Run e2e tests
         run: >-
           make e2e
