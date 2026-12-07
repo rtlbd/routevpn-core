@@ -9,7 +9,7 @@
 - One OCI image containing `/app/api`, `/app/worker`, `/app/nodegw`,
   `/app/migrate` and `/app/admin`, built by `make docker-build` or CI. Version metadata is stamped with `-ldflags`
   (`/app/api version`).
-- A second image for the edge: the official nginx image with the web
+- A second image for the edge: `imzami/nginx:latest` with the web
   dashboard built in (`web/Dockerfile`, ADR-0029). Its configuration stays
   in `configs/nginx/` and is mounted.
 - Publish images to a registry and deploy **by digest**

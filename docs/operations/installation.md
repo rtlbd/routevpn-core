@@ -11,7 +11,7 @@
 | Go | 1.27.4 (for `scripts/gen-dev-env.sh`, which creates the development PKI with `go run ./cmd/admin pki`, and for building and testing outside Docker) |
 
 Pinned images: `postgres:19.0-alpine3.24`, `valkey/valkey:9.2.0-alpine3.24`,
-`nginx:1.31.10-alpine3.24` (run as UID 101), `axllent/mailpit:v1.34.0`
+`imzami/nginx:latest` (nginx 1.31.10 on Alpine, run as UID 101), `axllent/mailpit:v1.34.0`
 (development only), `prom/prometheus:v3.16.0`,
 `grafana/grafana:13.3.1`, build `golang:1.27.4-alpine`, runtime
 `gcr.io/distroless/static-debian13:nonroot`.

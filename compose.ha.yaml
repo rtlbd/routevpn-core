@@ -222,7 +222,7 @@ services:
     depends_on: *ha-sentinels-healthy
 
   nodegw-lb:
-    image: nginx:1.31.10-alpine3.24
+    image: imzami/nginx:latest
     user: "101:101"
     restart: unless-stopped
     ports:
