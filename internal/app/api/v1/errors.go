@@ -221,6 +221,12 @@ func apiError(err error) error {
 		return validation("plan_id", "cannot be bought")
 	case errors.Is(err, billing.ErrNoPrice):
 		return validation("currency", "the plan has no price in this currency")
+	case errors.Is(err, billing.ErrInvalidCurrency):
+		return validation("currency", "must be an ISO 4217 code such as BDT")
+	case errors.Is(err, billing.ErrInvalidAmount):
+		return validation("amount_minor", "must be 0 to 1000000000000 (minor units)")
+	case errors.Is(err, billing.ErrUserNotFound), errors.Is(err, billing.ErrPlanNotFound), errors.Is(err, billing.ErrPriceNotFound):
+		return httpx.ErrNotFound()
 	case errors.Is(err, subscriptions.ErrPlanChange):
 		return conflict("the current subscription is for another plan; changing plans is not supported")
 	case errors.Is(err, payments.ErrAccountInactive), errors.Is(err, reseller.ErrAccountInactive):

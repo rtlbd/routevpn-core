@@ -11,13 +11,17 @@ export default function Plans() {
   const { t } = useTranslation();
   const plans = useQuery({ queryKey: ["catalogue"], queryFn: () => unwrap(api.GET("/api/v1/plans")).then((r) => r.data) });
   const current = useCurrent();
+  // Staff may give a customer their own price for a plan (docs/modules/pricing.md).
+  const own = useQuery({ queryKey: ["catalogue", "own"], queryFn: () => unwrap(api.GET("/api/v1/profile/prices")).then((r) => r.data) });
   return (
     <>
       <PageHeader title={t("nav.plans")} description={t("plans.lead")} />
       <div className="grid gap-5 lg:grid-cols-[1fr_20rem]">
         <div className="grid gap-3">
           {plans.isLoading && <p className="text-sm text-muted">{t("common.loading")}</p>}
-          {plans.data?.map((p) => <PlanRow key={p.id} plan={p} current={current.data?.plan.id === p.id} hasOther={!!current.data && current.data.plan.id !== p.id} />)}
+          {plans.data?.map((p) => (
+            <PlanRow key={p.id} plan={p} own={own.data?.filter((x) => x.plan_id === p.id) ?? []} current={current.data?.plan.id === p.id} hasOther={!!current.data && current.data.plan.id !== p.id} />
+          ))}
           {plans.data?.length === 0 && <p className="text-sm text-muted">{t("plans.none")}</p>}
         </div>
         <Redeem />
@@ -26,7 +30,7 @@ export default function Plans() {
   );
 }
 
-function PlanRow({ plan, current, hasOther }: { plan: Schemas["CataloguePlan"]; current: boolean; hasOther: boolean }) {
+function PlanRow({ plan, own, current, hasOther }: { plan: Schemas["CataloguePlan"]; own: Schemas["CustomerPrice"][]; current: boolean; hasOther: boolean }) {
   const { t } = useTranslation();
   const [err, setErr] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
@@ -63,11 +67,22 @@ function PlanRow({ plan, current, hasOther }: { plan: Schemas["CataloguePlan"]; 
         </div>
         <div className="flex shrink-0 flex-row items-center justify-between gap-3 border-t border-line pt-3 sm:flex-col sm:items-end sm:border-0 sm:pt-0">
           <div className="text-right">
-            {plan.prices.map((p) => (
-              <div key={p.currency} className="num text-lg font-semibold first:text-xl">
-                {money(p.amount_minor, p.currency)}
-              </div>
-            ))}
+            {plan.prices.map((p) => {
+              const mine = own.find((x) => x.currency === p.currency);
+              return (
+                <div key={p.currency} className="num text-lg font-semibold first:text-xl">
+                  {mine ? (
+                    <>
+                      <span className="mr-2 text-sm font-normal text-muted line-through">{money(p.amount_minor, p.currency)}</span>
+                      {money(mine.amount_minor, p.currency)}
+                      <span className="block text-[12px] font-normal text-signal">{t("plans.yourPrice")}</span>
+                    </>
+                  ) : (
+                    money(p.amount_minor, p.currency)
+                  )}
+                </div>
+              );
+            })}
           </div>
           <Button variant={current ? "secondary" : "primary"} busy={busy} disabled={!price || hasOther} title={hasOther ? t("plans.changeNotSupported") : undefined} onClick={() => void buy()}>
             {current ? t("plans.renew") : t("plans.buy")}

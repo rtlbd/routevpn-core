@@ -50,19 +50,35 @@ func newCatalogueView(p *plans.Plan) catalogueView {
 		AllowedRegions: regions(p.AllowedRegions), Prices: priceViews(p.Prices)}
 }
 
+type resellerPriceView struct {
+	Currency       string `json:"currency"`
+	WholesaleMinor int64  `json:"wholesale_minor"`
+	RetailMinor    *int64 `json:"retail_minor"`
+}
+
+func resellerPriceViews(ps []plans.ResellerPrice) []resellerPriceView {
+	out := make([]resellerPriceView, len(ps))
+	for i, p := range ps {
+		out[i] = resellerPriceView{Currency: p.Currency, WholesaleMinor: p.WholesaleMinor, RetailMinor: p.RetailMinor}
+	}
+	return out
+}
+
 // planView is a plan as shown to administrators.
 type planView struct {
 	catalogueView
-	Status     plans.Status `json:"status"`
-	Public     bool         `json:"public"`
-	SortOrder  int          `json:"sort_order"`
-	ArchivedAt *time.Time   `json:"archived_at"`
-	CreatedAt  time.Time    `json:"created_at"`
-	UpdatedAt  time.Time    `json:"updated_at"`
+	// ResellerPrices are the defaults every reseller pays (00027).
+	ResellerPrices []resellerPriceView `json:"reseller_prices"`
+	Status         plans.Status        `json:"status"`
+	Public         bool                `json:"public"`
+	SortOrder      int                 `json:"sort_order"`
+	ArchivedAt     *time.Time          `json:"archived_at"`
+	CreatedAt      time.Time           `json:"created_at"`
+	UpdatedAt      time.Time           `json:"updated_at"`
 }
 
 func newPlanView(p *plans.Plan) planView {
-	return planView{catalogueView: newCatalogueView(p), Status: p.Status, Public: p.Public, SortOrder: p.SortOrder,
+	return planView{catalogueView: newCatalogueView(p), ResellerPrices: resellerPriceViews(p.ResellerPrices), Status: p.Status, Public: p.Public, SortOrder: p.SortOrder,
 		ArchivedAt: utcPtr(p.ArchivedAt), CreatedAt: p.CreatedAt.UTC(), UpdatedAt: p.UpdatedAt.UTC()}
 }
 

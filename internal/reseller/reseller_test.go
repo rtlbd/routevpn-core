@@ -591,3 +591,132 @@ func TestRedemptionEligibilityAndSelfGrant(t *testing.T) {
 		}
 	}
 }
+
+// Plan default reseller prices (00027): offered to every reseller in the
+// currency, overridden by a reseller's own price, which can be removed again.
+func TestDefaultAndOwnResellerPrices(t *testing.T) {
+	f := newFixture(t)
+	ps := plans.NewService(f.pool)
+	weekly, err := ps.Create(f.ctx, f.boss, "weekly", plans.Fields{Name: ptr("Weekly"), DurationDays: ptr(7), DeviceLimit: ptr(1),
+		ResellerPrices: &[]plans.ResellerPrice{{Currency: "bdt", WholesaleMinor: 40, RetailMinor: ptr(int64(60))}, {Currency: "USD", WholesaleMinor: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(weekly.ResellerPrices) != 2 || weekly.ResellerPrices[0].Currency != "BDT" || weekly.ResellerPrices[0].WholesaleMinor != 40 {
+		t.Fatalf("reseller prices %+v", weekly.ResellerPrices)
+	}
+	r, rp := f.newReseller(1000) // offered f.plan at its own price 100
+	find := func(list []*reseller.Plan, id uuid.UUID) *reseller.Plan {
+		for _, p := range list {
+			if p.PlanID == id {
+				return p
+			}
+		}
+		return nil
+	}
+
+	// The default reaches every BDT reseller without any per-reseller setup.
+	list, err := f.svc.Plans(f.ctx, rp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := find(list, weekly.ID)
+	if w == nil || w.Custom || w.WholesaleMinor != 40 || w.RetailMinor == nil || *w.RetailMinor != 60 ||
+		w.DefaultWholesaleMinor == nil || *w.DefaultWholesaleMinor != 40 {
+		t.Fatalf("default offer %+v", w)
+	}
+	if m := find(list, f.plan.ID); m == nil || !m.Custom || m.WholesaleMinor != 100 || m.DefaultWholesaleMinor != nil {
+		t.Fatalf("own price without a default %+v", m)
+	}
+	cust := f.activeCustomer(rp)
+	if _, err := f.svc.SellTerm(f.ctx, rp, cust, weekly.ID); err != nil {
+		t.Fatal(err)
+	}
+	bal := func() int64 {
+		me, err := f.svc.Me(f.ctx, rp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return me.BalanceMinor
+	}
+	if b := bal(); b != 960 {
+		t.Fatalf("balance after a sale at the default: %d", b)
+	}
+
+	// The reseller's own price overrides the default.
+	if _, err := f.svc.SetPlan(f.ctx, f.boss, r.ID, weekly.ID, 30, nil); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = f.svc.AdminPlans(f.ctx, f.boss, r.ID)
+	if w := find(list, weekly.ID); w == nil || !w.Custom || w.WholesaleMinor != 30 || w.RetailMinor != nil || *w.DefaultWholesaleMinor != 40 {
+		t.Fatalf("override %+v", w)
+	}
+	if _, err := f.svc.SellTerm(f.ctx, rp, cust, weekly.ID); err != nil {
+		t.Fatal(err)
+	}
+	if b := bal(); b != 930 {
+		t.Fatalf("balance after a sale at the own price: %d", b)
+	}
+
+	// Changing the plan's default does not touch the override.
+	if _, err := ps.Update(f.ctx, f.boss, weekly.ID, plans.Fields{ResellerPrices: &[]plans.ResellerPrice{{Currency: "BDT", WholesaleMinor: 45}}}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = f.svc.Plans(f.ctx, rp)
+	if w := find(list, weekly.ID); w.WholesaleMinor != 30 || *w.DefaultWholesaleMinor != 45 {
+		t.Fatalf("override after a default change %+v", w)
+	}
+
+	// Removing the override returns to the default; removing a price with no
+	// default stops the offer.
+	if err := f.svc.RemovePlan(f.ctx, f.boss, r.ID, weekly.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.RemovePlan(f.ctx, f.boss, r.ID, f.plan.ID); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = f.svc.Plans(f.ctx, rp)
+	if w := find(list, weekly.ID); w == nil || w.Custom || w.WholesaleMinor != 45 {
+		t.Fatalf("after removing the override %+v", w)
+	}
+	if find(list, f.plan.ID) != nil {
+		t.Fatal("a plan without a default is still offered after its own price was removed")
+	}
+	if err := f.svc.RemovePlan(f.ctx, f.boss, r.ID, weekly.ID); !errors.Is(err, reseller.ErrPlanNotOffered) {
+		t.Fatalf("removing a missing own price: %v", err)
+	}
+
+	// Another currency's default does not apply; archived plans drop out.
+	usd, err := f.svc.Create(f.ctx, f.boss, f.user(), "Dollar shop", "USD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	usdList, _ := f.svc.AdminPlans(f.ctx, f.boss, usd.ID)
+	if w := find(usdList, weekly.ID); w != nil {
+		t.Fatalf("the USD default was removed by the BDT-only update, still offered: %+v", w)
+	}
+	archived := plans.StatusArchived
+	if _, err := ps.Update(f.ctx, f.boss, weekly.ID, plans.Fields{Status: &archived}); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = f.svc.Plans(f.ctx, rp)
+	if find(list, weekly.ID) != nil {
+		t.Fatal("an archived plan is still offered at its default")
+	}
+	if _, err := f.svc.SellTerm(f.ctx, rp, cust, weekly.ID); !errors.Is(err, reseller.ErrPlanNotOffered) {
+		t.Fatalf("selling an archived default: %v", err)
+	}
+	f.reconciled()
+
+	// Validation of the defaults.
+	for _, bad := range [][]plans.ResellerPrice{
+		{{Currency: "TAKA", WholesaleMinor: 1}},
+		{{Currency: "BDT", WholesaleMinor: -1}},
+		{{Currency: "BDT", WholesaleMinor: 50, RetailMinor: ptr(int64(49))}},
+		{{Currency: "BDT", WholesaleMinor: 1}, {Currency: "bdt", WholesaleMinor: 2}},
+	} {
+		if _, err := ps.Update(f.ctx, f.boss, f.plan.ID, plans.Fields{ResellerPrices: &bad}); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

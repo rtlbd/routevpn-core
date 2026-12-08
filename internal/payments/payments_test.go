@@ -672,3 +672,107 @@ func TestHeldPaymentsAreReturnedAndProviderDataValidated(t *testing.T) {
 		t.Fatalf("reconcile after tampering: %+v %v", d, err)
 	}
 }
+
+// A customer's own price (00027) replaces the plan's on every invoice issued
+// to them, in checkout and in payments recorded by staff, and only for them.
+func TestCustomerPrices(t *testing.T) {
+	f := newFixture(t, true)
+	support := f.staff(admin.RoleSupport)
+	cust, other := f.customer(), f.customer()
+
+	// Permissions: plans:read to list, plans:write to change.
+	if _, err := f.svc.SetCustomerPrice(f.ctx, support, cust.UserID, f.plan.ID, "BDT", 25000); !errors.Is(err, payments.ErrForbidden) {
+		t.Fatalf("support set: %v", err)
+	}
+	if _, err := f.svc.CustomerPrices(f.ctx, cust, cust.UserID); !errors.Is(err, payments.ErrForbidden) {
+		t.Fatalf("customer list: %v", err)
+	}
+	// Validation and unknown targets.
+	for _, tc := range []struct {
+		user, plan uuid.UUID
+		cur        string
+		amount     int64
+		want       error
+	}{
+		{cust.UserID, f.plan.ID, "TAKA", 1, billing.ErrInvalidCurrency},
+		{cust.UserID, f.plan.ID, "BDT", -1, billing.ErrInvalidAmount},
+		{uuid.New(), f.plan.ID, "BDT", 1, billing.ErrUserNotFound},
+		{cust.UserID, uuid.New(), "BDT", 1, billing.ErrPlanNotFound},
+	} {
+		if _, err := f.svc.SetCustomerPrice(f.ctx, f.boss, tc.user, tc.plan, tc.cur, tc.amount); !errors.Is(err, tc.want) {
+			t.Errorf("%+v: %v", tc, err)
+		}
+	}
+
+	list, err := f.svc.SetCustomerPrice(f.ctx, f.boss, cust.UserID, f.plan.ID, "bdt", 25000)
+	if err != nil || len(list) != 1 || list[0].AmountMinor != 25000 || list[0].Currency != "BDT" || list[0].DefaultMinor == nil ||
+		*list[0].DefaultMinor != 30000 || list[0].UpdatedBy == nil || *list[0].UpdatedBy != f.boss.UserID {
+		t.Fatalf("set: %+v %v", list, err)
+	}
+	// Changing it again updates the same row.
+	if list, err = f.svc.SetCustomerPrice(f.ctx, f.boss, cust.UserID, f.plan.ID, "BDT", 24000); err != nil || len(list) != 1 || list[0].AmountMinor != 24000 {
+		t.Fatalf("change: %+v %v", list, err)
+	}
+	if mine, err := f.svc.MyPrices(f.ctx, cust); err != nil || len(mine) != 1 || mine[0].AmountMinor != 24000 {
+		t.Fatalf("own prices: %+v %v", mine, err)
+	}
+	if mine, _ := f.svc.MyPrices(f.ctx, other); len(mine) != 0 {
+		t.Fatalf("another customer sees prices: %+v", mine)
+	}
+
+	// Checkout and a staff-recorded payment use it; another customer and
+	// another currency do not.
+	pay, err := f.svc.Checkout(f.ctx, cust, f.plan.ID, "BDT", "")
+	if err != nil || pay.AmountMinor != 24000 {
+		t.Fatalf("checkout at the own price: %+v %v", pay, err)
+	}
+	if p2, err := f.svc.Checkout(f.ctx, other, f.plan.ID, "BDT", ""); err != nil || p2.AmountMinor != 30000 {
+		t.Fatalf("another customer's checkout: %+v %v", p2, err)
+	}
+	if p3, err := f.svc.Checkout(f.ctx, cust, f.plan.ID, "USD", ""); err != nil || p3.AmountMinor != 299 {
+		t.Fatalf("another currency: %+v %v", p3, err)
+	}
+	manual := f.customer()
+	if _, err := f.svc.SetCustomerPrice(f.ctx, f.boss, manual.UserID, f.plan.ID, "BDT", 20000); err != nil {
+		t.Fatal(err)
+	}
+	mp, err := f.svc.RecordManual(f.ctx, f.boss, manual.UserID, f.plan.ID, "BDT", "bank-own", "")
+	if err != nil || *mp.ReceivedMinor != 20000 || mp.AmountMinor != 20000 {
+		t.Fatalf("manual at the own price: %+v %v", mp, err)
+	}
+	var invTotal int64
+	if err := f.pool.QueryRow(f.ctx, `SELECT i.total_minor FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id
+		WHERE i.user_id = $1 AND l.unit_minor = 20000`, manual.UserID).Scan(&invTotal); err != nil || invTotal != 20000 {
+		t.Fatalf("invoice: %d %v", invTotal, err)
+	}
+
+	// Removing it restores the plan's price; the invoice already issued keeps its amount.
+	if err := f.svc.DeleteCustomerPrice(f.ctx, support, cust.UserID, f.plan.ID, "BDT"); !errors.Is(err, payments.ErrForbidden) {
+		t.Fatalf("support delete: %v", err)
+	}
+	if err := f.svc.DeleteCustomerPrice(f.ctx, f.boss, cust.UserID, f.plan.ID, "BDT"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DeleteCustomerPrice(f.ctx, f.boss, cust.UserID, f.plan.ID, "BDT"); !errors.Is(err, billing.ErrPriceNotFound) {
+		t.Fatalf("delete twice: %v", err)
+	}
+	if got := f.payment(pay.ID); got.AmountMinor != 24000 {
+		t.Fatalf("issued payment changed: %d", got.AmountMinor)
+	}
+	if list, _ := f.svc.CustomerPrices(f.ctx, f.boss, cust.UserID); len(list) != 0 {
+		t.Fatalf("after delete: %+v", list)
+	}
+
+	// A free own price cannot be checked out (free plans are granted).
+	if _, err := f.svc.SetCustomerPrice(f.ctx, f.boss, other.UserID, f.plan.ID, "USD", 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Checkout(f.ctx, other, f.plan.ID, "USD", ""); !errors.Is(err, payments.ErrPlanUnavailable) {
+		t.Fatalf("free own price at checkout: %v", err)
+	}
+
+	// Audited.
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE action IN ('admin.customer_price_set', 'admin.customer_price_removed')`); n != 5 {
+		t.Fatalf("audit entries: %d", n)
+	}
+}

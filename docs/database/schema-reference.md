@@ -1870,3 +1870,36 @@ File: `migrations/00026_signin_notices.sql`. Design:
 `notifications_template_valid` also allows `new_sign_in` and
 `refresh_token_reused`. Down deletes those notifications and restores the
 constraint.
+
+## 00027_pricing
+
+File: `migrations/00027_pricing.sql`. Design: [pricing.md](../modules/pricing.md).
+
+### `plan_reseller_prices`
+
+The default price every reseller with a wallet in `currency` pays for the plan.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `plan_id` | uuid | no | | PK (with `currency`); FK `plans` **CASCADE** |
+| `currency` | text | no | | `^[A-Z]{3}$` |
+| `wholesale_minor` | bigint | no | | 0 … 10^12 |
+| `retail_minor` | bigint | yes | | Suggested retail; at least `wholesale_minor` |
+
+### `customer_plan_prices`
+
+A customer's own price for a plan, used by every invoice issued to them.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `user_id` | uuid | no | | PK (with `plan_id`, `currency`); FK `users` **CASCADE** |
+| `plan_id` | uuid | no | | FK `plans` **CASCADE**; index `customer_plan_prices_plan_idx` |
+| `currency` | text | no | | `^[A-Z]{3}$` |
+| `amount_minor` | bigint | no | | 0 … 10^12 |
+| `updated_at` | timestamptz | no | `now()` | |
+| `updated_by` | uuid | yes | | FK `users` **SET NULL**; index `customer_plan_prices_updated_by_idx` |
+
+`reseller_plans` (00016) is unchanged; since 00027 a row is the reseller's
+own price, overriding `plan_reseller_prices`.
+
+Down: drops both tables.
