@@ -48,10 +48,14 @@ function Authed() {
   }
   return <Outlet />;
 }
-const home = createRoute({ getParentRoute: () => authed, path: "/", component: Home });
+// "/" is the public home page; a signed-in visitor goes to their area.
+const Landing = lazyRouteComponent(() => import("@/pages/Landing"));
+const home = createRoute({ getParentRoute: () => root, path: "/", component: Home });
 function Home() {
-  const { isStaff } = useAuth();
-  return <Navigate to={isStaff ? "/admin" : "/app"} />;
+  const { status, isStaff } = useAuth();
+  if (status === "booting") return <Splash />;
+  if (status === "signed-in") return <Navigate to={isStaff ? "/admin" : "/app"} />;
+  return <Landing />;
 }
 
 // Customer area.
@@ -98,10 +102,10 @@ const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, adm
 
 const tree = root.addChildren([
   guest.addChildren([login, register, forgot]),
+  home,
   reset,
   verify,
   authed.addChildren([
-    home,
     app.addChildren([...appRoutes]),
     reseller.addChildren([...resellerRoutes]),
     admin.addChildren([...adminRoutes]),
