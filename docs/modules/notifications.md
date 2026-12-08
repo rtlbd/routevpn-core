@@ -27,6 +27,8 @@
 | `subscription_expiring` | 7 days and 1 day before the end, except with a scheduled cancellation |
 | `password_changed` | password change, or reset with a reset link (not an invitation) |
 | `mfa_enabled`, `mfa_disabled` | 2FA turned on or off |
+| `new_sign_in` | a session starts from a device or network the account has not used in 90 days (00026; [auth.md](auth.md#security-notices)) |
+| `refresh_token_reused` | a rotated refresh token is presented again and its session is revoked (00026) |
 
 ## Delivery
 

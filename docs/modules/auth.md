@@ -104,7 +104,23 @@ Exactly one of several concurrent refreshes with the same token succeeds
 (tested with 10 goroutines). Reuse after the window means either the client or
 an attacker holds a copy that should not exist; revoking the session signs both
 out. The 2-second window trades a little detection precision for not logging
-out users whose client retried a request whose response was lost.
+out users whose client retried a request whose response was lost. The owner
+is e-mailed once for the revoked session (`refresh_token_reused`).
+
+### Security notices
+
+E-mails to the account owner (internal/notifications), recorded in the
+transaction of the event:
+- `password_changed`, `mfa_enabled`, `mfa_disabled` (Phase 6);
+- `refresh_token_reused`: a session was revoked for refresh-token reuse
+  (dedup key: the session);
+- `new_sign_in`: a session started (password, or password and second
+  factor) with a user agent and network unlike every session of the
+  account started in the last 90 days. The network is the /24 (IPv4) or
+  /48 (IPv6) of the client address; an unknown address compares the user
+  agent only. The account's first session is not noticed. The e-mail names
+  the address and the user agent. A changed browser version counts as a new
+  device. Test: `TestNewSignInNotices`.
 
 ### Per-request authentication
 

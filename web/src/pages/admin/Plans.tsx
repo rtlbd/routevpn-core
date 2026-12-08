@@ -43,6 +43,7 @@ export default function Plans() {
             { key: "data", header: t("admin.data"), numeric: true, cell: (p) => (p.bandwidth_limit_bytes ? bytes(p.bandwidth_limit_bytes) : "∞") },
             { key: "tier", header: t("adminPlans.tier"), cell: (p) => p.tier },
             { key: "price", header: t("adminPlans.price"), numeric: true, cell: (p) => p.prices.map((x) => money(x.amount_minor, x.currency)).join(" · ") || "—" },
+            { key: "rprice", header: t("adminPlans.resellerPrice"), numeric: true, cell: (p) => p.reseller_prices.map((x) => money(x.wholesale_minor, x.currency)).join(" · ") || "—" },
             { key: "s", header: t("common.status"), cell: (p) => <Status value={p.status} /> },
           ]}
           empty={<Empty title={t("plans.none")} />}
@@ -58,6 +59,9 @@ function PlanEditor({ plan, onClose }: { plan: Schemas["Plan"] | null; onClose: 
   const qc = useQueryClient();
   const toast = useToast();
   const price = plan?.prices[0];
+  const cur0 = price?.currency ?? "BDT";
+  const rprice = plan?.reseller_prices.find((x) => x.currency === cur0);
+  const digits = (c: string) => new Intl.NumberFormat("en", { style: "currency", currency: c }).resolvedOptions().maximumFractionDigits ?? 2;
   const [f, setF] = useState({
     code: plan?.code ?? "",
     name: plan?.name ?? "",
@@ -68,7 +72,9 @@ function PlanEditor({ plan, onClose }: { plan: Schemas["Plan"] | null; onClose: 
     tier: plan?.tier ?? "standard",
     regions: plan?.allowed_regions.join(", ") ?? "",
     currency: price?.currency ?? "BDT",
-    amount: price ? String(price.amount_minor / 100) : "",
+    amount: price ? String(price.amount_minor / 10 ** digits(cur0)) : "",
+    wholesale: rprice ? String(rprice.wholesale_minor / 10 ** digits(cur0)) : "",
+    retail: rprice?.retail_minor != null ? String(rprice.retail_minor / 10 ** digits(cur0)) : "",
     public: plan?.public ?? true,
     sort: String(plan?.sort_order ?? 0),
   });
@@ -82,6 +88,9 @@ function PlanEditor({ plan, onClose }: { plan: Schemas["Plan"] | null; onClose: 
     tier: f.tier.trim(),
     allowed_regions: f.regions.split(/[\s,]+/).map((x) => x.trim().toLowerCase()).filter(Boolean),
     prices: f.amount ? [{ currency: f.currency.toUpperCase(), amount_minor: toMinor(f.amount, f.currency.toUpperCase()) }] : [],
+    reseller_prices: f.wholesale
+      ? [{ currency: f.currency.toUpperCase(), wholesale_minor: toMinor(f.wholesale, f.currency.toUpperCase()), retail_minor: f.retail ? toMinor(f.retail, f.currency.toUpperCase()) : null }]
+      : [],
     public: f.public,
     sort_order: Number(f.sort),
   });
@@ -138,7 +147,15 @@ function PlanEditor({ plan, onClose }: { plan: Schemas["Plan"] | null; onClose: 
         </Field>
         <div className="grid grid-cols-[6rem_1fr] gap-3">
           <Field label={t("adminPlans.currency")}>{(p) => <Input {...p} value={f.currency} onChange={set("currency")} maxLength={3} className="font-mono uppercase" />}</Field>
-          <Field label={t("adminPlans.price")} error={fe.prices}>{(p) => <Input {...p} type="number" min={0} step="0.01" value={f.amount} onChange={set("amount")} />}</Field>
+          <Field label={t("adminPlans.customerPrice")} error={fe.prices}>{(p) => <Input {...p} type="number" min={0} step="0.01" value={f.amount} onChange={set("amount")} />}</Field>
+        </div>
+        <div className="grid grid-cols-2 gap-3 sm:col-span-2">
+          <Field label={t("adminPlans.resellerPrice")} hint={t("adminPlans.resellerPriceHint")} error={fe.reseller_prices}>
+            {(p) => <Input {...p} type="number" min={0} step="0.01" value={f.wholesale} onChange={set("wholesale")} />}
+          </Field>
+          <Field label={t("adminPlans.resellerRetail")} hint={t("adminRes.retailHint")}>
+            {(p) => <Input {...p} type="number" min={0} step="0.01" value={f.retail} onChange={set("retail")} disabled={!f.wholesale} />}
+          </Field>
         </div>
         <Field label={t("adminPlans.sort")} hint={t("adminPlans.sortHint")}>
           {(p) => <Input {...p} type="number" value={f.sort} onChange={set("sort")} />}

@@ -479,6 +479,20 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/profile/prices:
+    get:
+      tags: [Profile]
+      operationId: listOwnPrices
+      summary: The caller's own prices
+      description: Plans for which the caller has their own price (set by staff); every other plan costs its catalogue price.
+      responses:
+        "200":
+          description: Prices.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerPriceList" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
   /api/v1/profile/sessions:
     get:
       tags: [Profile]
@@ -3890,9 +3904,9 @@ paths:
     put:
       tags: [Admin]
       operationId: adminSetResellerPlan
-      summary: Offer a plan to a reseller
+      summary: Set a reseller's own price for a plan
       description: |
-        Permission: `resellers:write`. Sets the wholesale price (in the wallet's currency) and an optional suggested retail price (at least the wholesale price). The plan must be active.
+        Permission: `resellers:write`. Sets the reseller's own wholesale price (in the wallet's currency) and an optional suggested retail price (at least the wholesale price), overriding the plan's default reseller price; a plan without a default is offered to this reseller only. The plan must be active.
       requestBody:
         required: true
         content:
@@ -3925,9 +3939,9 @@ paths:
     delete:
       tags: [Admin]
       operationId: adminRemoveResellerPlan
-      summary: Stop offering a plan
+      summary: Remove a reseller's own price
       description: |
-        Permission: `resellers:write`.
+        Permission: `resellers:write`. The plan's default reseller price applies again; without one, the reseller can no longer sell the plan.
       responses:
         "204":
           description: Removed.
@@ -3961,6 +3975,75 @@ paths:
                     type: array
                     items: { $ref: "#/components/schemas/Customer" }
                   meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/prices:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminCustomerPrices
+      summary: A customer's own prices
+      description: |
+        Permission: `plans:read`. A customer's own price overrides the plan's price for every invoice issued to them (their checkout and payments recorded by staff). Invoices already issued keep their amounts.
+      responses:
+        "200":
+          description: Prices.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerPriceList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/users/{userID}/prices/{planID}:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+      - { name: planID, in: path, required: true, schema: { type: string, format: uuid } }
+    put:
+      tags: [Admin]
+      operationId: adminSetCustomerPrice
+      summary: Set a customer's own price for a plan
+      description: |
+        Permission: `plans:write`. Creates or changes the price; audited as `admin.customer_price_set`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [currency, amount_minor]
+              properties:
+                currency: { type: string, pattern: "^[A-Z]{3}$", examples: [BDT] }
+                amount_minor: { type: integer, minimum: 0, maximum: 1000000000000 }
+      responses:
+        "200":
+          description: The customer's prices after the change.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CustomerPriceList" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteCustomerPrice
+      summary: Remove a customer's own price
+      description: |
+        Permission: `plans:write`. The plan's price applies again; audited as `admin.customer_price_removed`.
+      parameters:
+        - { name: currency, in: query, required: true, schema: { type: string, pattern: "^[A-Z]{3}$" } }
+      responses:
+        "204": { description: Removed. }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
@@ -4300,15 +4383,18 @@ components:
     ResellerPlan:
       type: object
       additionalProperties: false
-      required: [plan_id, plan_code, plan_name, duration_days, plan_status, wholesale_minor, retail_minor]
+      required: [plan_id, plan_code, plan_name, duration_days, plan_status, wholesale_minor, retail_minor, custom, default_wholesale_minor, default_retail_minor]
       properties:
         plan_id: { type: string, format: uuid }
         plan_code: { type: string }
         plan_name: { type: string }
         duration_days: { type: integer }
         plan_status: { type: string, enum: [active, archived] }
-        wholesale_minor: { type: integer }
+        wholesale_minor: { type: integer, description: The effective price (the reseller's own, else the plan's default). }
         retail_minor: { type: [integer, "null"] }
+        custom: { type: boolean, description: The reseller has its own price for the plan. }
+        default_wholesale_minor: { type: [integer, "null"], description: The plan's default reseller price in the wallet's currency (null when none). }
+        default_retail_minor: { type: [integer, "null"] }
     WalletTransaction:
       type: object
       additionalProperties: false
@@ -4392,7 +4478,7 @@ components:
       required: [id, template, channel, data, status, created_at, sent_at, read_at]
       properties:
         id: { type: string, format: uuid }
-        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, voucher_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled] }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, voucher_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused] }
         channel: { type: string, enum: [email, push] }
         data:
           type: object
@@ -4778,6 +4864,38 @@ components:
         currency: { type: string, pattern: "^[A-Z]{3}$", description: ISO 4217 code (input is upper-cased)., examples: [USD] }
         amount_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: Amount in the currency's minor unit (cents, paisa). Never a float., examples: [499] }
 
+    ResellerPriceItem:
+      type: object
+      additionalProperties: false
+      required: [currency, wholesale_minor]
+      properties:
+        currency: { type: string, pattern: "^[A-Z]{3}$", description: ISO 4217 code (input is upper-cased)., examples: [BDT] }
+        wholesale_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: What a reseller pays, in minor units. }
+        retail_minor: { type: [integer, "null"], minimum: 0, maximum: 1000000000000, description: Suggested retail price (at least the wholesale price). }
+
+    CustomerPrice:
+      type: object
+      additionalProperties: false
+      required: [plan_id, plan_code, plan_name, currency, amount_minor, default_minor, updated_at, updated_by]
+      properties:
+        plan_id: { type: string, format: uuid }
+        plan_code: { type: string }
+        plan_name: { type: string }
+        currency: { type: string }
+        amount_minor: { type: integer, description: The customer's own price. }
+        default_minor: { type: [integer, "null"], description: The plan's price in the currency (null when it has none). }
+        updated_at: { type: string, format: date-time }
+        updated_by: { type: [string, "null"], format: uuid }
+
+    CustomerPriceList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/CustomerPrice" }
+        meta: { $ref: "#/components/schemas/Meta" }
+
     RegionCode:
       type: string
       pattern: "^[a-z]{2}(-[a-z0-9]{1,16})?$"
@@ -4809,7 +4927,7 @@ components:
     Plan:
       type: object
       additionalProperties: false
-      required: [id, code, name, description, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, prices, status, public, sort_order, archived_at, created_at, updated_at]
+      required: [id, code, name, description, duration_days, device_limit, bandwidth_limit_bytes, tier, allowed_regions, prices, reseller_prices, status, public, sort_order, archived_at, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         code: { type: string }
@@ -4824,7 +4942,12 @@ components:
           items: { $ref: "#/components/schemas/RegionCode" }
         prices:
           type: array
+          description: The customer price per currency. A customer's own price (`/api/v1/admin/users/{userID}/prices`) overrides it.
           items: { $ref: "#/components/schemas/PriceItem" }
+        reseller_prices:
+          type: array
+          description: The default reseller price per currency. Every reseller whose wallet is in that currency may sell the plan at it; a reseller's own price (`PUT /api/v1/admin/resellers/{resellerID}/plans/{planID}`) overrides it.
+          items: { $ref: "#/components/schemas/ResellerPriceItem" }
         status: { type: string, enum: [active, archived] }
         public: { type: boolean, description: Listed in the public catalogue (when active). }
         sort_order: { type: integer }
@@ -4861,6 +4984,11 @@ components:
           type: array
           maxItems: 20
           items: { $ref: "#/components/schemas/PriceItem" }
+        reseller_prices:
+          type: array
+          maxItems: 20
+          description: Default reseller prices; replaces the list.
+          items: { $ref: "#/components/schemas/ResellerPriceItem" }
 
     PlanPatch:
       type: object
@@ -4884,6 +5012,11 @@ components:
           maxItems: 20
           description: Replaces the whole price list.
           items: { $ref: "#/components/schemas/PriceItem" }
+        reseller_prices:
+          type: array
+          maxItems: 20
+          description: Default reseller prices; replaces the list.
+          items: { $ref: "#/components/schemas/ResellerPriceItem" }
         status: { type: string, enum: [active, archived] }
 
     SubscriptionStatus:

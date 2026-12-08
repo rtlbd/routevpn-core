@@ -326,6 +326,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profile/prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's own prices
+         * @description Plans for which the caller has their own price (set by staff); every other plan costs its catalogue price.
+         */
+        get: operations["listOwnPrices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profile/sessions": {
         parameters: {
             query?: never;
@@ -2612,14 +2632,14 @@ export interface paths {
         };
         get?: never;
         /**
-         * Offer a plan to a reseller
-         * @description Permission: `resellers:write`. Sets the wholesale price (in the wallet's currency) and an optional suggested retail price (at least the wholesale price). The plan must be active.
+         * Set a reseller's own price for a plan
+         * @description Permission: `resellers:write`. Sets the reseller's own wholesale price (in the wallet's currency) and an optional suggested retail price (at least the wholesale price), overriding the plan's default reseller price; a plan without a default is offered to this reseller only. The plan must be active.
          */
         put: operations["adminSetResellerPlan"];
         post?: never;
         /**
-         * Stop offering a plan
-         * @description Permission: `resellers:write`.
+         * Remove a reseller's own price
+         * @description Permission: `resellers:write`. The plan's default reseller price applies again; without one, the reseller can no longer sell the plan.
          */
         delete: operations["adminRemoveResellerPlan"];
         options?: never;
@@ -2644,6 +2664,55 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/prices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * A customer's own prices
+         * @description Permission: `plans:read`. A customer's own price overrides the plan's price for every invoice issued to them (their checkout and payments recorded by staff). Invoices already issued keep their amounts.
+         */
+        get: operations["adminCustomerPrices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/prices/{planID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+                planID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set a customer's own price for a plan
+         * @description Permission: `plans:write`. Creates or changes the price; audited as `admin.customer_price_set`.
+         */
+        put: operations["adminSetCustomerPrice"];
+        post?: never;
+        /**
+         * Remove a customer's own price
+         * @description Permission: `plans:write`. The plan's price applies again; audited as `admin.customer_price_removed`.
+         */
+        delete: operations["adminDeleteCustomerPrice"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2836,8 +2905,14 @@ export interface components {
             duration_days: number;
             /** @enum {string} */
             plan_status: "active" | "archived";
+            /** @description The effective price (the reseller's own */
             wholesale_minor: number;
             retail_minor: number | null;
+            /** @description The reseller has its own price for the plan. */
+            custom: boolean;
+            /** @description The plan's default reseller price in the wallet's currency (null when none). */
+            default_wholesale_minor: number | null;
+            default_retail_minor: number | null;
         };
         WalletTransaction: {
             id: number;
@@ -2915,7 +2990,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "voucher_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "voucher_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -3199,6 +3274,36 @@ export interface components {
              */
             amount_minor: number;
         };
+        ResellerPriceItem: {
+            /**
+             * @description ISO 4217 code (input is upper-cased).
+             * @example BDT
+             */
+            currency: string;
+            /** @description What a reseller pays */
+            wholesale_minor: number;
+            /** @description Suggested retail price (at least the wholesale price). */
+            retail_minor?: number | null;
+        };
+        CustomerPrice: {
+            /** Format: uuid */
+            plan_id: string;
+            plan_code: string;
+            plan_name: string;
+            currency: string;
+            /** @description The customer's own price. */
+            amount_minor: number;
+            /** @description The plan's price in the currency (null when it has none). */
+            default_minor: number | null;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            updated_by: string | null;
+        };
+        CustomerPriceList: {
+            data: components["schemas"]["CustomerPrice"][];
+            meta?: components["schemas"]["Meta"];
+        };
         /**
          * @example sg
          * @example us-east
@@ -3231,7 +3336,10 @@ export interface components {
             bandwidth_limit_bytes: number | null;
             tier: string;
             allowed_regions: components["schemas"]["RegionCode"][];
+            /** @description The customer price per currency. A customer's own price (`/api/v1/admin/users/{userID}/prices`) overrides it. */
             prices: components["schemas"]["PriceItem"][];
+            /** @description The default reseller price per currency. Every reseller whose wallet is in that currency may sell the plan at it; a reseller's own price (`PUT /api/v1/admin/resellers/{resellerID}/plans/{planID}`) overrides it. */
+            reseller_prices: components["schemas"]["ResellerPriceItem"][];
             /** @enum {string} */
             status: "active" | "archived";
             /** @description Listed in the public catalogue (when active). */
@@ -3264,6 +3372,8 @@ export interface components {
             /** @default 0 */
             sort_order: number;
             prices?: components["schemas"]["PriceItem"][];
+            /** @description Default reseller prices; replaces the list. */
+            reseller_prices?: components["schemas"]["ResellerPriceItem"][];
         };
         PlanPatch: {
             name?: string;
@@ -3278,6 +3388,8 @@ export interface components {
             sort_order?: number;
             /** @description Replaces the whole price list. */
             prices?: components["schemas"]["PriceItem"][];
+            /** @description Default reseller prices; replaces the list. */
+            reseller_prices?: components["schemas"]["ResellerPriceItem"][];
             /** @enum {string} */
             status?: "active" | "archived";
         };
@@ -4746,6 +4858,27 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listOwnPrices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerPriceList"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
         };
     };
     listOwnSessions: {
@@ -8594,6 +8727,97 @@ export interface operations {
                         meta?: components["schemas"]["Meta"];
                     };
                 };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminCustomerPrices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Prices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerPriceList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    adminSetCustomerPrice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+                planID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example BDT */
+                    currency: string;
+                    amount_minor: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The customer's prices after the change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerPriceList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminDeleteCustomerPrice: {
+        parameters: {
+            query: {
+                currency: string;
+            };
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+                planID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];

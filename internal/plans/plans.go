@@ -63,6 +63,16 @@ type Price struct {
 	AmountMinor int64
 }
 
+// ResellerPrice is a plan's default price for resellers in one currency
+// (migration 00027): what any reseller whose wallet is in that currency
+// pays, unless the reseller has its own price for the plan.
+type ResellerPrice struct {
+	Currency       string
+	WholesaleMinor int64
+	// RetailMinor is a suggested retail price (nil: none).
+	RetailMinor *int64
+}
+
 // Plan is a sellable entitlement definition.
 type Plan struct {
 	ID                  uuid.UUID
@@ -79,6 +89,7 @@ type Plan struct {
 	SortOrder           int
 	ArchivedAt          *time.Time
 	Prices              []Price
+	ResellerPrices      []ResellerPrice
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
 }
@@ -103,6 +114,7 @@ type Fields struct {
 	AllowedRegions      *[]string
 	SortOrder           *int
 	Prices              *[]Price
+	ResellerPrices      *[]ResellerPrice
 	Status              *Status
 }
 
@@ -200,6 +212,30 @@ func (f *Fields) normalise() error {
 		slices.SortFunc(out, func(a, b Price) int { return strings.Compare(a.Currency, b.Currency) })
 		f.Prices = &out
 	}
+	if f.ResellerPrices != nil {
+		seen := map[string]bool{}
+		out := make([]ResellerPrice, 0, len(*f.ResellerPrices))
+		for _, p := range *f.ResellerPrices {
+			p.Currency = strings.ToUpper(cleanText(p.Currency))
+			switch {
+			case !currencyPattern.MatchString(p.Currency):
+				fe.add("reseller_prices", fmt.Sprintf("%q is not an ISO 4217 currency code", p.Currency))
+			case seen[p.Currency]:
+				fe.add("reseller_prices", fmt.Sprintf("currency %s appears twice", p.Currency))
+			case p.WholesaleMinor < 0 || p.WholesaleMinor > maxAmountMinor:
+				fe.add("reseller_prices", "wholesale_minor must be 0 to 1000000000000 (minor units)")
+			case p.RetailMinor != nil && (*p.RetailMinor < p.WholesaleMinor || *p.RetailMinor > maxAmountMinor):
+				fe.add("reseller_prices", "retail_minor must be at least wholesale_minor and at most 1000000000000")
+			}
+			seen[p.Currency] = true
+			out = append(out, p)
+		}
+		if len(out) > maxPrices {
+			fe.add("reseller_prices", fmt.Sprintf("must have at most %d entries", maxPrices))
+		}
+		slices.SortFunc(out, func(a, b ResellerPrice) int { return strings.Compare(a.Currency, b.Currency) })
+		f.ResellerPrices = &out
+	}
 	if f.Status != nil && *f.Status != StatusActive && *f.Status != StatusArchived {
 		fe.add("status", "must be active or archived")
 	}
@@ -237,6 +273,7 @@ func loadPrices(ctx context.Context, db database.DBTX, plans []*Plan) error {
 		ids[i] = p.ID
 		byID[p.ID] = p
 		p.Prices = []Price{}
+		p.ResellerPrices = []ResellerPrice{}
 	}
 	rows, err := db.Query(ctx, `SELECT plan_id, currency, amount_minor FROM plan_prices WHERE plan_id = ANY($1) ORDER BY currency`, ids)
 	if err != nil {
@@ -251,7 +288,24 @@ func loadPrices(ctx context.Context, db database.DBTX, plans []*Plan) error {
 		}
 		byID[id].Prices = append(byID[id].Prices, pr)
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rrows, err := db.Query(ctx, `SELECT plan_id, currency, wholesale_minor, retail_minor FROM plan_reseller_prices
+		WHERE plan_id = ANY($1) ORDER BY currency`, ids)
+	if err != nil {
+		return fmt.Errorf("plans: load reseller prices: %w", err)
+	}
+	defer rrows.Close()
+	for rrows.Next() {
+		var id uuid.UUID
+		var pr ResellerPrice
+		if err := rrows.Scan(&id, &pr.Currency, &pr.WholesaleMinor, &pr.RetailMinor); err != nil {
+			return fmt.Errorf("plans: scan reseller price: %w", err)
+		}
+		byID[id].ResellerPrices = append(byID[id].ResellerPrices, pr)
+	}
+	return rrows.Err()
 }
 
 // Get loads a plan with its prices.
@@ -284,6 +338,19 @@ func list(ctx context.Context, db database.DBTX, catalogueOnly bool) ([]*Plan, e
 		return nil, err
 	}
 	return out, loadPrices(ctx, db, out)
+}
+
+func setResellerPrices(ctx context.Context, tx pgx.Tx, id uuid.UUID, prices []ResellerPrice) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM plan_reseller_prices WHERE plan_id = $1`, id); err != nil {
+		return fmt.Errorf("plans: clear reseller prices: %w", err)
+	}
+	for _, p := range prices {
+		if _, err := tx.Exec(ctx, `INSERT INTO plan_reseller_prices (plan_id, currency, wholesale_minor, retail_minor) VALUES ($1, $2, $3, $4)`,
+			id, p.Currency, p.WholesaleMinor, p.RetailMinor); err != nil {
+			return fmt.Errorf("plans: insert reseller price: %w", err)
+		}
+	}
+	return nil
 }
 
 func setPrices(ctx context.Context, tx pgx.Tx, id uuid.UUID, prices []Price) error {
@@ -390,6 +457,11 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, code str
 				return err
 			}
 		}
+		if f.ResellerPrices != nil {
+			if err := setResellerPrices(ctx, tx, id, *f.ResellerPrices); err != nil {
+				return err
+			}
+		}
 		if out, err = Get(ctx, tx, id); err != nil {
 			return err
 		}
@@ -467,6 +539,9 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 	if f.Prices != nil {
 		add("prices")
 	}
+	if f.ResellerPrices != nil {
+		add("reseller_prices")
+	}
 	var out *Plan
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var exists bool
@@ -482,9 +557,16 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 				return fmt.Errorf("plans: update: %w", err)
 			}
 		}
-		if f.Prices != nil {
-			if err := setPrices(ctx, tx, id, *f.Prices); err != nil {
+		if f.ResellerPrices != nil {
+			if err := setResellerPrices(ctx, tx, id, *f.ResellerPrices); err != nil {
 				return err
+			}
+		}
+		if f.Prices != nil || f.ResellerPrices != nil {
+			if f.Prices != nil {
+				if err := setPrices(ctx, tx, id, *f.Prices); err != nil {
+					return err
+				}
 			}
 			if len(sets) == 0 {
 				// Prices live in another table; bump the plan's updated_at.

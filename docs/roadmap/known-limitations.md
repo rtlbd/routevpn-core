@@ -88,7 +88,6 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - Push is an interface without a provider, and nothing queues push
     notifications.
   - No user preferences or unsubscribe for non-security notices.
-  - No notice on new sign-ins or refresh-token reuse.
 
 ## Nodes (Phase 4)
 
@@ -221,8 +220,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - Small timing differences remain on `forgot-password` and on registration of
   an existing address (threat model A4).
 - Since Phase 6, password changes and resets and turning 2FA on or off are
-  e-mailed. New sign-ins and refresh-token reuse are not; audit entries are
-  written.
+  e-mailed; since migration 00026 also sign-ins from a new device or
+  network and refresh-token reuse
+  ([auth.md](../modules/auth.md#security-notices)). A browser update
+  changes the user agent, so it can trigger a new sign-in e-mail.
 - No WebAuthn/passkeys; TOTP only.
 - Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every enrolled authenticator.
   There is no key-rotation command for it yet (rotation would re-encrypt
