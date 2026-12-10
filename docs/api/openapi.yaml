@@ -72,6 +72,11 @@ tags:
     description: Traffic accounting and the plan's data limit.
   - name: Notifications
     description: Messages the service sent the user.
+  - name: Nodes
+    description: |
+      Endpoints a server being set up as a VPN node calls (ADR-0030): the setup
+      script, and with the node's enrolment token, its settings and the Agent
+      release.
   - name: Reseller
     description: |
       A reseller's own account: its prepaid wallet, plans, customers and
@@ -1910,6 +1915,168 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/nodes/setup:
+    post:
+      tags: [Admin]
+      operationId: adminSetupNode
+      summary: Create a node for the one-command setup
+      description: |
+        Permissions: `nodes:enrol` and `nodes:write` (ADR-0030). Creates the node
+        (pending enrolment, disabled), chooses a /16 IPv4 pool for its `default`
+        engine inside `NODE_SETUP_POOL_SUPERNET` (one no other node uses, while there
+        is one), issues an enrolment token, and returns the command to run on the
+        server. The command installs 3x-ui and the Agent, creates the AmneziaWG
+        inbound with the pool's subnet, opens the port, and enrols the node. With
+        `auto_enable` (the default) the worker then probes the node with a real
+        connection and enables it when the probe succeeds. Answers 503 while the
+        setup is not configured (`PUBLIC_URL`, `NODE_SETUP_CA_FILE`,
+        `NODE_SETUP_AGENT_DIR`). Does not accept `Idempotency-Key` (the response
+        holds a secret).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NodeSetupRequest" }
+      responses:
+        "201":
+          description: Node created.
+          headers:
+            Location: { schema: { type: string }, description: The node. }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/NodeSetup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/nodes/{nodeID}/setup-command:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminNodeSetupCommand
+      summary: Issue a new setup command for a node
+      description: |
+        Permission: `nodes:enrol`. A new enrolment token and setup command for a
+        node whose `default` engine has an IPv4 pool, for example after the
+        earlier token expired, or to set up a replacement server (re-enrolment).
+        The node's earlier unused token stops working. No request body; not
+        idempotent (the response holds a secret).
+      responses:
+        "201":
+          description: Command issued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/NodeSetup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/nodes/{nodeID}/probe:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    post:
+      tags: [Admin]
+      operationId: adminProbeNode
+      summary: Test a real connection through a node
+      description: |
+        Permission: `nodes:write`. Asks the worker to run the connection probe on
+        an enrolled node within seconds; the result appears in the node's `probe`.
+        Adding and removing the probe's peer resets the sessions of every client on
+        the node's inbound for about 15 s each time (ADR-0028), so prefer nodes
+        without customers. No request body.
+      responses:
+        "202":
+          description: Probe requested.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NodeEnvelope" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/node-setup/script:
+    get:
+      tags: [Nodes]
+      operationId: nodeSetupScript
+      summary: The node setup script
+      security: []
+      description: |
+        Public. The POSIX shell script the setup command runs as root on a new
+        server (ADR-0030). It holds the Core's public URL, its node gateway address
+        and its root CA certificate, nothing secret; the setup token is its argument.
+      responses:
+        "200":
+          description: The script.
+          content:
+            text/x-shellscript:
+              schema: { type: string }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/node-setup/manifest:
+    get:
+      tags: [Nodes]
+      operationId: nodeSetupManifest
+      summary: The settings of the node being set up
+      security: [{ nodeSetupToken: [] }]
+      description: |
+        The node's settings as `KEY=VALUE` lines: `NODE_ID`, `VPN_PORT`, `IPV4_POOL`
+        and `EXPIRES_AT`. Authorised by the node's enrolment token
+        (`Authorization: Bearer rvn_enrol_...`), which this does not consume.
+      responses:
+        "200":
+          description: The settings.
+          content:
+            text/plain:
+              schema: { type: string }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/node-setup/files/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [SHA256SUMS, install.sh, routevpn-agent.service, routevpn-agent-linux-amd64, routevpn-agent-linux-arm64]
+    get:
+      tags: [Nodes]
+      operationId: nodeSetupFile
+      summary: A file of the Agent release
+      security: [{ nodeSetupToken: [] }]
+      description: |
+        One file of the Agent release in `NODE_SETUP_AGENT_DIR`. Authorised by the
+        node's enrolment token, which this does not consume. Supports `Range`.
+      responses:
+        "200":
+          description: The file.
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/admin/nodes/{nodeID}/certificates:
     parameters:
@@ -4088,6 +4255,12 @@ components:
         Short-lived EdDSA-signed JWT access token from `POST /api/v1/auth/login`,
         `/auth/mfa/verify` or `/auth/refresh`. Send as
         `Authorization: Bearer <token>`. Treat it as opaque.
+    nodeSetupToken:
+      type: http
+      scheme: bearer
+      description: |
+        A node's enrolment token (`rvn_enrol_...`) from `POST /admin/nodes/setup`
+        or `POST /admin/nodes/{nodeID}/setup-command`, sent by the setup script.
 
   headers:
     X-Request-ID:
@@ -5289,7 +5462,7 @@ components:
     Node:
       type: object
       additionalProperties: false
-      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, tiers, engine, engines, created_by, created_at, updated_at]
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, tiers, engine, engines, auto_enable, probe, created_by, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -5329,9 +5502,77 @@ components:
           type: array
           description: Every engine the Agent reported, withdrawn ones included, by engine ID.
           items: { $ref: "#/components/schemas/NodeEngine" }
+        auto_enable:
+          type: boolean
+          description: |
+            Set for a node created with `POST /admin/nodes/setup` and auto-enable:
+            the Core enables it once its Agent is healthy and a connection probe
+            succeeds (ADR-0030). Changing the administrative state by hand clears it.
+        probe: { $ref: "#/components/schemas/NodeProbe" }
         created_by: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+    NodeProbe:
+      type: object
+      additionalProperties: false
+      description: |
+        The connection probe (ADR-0030): the Core adds a temporary peer to the node,
+        connects to the node's public endpoint with a real AmneziaWG tunnel, sends
+        an HTTP request through it, and removes the peer.
+      required: [requested_at, next_at, consecutive_failures, last]
+      properties:
+        requested_at: { type: [string, "null"], format: date-time, description: Set while an operator's probe request waits for the worker. }
+        next_at: { type: [string, "null"], format: date-time, description: When a node waiting to be enabled is probed again after a failure. }
+        consecutive_failures: { type: integer, minimum: 0 }
+        last:
+          oneOf:
+            - { $ref: "#/components/schemas/NodeProbeResult" }
+            - { type: "null" }
+    NodeProbeResult:
+      type: object
+      additionalProperties: false
+      required: [at, ok, stage, error, duration_ms]
+      properties:
+        at: { type: string, format: date-time }
+        ok: { type: boolean }
+        stage:
+          type: string
+          enum: [prepare, add_peer, handshake, traffic, done]
+          description: "`done` when the probe succeeded; otherwise the stage that failed."
+        error: { type: [string, "null"], maxLength: 500 }
+        duration_ms: { type: integer, minimum: 0 }
+    NodeSetupRequest:
+      type: object
+      additionalProperties: false
+      required: [name, country_code, city, region_code, public_host]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        country_code: { type: string, pattern: "^[A-Z]{2}$" }
+        city: { type: string, minLength: 1, maxLength: 100 }
+        region_code: { type: string }
+        public_host: { type: string, description: The address customers' clients dial (public IP or DNS name). }
+        vpn_port: { type: integer, minimum: 1, maximum: 65535, default: 51820 }
+        max_peers: { type: integer, minimum: 1, maximum: 20000, default: 1000 }
+        bandwidth_mbps: { type: integer, minimum: 1, maximum: 1000000, default: 1000 }
+        tiers: { type: array, items: { type: string } }
+        auto_enable: { type: boolean, default: true, description: Enable the node after a successful connection probe. }
+    NodeSetup:
+      type: object
+      additionalProperties: false
+      required: [node, ipv4_pool, token, expires_at, command]
+      properties:
+        node: { $ref: "#/components/schemas/Node" }
+        ipv4_pool: { type: string, description: "The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet." }
+        token:
+          type: string
+          pattern: "^rvn_enrol_[A-Za-z0-9_-]{43}$"
+          description: The node's enrolment token (single use, one hour). Secret; shown only here.
+        expires_at: { type: string, format: date-time }
+        command:
+          type: string
+          description: |
+            The command to run on the new server (root, Linux with systemd, amd64 or
+            arm64): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
     NodeEngine:
       type: object
       additionalProperties: false

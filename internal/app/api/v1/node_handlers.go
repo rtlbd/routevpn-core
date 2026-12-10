@@ -61,11 +61,39 @@ type nodeView struct {
 	Tiers                   []string              `json:"tiers"`
 	// Engine is the "default" engine (kept for clients of a single engine);
 	// Engines lists every engine, withdrawn ones included.
-	Engine    *engineView  `json:"engine"`
-	Engines   []engineView `json:"engines"`
-	CreatedBy *uuid.UUID   `json:"created_by"`
-	CreatedAt time.Time    `json:"created_at"`
-	UpdatedAt time.Time    `json:"updated_at"`
+	Engine  *engineView  `json:"engine"`
+	Engines []engineView `json:"engines"`
+	// AutoEnable: the worker enables the node after a successful
+	// connection probe (ADR-0030).
+	AutoEnable bool          `json:"auto_enable"`
+	Probe      nodeProbeView `json:"probe"`
+	CreatedBy  *uuid.UUID    `json:"created_by"`
+	CreatedAt  time.Time     `json:"created_at"`
+	UpdatedAt  time.Time     `json:"updated_at"`
+}
+
+// nodeProbeView is the state of the node's connection probe.
+type nodeProbeView struct {
+	RequestedAt *time.Time           `json:"requested_at"`
+	NextAt      *time.Time           `json:"next_at"`
+	Failures    int                  `json:"consecutive_failures"`
+	Last        *nodeProbeResultView `json:"last"`
+}
+
+type nodeProbeResultView struct {
+	At         time.Time `json:"at"`
+	OK         bool      `json:"ok"`
+	Stage      string    `json:"stage"`
+	Error      *string   `json:"error"`
+	DurationMS int64     `json:"duration_ms"`
+}
+
+func newNodeProbeView(p nodes.ProbeStatus) nodeProbeView {
+	v := nodeProbeView{RequestedAt: p.RequestedAt, NextAt: p.NextAt, Failures: p.Failures}
+	if l := p.Last; l != nil {
+		v.Last = &nodeProbeResultView{At: l.At, OK: l.OK, Stage: l.Stage, Error: l.Error, DurationMS: l.Duration.Milliseconds()}
+	}
+	return v
 }
 
 func newNodeView(n *nodes.Node) nodeView {
@@ -76,6 +104,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		Health: n.Status.Health, HealthReason: n.Status.HealthReason, HealthChangedAt: n.Status.HealthChangedAt,
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
+		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n.Status.Probe),
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {
 		hv := newHeartbeatView(*n.Latest)

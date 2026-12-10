@@ -9,6 +9,9 @@ Decision records: [ADR-0017](../architecture/architecture-decisions/0017-node-ga
 (node gateway and PKI), [ADR-0018](../architecture/architecture-decisions/0018-agent-protocol-tooling.md)
 (protocol tooling). Protocol: [agent-protocol.md](../grpc/agent-protocol.md).
 Enrolment and certificates: [node-registration.md](../grpc/node-registration.md).
+One-command setup and the connection probe:
+[ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md),
+[One-command setup](#one-command-setup) below.
 
 ## Data model
 
@@ -177,6 +180,9 @@ stateDiagram-v2
 | `POST /api/v1/admin/nodes/{id}/certificates/{certificateID}/revoke` | `nodes:enrol` |
 | `GET /api/v1/admin/nodes/{id}/heartbeats?limit=` (1–500, default 100) | `nodes:read` |
 | `GET /api/v1/admin/nodes/{id}/ip-pools`; `PUT`, `DELETE /api/v1/admin/nodes/{id}/engines/{engineID}/ip-pools/{family}` (Phase 8, [ipam.md](ipam.md)) | `nodes:read` / `nodes:write` |
+| `POST /api/v1/admin/nodes/setup` (one-command setup) | `nodes:write` and `nodes:enrol` |
+| `POST /api/v1/admin/nodes/{id}/setup-command` | `nodes:enrol` |
+| `POST /api/v1/admin/nodes/{id}/probe` | `nodes:write` |
 
 `support` holds `nodes:read`; `admin` and `superadmin` hold all three.
 Details: [endpoint-reference.md](../api/endpoint-reference.md).
@@ -184,6 +190,73 @@ Details: [endpoint-reference.md](../api/endpoint-reference.md).
 The client-facing server list is `GET /api/v1/vpn/servers` (Phase 5). It
 shows regions, countries, cities and a load band (`low`, `medium`,
 `high`), never hosts or node IDs.
+
+## One-command setup
+
+[ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md).
+Operator guide: [node-setup.md](../operations/node-setup.md).
+
+1. `POST /admin/nodes/setup` (`Service.Setup`) takes the node's fields. The
+   port, `max_peers` and bandwidth default to 51820, 1000 and 1000 Mbit/s,
+   and `auto_enable` defaults to true. In one transaction it:
+   - creates the node;
+   - picks an IPv4 /16 for its `default` engine with
+     `ipam.AutoPrefix` inside `NODE_SETUP_POOL_SUPERNET`, under an advisory
+     lock ([ipam.md](ipam.md#automatic-pools));
+   - issues an enrolment token.
+   The answer holds the token (shown once) and the command:
+   `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
+2. On the server, the script reads the node's settings and the Agent release
+   from three endpoints without a session. They are authorised by the token
+   (`Authorization: Bearer`) until the Agent enrols with it:
+
+   | Endpoint | Answers |
+   |---|---|
+   | `GET /api/v1/node-setup/script` | The setup script (no token: it holds only public data) |
+   | `GET /api/v1/node-setup/manifest` | `NODE_ID`, `VPN_PORT`, `IPV4_POOL`, `EXPIRES_AT` lines |
+   | `GET /api/v1/node-setup/files/{name}` | `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64` from `NODE_SETUP_AGENT_DIR` |
+
+   An unknown, used or expired token gets 401 `invalid_token`. Missing
+   configuration gets 503, naming what is missing.
+3. The release's `install.sh` installs 3x-ui and creates the AmneziaWG
+   inbound with the node's port and pool, then enrols and starts the Agent.
+4. The worker probes the node and enables it (below).
+
+`POST /admin/nodes/{id}/setup-command` (`Service.SetupToken`) issues a new
+token for a node that has its default IPv4 pool (409 otherwise); the
+earlier token stops working.
+
+### Connection probe
+
+`vpn_nodes.auto_enable` marks a node to enable after a successful probe.
+`vpn_node_status` keeps the last probe (`last_probe_at`, `_ok`, `_stage`,
+`_error`, `_ms`), `probe_failures`, `probe_next_at` and `probe_requested_at`
+(migration 00028). The admin API shows them as `auto_enable` and `probe`.
+
+The worker's `node_probe` task (`internal/nodeprobe`) takes up to four
+nodes per run:
+
+- nodes with a pending `POST /admin/nodes/{id}/probe` request;
+- nodes with `auto_enable` that are disabled, enrolled and healthy, whose
+  command stream is fresh, whose default engine is reported, and whose
+  retry time has come.
+
+For each node, the probe:
+
+- checks that the engine's subnet is the pool and that no peer holds the
+  pool's probe address;
+- adds a peer there with `EnsurePeer` and brings up a userspace AmneziaWG
+  interface with the node's key and parameters;
+- waits for a handshake, then fetches `NODE_PROBE_URL` through the tunnel;
+- revokes the peer.
+
+`Service.RecordProbe` stores the outcome:
+
+- A success on an `auto_enable` node enables it and clears `auto_enable`
+  (audited as the system).
+- A failure on such a node schedules a retry: 30 s, doubling up to 10 min.
+
+Changing a node's state by hand clears `auto_enable`.
 
 ## Agent API (node gateway)
 
@@ -195,6 +268,7 @@ shows regions, countries, cities and a load band (`low`, `medium`,
 | Task | Interval | Does |
 |---|---|---|
 | `node_health_sweep` | 10 s | Marks silent nodes unhealthy; refreshes the `routevpn_nodes` gauge |
+| `node_probe` | `NODE_PROBE_INTERVAL` (15 s) | Connection probes of new nodes and of requested ones; enables `auto_enable` nodes that pass |
 | `node_heartbeat_prune` | 1 h | Deletes heartbeats older than 7 days (batches of 10 000) and enrolment tokens expired more than 7 days ago |
 
 ## Audit and metrics
@@ -202,11 +276,15 @@ shows regions, countries, cities and a load band (`low`, `medium`,
 Audit: `admin.node_created`, `admin.node_updated`, `admin.node_state_changed`,
 `admin.node_enrolment_token_issued`, `admin.node_certificate_revoked`,
 `nodes.enrolled`, `nodes.enrolment_rejected`, `nodes.certificate_renewed`,
-`nodes.identity_mismatch`. Heartbeats and health transitions are not audited
+`nodes.identity_mismatch`, `admin.node_probe_requested`,
+`system.node_auto_enabled`. A setup's `admin.node_created` carries `setup`,
+`ipv4_pool` and `auto_enable`; a manual state change that cancels
+auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions are not audited
 (logs and metrics instead).
 
 Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes),
-`routevpn_node_events_total{event}`, `routevpn_node_health_transitions_total{health,reason}`,
+`routevpn_node_events_total{event}` (including `probe_succeeded`,
+`probe_failed` and `auto_enabled`), `routevpn_node_health_transitions_total{health,reason}`,
 gateway metrics in [monitoring.md](monitoring.md).
 
 ## Tests
@@ -228,4 +306,14 @@ gateway metrics in [monitoring.md](monitoring.md).
   certificates, rate limiting, server certificate reload, process start and
   stop.
 - `internal/app/api/node_integration_test.go`: the admin API end to end.
+- `internal/nodes/setup_test.go`: setup (defaults, authorization, the
+  automatic /16 skipping pools set by hand, concurrent setups), setup tokens
+  and install targets, probe targets, retries, auto-enable, requested
+  probes, and manual state changes cancelling auto-enable.
+- `internal/nodeprobe`: the probe through a real AmneziaWG tunnel to an
+  in-process node (userspace devices on loopback), its failure stages, and
+  the worker task enabling a node set up in the database.
+- `internal/app/api/v1/node_setup_test.go`: the setup endpoints'
+  configuration checks, the script (`sh -n`, shellcheck, quoting, no private
+  key), and token and file-name checks.
 - `tests/e2e/node_test.go`: against the Compose stack.

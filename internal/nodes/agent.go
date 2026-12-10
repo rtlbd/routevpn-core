@@ -85,35 +85,42 @@ func (s *Service) IssueEnrolmentToken(ctx context.Context, actor *authctx.Princi
 	if !actor.Has(PermEnrol) {
 		return nil, ErrForbidden
 	}
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		return nil, err
-	}
-	token := enrolPrefix + base64.RawURLEncoding.EncodeToString(raw)
 	var out *EnrolmentToken
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		n, err := get(ctx, tx, nodeID, true)
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE vpn_node_enrolment_tokens SET revoked_at = now()
-			WHERE node_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, nodeID)
-		if err != nil {
-			return err
-		}
-		var expires time.Time
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO vpn_node_enrolment_tokens (node_id, token_hash, created_by, expires_at)
-			VALUES ($1, $2, $3, now() + make_interval(secs => $4)) RETURNING expires_at`,
-			nodeID, hashToken(token), actor.UserID, EnrolmentTokenTTL.Seconds()).Scan(&expires); err != nil {
-			return err
-		}
-		out = &EnrolmentToken{NodeID: nodeID, Token: token, ExpiresAt: expires}
-		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_enrolment_token_issued").
-			Target("vpn_node", nodeID.String()).With("re_enrolment", n.EnrolmentStatus == EnrolmentEnrolled).
-			With("replaced_tokens", tag.RowsAffected()))
+		out, err = issueToken(ctx, tx, actor, n)
+		return err
 	})
 	return out, err
+}
+
+// issueToken replaces the node's unused tokens with a new one and audits
+// it. The caller holds the node row lock.
+func issueToken(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, n *Node) (*EnrolmentToken, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, err
+	}
+	token := enrolPrefix + base64.RawURLEncoding.EncodeToString(raw)
+	tag, err := tx.Exec(ctx, `UPDATE vpn_node_enrolment_tokens SET revoked_at = now()
+		WHERE node_id = $1 AND used_at IS NULL AND revoked_at IS NULL`, n.ID)
+	if err != nil {
+		return nil, err
+	}
+	var expires time.Time
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO vpn_node_enrolment_tokens (node_id, token_hash, created_by, expires_at)
+		VALUES ($1, $2, $3, now() + make_interval(secs => $4)) RETURNING expires_at`,
+		n.ID, hashToken(token), actor.UserID, EnrolmentTokenTTL.Seconds()).Scan(&expires); err != nil {
+		return nil, err
+	}
+	return &EnrolmentToken{NodeID: n.ID, Token: token, ExpiresAt: expires},
+		audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_enrolment_token_issued").
+			Target("vpn_node", n.ID.String()).With("re_enrolment", n.EnrolmentStatus == EnrolmentEnrolled).
+			With("replaced_tokens", tag.RowsAffected()))
 }
 
 // --- agent identity -------------------------------------------------------------

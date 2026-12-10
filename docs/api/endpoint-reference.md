@@ -574,6 +574,9 @@ Reading an account (`GET /users`, `GET /users/{userID}`, `GET
 | GET | `/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list |
 | POST | `/nodes/{nodeID}/certificates/{certificateID}/revoke` | `nodes:enrol` | 200 certificate |
 | GET | `/nodes/{nodeID}/heartbeats` | `nodes:read` | 200 heartbeat list |
+| POST | `/nodes/setup` | `nodes:write` and `nodes:enrol` | 201 node setup (node, pool, token, command) |
+| POST | `/nodes/{nodeID}/setup-command` | `nodes:enrol` | 201 node setup |
+| POST | `/nodes/{nodeID}/probe` | `nodes:write` | 202 node |
 
 This table is `adminRoutes()` in `internal/app/api/v1/routes.go`: an admin
 route cannot be mounted without a permission. The rows from `/plans` to
@@ -2409,6 +2412,90 @@ Removes the pool while no live connection uses it.
 Success: 204. Errors: 400, 401, 403, 404 (unknown node, invalid engine ID
 or family, or no such pool), 409 `conflict` (live connections use the
 pool, or earlier connections used the IPv4 pool).
+
+## One-command node setup
+
+[ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md),
+[nodes.md](../modules/nodes.md#one-command-setup),
+[node-setup.md](../operations/node-setup.md). None of these endpoints honours
+`Idempotency-Key`: the setup responses hold a secret.
+
+The **node object** gains:
+- `auto_enable` (boolean): the worker enables the node after a successful
+  connection probe. Changing the state by hand clears it.
+- `probe`: `requested_at` (a pending `POST …/probe`), `next_at` (the next
+  attempt after a failure, for an `auto_enable` node),
+  `consecutive_failures`, and `last` (`at`, `ok`, `stage` — `done` or the
+  failed stage `prepare`, `add_peer`, `handshake`, `traffic` — `error`,
+  `duration_ms`), all `null` before the first probe.
+
+### POST /api/v1/admin/nodes/setup
+
+Creates a node ready for the one-command setup. It needs `nodes:write` and
+`nodes:enrol`. The body is the node create body, with these changes:
+`vpn_port` (default 51820), `max_peers` (default 1000) and `bandwidth_mbps`
+(default 1000) are optional, and `auto_enable` (default `true`) is added.
+In one transaction the Core:
+- creates the node;
+- picks an IPv4 /16 for its `default` engine inside
+  `NODE_SETUP_POOL_SUPERNET` ([ipam.md](../modules/ipam.md#automatic-pools));
+- issues an enrolment token.
+
+```json
+{ "data": {
+  "node": { "id": "…", "name": "de-1", "auto_enable": true, "admin_state": "disabled", "…": "…" },
+  "ipv4_pool": "10.64.0.0/16",
+  "token": "rvn_enrol_…",
+  "expires_at": "2026-12-10T15:00:00Z",
+  "command": "curl -fsSL 'https://vpn.example.com/api/v1/node-setup/script' | sudo sh -s -- rvn_enrol_…"
+} }
+```
+
+The token is shown only here. Success: 201. Errors:
+- 400, 401;
+- 403 (a missing permission);
+- 409 (the name is taken);
+- 422 (invalid fields);
+- 503 `service_unavailable` (the setup is not configured; the message
+  names what is missing).
+
+**Audit:** `admin.node_created` with `setup`, `ipv4_pool` and
+`auto_enable`; `admin.node_enrolment_token_issued`.
+
+### POST /api/v1/admin/nodes/{nodeID}/setup-command
+
+Issues a new token and command for a node, which keeps its pool. Earlier
+unused tokens stop working. Success: 201, the same object. Errors: 400,
+401, 403, 404, 409 (the node has no IPv4 pool for its default engine), 503.
+
+### POST /api/v1/admin/nodes/{nodeID}/probe
+
+Asks the worker to test a real connection through the node within about
+`NODE_PROBE_INTERVAL`. The node's `probe.requested_at` is set until the
+result is recorded in `probe.last`. The probe adds and removes a peer: on a
+node with customers this briefly interrupts their sessions (ADR-0028). It
+enables the node only if `auto_enable` is set. Success: 202, the node.
+Errors: 400, 401, 403, 404, 409 (the node has not enrolled).
+**Audit:** `admin.node_probe_requested`; the worker records
+`system.node_auto_enabled` when it enables a node.
+
+### Endpoints for the server being set up
+
+These endpoints need no session; `Authorization: Bearer <enrolment token>`
+authorises the last two, until the Agent enrols with the token.
+
+| Endpoint | Answers |
+|---|---|
+| `GET /api/v1/node-setup/script` | The setup script (`text/x-shellscript`), the same for every node: the Core's URL, the gateway address and the root CA |
+| `GET /api/v1/node-setup/manifest` | `text/plain` lines `NODE_ID=`, `VPN_PORT=`, `IPV4_POOL=`, `EXPIRES_AT=` |
+| `GET /api/v1/node-setup/files/{name}` | One file of the Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64` or `routevpn-agent-linux-arm64` (`Range` supported) |
+
+Errors:
+- 401 `unauthenticated` (no bearer token);
+- 401 `invalid_token` (unknown, used, revoked or expired);
+- 404 (another file name);
+- 409 (the node has no IPv4 pool);
+- 503 (not configured).
 
 ## Planned endpoints
 

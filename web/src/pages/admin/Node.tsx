@@ -5,12 +5,14 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, date, dateTime, num, relative } from "@/lib/format";
+import { inSetup } from "@/lib/nodesetup";
 import { Badge, Button, Copy, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
 import { regionName } from "../app/ConfigFlow";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
 import { NodeForm } from "./Nodes";
+import { ProbeDetails, SetupPanel } from "./NodeSetup";
 import { PeerTable } from "./Peers";
 
 const uptime = (s: number) => {
@@ -69,7 +71,7 @@ export default function Node() {
             {n.health_reason && <span className="text-sm text-muted">{t(`admin.healthReason.${n.health_reason}`)}</span>}
             {n.admin_state_reason && <span className="text-sm text-muted">· {n.admin_state_reason}</span>}
           </div>
-          {n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />}
+          {inSetup(n) ? <SetupPanel node={n} /> : n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />}
           <StatRow>
             <Stat label={t("nodes.peers")} value={hb ? `${num(hb.active_peers)} / ${num(n.max_peers)}` : "—"} />
             <Stat label={t("nodes.cpu")} value={hb ? `${Math.round(hb.cpu_percent)}%` : "—"} sub={hb ? t("nodes.memory", { used: bytes(hb.memory_used_bytes), total: bytes(hb.memory_total_bytes) }) : undefined} />
@@ -91,6 +93,7 @@ export default function Node() {
                   ...(n.engine ? [[t("nodes.serverKey"), <Copy value={n.engine.server_public_key} display={n.engine.server_public_key.slice(0, 16) + "…"} />] as [string, ReactNode]] : []),
                 ]}
               />
+              {n.enrolment_status === "enrolled" && <ProbeDetails node={n} />}
               {can("nodes:write") && n.enrolment_status === "enrolled" && (
                 <div className="mt-4 flex flex-wrap gap-2">
                   <ActionButton size="sm" label={t("nodes.reconcile")} title={t("nodes.reconcile")} body={t("nodes.reconcileBody")}

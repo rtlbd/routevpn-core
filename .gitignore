@@ -23,3 +23,6 @@ secrets/
 # `go build` output of ./cmd/admin and ./tests/load/harness at the repository root
 /admin
 /harness
+
+# The Agent release served to new nodes (scripts/fetch-agent-release.sh).
+/agent-release/

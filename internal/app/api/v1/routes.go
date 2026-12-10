@@ -50,6 +50,8 @@ type Deps struct {
 	Idempotency *idempotency.Store
 	// Now defaults to time.Now.
 	Now func() time.Time
+	// NodeSetup configures the one-command node setup (ADR-0030).
+	NodeSetup NodeSetup
 	// WebCookieInsecure drops the Secure attribute and the __Secure- prefix
 	// from the web refresh cookie, for development stacks served over plain
 	// HTTP (ADR-0029). Never set in production.
@@ -135,6 +137,11 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPut, "/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}", admin.PermNodesWrite, h.adminSetEnginePool},
 		{http.MethodDelete, "/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}", admin.PermNodesWrite, h.adminDeleteEnginePool},
 		{http.MethodPost, "/nodes/{nodeID}/reconcile", admin.PermNodesWrite, h.adminReconcileNode},
+		// One-command setup (ADR-0030). Setup also needs nodes:write, which
+		// the service checks.
+		{http.MethodPost, "/nodes/setup", admin.PermNodesEnrol, h.adminSetupNode},
+		{http.MethodPost, "/nodes/{nodeID}/setup-command", admin.PermNodesEnrol, h.adminNodeSetupCommand},
+		{http.MethodPost, "/nodes/{nodeID}/probe", admin.PermNodesWrite, h.adminProbeNode},
 
 		{http.MethodGet, "/peers", admin.PermPeersRead, h.adminListPeers},
 		{http.MethodGet, "/peers/{peerID}", admin.PermPeersRead, h.adminGetPeer},
@@ -198,7 +205,8 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/resellers":                             true,
 	"POST /api/v1/admin/resellers/{resellerID}/credit":         true,
 	"POST /api/v1/admin/resellers/{resellerID}/adjust":         true,
-	// Not POST .../enrolment-token, POST /admin/voucher-batches or POST
+	// Not POST .../enrolment-token, POST /admin/nodes/setup, POST
+	// .../setup-command, POST /admin/voucher-batches or POST
 	// /reseller/voucher-batches: their responses hold secrets (an enrolment
 	// token, voucher codes) that must never be stored.
 }
@@ -314,6 +322,15 @@ func Mount(r chi.Router, d Deps) {
 
 		// Public catalogue.
 		r.Get("/plans", h.wrap(h.catalogue))
+
+		// The server being set up as a node (ADR-0030): the script is
+		// public; the manifest and the Agent release need the node's
+		// enrolment token as a bearer token.
+		r.Route("/node-setup", func(r chi.Router) {
+			r.Get("/script", h.wrap(h.nodeSetupScript))
+			r.Get("/manifest", h.wrap(h.nodeSetupManifest))
+			r.Get("/files/{name}", h.wrap(h.nodeSetupFile))
+		})
 
 		r.Route("/admin", func(r chi.Router) {
 			r.Use(requireAuth, RequireMFA(d.Log))

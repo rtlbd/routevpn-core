@@ -9,6 +9,7 @@ import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fiel
 import { regionName } from "../app/ConfigFlow";
 import { Status } from "../status";
 import { Filters } from "./common";
+import { SetupForm } from "./NodeSetup";
 
 const HEALTH = ["healthy", "unhealthy", "unknown"] as const;
 const STATES = ["enabled", "disabled", "maintenance", "draining"] as const;
@@ -99,7 +100,9 @@ export default function Nodes() {
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}
         />
       </Panel>
-      {creating && <NodeForm onClose={() => setCreating(false)} onCreated={(id) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: id } })} />}
+      {creating && (can("nodes:enrol")
+        ? <SetupForm onClose={() => setCreating(false)} onCreated={(id) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: id } })} />
+        : <NodeForm onClose={() => setCreating(false)} onCreated={(id) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: id } })} />)}
     </>
   );
 }

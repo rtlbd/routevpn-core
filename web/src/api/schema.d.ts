@@ -1374,6 +1374,155 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/nodes/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create a node for the one-command setup
+         * @description Permissions: `nodes:enrol` and `nodes:write` (ADR-0030). Creates the node
+         *     (pending enrolment, disabled), chooses a /16 IPv4 pool for its `default`
+         *     engine inside `NODE_SETUP_POOL_SUPERNET` (one no other node uses, while there
+         *     is one), issues an enrolment token, and returns the command to run on the
+         *     server. The command installs 3x-ui and the Agent, creates the AmneziaWG
+         *     inbound with the pool's subnet, opens the port, and enrols the node. With
+         *     `auto_enable` (the default) the worker then probes the node with a real
+         *     connection and enables it when the probe succeeds. Answers 503 while the
+         *     setup is not configured (`PUBLIC_URL`, `NODE_SETUP_CA_FILE`,
+         *     `NODE_SETUP_AGENT_DIR`). Does not accept `Idempotency-Key` (the response
+         *     holds a secret).
+         */
+        post: operations["adminSetupNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/nodes/{nodeID}/setup-command": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue a new setup command for a node
+         * @description Permission: `nodes:enrol`. A new enrolment token and setup command for a
+         *     node whose `default` engine has an IPv4 pool, for example after the
+         *     earlier token expired, or to set up a replacement server (re-enrolment).
+         *     The node's earlier unused token stops working. No request body; not
+         *     idempotent (the response holds a secret).
+         */
+        post: operations["adminNodeSetupCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/nodes/{nodeID}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a real connection through a node
+         * @description Permission: `nodes:write`. Asks the worker to run the connection probe on
+         *     an enrolled node within seconds; the result appears in the node's `probe`.
+         *     Adding and removing the probe's peer resets the sessions of every client on
+         *     the node's inbound for about 15 s each time (ADR-0028), so prefer nodes
+         *     without customers. No request body.
+         */
+        post: operations["adminProbeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/node-setup/script": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The node setup script
+         * @description Public. The POSIX shell script the setup command runs as root on a new
+         *     server (ADR-0030). It holds the Core's public URL, its node gateway address
+         *     and its root CA certificate, nothing secret; the setup token is its argument.
+         */
+        get: operations["nodeSetupScript"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/node-setup/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The settings of the node being set up
+         * @description The node's settings as `KEY=VALUE` lines: `NODE_ID`, `VPN_PORT`, `IPV4_POOL`
+         *     and `EXPIRES_AT`. Authorised by the node's enrolment token
+         *     (`Authorization: Bearer rvn_enrol_...`), which this does not consume.
+         */
+        get: operations["nodeSetupManifest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/node-setup/files/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: "SHA256SUMS" | "install.sh" | "routevpn-agent.service" | "routevpn-agent-linux-amd64" | "routevpn-agent-linux-arm64";
+            };
+            cookie?: never;
+        };
+        /**
+         * A file of the Agent release
+         * @description One file of the Agent release in `NODE_SETUP_AGENT_DIR`. Authorised by the
+         *     node's enrolment token, which this does not consume. Supports `Range`.
+         */
+        get: operations["nodeSetupFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/nodes/{nodeID}/certificates": {
         parameters: {
             query?: never;
@@ -3691,12 +3840,84 @@ export interface components {
             engine: components["schemas"]["NodeEngine"] | null;
             /** @description Every engine the Agent reported, withdrawn ones included, by engine ID. */
             engines: components["schemas"]["NodeEngine"][];
+            /**
+             * @description Set for a node created with `POST /admin/nodes/setup` and auto-enable:
+             *     the Core enables it once its Agent is healthy and a connection probe
+             *     succeeds (ADR-0030). Changing the administrative state by hand clears it.
+             */
+            auto_enable: boolean;
+            probe: components["schemas"]["NodeProbe"];
             /** Format: uuid */
             created_by: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+        };
+        /**
+         * @description The connection probe (ADR-0030): the Core adds a temporary peer to the node,
+         *     connects to the node's public endpoint with a real AmneziaWG tunnel, sends
+         *     an HTTP request through it, and removes the peer.
+         */
+        NodeProbe: {
+            /**
+             * Format: date-time
+             * @description Set while an operator's probe request waits for the worker.
+             */
+            requested_at: string | null;
+            /**
+             * Format: date-time
+             * @description When a node waiting to be enabled is probed again after a failure.
+             */
+            next_at: string | null;
+            consecutive_failures: number;
+            last: components["schemas"]["NodeProbeResult"] | null;
+        };
+        NodeProbeResult: {
+            /** Format: date-time */
+            at: string;
+            ok: boolean;
+            /**
+             * @description `done` when the probe succeeded; otherwise the stage that failed.
+             * @enum {string}
+             */
+            stage: "prepare" | "add_peer" | "handshake" | "traffic" | "done";
+            error: string | null;
+            duration_ms: number;
+        };
+        NodeSetupRequest: {
+            name: string;
+            country_code: string;
+            city: string;
+            region_code: string;
+            /** @description The address customers' clients dial (public IP or DNS name). */
+            public_host: string;
+            /** @default 51820 */
+            vpn_port: number;
+            /** @default 1000 */
+            max_peers: number;
+            /** @default 1000 */
+            bandwidth_mbps: number;
+            tiers?: string[];
+            /**
+             * @description Enable the node after a successful connection probe.
+             * @default true
+             */
+            auto_enable: boolean;
+        };
+        NodeSetup: {
+            node: components["schemas"]["Node"];
+            /** @description The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet. */
+            ipv4_pool: string;
+            /** @description The node's enrolment token (single use, one hour). Secret; shown only here. */
+            token: string;
+            /** Format: date-time */
+            expires_at: string;
+            /**
+             * @description The command to run on the new server (root, Linux with systemd, amd64 or
+             *     arm64): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
+             */
+            command: string;
         };
         NodeEngine: {
             /** @description `default` for an Agent with one engine. */
@@ -6463,6 +6684,168 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    adminSetupNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeSetupRequest"];
+            };
+        };
+        responses: {
+            /** @description Node created. */
+            201: {
+                headers: {
+                    /** @description The node. */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["NodeSetup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminNodeSetupCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Command issued. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["NodeSetup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminProbeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Probe requested. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    nodeSetupScript: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The script. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/x-shellscript": string;
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    nodeSetupManifest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": string;
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    nodeSetupFile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: "SHA256SUMS" | "install.sh" | "routevpn-agent.service" | "routevpn-agent-linux-amd64" | "routevpn-agent-linux-arm64";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The file. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminListNodeCertificates: {

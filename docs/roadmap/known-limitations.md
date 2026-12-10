@@ -104,6 +104,30 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   balancer should work (no in-memory state besides the certificate cache)
   but were not tested.
 
+## One-command node setup (ADR-0030)
+
+- **The connection probe runs only before a node is enabled, and on
+  request.** Each probe adds and removes a peer, which resets the inbound's
+  sessions for about 15 s (ADR-0028), so live nodes are not probed
+  periodically. A node that stops carrying traffic while its Agent stays
+  healthy is not detected. A permanent probe peer per node would avoid
+  the reset; it is not built.
+- **The probe proves the path from the worker**, not from every customer
+  network. A node reachable from the Core's host but filtered elsewhere
+  still passes.
+- **The script installs 3x-ui v3.12.0 itself** (or keeps one that is there)
+  and supports Linux with systemd on amd64 and arm64, with ufw or firewalld
+  (or neither). It was run in an Ubuntu container with stubbed systemd and
+  ufw, not yet on a real host, and not on RHEL- or Arch-family systems.
+  Another 3x-ui version is refused.
+- **The Core serves one Agent release** (`AGENT_RELEASE_DIR`), fetched by
+  the operator. Running nodes are not upgraded when it changes.
+- **Pools from before ADR-0030** whose last usable address a peer already
+  holds cannot be probed until that peer is gone (the probe reports it).
+- **When the supernet's 64 blocks are used up**, new nodes reuse the least
+  used block. This is safe (pools are per node), but it makes addresses
+  less telling in logs.
+
 ## Provisioning (Phase 5)
 
 - **3x-ui resets every session on an inbound on any peer change.** That is

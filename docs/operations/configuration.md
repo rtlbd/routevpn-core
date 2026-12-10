@@ -96,6 +96,23 @@ Agent, not from here.
 | `VPN_CLIENT_MTU` | `1280` | 1280–1420 | Client interface MTU. 1280 is safe on every path; raise it only with measurements. |
 | `VPN_CLIENT_KEEPALIVE` | `25` | 0–120 seconds | `PersistentKeepalive`; 0 disables it. Keeps NAT mappings open on mobile networks. |
 
+### One-command node setup (API, ADR-0030)
+
+The setup endpoints ([node-setup.md](node-setup.md),
+[nodes.md](../modules/nodes.md#one-command-setup)) answer 503 until
+`PUBLIC_URL`, the gateway address, the CA file and an Agent release are in
+place.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. |
+| `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. |
+| `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
+| `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |
+| `NODE_SETUP_CA_FILE` | *(empty)* | file | The RouteVPN root CA certificate (public). Only its `CERTIFICATE` blocks reach the script. Compose: the `node_ca_bundle` secret. |
+| `NODE_SETUP_AGENT_DIR` | *(empty)* | directory | One Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64`. Compose mounts `AGENT_RELEASE_DIR` there read-only; fill it with `scripts/fetch-agent-release.sh`. |
+| `NODE_SETUP_POOL_SUPERNET` | `10.64.0.0/10` | IPv4, `/16` or larger, inside RFC 1918 or `100.64.0.0/10` | Where each new node's `/16` is chosen ([ipam.md](../modules/ipam.md#automatic-pools)). |
+
 ## Authentication (API)
 
 Loaded by `cmd/api` only. There are no production-only rules in this section;
@@ -172,6 +189,15 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
 | `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | A peer with neither a connect nor a handshake for this long is revoked (reason `idle`) by `vpn_idle_peer_sweep`. A disconnect does not remove peers (ADR-0028). |
+
+### Connection probe (worker, ADR-0030)
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `NODE_PROBE_URL` | `PUBLIC_URL` + `/healthz` | absolute `http(s)` URL without credentials | Fetched through the probe's tunnel. Any HTTP answer passes. Empty (and no `PUBLIC_URL`) disables the probe: nodes set up with auto-enable then stay disabled. |
+| `NODE_PROBE_HANDSHAKE_TIMEOUT` | `30s` | 2s–5m | Wait for the tunnel's handshake |
+| `NODE_PROBE_TRAFFIC_TIMEOUT` | `15s` | 1s–5m | Wait for the HTTP answer through the tunnel |
+| `NODE_PROBE_INTERVAL` | `15s` | 1s–1h | How often the worker looks for nodes to probe |
 
 ### Data retention (worker, Phase 7)
 
@@ -311,7 +337,9 @@ port of Mailpit, default `1025`; Mailpit is disabled in production),
 `NODEGW_BIND` (host interface the node gateway's gRPC port is published on:
 `127.0.0.1` in `compose.yaml`, `0.0.0.0` in the production override; with the
 HA overlay `nodegw-lb` publishes it and `nodegw` publishes no port),
-`NODEGW_PORT` (host port, default `9443`). See `.env.example`.
+`NODEGW_PORT` (host port, default `9443`), `AGENT_RELEASE_DIR` (the Agent
+release mounted read-only into the API for the one-command node setup,
+default `./agent-release`). See `.env.example`.
 
 `NODEGW_NODE_CERT_TTL` and `NODEGW_MIN_AGENT_VERSION` in `.env` are passed
 through to the gateway. Its PKI files are Compose secrets under
@@ -319,7 +347,7 @@ through to the gateway. Its PKI files are Compose secrets under
 
 | Compose secret | Host file | Variable in the container |
 |---|---|---|
-| `node_ca_bundle` | `pki/root/root.crt` | `NODEGW_CLIENT_CA_FILE` |
+| `node_ca_bundle` | `pki/root/root.crt` | `NODEGW_CLIENT_CA_FILE`; in the API, `NODE_SETUP_CA_FILE` |
 | `node_issuing_ca_cert` | `pki/issuing/issuing.crt` | `NODEGW_ISSUING_CA_CERT_FILE` |
 | `node_issuing_ca_key` | `pki/issuing/issuing.key` | `NODEGW_ISSUING_CA_KEY_FILE` |
 | `nodegw_tls_cert` | `pki/nodegw/server.crt` | `NODEGW_TLS_CERT_FILE` |
