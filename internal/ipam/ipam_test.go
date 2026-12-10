@@ -32,13 +32,13 @@ func TestParsePrefix(t *testing.T) {
 		}
 	}
 	p := &ipam.Pool{Prefix: netip.MustParsePrefix("10.8.0.0/29")}
-	if p.ServerAddress().String() != "10.8.0.1" || p.Size() != 5 {
+	if p.ServerAddress().String() != "10.8.0.1" || p.Size() != 4 || p.ProbeAddress().String() != "10.8.0.6" {
 		t.Fatalf("server %s size %d", p.ServerAddress(), p.Size())
 	}
-	// IPv6: no broadcast address, so two reserved (network, server); a /64
-	// reports the allocation bound.
+	// IPv6: no broadcast address, so three reserved (network, server,
+	// probe); a /64 reports the allocation bound.
 	p6 := &ipam.Pool{Prefix: netip.MustParsePrefix("fd00::/120")}
-	if p6.ServerAddress().String() != "fd00::1" || p6.Size() != 254 {
+	if p6.ServerAddress().String() != "fd00::1" || p6.Size() != 253 || p6.ProbeAddress().String() != "fd00::ff" {
 		t.Fatalf("v6 server %s size %d", p6.ServerAddress(), p6.Size())
 	}
 	if big := ipam.PoolSize(netip.MustParsePrefix("fd00::/64")); big < 1<<30 {
@@ -111,9 +111,9 @@ func (f *fixture) revoke(peerID uuid.UUID, ago string) {
 }
 
 func TestAllocateLowestFreeQuarantineAndExhaustion(t *testing.T) {
-	f, p := newFixture(t, "10.9.0.0/29") // peers get .2 to .6
+	f, p := newFixture(t, "10.9.0.0/29") // peers get .2 to .5 (.6 is the probe's)
 	var peers []uuid.UUID
-	for i, want := range []string{"10.9.0.2/32", "10.9.0.3/32", "10.9.0.4/32", "10.9.0.5/32", "10.9.0.6/32"} {
+	for i, want := range []string{"10.9.0.2/32", "10.9.0.3/32", "10.9.0.4/32", "10.9.0.5/32"} {
 		addr, id, err := f.allocate(p.ID)
 		if err != nil || addr.String() != want {
 			t.Fatalf("allocation %d: %s %v", i, addr, err)
@@ -133,7 +133,7 @@ func TestAllocateLowestFreeQuarantineAndExhaustion(t *testing.T) {
 		t.Fatalf("after quarantine: %s %v", addr, err)
 	}
 	live, quarantined, err := ipam.Usage(f.ctx, f.pool, p)
-	if err != nil || live != 4+1-1 || quarantined != 1 {
+	if err != nil || live != 3 || quarantined != 1 {
 		t.Fatalf("usage: live %d quarantined %d %v", live, quarantined, err)
 	}
 

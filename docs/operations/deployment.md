@@ -112,6 +112,10 @@ node; do not run it against production.
 
 ## Node gateway
 
+To add nodes once the gateway is up, see [node-setup.md](node-setup.md)
+(one command per node, ADR-0030): set `PUBLIC_URL` and fetch an Agent
+release with `scripts/fetch-agent-release.sh`.
+
 The `nodegw` service terminates mutual TLS itself. It is **not** behind
 Nginx: the production override publishes its gRPC port directly
 (`${NODEGW_BIND:-0.0.0.0}:${NODEGW_PORT:-9443}`), and the gateway reaches

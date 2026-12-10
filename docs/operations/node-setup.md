@@ -1,0 +1,114 @@
+# Adding a node with one command
+
+[ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md)
+explains the design; [nodes.md](../modules/nodes.md#one-command-setup) has
+the API.
+
+The admin panel's **Add node** form creates the node and gives you one
+command. Pasted on a fresh server, the command:
+
+1. installs 3x-ui and the RouteVPN Agent;
+2. creates the AmneziaWG inbound with a subnet the Core picked;
+3. opens the UDP port in the host firewall;
+4. enrols the node.
+
+The Core then tests a real VPN connection through the node and enables it
+when the test passes.
+
+## Once per Core
+
+1. **Set `PUBLIC_URL`** in `.env` to the Core's public https URL, for
+   example `https://vpn.example.com`. The API and the worker both read it.
+   The command downloads its script from there, and the worker's
+   connection test fetches `PUBLIC_URL/healthz` through each new node.
+2. **Check the gateway address.** Agents dial `NODE_SETUP_GATEWAY`, by
+   default PUBLIC_URL's host and `NODEGW_PORT` (9443). The gateway's
+   server certificate must hold that name ([pki.md](pki.md)). If it holds
+   another one, set `NODE_SETUP_GATEWAY_SERVER_NAME`. The node gateway's
+   port must be reachable from the nodes
+   ([deployment.md](deployment.md#node-gateway)).
+3. **Download an Agent release** into `AGENT_RELEASE_DIR` (default
+   `./agent-release`). The API serves it to new nodes:
+
+   ```bash
+   gh auth login                      # an account that can read rtlbd/routevpn-agent
+   scripts/fetch-agent-release.sh v0.1.0
+   ```
+
+   The script checks every file against the release's `SHA256SUMS` and
+   verifies the binaries' build attestations. It then replaces the folder
+   in one step. Run it again with a newer tag to upgrade: new nodes get the
+   new release, and running nodes keep theirs.
+4. **Restart the API and the worker** (`docker compose up -d api worker`).
+   The root CA reaches the API as the `node_ca_bundle` secret, which
+   `compose.yaml` already mounts.
+
+Until all of this is in place, **Add node** answers 503 and names what is
+missing, for example `the Agent release in NODE_SETUP_AGENT_DIR is missing
+install.sh`.
+
+Optional: `NODE_SETUP_POOL_SUPERNET` (default `10.64.0.0/10`) is where each
+node's /16 is chosen. Change it only if it collides with a network your
+nodes or clients use ([configuration.md](configuration.md#one-command-node-setup-api-adr-0030)).
+
+## For each node
+
+1. **Get a server**: Linux with systemd, amd64 or arm64, a public IPv4
+   address, root access, and `curl`, `tar`, `gzip` and `sha256sum`.
+   Ubuntu and Debian are what the installer was tried on; RHEL- and
+   Arch-family systems get 3x-ui's unit for their family but are not
+   tested.
+2. **Open the VPN port in the provider's firewall** (security group,
+   cloud firewall): UDP 51820, or the port you choose under the form's
+   advanced options. The script opens ufw or firewalld on the server, but
+   it cannot reach the provider's firewall.
+3. **Admin panel → Nodes → Add node.** Give the name, the server's public
+   IP or DNS name, the city, country and region. Leave "Enable
+   automatically" on unless you want to enable the node yourself.
+4. **Copy the command** and run it on the server as root:
+
+   ```sh
+   curl -fsSL https://vpn.example.com/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_…
+   ```
+
+   It works once, for one hour. If you lose it or it expires, open the
+   node and click **New setup command**; the old command stops working.
+5. **Watch the progress** in the panel (it refreshes by itself):
+
+   | Step | Done when |
+   |---|---|
+   | Command run, agent installed | The Agent enrolled with the token |
+   | Agent connected, VPN inbound created | The Agent's first healthy heartbeat, with its inbound |
+   | Real connection test | The worker got an HTTP answer through a tunnel to the node |
+   | Node enabled | The node takes customers |
+
+The 3x-ui panel listens on `127.0.0.1` only. Its random admin credentials
+are in `/root/routevpn-xui-credentials` on the node; reach it through an
+SSH tunnel.
+
+## When the connection test fails
+
+The panel shows the failed stage and the error. A failed test is retried
+after 30 s, then less and less often, up to every 10 minutes.
+
+| Stage | Usual cause | Fix |
+|---|---|---|
+| `prepare` | The Agent has not reported its inbound, or the inbound's subnet differs from the node's pool | Check `journalctl -u routevpn-agent` on the node. Do not change the inbound's subnet by hand. |
+| `add_peer` | The Agent is offline, or refused the test peer | Check that the Agent is running and connected (the node's health in the panel) |
+| `handshake` | **UDP port closed** in the provider's firewall, or a wrong public host | Open UDP `<port>` in the cloud firewall; check the node's public host |
+| `traffic` | The node cannot reach the internet, or forwarding/NAT is off | Check the node's outbound connectivity, and that the worker can reach `NODE_PROBE_URL` |
+
+Click **Test connection** on the node's page to try again at once. On a
+node with customers, a test briefly interrupts their sessions (about 15 s,
+[ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
+
+## Without the script
+
+The manual steps still work: create the node, set its pool, issue an
+enrolment token, and install the Agent by hand
+([routevpn-agent docs/install.md](https://github.com/rtlbd/routevpn-agent/blob/main/docs/install.md)).
+Use them when a server's 3x-ui must keep settings the script would change.
+The setup script installs 3x-ui v3.12.0 when there is none. It keeps a
+3x-ui v3.12.0 that is already there, but replaces a default `admin/admin`
+login with a random one and binds the panel to `127.0.0.1`. It refuses
+any other 3x-ui version.

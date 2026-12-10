@@ -7,6 +7,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -20,6 +21,7 @@ import (
 	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
@@ -195,6 +197,9 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
+	if err := ipam.ValidAutoSupernet(cfg.NodeSetup.PoolSupernet, ipam.AutoPrefixBits); err != nil {
+		return v1.Deps{}, fmt.Errorf("NODE_SETUP_POOL_SUPERNET: %w", err)
+	}
 	vpnSvc := vpn.NewService(pool, scheduler.New(), limiter, usersSvc, vpn.ClientSettings{
 		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
 	})
@@ -222,7 +227,10 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Payments: paymentsSvc, Vouchers: vouchersSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
-		Idempotency:       idempotency.NewStore(pool),
+		Idempotency: idempotency.NewStore(pool),
+		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
+			GatewayServerName: cfg.NodeSetup.GatewayServerName, CAFile: cfg.NodeSetup.CAFile, AgentDir: cfg.NodeSetup.AgentDir,
+			PoolSupernet: cfg.NodeSetup.PoolSupernet},
 		WebCookieInsecure: cfg.Env == config.EnvDevelopment || cfg.Env == config.EnvTest}, nil
 }
 

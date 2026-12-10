@@ -149,7 +149,11 @@ type Node struct {
 	CreatedBy           *uuid.UUID
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
-	Status              Status
+	// AutoEnable is set for a node created by Setup with auto-enabling: the
+	// worker enables it once a connection probe succeeds (ADR-0030).
+	// Changing the node's administrative state by hand clears it.
+	AutoEnable bool
+	Status     Status
 	// Latest is the most recent heartbeat sample (nil before the first).
 	Latest *HeartbeatSample
 	// Tiers are the plan tiers the node serves (subscriptions of other
@@ -172,6 +176,28 @@ type Status struct {
 	LastHeartbeatAt *time.Time
 	AgentVersion    *string
 	Capabilities    []string
+	Probe           ProbeStatus
+}
+
+// ProbeStatus is the state of a node's connection probe (ADR-0030).
+type ProbeStatus struct {
+	// RequestedAt is set while an operator's probe request waits.
+	RequestedAt *time.Time
+	// NextAt is when the setup flow probes again after a failure.
+	NextAt *time.Time
+	// Last is the most recent probe (nil before the first).
+	Last *ProbeResult
+	// Failures counts consecutive failed probes.
+	Failures int
+}
+
+// ProbeResult is one completed probe.
+type ProbeResult struct {
+	At       time.Time
+	OK       bool
+	Stage    string
+	Error    *string
+	Duration time.Duration
 }
 
 // HeartbeatSample is one stored heartbeat.
@@ -256,7 +282,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",
@@ -448,9 +474,11 @@ func validReason(reason *string) (*string, error) {
 const nodeColumns = `
 	n.id, n.name, n.country_code, n.city, n.region_code, n.public_host, n.vpn_port, n.max_peers,
 	n.bandwidth_mbps, n.enrolment_status, n.enrolled_at, n.admin_state, n.admin_state_reason,
-	n.admin_state_changed_at, n.created_by, n.created_at, n.updated_at,
+	n.admin_state_changed_at, n.created_by, n.created_at, n.updated_at, n.auto_enable,
 	s.health, s.health_reason, s.health_changed_at, s.consecutive_ok, s.last_heartbeat_at,
 	s.agent_version, s.capabilities,
+	s.probe_requested_at, s.probe_next_at, s.last_probe_at, s.last_probe_ok, s.last_probe_stage, s.last_probe_error,
+	s.last_probe_ms, s.probe_failures,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds,
 	n.tiers,
@@ -478,12 +506,18 @@ func scanNode(row pgx.Row) (*Node, error) {
 		engPort                           *int32
 		engAt, engWithdrawn               *time.Time
 		engSubnet, engSubnet6             *netip.Prefix
+		probeAt                           *time.Time
+		probeOK                           *bool
+		probeStage, probeErr              *string
+		probeMs                           *int32
 	)
 	err := row.Scan(&n.ID, &n.Name, &n.CountryCode, &n.City, &n.RegionCode, &n.PublicHost, &n.VPNPort, &n.MaxPeers,
 		&n.BandwidthMbps, &n.EnrolmentStatus, &n.EnrolledAt, &n.AdminState, &n.AdminStateReason,
-		&n.AdminStateChangedAt, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt,
+		&n.AdminStateChangedAt, &n.CreatedBy, &n.CreatedAt, &n.UpdatedAt, &n.AutoEnable,
 		&n.Status.Health, &n.Status.HealthReason, &n.Status.HealthChangedAt, &n.Status.ConsecutiveOK,
 		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
+		&n.Status.Probe.RequestedAt, &n.Status.Probe.NextAt, &probeAt, &probeOK, &probeStage, &probeErr, &probeMs,
+		&n.Status.Probe.Failures,
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn)
@@ -510,6 +544,10 @@ func scanNode(row pgx.Row) (*Node, error) {
 	}
 	if n.Status.Capabilities == nil {
 		n.Status.Capabilities = []string{}
+	}
+	if probeAt != nil && probeOK != nil && probeStage != nil && probeMs != nil {
+		n.Status.Probe.Last = &ProbeResult{At: *probeAt, OK: *probeOK, Stage: *probeStage, Error: probeErr,
+			Duration: time.Duration(*probeMs) * time.Millisecond}
 	}
 	return &n, nil
 }
@@ -651,6 +689,31 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 	if !actor.Has(PermWrite) {
 		return nil, ErrForbidden
 	}
+	if err := f.checkCreate(); err != nil {
+		return nil, err
+	}
+	var out *Node
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		id, err := insertNode(ctx, tx, actor, f, false)
+		if err != nil {
+			return err
+		}
+		if out, err = get(ctx, tx, id, false); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_created").Target("vpn_node", id.String()).
+			With("name", *f.Name).With("region_code", *f.RegionCode).With("tiers", *f.Tiers))
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues("created").Inc()
+	return out, nil
+}
+
+// checkCreate requires every attribute of a new node, defaults the tiers
+// and normalises the fields.
+func (f *Fields) checkCreate() error {
 	var fe fieldErrors
 	for _, r := range []struct {
 		name    string
@@ -665,42 +728,32 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 		}
 	}
 	if err := fe.err(); err != nil {
-		return nil, err
+		return err
 	}
 	if f.Tiers == nil {
 		f.Tiers = &[]string{DefaultTier}
 	}
-	if err := f.normalise(); err != nil {
-		return nil, err
-	}
-	var out *Node
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		id, err := uuid.NewV7()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO vpn_nodes (id, name, country_code, city, region_code, public_host, vpn_port, max_peers,
-			                       bandwidth_mbps, created_by, tiers)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			id, *f.Name, *f.CountryCode, *f.City, *f.RegionCode, *f.PublicHost, *f.VPNPort, *f.MaxPeers,
-			*f.BandwidthMbps, actor.UserID, *f.Tiers); err != nil {
-			return mapNameTaken(err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, id); err != nil {
-			return err
-		}
-		if out, err = get(ctx, tx, id, false); err != nil {
-			return err
-		}
-		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_created").Target("vpn_node", id.String()).
-			With("name", *f.Name).With("region_code", *f.RegionCode).With("tiers", *f.Tiers))
-	})
+	return f.normalise()
+}
+
+// insertNode adds the node and its status row (checked fields).
+func insertNode(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, f Fields, autoEnable bool) (uuid.UUID, error) {
+	id, err := uuid.NewV7()
 	if err != nil {
-		return nil, err
+		return uuid.Nil, err
 	}
-	s.events.WithLabelValues("created").Inc()
-	return out, nil
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO vpn_nodes (id, name, country_code, city, region_code, public_host, vpn_port, max_peers,
+		                       bandwidth_mbps, created_by, tiers, auto_enable)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		id, *f.Name, *f.CountryCode, *f.City, *f.RegionCode, *f.PublicHost, *f.VPNPort, *f.MaxPeers,
+		*f.BandwidthMbps, actor.UserID, *f.Tiers, autoEnable); err != nil {
+		return uuid.Nil, mapNameTaken(err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, id); err != nil {
+		return uuid.Nil, err
+	}
+	return id, nil
 }
 
 // Update edits a node's attributes.
@@ -790,15 +843,18 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 		if err != nil {
 			return err
 		}
-		if cur.AdminState == state {
+		if cur.AdminState == state && !cur.AutoEnable {
 			out = cur
 			return nil
 		}
 		if state == StateEnabled && cur.EnrolmentStatus != EnrolmentEnrolled {
 			return ErrNotEnrolled
 		}
+		// The operator takes over: a pending automatic enable is cancelled.
 		if _, err := tx.Exec(ctx, `
-			UPDATE vpn_nodes SET admin_state = $2, admin_state_reason = $3, admin_state_changed_at = now()
+			UPDATE vpn_nodes SET admin_state = $2, admin_state_reason = $3,
+			       admin_state_changed_at = CASE WHEN admin_state = $2 THEN admin_state_changed_at ELSE now() END,
+			       auto_enable = false
 			WHERE id = $1`, id, string(state), r); err != nil {
 			return err
 		}
@@ -807,6 +863,9 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 		}
 		ev := audit.User(actor.UserID, "admin.node_state_changed").Target("vpn_node", id.String()).
 			With("from", string(cur.AdminState)).With("to", string(state))
+		if cur.AutoEnable {
+			ev = ev.With("auto_enable_cancelled", true)
+		}
 		if r != nil {
 			ev = ev.With("reason", *r)
 		}

@@ -180,7 +180,19 @@ services:
       VPN_CLIENT_DNS: ${VPN_CLIENT_DNS:-1.1.1.1,1.0.0.1}
       VPN_CLIENT_MTU: ${VPN_CLIENT_MTU:-1280}
       VPN_CLIENT_KEEPALIVE: ${VPN_CLIENT_KEEPALIVE:-25}
-    secrets: [jwt_private_key, totp_encryption_key]
+      # One-command node setup (ADR-0030, docs/operations/node-setup.md).
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      NODEGW_PORT: ${NODEGW_PORT:-9443}
+      NODE_SETUP_GATEWAY: ${NODE_SETUP_GATEWAY:-}
+      NODE_SETUP_GATEWAY_SERVER_NAME: ${NODE_SETUP_GATEWAY_SERVER_NAME:-}
+      NODE_SETUP_CA_FILE: /run/secrets/node_ca_bundle
+      NODE_SETUP_AGENT_DIR: /srv/routevpn-agent
+      NODE_SETUP_POOL_SUPERNET: ${NODE_SETUP_POOL_SUPERNET:-10.64.0.0/10}
+    secrets: [jwt_private_key, totp_encryption_key, node_ca_bundle]
+    volumes:
+      # The Agent release the setup command installs
+      # (scripts/fetch-agent-release.sh); read-only.
+      - ${AGENT_RELEASE_DIR:-./agent-release}:/srv/routevpn-agent:ro
     networks: [backend, edge]
     stop_grace_period: 30s
     healthcheck:
@@ -210,7 +222,12 @@ services:
       SMTP_FROM: ${SMTP_FROM:-RouteVPN <no-reply@routevpn.localhost>}
       SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
       AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:-http://localhost:3000}
-    # "egress" reaches the SMTP relay (Mailpit in development).
+      # The connection probe (ADR-0030) fetches NODE_PROBE_URL (default
+      # PUBLIC_URL/healthz) through a real tunnel to each new node.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      NODE_PROBE_URL: ${NODE_PROBE_URL:-}
+    # "egress" reaches the SMTP relay (Mailpit in development) and the
+    # nodes' VPN ports (the connection probe).
     networks: [backend, egress]
     stop_grace_period: 45s
     healthcheck:

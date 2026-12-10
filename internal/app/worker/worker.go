@@ -14,6 +14,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/backups"
+	"github.com/rtlbd/routevpn-core/internal/nodeprobe"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/payments"
@@ -194,7 +195,15 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	observers := []periodic.Task{auditVerify, backupStatus}
-	tasks, err := periodic.New(pool, PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, ret, observers, log), log, reg)
+	// The connection probe (ADR-0030) commands Agents through the same
+	// mailbox as provisioning.
+	prober := &nodeprobe.Prober{Commands: provisioning.NewMailbox(pool), URL: cfg.NodeProbe.URL,
+		HandshakeTimeout: cfg.NodeProbe.HandshakeTimeout, TrafficTimeout: cfg.NodeProbe.TrafficTimeout, Log: log}
+	if prober.URL == "" {
+		log.Warn("the node connection probe is not configured (NODE_PROBE_URL or PUBLIC_URL): nodes set up with auto-enable stay disabled")
+	}
+	tasks, err := periodic.New(pool, append(PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, ret, observers, log),
+		nodeprobe.Task(nodesSvc, prober, cfg.NodeProbe.Interval, log)), log, reg)
 	if err != nil {
 		return err
 	}

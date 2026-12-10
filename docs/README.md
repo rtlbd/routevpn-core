@@ -87,6 +87,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [operations/configuration.md](operations/configuration.md): every environment variable
 - [operations/pki.md](operations/pki.md): Core ↔ Agent PKI runbook (root, issuing CA, gateway certificate, rotation)
 - [operations/deployment.md](operations/deployment.md)
+- [operations/node-setup.md](operations/node-setup.md): adding a node with one command (ADR-0030)
 - [operations/backup-restore.md](operations/backup-restore.md)
 - [operations/disaster-recovery.md](operations/disaster-recovery.md)
 - [operations/high-availability.md](operations/high-availability.md): the HA overlay, failover and rebuild runbook, drill results

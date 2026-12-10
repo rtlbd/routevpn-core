@@ -14,7 +14,8 @@ by the `engine_id` its Agent reports; a single-engine Agent's engine is
 it is dual stack, one IPv6 pool. There is no IPv6-only engine: 3x-ui
 requires an IPv4 subnet on every inbound and treats IPv6 as an addition.
 
-Pools are set by an administrator:
+Pools are set by an administrator, or chosen by the Core when a node is set
+up with one command ([Automatic pools](#automatic-pools)):
 
 | Endpoint | Permission | Audit action |
 |---|---|---|
@@ -34,12 +35,15 @@ Rules:
   address. The network address, and for IPv4 the broadcast address, are
   never used. 3x-ui does not reserve these addresses itself (it accepts a
   client with the server's or the network address), so the Core excludes
-  them. Sizes:
+  them. The last usable address (IPv4: the one before the broadcast
+  address; IPv6: the last address) is the pool's **probe address**, kept
+  for the connection probe ([ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md),
+  `ipam.ProbeAddress`). Sizes:
 
   | Family | Peer addresses |
   |---|---|
-  | IPv4 | `2^(32-bits) - 3` (253 for a `/24`) |
-  | IPv6 | `2^(128-bits) - 2` (254 for a `/120`). Pools with 40 or more host bits (a `/64`, for example) are reported as `2^40 - 1`, the allocation bound. |
+  | IPv4 | `2^(32-bits) - 4` (252 for a `/24`, 65 532 for a `/16`) |
+  | IPv6 | `2^(128-bits) - 3` (253 for a `/120`). Pools with 40 or more host bits (a `/64`, for example) are reported as `2^40 - 1`, the allocation bound. |
 
 - **Must match the engine.** The IPv4 pool must equal the engine's
   `EngineInfo.ipv4_subnet`, and an IPv6 pool its `ipv6_subnet`. 3x-ui
@@ -70,6 +74,23 @@ Rules:
     (`409 conflict`, `ErrPoolHistory`); change its prefix instead. An
     unused one can.
 
+### Automatic pools
+
+A node created with `POST /admin/nodes/setup` gets its `default` engine's
+IPv4 pool from the Core (`ipam.AutoPrefix`):
+
+- the lowest `/16` inside `NODE_SETUP_POOL_SUPERNET` (default
+  `10.64.0.0/10`: `10.64.0.0/16` to `10.127.0.0/16`) that overlaps no
+  existing IPv4 pool of any node;
+- when every block overlaps one, the block with the fewest pools. A pool
+  only has to be unique on its own node, so reusing a block is safe.
+
+The choice runs under a transaction-scoped advisory lock, so concurrent
+setups get different blocks. The supernet must be an IPv4 network of `/16`
+or larger inside the allowed private ranges; the API refuses to start
+otherwise. The node's server creates its inbound with this subnet, so the
+pool and the engine match from the start.
+
 ## Allocation
 
 `ipam.Allocate` runs in the transaction that creates the peer:
@@ -78,7 +99,8 @@ Rules:
    pool. On a dual-stack engine the IPv4 pool is locked before the IPv6
    pool. The full order is: the `vpn_nodes` row (taken by the scheduler),
    the IPv4 pool, the IPv6 pool.
-2. It returns the lowest offset from 2 upward whose address is not held.
+2. It returns the lowest offset from 2 upward, below the probe address,
+   whose address is not held.
    An address is held if:
    - a live peer (`provisioning`, `active`, `revoking`) of the pool uses it,
      or
@@ -135,3 +157,6 @@ address until the device is placed again.
 runs 24 concurrent connects on a dual-stack engine: every IPv4 and IPv6
 address is unique, the IPv6 addresses are `::2` to `::19` (offsets 2 to
 25) with no gaps, and a released IPv6 address is not reused.
+- the probe address, the automatic choice of a block (the lowest free one,
+  then the least used one) and supernet validation
+  (`internal/ipam/auto_test.go`).

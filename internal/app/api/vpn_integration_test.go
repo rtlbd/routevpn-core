@@ -103,7 +103,7 @@ func TestVPNHTTPFlow(t *testing.T) {
 	s.expect(s.do("PUT", "/api/v1/admin/nodes/"+nodeID+"/ip-pool", boss, map[string]string{"cidr": "8.8.8.0/24"}), 422, "validation_failed")
 	r := s.do("PUT", "/api/v1/admin/nodes/"+nodeID+"/ip-pool", boss, map[string]string{"cidr": "10.50.0.0/24"})
 	s.expect(r, 200, "")
-	if r.data()["server_address"] != "10.50.0.1" || r.data()["size"].(float64) != 253 {
+	if r.data()["server_address"] != "10.50.0.1" || r.data()["size"].(float64) != 252 {
 		t.Fatalf("pool: %v", r.data())
 	}
 

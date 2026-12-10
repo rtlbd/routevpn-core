@@ -68,6 +68,10 @@ type Config struct {
 	NodeGateway NodeGatewayConfig
 	// VPNClient is loaded for ComponentAPI only.
 	VPNClient VPNClientConfig
+	// NodeSetup is loaded for ComponentAPI only.
+	NodeSetup NodeSetupConfig
+	// NodeProbe is loaded for ComponentWorker only.
+	NodeProbe NodeProbeConfig
 }
 
 // LogConfig configures structured logging.
@@ -263,6 +267,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadValkey(l, &c)
 		loadAuth(l, &c)
 		loadVPNClient(l, &c)
+		loadNodeSetup(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)
@@ -270,6 +275,7 @@ func Load(src Source, component Component) (Config, error) {
 	if component == ComponentWorker {
 		loadWorker(l, &c)
 		loadEmail(l, &c)
+		loadNodeProbe(l, &c)
 	}
 	if component == ComponentNodeGateway {
 		loadValkey(l, &c)

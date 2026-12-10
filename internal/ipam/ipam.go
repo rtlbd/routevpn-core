@@ -4,7 +4,8 @@
 // A node's engine (ADR-0025) has one IPv4 pool and, when it is dual stack,
 // one IPv6 pool. The first host address of a pool is the engine's own
 // tunnel address; the network address (and the IPv4 broadcast address) is
-// never allocated. Pools of one node never overlap: 3x-ui enforces address
+// never allocated, and neither is the probe address the connection probe
+// uses (ADR-0030): the last IPv4 host address, the last IPv6 address. Pools of one node never overlap: 3x-ui enforces address
 // uniqueness across a whole instance. Addresses are unique among the peers
 // that may still exist on the node (partial unique indexes), and a released
 // address (revoked peer, or a failed one whose state on the node is
@@ -18,6 +19,7 @@ package ipam
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -76,21 +78,50 @@ type Pool struct {
 // ServerAddress is the engine's own tunnel address (the first host).
 func (p *Pool) ServerAddress() netip.Addr { return p.Prefix.Addr().Next() }
 
+// ProbeAddress is the tunnel address of the connection probe's temporary
+// peer (ADR-0030), which Allocate never hands out: the last host address
+// of an IPv4 pool (the one before broadcast), the last address of an IPv6
+// pool.
+func (p *Pool) ProbeAddress() netip.Addr { return ProbeAddress(p.Prefix) }
+
+// ProbeAddress is Pool.ProbeAddress for a prefix (invalid for a prefix too
+// small to hold one).
+func ProbeAddress(prefix netip.Prefix) netip.Addr {
+	if !prefix.IsValid() {
+		return netip.Addr{}
+	}
+	b := prefix.Masked().Addr().AsSlice()
+	if prefix.Addr().Is4() && prefix.Bits() > 29 || prefix.Addr().Is6() && prefix.Bits() > 126 {
+		return netip.Addr{}
+	}
+	// Set every host bit; for IPv4 then step back from broadcast.
+	for i := prefix.Bits(); i < len(b)*8; i++ {
+		b[i/8] |= 0x80 >> (i % 8)
+	}
+	a, _ := netip.AddrFromSlice(b)
+	if a.Is4() {
+		a = a.Prev()
+	}
+	return a
+}
+
 // Size is the number of addresses peers can get (excluding the network
-// address, the server address and, for IPv4, the broadcast address). Very
-// large IPv6 pools are reported as the allocation bound.
+// address, the server address and, for IPv4, the probe address and the
+// broadcast address). Very large IPv6 pools are reported as the allocation
+// bound.
 func (p *Pool) Size() int64 { return PoolSize(p.Prefix) }
 
 // PoolSize is Size for a prefix.
 func PoolSize(prefix netip.Prefix) int64 {
 	if prefix.Addr().Is4() {
-		return int64(1)<<(32-prefix.Bits()) - 3
+		return int64(1)<<(32-prefix.Bits()) - 4
 	}
 	hostBits := 128 - prefix.Bits()
 	if hostBits >= 40 {
 		return maxIPv6Offset - 1
 	}
-	return int64(1)<<hostBits - 2
+	// The network address, the server address and the probe address.
+	return int64(1)<<hostBits - 3
 }
 
 // private ranges a tunnel pool may use: RFC 1918 and the shared address
@@ -147,6 +178,91 @@ func FamilyOf(p netip.Prefix) int {
 		return IPv4
 	}
 	return IPv6
+}
+
+// AutoPrefixBits is the size of the IPv4 pool the Core chooses for a node
+// set up with one command (ADR-0030): 65 532 peer addresses, far more than
+// a node's max_peers (at most 20 000), so quarantined addresses never run
+// it out.
+const AutoPrefixBits = 16
+
+// DefaultAutoSupernet is where automatic pools come from by default
+// (NODE_SETUP_POOL_SUPERNET): 64 blocks of /16, clear of the 10.0.x.x and
+// 10.1.x.x networks home routers and cloud networks often use, so a
+// customer's own network rarely collides with the tunnel.
+var DefaultAutoSupernet = netip.MustParsePrefix("10.64.0.0/10")
+
+// maxAutoCandidates bounds the blocks AutoPrefix considers.
+const maxAutoCandidates = 1 << 12
+
+// ValidAutoSupernet checks a supernet for AutoPrefix: an IPv4 network
+// address inside one private range, with room for at least one block of
+// bits and at most maxAutoCandidates of them.
+func ValidAutoSupernet(supernet netip.Prefix, bits int) error {
+	if !supernet.IsValid() || !supernet.Addr().Is4() || supernet != supernet.Masked() {
+		return fmt.Errorf("%w: the supernet must be an IPv4 network address", ErrInvalidPrefix)
+	}
+	if bits < MinPrefixBits || bits > MaxPrefixBits || supernet.Bits() > bits {
+		return fmt.Errorf("%w: the supernet must hold at least one /%d", ErrInvalidPrefix, bits)
+	}
+	if bits-supernet.Bits() > 12 {
+		return fmt.Errorf("%w: the supernet is too large (at most %d blocks of /%d)", ErrInvalidPrefix, maxAutoCandidates, bits)
+	}
+	for _, r := range private4 {
+		if r.Bits() <= supernet.Bits() && r.Contains(supernet.Addr()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: the supernet must be inside 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 or 100.64.0.0/10", ErrInvalidPrefix)
+}
+
+// AutoPrefix chooses the IPv4 pool of a new node: the lowest block of bits
+// inside supernet that no IPv4 pool of any node overlaps, so that every
+// node has its own tunnel addresses while there is room. Pools of
+// different nodes may overlap (3x-ui's address uniqueness is per instance),
+// so once every block is taken the one the fewest pools overlap is reused.
+func AutoPrefix(ctx context.Context, db database.DBTX, supernet netip.Prefix, bits int) (netip.Prefix, error) {
+	if err := ValidAutoSupernet(supernet, bits); err != nil {
+		return netip.Prefix{}, err
+	}
+	rows, err := db.Query(ctx, `SELECT cidr FROM ip_pools WHERE family = 4 AND cidr && $1::cidr`, supernet)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	used, err := pgx.CollectRows(rows, pgx.RowTo[netip.Prefix])
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return pickBlock(supernet, bits, used), nil
+}
+
+// pickBlock is AutoPrefix's choice among the blocks of supernet, given the
+// pools in use.
+func pickBlock(supernet netip.Prefix, bits int, used []netip.Prefix) netip.Prefix {
+	base := supernet.Addr().As4()
+	start := binary.BigEndian.Uint32(base[:])
+	step := uint32(1) << (32 - bits)
+	count := 1 << (bits - supernet.Bits())
+	var best netip.Prefix
+	bestUses := -1
+	for i := range count {
+		var a [4]byte
+		binary.BigEndian.PutUint32(a[:], start+uint32(i)*step)
+		block := netip.PrefixFrom(netip.AddrFrom4(a), bits)
+		uses := 0
+		for _, u := range used {
+			if u.Overlaps(block) {
+				uses++
+			}
+		}
+		if uses == 0 {
+			return block
+		}
+		if bestUses < 0 || uses < bestUses {
+			best, bestUses = block, uses
+		}
+	}
+	return best
 }
 
 const poolColumns = `id, node_id, engine_id, family, cidr, created_by, created_at, updated_at`
@@ -305,10 +421,11 @@ func Allocate(ctx context.Context, tx pgx.Tx, poolID uuid.UUID) (netip.Prefix, e
 	var addr netip.Prefix
 	var err error
 	if prefix.Addr().Is4() {
-		// Offsets 0 (network), 1 (the node) and the last (broadcast) are skipped.
+		// Offsets 0 (network), 1 (the node) and the last two (the probe
+		// address and broadcast) are skipped.
 		err = tx.QueryRow(ctx, `
 			SELECT set_masklen(network($2::cidr) + g, 32)
-			FROM generate_series(2::bigint, (2::bigint ^ (32 - masklen($2::cidr)))::bigint - 2) AS g
+			FROM generate_series(2::bigint, (2::bigint ^ (32 - masklen($2::cidr)))::bigint - 3) AS g
 			WHERE NOT EXISTS (
 				SELECT 1 FROM vpn_peers v
 				WHERE v.pool_id = $1 AND v.address = set_masklen(network($2::cidr) + g, 32)

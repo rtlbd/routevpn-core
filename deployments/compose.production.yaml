@@ -96,7 +96,8 @@ services:
 
 networks:
   # No direct egress for the data tier. The API reaches the outside only via
-  # the edge network, the worker via the egress network (SMTP) and the node
+  # the edge network, the worker via the egress network (SMTP, and the nodes'
+  # VPN ports for the connection probe, ADR-0030) and the node
   # gateway via the agents network (its published gRPC port).
   backend:
     internal: true
