@@ -2396,7 +2396,7 @@ Content-Type: application/json
 HTTP/1.1 200 OK
 Content-Type: application/json; charset=utf-8
 
-{"data":{"node_id":"0193c4e0-0000-7000-8000-000000000001","engine_id":"default","cidr":"fd86:ea04:1115::/120","family":6,"server_address":"fd86:ea04:1115::1","size":254,"live":0,"quarantined":0,"created_at":"2026-11-28T09:12:40.118204Z","updated_at":"2026-11-28T09:12:40.118204Z"},"meta":{"request_id":"9f1b3d5e7a9c1e3a5c7e9b1d3f5a7c9e"}}
+{"data":{"node_id":"0193c4e0-0000-7000-8000-000000000001","engine_id":"default","cidr":"fd86:ea04:1115::/120","family":6,"server_address":"fd86:ea04:1115::1","size":253,"live":0,"quarantined":0,"created_at":"2026-11-28T09:12:40.118204Z","updated_at":"2026-11-28T09:12:40.118204Z"},"meta":{"request_id":"9f1b3d5e7a9c1e3a5c7e9b1d3f5a7c9e"}}
 ```
 
 #### `DELETE /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` — remove an engine's pool

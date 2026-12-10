@@ -37,7 +37,7 @@ func TestDualStackHTTPFlow(t *testing.T) {
 	s.expect(s.do("PUT", "/api/v1/admin/nodes/"+nodeID+"/engines/default/ip-pools/ipv5", boss, map[string]string{"cidr": "fd50::/120"}), 404, "not_found")
 	s.expect(s.do("PUT", "/api/v1/admin/nodes/"+nodeID+"/engines/Bad!/ip-pools/ipv6", boss, map[string]string{"cidr": "fd50::/120"}), 404, "not_found")
 	r = s.do("PUT", base+"ipv6", boss, map[string]string{"cidr": "fd50::/120"})
-	if s.expect(r, 200, ""); r.data()["family"].(float64) != 6 || r.data()["server_address"] != "fd50::1" || r.data()["size"].(float64) != 254 {
+	if s.expect(r, 200, ""); r.data()["family"].(float64) != 6 || r.data()["server_address"] != "fd50::1" || r.data()["size"].(float64) != 253 {
 		t.Fatalf("v6 pool: %v", r.data())
 	}
 	s.expect(s.do("PUT", "/api/v1/admin/nodes/"+nodeID+"/engines/alt/ip-pools/ipv6", boss, map[string]string{"cidr": "fd50::/120"}), 409, "conflict")
