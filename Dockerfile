@@ -5,7 +5,7 @@
 # shell, no package manager) and runs as the unprivileged "nonroot" user (UID 65532).
 # See docs/operations/deployment.md.
 
-ARG GO_VERSION=1.27.4
+ARG GO_VERSION=1.27.5
 
 FROM golang:${GO_VERSION}-alpine AS build
 WORKDIR /src

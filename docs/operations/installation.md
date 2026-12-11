@@ -8,12 +8,12 @@
 | Docker Engine | 24+ (tested with 29.x) |
 | Docker Compose plugin | v2.24+ (needs `!reset`/`!override` merge tags; tested with v5.x) |
 | openssl | for `scripts/gen-dev-env.sh` |
-| Go | 1.27.4 (for `scripts/gen-dev-env.sh`, which creates the development PKI with `go run ./cmd/admin pki`, and for building and testing outside Docker) |
+| Go | 1.27.5 (for `scripts/gen-dev-env.sh`, which creates the development PKI with `go run ./cmd/admin pki`, and for building and testing outside Docker) |
 
 Pinned images: `postgres:19.0-alpine3.24`, `valkey/valkey:9.2.0-alpine3.24`,
 `imzami/nginx:latest` (nginx 1.31.10 on Alpine, run as UID 101), `axllent/mailpit:v1.34.0`
 (development only), `prom/prometheus:v3.16.0`,
-`grafana/grafana:13.3.1`, build `golang:1.27.4-alpine`, runtime
+`grafana/grafana:13.3.1`, build `golang:1.27.5-alpine`, runtime
 `gcr.io/distroless/static-debian13:nonroot`.
 
 ## Local / evaluation install
