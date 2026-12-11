@@ -53,6 +53,19 @@ func (l *limiter) Hit(_ context.Context, r ratelimit.Rule, key string) (ratelimi
 	return ratelimit.Decision{Allowed: n <= limit, Count: n, Limit: limit, RetryAfter: time.Minute}, nil
 }
 
+// Exceeded reads a counter without counting (the cards service checks its
+// fleet-wide budget of failed attempts this way).
+func (l *limiter) Exceeded(_ context.Context, r ratelimit.Rule, key string) (ratelimit.Decision, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := l.hits[r.Name+"/"+key]
+	limit := l.max
+	if limit == 0 {
+		limit = r.Limit
+	}
+	return ratelimit.Decision{Allowed: n < limit, Count: n, Limit: limit, RetryAfter: time.Minute}, nil
+}
+
 // inviter creates invited accounts like auth.Service.Invite.
 type inviter struct{}
 

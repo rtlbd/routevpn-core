@@ -105,6 +105,14 @@ Shared pieces outside `ui/`:
   query never looks like an empty list. Give columns a `sort` accessor
   only when the whole set is loaded (nodes, plans); never sort one page
   of a cursor-paginated list on the client.
+- **Filters live in the URL.** Each admin list route declares
+  `validateSearch` with a validator from `lib/search.ts`: unknown or
+  invalid values fall back to the default, defaults are left out of the
+  URL, and free text is trimmed and capped. Pages write with
+  `navigate({ search, replace: true })`; text inputs go through
+  `useDebouncedParam` (300 ms) so typing stays responsive and history is
+  not flooded. Filtered views can be linked (the overview's "Needs
+  attention" rows do).
 - **Detail pages** use `PageHeader` with a back link, `Panel` and `DefList`,
   and actions in the header.
 - **Forms** sit in a `Dialog`, use `Field` with `fieldErrors(m.error)`, and
