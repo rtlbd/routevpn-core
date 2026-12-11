@@ -1,0 +1,20 @@
+---
+paths:
+  - "api/openapi/**"
+  - "docs/api/**"
+---
+
+# OpenAPI rules
+
+- `api/openapi/openapi.yaml` is canonical. `docs/api/openapi.yaml` is a
+  copy made by `make openapi-sync`; never edit the copy.
+- v1 is additive. Breaking changes need `/api/v2` and explicit approval.
+- After a change:
+  1. run `make openapi-sync`;
+  2. run `go test ./internal/app/api/...` (route coverage and error-code
+     catalogue);
+  3. run `cd web && npm run gen:api`, and commit `web/src/api/schema.d.ts`.
+- New error codes go in `httpx`, the spec enum,
+  `docs/api/error-codes.md` and the `errors.*` keys of both web
+  translations.
+- Load the `api-contract` skill.

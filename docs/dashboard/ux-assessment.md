@@ -1,0 +1,122 @@
+# Dashboard UX Assessment and Redesign Plan
+
+- **Status:** Assessment of `web/` as of December 2026, with **proposals**.
+  Nothing in the "Proposals" sections is implemented yet. Each needs its own
+  change, with tests, before this document may call it implemented.
+- **Baseline:** [design-system.md](design-system.md) describes what exists.
+
+## Summary
+
+The dashboard is already coherent. It has a deliberate visual language, one
+component set, light and dark themes, two languages, a phone layout, typed
+API calls generated from OpenAPI, and permission-aware navigation. It does
+not need a new framework or a new look. The work left is mostly:
+
+- consistency and robustness in shared components;
+- a few modules the API supports but the dashboard does not show;
+- accessibility gaps in the custom (non-Radix) parts of the shell.
+
+## Module coverage
+
+This table compares the modules in the brief with what the API and the
+dashboard have today. "API" means an endpoint exists in
+`internal/app/api/v1/routes.go`.
+
+| Module | API | Dashboard | Note |
+|---|---|---|---|
+| Overview (admin) | lists only | `/admin` | Figures are computed from loaded lists. No aggregate endpoint exists. |
+| Users, roles, admin accounts | yes | `/admin/users`, `/admin/roles` | Staff are users with roles; there is no separate "admin accounts" module. |
+| Plans, pricing | yes | `/admin/plans`, `/admin/pricing` | |
+| Subscriptions | yes | `/admin/subscriptions`, user detail | |
+| Nodes, node health, setup | yes | `/admin/nodes`, `/admin/nodes/$id` | Heartbeats, certificates, IP pools, probe and reconcile are on the node page. |
+| Peers | yes | `/admin/peers` | |
+| **VPN sessions (fleet-wide)** | `GET /admin/vpn-sessions` | **not shown** | The best candidate for a new page, since it needs no backend work. |
+| Devices | per user | user detail; `/app/devices` | |
+| Usage, bandwidth | per user | user detail; `/app` chart | No fleet-wide usage endpoint (known limitation). |
+| Payments, invoices | yes | `/admin/payments` | No real payment provider (known limitation). |
+| Scratch cards | yes | `/admin/cards`, `/reseller/cards` | |
+| Resellers | yes | `/admin/resellers`, `/reseller/*` | |
+| Audit logs | yes | `/admin/audit` | |
+| IP allocation | per node | node page | |
+| Core–Agent sync status | per node (`stream_*`, heartbeats, reconcile) | node page | |
+| API keys | **no** | — | Do not build without an approved backend design. |
+| System settings | **no** (config is environment-only, ADR-0005) | — | Do not build. |
+| Monitoring, alerts | Prometheus and Grafana | — | Operators use Grafana. Do not duplicate it in the dashboard. |
+
+## Findings
+
+### Consistency and structure
+
+1. **Filter state is lost on navigation.** List filters (`Users`, `Nodes`,
+   `Peers`, `Subscriptions`, `Payments`, `Audit`) live in `useState`, so
+   going back from a detail page resets them, and a filtered view cannot be
+   linked. TanStack Router supports typed search params (`validateSearch`).
+2. **Cross-area imports.** `regionName` lives in `pages/app/ConfigFlow.tsx`
+   and is imported by three admin pages. Formatting helpers belong in
+   `lib/`.
+3. **Large page files.** `pages/cards/CardManager.tsx` (669 lines),
+   `pages/admin/User.tsx` (569) and `pages/app/Account.tsx` (419) mix data
+   fetching, forms and layout. Split them along panel boundaries when you
+   next change them, not as a standalone rewrite.
+4. **No breadcrumbs.** Detail pages have a `BackLink`. That is enough at
+   the current depth (two levels); breadcrumbs are not needed yet.
+
+### Feedback states
+
+5. **Loading is a line of text.** `DataTable` and `UsageChart` render
+   "Loading…". Skeleton rows sized like the real rows would stop the layout
+   from jumping, and they suit the hairline style.
+6. **Errors from list queries** are not always shown. Several pages pass
+   `loading` and `rows` to `DataTable` but no error, so a failed query
+   looks like an empty list. `DataTable` should accept an `error`.
+7. **No sorting** in `DataTable`. Sorting is only honest where the API
+   sorts or the full set is loaded (nodes, plans, roles). Never sort one
+   page of a cursor-paginated list on the client.
+
+### Accessibility
+
+8. **Phone drawer** (`layout/Shell.tsx`) is a plain `div`. It has no
+   dialog role, no focus trap, and no Escape handling. Radix Dialog, which
+   the project already uses, would provide all three.
+9. **Untranslated labels.** `aria-label="Menu"` and `"Close"` in the shell
+   and `"Loading"` in `router.tsx` are English-only.
+10. **Clickable table rows** are `<tr onClick>` on desktop. They cannot be
+    reached by keyboard (the phone cards are buttons). Put a real link in
+    the primary cell, or make rows focusable with key handling.
+11. **Colour-only meters.** `NodeLoad` shows load as a bar whose colour
+    changes. The figure next to it covers screen readers, but the warning
+    threshold is only visual.
+
+### Information density
+
+12. **The admin overview** repeats the node table below the stats. A
+    compact "needs attention" list (unhealthy nodes, payments in review,
+    failed peers) is more useful than a second full table. Failed peers
+    are available from `GET /admin/peers?status=failed`.
+
+## Proposals, in order
+
+Each step is one pull request. It reuses `web/src/ui`, changes no API
+contract unless stated, and ships with tests and both translations.
+
+1. **Shell accessibility.** Rebuild the phone drawer on Radix Dialog.
+   Translate the shell's aria-labels. Make table rows keyboard-reachable.
+   (Findings 8–10.)
+2. **`DataTable` states.** Add skeleton rows, an `error` prop that shows
+   `ErrorNote`, and optional sorting for fully loaded lists.
+   (Findings 5–7.)
+3. **URL-backed filters** on admin lists through `validateSearch`.
+   (Finding 1.)
+4. **Fleet sessions page** at `/admin/sessions` over
+   `GET /admin/vpn-sessions` (permission `peers:read`). Add it to the admin
+   navigation. (Module gap.)
+5. **Overview "needs attention"** that combines unhealthy nodes, payments
+   in review and failed peers, and drops the duplicate node table.
+   (Finding 12.)
+6. **Aggregate statistics endpoint** (backend, needs an API design and an
+   ADR). It would replace client-side counting on the overview. Only
+   after 1–5.
+
+Steps 1–5 need no backend change. Validate each with the commands in
+[CLAUDE.md](../../CLAUDE.md#testing-requirements) and with the Playwright
+suite at both desktop and phone sizes.
