@@ -81,13 +81,15 @@ read from Mailpit), sign in, reload, check the cookie flags, and fail on any
 console error or CSP violation. On a phone they also check the menu
 drawer (focus trap, Escape, focus back to the menu button).
 
-The staff test (`e2e/cards.spec.ts`, desktop only) needs a superadmin made
-with `admin create-superadmin` that has no 2FA yet. It turns 2FA on,
-creates a hidden plan of its own, runs the card manager end to end and
-opens the sessions page. It skips without
-`ROUTEVPN_E2E_ADMIN_EMAIL`/`ROUTEVPN_E2E_ADMIN_PASSWORD`. Use a new
-account for each run, and never the one `make e2e` uses: the Go tests skip
-when their superadmin already has 2FA. CI makes one for each.
+The staff test (`e2e/cards.spec.ts`, desktop only) needs two superadmins
+made with `admin create-superadmin`, neither with 2FA yet:
+`ROUTEVPN_E2E_ADMIN_EMAIL`/`_PASSWORD` creates a card batch in the
+browser, and `ROUTEVPN_E2E_APPROVER_EMAIL`/`_PASSWORD` approves it through
+the API (a staff batch needs a second administrator). The test turns 2FA
+on for both, creates a hidden plan of its own, runs the card manager end
+to end and opens the sessions page. It skips when either account is not
+set. Use new accounts for each run, and never the one `make e2e` uses: the
+Go tests skip when their superadmin already has 2FA. CI makes them.
 
 ```bash
 docker compose up -d --wait

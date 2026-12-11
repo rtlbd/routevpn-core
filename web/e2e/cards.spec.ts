@@ -3,19 +3,27 @@ import { readFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 /*
- * The card manager (ADR-0032) as staff use it: a superadmin with no
- * two-factor authentication yet (ROUTEVPN_E2E_ADMIN_EMAIL / _PASSWORD, made
- * with `admin create-superadmin`) turns it on through the API, signs in to
- * the dashboard, generates a batch, downloads the CSV and the PDF, downloads
- * the unused cards again from the batch, finds a card by the serial printed
- * on it, and suspends and removes the batch. The account is left with 2FA on: use a
- * new one for each run, and not the account the Go e2e tests sign in with.
+ * The card manager (ADR-0032) as staff use it. Two superadmins made with
+ * `admin create-superadmin`, neither with two-factor authentication yet:
+ *
+ *   ROUTEVPN_E2E_ADMIN_EMAIL / _PASSWORD        creates the batch in the browser
+ *   ROUTEVPN_E2E_APPROVER_EMAIL / _PASSWORD     approves it through the API
+ *
+ * Both turn 2FA on through the API. The creator signs in to the dashboard,
+ * generates a batch, downloads the CSV and the PDF, and sees that the batch
+ * waits for another administrator; the approver approves it (a staff batch
+ * needs two people, migration 00032). Then the creator downloads the unused
+ * cards again, finds a card by the serial printed on it, and suspends and
+ * removes the batch. Both accounts are left with 2FA on: use new ones for
+ * each run, and not the account the Go e2e tests sign in with.
  *
  * The test brings its own plan (a fresh database has none), so it depends on
- * nothing but the account.
+ * nothing but the two accounts.
  */
 const EMAIL = process.env.ROUTEVPN_E2E_ADMIN_EMAIL ?? "";
 const PASSWORD = process.env.ROUTEVPN_E2E_ADMIN_PASSWORD ?? "";
+const APPROVER_EMAIL = process.env.ROUTEVPN_E2E_APPROVER_EMAIL ?? "";
+const APPROVER_PASSWORD = process.env.ROUTEVPN_E2E_APPROVER_PASSWORD ?? "";
 
 function base32(s: string): Buffer {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -36,15 +44,15 @@ function totp(secret: Buffer, at: number): string {
 }
 
 /** Turns on 2FA; returns the secret and the enrolling session's auth header. */
-async function enableMfa(api: APIRequestContext): Promise<{ secret: Buffer; auth: Record<string, string> }> {
-  const login = await api.post("/api/v1/auth/login", { data: { email: EMAIL, password: PASSWORD } });
+async function enableMfa(api: APIRequestContext, email: string, password: string): Promise<{ secret: Buffer; auth: Record<string, string> }> {
+  const login = await api.post("/api/v1/auth/login", { data: { email, password } });
   expect(login.status(), await login.text()).toBe(200);
   const body = await login.json();
-  test.skip(body.data.mfa_required, "the superadmin already has 2FA: use a new account");
+  test.skip(body.data.mfa_required, `${email} already has 2FA: use a new account`);
   const auth = { Authorization: `Bearer ${body.data.tokens.access_token}` };
   const setup = await (await api.post("/api/v1/profile/2fa/setup", { headers: auth })).json();
   const secret = base32(setup.data.secret);
-  const on = await api.post("/api/v1/profile/2fa/enable", { headers: auth, data: { password: PASSWORD, code: totp(secret, Date.now()) } });
+  const on = await api.post("/api/v1/profile/2fa/enable", { headers: auth, data: { password, code: totp(secret, Date.now()) } });
   expect(on.status(), await on.text()).toBe(200);
   // The session that enrolled the second factor may use the admin API.
   return { secret, auth };
@@ -72,13 +80,15 @@ async function signIn(page: Page, secret: Buffer) {
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
 }
 
-test("staff generate, export, export again, suspend and remove a batch of scratch cards", async ({ page, request }, info) => {
+test("staff generate, approve, export, export again, suspend and remove a batch of scratch cards", async ({ page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_ADMIN_EMAIL / ROUTEVPN_E2E_ADMIN_PASSWORD are not set");
-  test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account");
+  test.skip(!APPROVER_EMAIL || !APPROVER_PASSWORD, "ROUTEVPN_E2E_APPROVER_EMAIL / ROUTEVPN_E2E_APPROVER_PASSWORD are not set");
+  test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the accounts");
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(String(e)));
 
-  const { secret, auth } = await enableMfa(request);
+  const { secret, auth } = await enableMfa(request, EMAIL, PASSWORD);
+  const approver = await enableMfa(request, APPROVER_EMAIL, APPROVER_PASSWORD);
   const planId = await createPlan(request, auth);
   await signIn(page, secret);
 
@@ -101,8 +111,12 @@ test("staff generate, export, export again, suspend and remove a batch of scratc
   const csv = readFileSync((await (await csvDownload).path())!, "utf8").replace(/^﻿/, "").trim().split("\r\n");
   expect(csv[0]).toBe("Card Number,Batch Name,Plan,Plan Duration (Days),Status,Serial");
   expect(csv).toHaveLength(13);
-  for (const row of csv.slice(1)) expect(row).toMatch(/^\d{12},.*,#\d{5}$/);
+  // The number is a text formula (="…") so spreadsheets keep all 12 digits.
+  for (const row of csv.slice(1)) expect(row).toMatch(/^"=""\d{12}""",.*,#\d{5}$/);
+  const numbers = csv.slice(1).map((r) => r.match(/\d{12}/)![0]);
   await expect(page.getByText("12 cards created.")).toBeVisible();
+  // A staff batch does not work until a second administrator approves it.
+  await expect(page.getByText("another administrator has to approve the batch", { exact: false })).toBeVisible();
 
   // The same numbers as a printable PDF, from the result window.
   const pdfDownload = page.waitForEvent("download");
@@ -112,9 +126,24 @@ test("staff generate, export, export again, suspend and remove a batch of scratc
   await page.screenshot({ path: test.info().outputPath("result.png") });
   await page.getByRole("button", { name: "I have saved the file" }).click();
 
-  // The batch is listed with 12 cards not active.
+  // The batch is listed as awaiting approval; its creator cannot approve it.
   const row = page.getByRole("row").filter({ hasText: name });
   await expect(row).toContainText("12");
+  await expect(row).toContainText("Awaiting approval");
+  await expect(row.getByText("Another administrator must approve it.")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Approve" })).toHaveCount(0);
+
+  // The second administrator approves it.
+  const list = await request.get(`/api/v1/admin/card-batches?status=pending&q=${encodeURIComponent(name)}`, { headers: approver.auth });
+  expect(list.status(), await list.text()).toBe(200);
+  const batches = (await list.json()).data as { id: string; name: string }[];
+  const batchId = batches.find((b) => b.name === name)!.id;
+  const approve = await request.post(`/api/v1/admin/card-batches/${batchId}/approve`, { headers: approver.auth, data: { reason: "e2e second administrator" } });
+  expect(approve.status(), await approve.text()).toBe(200);
+  await page.reload();
+  await expect(row).not.toContainText("Awaiting approval");
+  await expect(row).toContainText("Active");
+  await expect(row.getByText("Another administrator must approve it.")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("card-manager.png"), fullPage: true });
 
   // A lost file: the batch gives its unused cards again, the same numbers.
@@ -129,7 +158,7 @@ test("staff generate, export, export again, suspend and remove a batch of scratc
   await dialog.getByRole("searchbox").fill("#7");
   await expect(dialog.getByRole("row").filter({ hasText: /#\d{5}/ })).toHaveCount(1);
   await expect(dialog.getByRole("row").filter({ hasText: "#00007" })).toHaveCount(1);
-  await expect(dialog.getByRole("row").filter({ hasText: csv[7]!.slice(8, 12) })).toContainText("Not active");
+  await expect(dialog.getByRole("row").filter({ hasText: numbers[6]!.slice(-4) })).toContainText("Not active");
   await page.screenshot({ path: test.info().outputPath("batch-detail.png") });
   await dialog.getByRole("button", { name: "Close" }).last().click();
 
