@@ -1974,3 +1974,27 @@ File: `migrations/00031_card_serials.sql`. Design:
 |---|---|---|---|---|
 | `serial` | integer | no | | The card's place in its batch, 1…10 000, printed on the card (`#00042`). Unique per batch (`cards_batch_serial_uq`). Existing cards were numbered in creation order. |
 | `code_sealed` | bytea | yes | | The number sealed with AES-256-GCM (12-byte nonce, ciphertext, 16-byte tag: 40 bytes) under a key derived from the card key; the card's ID is the additional data. Null for cards made before 00031, which cannot be exported again. |
+
+## 00032_card_batch_approval
+
+File: `migrations/00032_card_batch_approval.sql`. Design:
+[ADR-0032](../architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md)
+(amendment), [cards.md](../modules/cards.md).
+
+### `card_batches` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `approved_at` | timestamptz | yes | | NULL while a staff batch waits for a second administrator; its cards cannot be used. Set when made for a reseller's batch. Batches made before 00032 got their `created_at`. |
+| `approved_by` | uuid | yes | | The approving administrator (no foreign key, like the audit trail's actors); NULL for a reseller's batch and for batches made before 00032. |
+
+| Constraint | Rule |
+|---|---|
+| `card_batches_approval_consistency` | `approved_by` only with `approved_at` |
+| `card_batches_reseller_approved` | a reseller's batch is approved |
+| `card_batches_not_self_approved` | `approved_by IS DISTINCT FROM created_by` |
+
+Index: `card_batches_pending_idx` (`id` where pending and not removed). The
+`cards:write` description now names approval. Rolling back removes batches
+still pending (`removed_at`, reason "pending approval when migration 00032
+was rolled back"), so none becomes usable without approval.

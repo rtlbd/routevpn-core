@@ -45,7 +45,7 @@
 | `payments:write` | Record manual payments and approve payments held for review (Phase 6) |
 | `payments:refund` | Refund payments, or return payments held for review (Phase 6) |
 | `cards:read` | View scratch card batches, cards and their statistics, never numbers (ADR-0032; was `vouchers:read`) |
-| `cards:write` | Create, suspend, reactivate and remove card batches, and reset cards (ADR-0032; was `vouchers:write`) |
+| `cards:write` | Create, approve, suspend, reactivate and remove card batches, and reset cards (ADR-0032; was `vouchers:write`). A staff batch needs a second holder to approve it (migration 00032). |
 | `resellers:read` | View resellers, their wallets, plans and customers (Phase 6) |
 | `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans (Phase 6) |
 | `usage:read` | View users' traffic usage (Phase 6) |

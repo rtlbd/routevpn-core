@@ -74,7 +74,10 @@ var (
 	// not current (ended or suspended): the new device could not be
 	// registered, and the card account, which has no other way to sign in,
 	// would be locked out of renewing.
-	ErrCardLapsed   = errors.New("cards: the card's subscription is not current")
+	ErrCardLapsed = errors.New("cards: the card's subscription is not current")
+	// ErrSelfApproval is returned when an administrator approves a batch
+	// they created: a second administrator has to.
+	ErrSelfApproval = errors.New("cards: a batch must be approved by another administrator")
 	ErrNotFound     = errors.New("cards: batch not found")
 	ErrForbidden    = errors.New("cards: forbidden")
 	ErrPlanArchived = errors.New("cards: the plan is archived")
@@ -101,6 +104,9 @@ type BatchStatus string
 
 // Batch states.
 const (
+	// BatchPending: a staff batch waiting for a second administrator's
+	// approval; its cards cannot be used yet.
+	BatchPending   BatchStatus = "pending"
 	BatchActive    BatchStatus = "active"
 	BatchSuspended BatchStatus = "suspended"
 	BatchRemoved   BatchStatus = "removed"
@@ -118,6 +124,8 @@ const (
 	Active Status = "active"
 	// Expired: activated, and its subscription has ended.
 	Expired Status = "expired"
+	// Pending: not activated, and its batch waits for approval.
+	Pending Status = "pending"
 	// Suspended: not activated, and its batch is suspended.
 	Suspended Status = "suspended"
 	// Removed: not activated, and its batch was removed.
@@ -127,7 +135,7 @@ const (
 // ValidStatus reports whether s is a card state.
 func ValidStatus(s Status) bool {
 	switch s {
-	case NotActive, Active, Expired, Suspended, Removed:
+	case NotActive, Active, Expired, Pending, Suspended, Removed:
 		return true
 	}
 	return false
@@ -139,28 +147,34 @@ const statusSQL = `CASE
 	WHEN c.status = 'redeemed' THEN
 		CASE WHEN s.status IN ('active', 'suspended') AND s.ends_at > now() THEN 'active' ELSE 'expired' END
 	WHEN c.status = 'revoked' OR b.removed_at IS NOT NULL THEN 'removed'
+	WHEN b.approved_at IS NULL THEN 'pending'
 	WHEN b.suspended_at IS NOT NULL THEN 'suspended'
 	ELSE 'not_active' END`
 
 // Counts are cards by state.
 type Counts struct {
-	NotActive, Active, Expired, Suspended, Removed int
+	NotActive, Active, Expired, Pending, Suspended, Removed int
 }
 
 // Batch is a set of cards for one plan.
 type Batch struct {
-	ID            uuid.UUID
-	Name          string
-	PlanID        uuid.UUID
-	PlanName      string
-	PlanDays      int
-	ResellerID    *uuid.UUID
-	ResellerName  *string
-	Count         int
-	Status        BatchStatus
-	Counts        Counts
-	CreatedBy     *uuid.UUID
-	CreatedAt     time.Time
+	ID           uuid.UUID
+	Name         string
+	PlanID       uuid.UUID
+	PlanName     string
+	PlanDays     int
+	ResellerID   *uuid.UUID
+	ResellerName *string
+	Count        int
+	Status       BatchStatus
+	Counts       Counts
+	CreatedBy    *uuid.UUID
+	CreatedAt    time.Time
+	// ApprovedAt is nil while a staff batch waits for approval. ApprovedBy
+	// is nil for a reseller's batch (approved when made) and for batches
+	// made before approvals existed.
+	ApprovedAt    *time.Time
+	ApprovedBy    *uuid.UUID
 	SuspendedAt   *time.Time
 	SuspendReason *string
 	RemovedAt     *time.Time
@@ -329,8 +343,11 @@ func (s *Service) CreateBatchTx(ctx context.Context, tx pgx.Tx, n NewBatch, crea
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO card_batches (id, name, plan_id, reseller_id, count, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6)`, id, n.Name, n.PlanID, n.ResellerID, n.Count, createdBy); err != nil {
+	// A reseller's batch is paid from its wallet and usable at once; a
+	// staff batch waits for another administrator's approval (ApproveBatch).
+	if _, err := tx.Exec(ctx, `INSERT INTO card_batches (id, name, plan_id, reseller_id, count, created_by, approved_at)
+		VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::uuid IS NULL THEN NULL ELSE now() END)`,
+		id, n.Name, n.PlanID, n.ResellerID, n.Count, createdBy); err != nil {
 		return nil, nil, fmt.Errorf("cards: insert batch: %w", err)
 	}
 	numbers := make([]string, 0, n.Count)
@@ -423,6 +440,8 @@ func (s *Service) insertNumbers(ctx context.Context, tx pgx.Tx, batchID uuid.UUI
 }
 
 // CreateBatch creates a staff batch (cards:write): no reseller, no wallet.
+// The batch is pending: its cards work once another administrator approves
+// it (ApproveBatch).
 func (s *Service) CreateBatch(ctx context.Context, actor *authctx.Principal, n NewBatch) (*Batch, []string, error) {
 	if !actor.Has(PermWrite) {
 		return nil, nil, ErrForbidden
@@ -466,23 +485,23 @@ func (i Issuer) where(col string, args *[]any) string {
 }
 
 const batchSelect = `SELECT b.id, b.name, b.plan_id, p.name, p.duration_days, b.reseller_id, r.name, b.count,
-	b.created_by, b.created_at, b.suspended_at, b.suspend_reason, b.removed_at, b.remove_reason,
-	k.not_active, k.active, k.expired, k.suspended, k.removed
+	b.created_by, b.created_at, b.approved_at, b.approved_by, b.suspended_at, b.suspend_reason, b.removed_at, b.remove_reason,
+	k.not_active, k.active, k.expired, k.pending, k.suspended, k.removed
 FROM card_batches b
 JOIN plans p ON p.id = b.plan_id
 LEFT JOIN resellers r ON r.id = b.reseller_id
 CROSS JOIN LATERAL (
 	SELECT count(*) FILTER (WHERE st = 'not_active') AS not_active, count(*) FILTER (WHERE st = 'active') AS active,
-	       count(*) FILTER (WHERE st = 'expired') AS expired, count(*) FILTER (WHERE st = 'suspended') AS suspended,
-	       count(*) FILTER (WHERE st = 'removed') AS removed
+	       count(*) FILTER (WHERE st = 'expired') AS expired, count(*) FILTER (WHERE st = 'pending') AS pending,
+	       count(*) FILTER (WHERE st = 'suspended') AS suspended, count(*) FILTER (WHERE st = 'removed') AS removed
 	FROM (SELECT ` + statusSQL + ` AS st FROM cards c LEFT JOIN subscriptions s ON s.id = c.subscription_id WHERE c.batch_id = b.id) x
 ) k`
 
 func scanBatch(row pgx.Row) (*Batch, error) {
 	var b Batch
 	err := row.Scan(&b.ID, &b.Name, &b.PlanID, &b.PlanName, &b.PlanDays, &b.ResellerID, &b.ResellerName, &b.Count,
-		&b.CreatedBy, &b.CreatedAt, &b.SuspendedAt, &b.SuspendReason, &b.RemovedAt, &b.RemoveReason,
-		&b.Counts.NotActive, &b.Counts.Active, &b.Counts.Expired, &b.Counts.Suspended, &b.Counts.Removed)
+		&b.CreatedBy, &b.CreatedAt, &b.ApprovedAt, &b.ApprovedBy, &b.SuspendedAt, &b.SuspendReason, &b.RemovedAt, &b.RemoveReason,
+		&b.Counts.NotActive, &b.Counts.Active, &b.Counts.Expired, &b.Counts.Pending, &b.Counts.Suspended, &b.Counts.Removed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -492,6 +511,8 @@ func scanBatch(row pgx.Row) (*Batch, error) {
 	switch {
 	case b.RemovedAt != nil:
 		b.Status = BatchRemoved
+	case b.ApprovedAt == nil:
+		b.Status = BatchPending
 	case b.SuspendedAt != nil:
 		b.Status = BatchSuspended
 	default:
@@ -516,7 +537,7 @@ func getBatch(ctx context.Context, db database.DBTX, id, resellerID uuid.UUID) (
 // BatchFilter selects batches, newest first.
 type BatchFilter struct {
 	Issuer Issuer
-	// Status: "" for active and suspended batches, or one BatchStatus.
+	// Status: "" for every batch that was not removed, or one BatchStatus.
 	Status BatchStatus
 	// Query matches the batch name (case-insensitive substring).
 	Query  string
@@ -532,14 +553,16 @@ func ListBatches(ctx context.Context, db database.DBTX, f BatchFilter) ([]*Batch
 	switch f.Status {
 	case "":
 		q += ` AND b.removed_at IS NULL`
+	case BatchPending:
+		q += ` AND b.removed_at IS NULL AND b.approved_at IS NULL`
 	case BatchActive:
-		q += ` AND b.removed_at IS NULL AND b.suspended_at IS NULL`
+		q += ` AND b.removed_at IS NULL AND b.approved_at IS NOT NULL AND b.suspended_at IS NULL`
 	case BatchSuspended:
-		q += ` AND b.removed_at IS NULL AND b.suspended_at IS NOT NULL`
+		q += ` AND b.removed_at IS NULL AND b.approved_at IS NOT NULL AND b.suspended_at IS NOT NULL`
 	case BatchRemoved:
 		q += ` AND b.removed_at IS NOT NULL`
 	default:
-		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be active, suspended or removed"}}}
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be pending, active, suspended or removed"}}}
 	}
 	if f.Query = strings.TrimSpace(f.Query); f.Query != "" {
 		args = append(args, "%"+likeEscape(f.Query)+"%")
@@ -614,7 +637,7 @@ func scanCard(row pgx.Row) (*Card, error) {
 // customer's card.
 func (s *Service) ListCards(ctx context.Context, db database.DBTX, f CardFilter) ([]*Card, error) {
 	if f.Status != "" && !ValidStatus(f.Status) {
-		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be not_active, active, expired, suspended or removed"}}}
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be not_active, active, expired, pending, suspended or removed"}}}
 	}
 	var args []any
 	q := cardSelect + ` WHERE true`
@@ -674,7 +697,8 @@ func GetStats(ctx context.Context, db database.DBTX, issuer Issuer) (*Stats, err
 	var args []any
 	q := `SELECT count(DISTINCT b.id), count(c.id),
 		count(*) FILTER (WHERE c.id IS NOT NULL AND st.v = 'not_active'), count(*) FILTER (WHERE st.v = 'active'),
-		count(*) FILTER (WHERE st.v = 'expired'), count(*) FILTER (WHERE c.id IS NOT NULL AND st.v = 'suspended')
+		count(*) FILTER (WHERE st.v = 'expired'), count(*) FILTER (WHERE c.id IS NOT NULL AND st.v = 'pending'),
+		count(*) FILTER (WHERE c.id IS NOT NULL AND st.v = 'suspended')
 		FROM card_batches b
 		LEFT JOIN cards c ON c.batch_id = b.id
 		LEFT JOIN subscriptions s ON s.id = c.subscription_id
@@ -682,7 +706,7 @@ func GetStats(ctx context.Context, db database.DBTX, issuer Issuer) (*Stats, err
 		WHERE b.removed_at IS NULL`
 	q += issuer.where("b.reseller_id", &args)
 	var st Stats
-	err := db.QueryRow(ctx, q, args...).Scan(&st.Batches, &st.Cards, &st.NotActive, &st.Active, &st.Expired, &st.Suspended)
+	err := db.QueryRow(ctx, q, args...).Scan(&st.Batches, &st.Cards, &st.NotActive, &st.Active, &st.Expired, &st.Pending, &st.Suspended)
 	return &st, err
 }
 
@@ -812,25 +836,56 @@ func (s *Service) AdminExportUnused(ctx context.Context, actor *authctx.Principa
 
 // --- batch administration ---------------------------------------------------------
 
+// batchState is a locked batch's lifecycle.
+type batchState struct {
+	pending, suspended, removed bool
+	createdBy                   *uuid.UUID
+}
+
 // lockBatch locks a batch for a change.
-func lockBatch(ctx context.Context, tx pgx.Tx, id uuid.UUID) (suspended, removed bool, err error) {
-	var s, r *time.Time
-	err = tx.QueryRow(ctx, `SELECT suspended_at, removed_at FROM card_batches WHERE id = $1 FOR UPDATE`, id).Scan(&s, &r)
+func lockBatch(ctx context.Context, tx pgx.Tx, id uuid.UUID) (batchState, error) {
+	var a, s, r *time.Time
+	var st batchState
+	err := tx.QueryRow(ctx, `SELECT approved_at, suspended_at, removed_at, created_by FROM card_batches WHERE id = $1 FOR UPDATE`, id).
+		Scan(&a, &s, &r, &st.createdBy)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, ErrNotFound
+		return st, ErrNotFound
 	}
-	return s != nil, r != nil, err
+	st.pending, st.suspended, st.removed = a == nil, s != nil, r != nil
+	return st, err
+}
+
+// ApproveBatch makes a pending staff batch's cards usable (cards:write).
+// The administrator who created the batch cannot approve it: two people
+// have to agree before staff-made cards are worth anything.
+func (s *Service) ApproveBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
+	return s.changeBatch(ctx, actor, id, reason, "batch_approved", func(ctx context.Context, tx pgx.Tx, st batchState, _ string) error {
+		if st.removed {
+			return ErrBatchRemoved
+		}
+		if !st.pending {
+			return ErrBatchState
+		}
+		// created_by is NULL only once the creator's account is gone, and
+		// then anyone else may approve.
+		if st.createdBy != nil && *st.createdBy == actor.UserID {
+			return ErrSelfApproval
+		}
+		_, err := tx.Exec(ctx, `UPDATE card_batches SET approved_at = now(), approved_by = $2 WHERE id = $1`, id, actor.UserID)
+		return err
+	})
 }
 
 // SuspendBatch stops the batch's unused cards from being activated or
 // redeemed until it is reactivated (cards:write). Cards already activated
 // keep working.
 func (s *Service) SuspendBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
-	return s.changeBatch(ctx, actor, id, reason, "batch_suspended", func(ctx context.Context, tx pgx.Tx, suspended, removed bool, reason string) error {
-		if removed {
+	return s.changeBatch(ctx, actor, id, reason, "batch_suspended", func(ctx context.Context, tx pgx.Tx, st batchState, reason string) error {
+		if st.removed {
 			return ErrBatchRemoved
 		}
-		if suspended {
+		// A pending batch's cards do not work yet: remove it to reject it.
+		if st.suspended || st.pending {
 			return ErrBatchState
 		}
 		_, err := tx.Exec(ctx, `UPDATE card_batches SET suspended_at = now(), suspended_by = $2, suspend_reason = $3 WHERE id = $1`,
@@ -841,11 +896,11 @@ func (s *Service) SuspendBatch(ctx context.Context, actor *authctx.Principal, id
 
 // ReactivateBatch lifts a suspension (cards:write).
 func (s *Service) ReactivateBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
-	return s.changeBatch(ctx, actor, id, reason, "batch_reactivated", func(ctx context.Context, tx pgx.Tx, suspended, removed bool, _ string) error {
-		if removed {
+	return s.changeBatch(ctx, actor, id, reason, "batch_reactivated", func(ctx context.Context, tx pgx.Tx, st batchState, _ string) error {
+		if st.removed {
 			return ErrBatchRemoved
 		}
-		if !suspended {
+		if !st.suspended {
 			return ErrBatchState
 		}
 		_, err := tx.Exec(ctx, `UPDATE card_batches SET suspended_at = NULL, suspended_by = NULL, suspend_reason = NULL WHERE id = $1`, id)
@@ -857,10 +912,10 @@ func (s *Service) ReactivateBatch(ctx context.Context, actor *authctx.Principal,
 // its cards stay for the records (redemptions, subscriptions, wallet
 // purchases), unused cards stop working for good, and the batch leaves the
 // default listings and the statistics. It cannot be undone through the API.
-// Reseller batches are not refunded.
+// Reseller batches are not refunded. Removing a pending batch rejects it.
 func (s *Service) RemoveBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
-	return s.changeBatch(ctx, actor, id, reason, "batch_removed", func(ctx context.Context, tx pgx.Tx, _, removed bool, reason string) error {
-		if removed {
+	return s.changeBatch(ctx, actor, id, reason, "batch_removed", func(ctx context.Context, tx pgx.Tx, st batchState, reason string) error {
+		if st.removed {
 			return ErrBatchRemoved
 		}
 		_, err := tx.Exec(ctx, `UPDATE card_batches SET removed_at = now(), removed_by = $2, remove_reason = $3 WHERE id = $1`,
@@ -870,7 +925,7 @@ func (s *Service) RemoveBatch(ctx context.Context, actor *authctx.Principal, id 
 }
 
 func (s *Service) changeBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason, event string,
-	change func(ctx context.Context, tx pgx.Tx, suspended, removed bool, reason string) error) (*Batch, error) {
+	change func(ctx context.Context, tx pgx.Tx, st batchState, reason string) error) (*Batch, error) {
 	if !actor.Has(PermWrite) {
 		return nil, ErrForbidden
 	}
@@ -880,18 +935,18 @@ func (s *Service) changeBatch(ctx context.Context, actor *authctx.Principal, id 
 	}
 	var out *Batch
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		suspended, removed, err := lockBatch(ctx, tx, id)
+		st, err := lockBatch(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if err := change(ctx, tx, suspended, removed, reason); err != nil {
+		if err := change(ctx, tx, st, reason); err != nil {
 			return err
 		}
 		if out, err = getBatch(ctx, tx, id, uuid.Nil); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_"+event).Target("card_batch", id.String()).
-			With("reason", reason).With("not_active", out.Counts.NotActive+out.Counts.Suspended))
+			With("reason", reason).With("not_active", out.Counts.NotActive+out.Counts.Pending+out.Counts.Suspended))
 	})
 	if err != nil {
 		return nil, err

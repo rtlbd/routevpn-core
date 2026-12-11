@@ -24,6 +24,7 @@ type cardCountsView struct {
 	NotActive int `json:"not_active"`
 	Active    int `json:"active"`
 	Expired   int `json:"expired"`
+	Pending   int `json:"pending"`
 	Suspended int `json:"suspended"`
 }
 
@@ -40,6 +41,8 @@ type cardBatchView struct {
 	Counts        cardCountsView `json:"counts"`
 	CreatedBy     *uuid.UUID     `json:"created_by"`
 	CreatedAt     time.Time      `json:"created_at"`
+	ApprovedAt    *time.Time     `json:"approved_at"`
+	ApprovedBy    *uuid.UUID     `json:"approved_by"`
 	SuspendedAt   *time.Time     `json:"suspended_at"`
 	SuspendReason *string        `json:"suspend_reason"`
 	RemovedAt     *time.Time     `json:"removed_at"`
@@ -49,8 +52,9 @@ type cardBatchView struct {
 func newCardBatchView(b *cards.Batch) cardBatchView {
 	return cardBatchView{ID: b.ID, Name: b.Name, PlanID: b.PlanID, PlanName: b.PlanName, PlanDays: b.PlanDays, ResellerID: b.ResellerID,
 		ResellerName: b.ResellerName, Count: b.Count, Status: string(b.Status),
-		Counts:    cardCountsView{NotActive: b.Counts.NotActive, Active: b.Counts.Active, Expired: b.Counts.Expired, Suspended: b.Counts.Suspended},
-		CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, SuspendedAt: b.SuspendedAt, SuspendReason: b.SuspendReason,
+		Counts: cardCountsView{NotActive: b.Counts.NotActive, Active: b.Counts.Active, Expired: b.Counts.Expired,
+			Pending: b.Counts.Pending, Suspended: b.Counts.Suspended},
+		CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, ApprovedAt: b.ApprovedAt, ApprovedBy: b.ApprovedBy, SuspendedAt: b.SuspendedAt, SuspendReason: b.SuspendReason,
 		RemovedAt: b.RemovedAt, RemoveReason: b.RemoveReason}
 }
 
@@ -99,7 +103,7 @@ func newCardExportView(e *cards.Export) map[string]any {
 
 func newCardStatsView(s *cards.Stats) map[string]any {
 	return map[string]any{"batches": s.Batches, "cards": s.Cards, "not_active": s.NotActive, "active": s.Active,
-		"expired": s.Expired, "suspended": s.Suspended}
+		"expired": s.Expired, "pending": s.Pending, "suspended": s.Suspended}
 }
 
 func newCardResetView(c *cards.Reset) map[string]any {
@@ -378,7 +382,7 @@ func (h *handlers) adminExportCards(w http.ResponseWriter, r *http.Request) erro
 	return writeData(w, r, http.StatusOK, newCardExportView(e))
 }
 
-// adminCardBatchAction is suspend, reactivate or remove.
+// adminCardBatchAction is approve, suspend, reactivate or remove.
 func (h *handlers) adminCardBatchAction(action string) func(w http.ResponseWriter, r *http.Request) error {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		p, err := principal(r)
@@ -395,6 +399,8 @@ func (h *handlers) adminCardBatchAction(action string) func(w http.ResponseWrite
 		}
 		var b *cards.Batch
 		switch action {
+		case "approve":
+			b, err = h.Cards.ApproveBatch(r.Context(), p, id, reason)
 		case "suspend":
 			b, err = h.Cards.SuspendBatch(r.Context(), p, id, reason)
 		case "reactivate":

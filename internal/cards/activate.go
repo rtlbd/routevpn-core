@@ -26,9 +26,9 @@ const reasonCardReset = "card_reset"
 const SignInMethod = "card"
 
 // usableSQL is true for a card that can be activated or redeemed: unused,
-// in a batch that is neither suspended nor removed. Legacy batches keep an
-// expiry date, which still applies.
-const usableSQL = `c.status = 'available' AND b.suspended_at IS NULL AND b.removed_at IS NULL
+// in a batch that is approved and neither suspended nor removed. Legacy
+// batches keep an expiry date, which still applies.
+const usableSQL = `c.status = 'available' AND b.approved_at IS NOT NULL AND b.suspended_at IS NULL AND b.removed_at IS NULL
 	AND (b.expires_at IS NULL OR b.expires_at > now())`
 
 // Activation is the result of activating a card.

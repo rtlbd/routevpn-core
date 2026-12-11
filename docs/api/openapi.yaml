@@ -3397,7 +3397,7 @@ paths:
       description: |
         With card counts by state (never numbers). Requires an active reseller account and two-factor authentication.
       parameters:
-        - { name: status, in: query, schema: { type: string, enum: [active, suspended, removed] }, description: "Default: active and suspended batches." }
+        - { name: status, in: query, schema: { type: string, enum: [pending, active, suspended, removed] }, description: "Default: every batch that was not removed. A reseller's batches are never `pending`." }
         - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Part of the batch name. }
         - { $ref: "#/components/parameters/BeforeID" }
         - { $ref: "#/components/parameters/Limit" }
@@ -3524,7 +3524,7 @@ paths:
         States and last digits, never numbers. Requires an active reseller account and two-factor authentication.
       parameters:
         - { name: batch_id, in: query, schema: { type: string, format: uuid } }
-        - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
+        - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
         - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: A full 12-digit card number, or its last 1-4 digits. }
         - { name: serial, in: query, schema: { type: integer, minimum: 1, maximum: 10000 }, description: "The serial printed on a card (#00042 is 42); with batch_id, one card." }
         - { $ref: "#/components/parameters/BeforeID" }
@@ -3926,7 +3926,7 @@ paths:
       operationId: adminCardStats
       summary: Card manager statistics
       description: |
-        Permission: `cards:read`. Batches and cards by state (not active, active, expired, suspended), over batches that were not removed.
+        Permission: `cards:read`. Batches and cards by state (not active, active, expired, pending approval, suspended), over batches that were not removed.
       parameters:
         - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff`." }
       responses:
@@ -3954,7 +3954,7 @@ paths:
         Permission: `cards:read`. With card counts by state, the plan and the reseller.
       parameters:
         - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff` for batches no reseller bought." }
-        - { name: status, in: query, schema: { type: string, enum: [active, suspended, removed] }, description: "Default: active and suspended batches." }
+        - { name: status, in: query, schema: { type: string, enum: [pending, active, suspended, removed] }, description: "Default: every batch that was not removed. `pending`: staff batches waiting for approval." }
         - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Part of the batch name. }
         - { $ref: "#/components/parameters/BeforeID" }
         - { $ref: "#/components/parameters/Limit" }
@@ -3980,7 +3980,7 @@ paths:
       operationId: adminCreateCardBatch
       summary: Create a batch of scratch cards
       description: |
-        Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+        Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made. Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
       requestBody:
         required: true
         content:
@@ -4038,13 +4038,54 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/card-batches/{batchID}/approve:
+    post:
+      tags: [Admin]
+      operationId: adminApproveCardBatch
+      summary: Approve a staff card batch
+      description: |
+        Permission: `cards:write`. Makes a pending staff batch's cards usable. A second administrator must approve it: `403` (`forbidden`) for the administrator who created it. `409` if it is approved already or removed. To reject a pending batch, remove it. Audited (`admin.card_batch_approved`).
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/admin/card-batches/{batchID}/suspend:
     post:
       tags: [Admin]
       operationId: adminSuspendCardBatch
       summary: Suspend a card batch
       description: |
-        Permission: `cards:write`. Its unused cards cannot be activated or redeemed until it is reactivated; activated cards keep working. `409` if it is suspended already or removed.
+        Permission: `cards:write`. Its unused cards cannot be activated or redeemed until it is reactivated; activated cards keep working. `409` if it is suspended already, pending approval or removed.
       parameters:
         - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -4126,7 +4167,7 @@ paths:
       operationId: adminRemoveCardBatch
       summary: Remove a card batch
       description: |
-        Permission: `cards:write`. Soft removal: unused cards stop working for good, the batch leaves the default listings and the statistics, and every record (cards, redemptions, subscriptions, wallet purchases) is kept. Not reversible. A reseller's batch is not refunded.
+        Permission: `cards:write`. Soft removal: unused cards stop working for good, the batch leaves the default listings and the statistics, and every record (cards, redemptions, subscriptions, wallet purchases) is kept. Not reversible. A reseller's batch is not refunded. Removing a pending batch rejects it.
       parameters:
         - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -4206,7 +4247,7 @@ paths:
       parameters:
         - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff` for batches no reseller bought." }
         - { name: batch_id, in: query, schema: { type: string, format: uuid } }
-        - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
+        - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
         - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: A full 12-digit card number, or its last 1-4 digits. }
         - { name: serial, in: query, schema: { type: integer, minimum: 1, maximum: 10000 }, description: "The serial printed on a card (#00042 is 42); with batch_id, one card." }
         - { $ref: "#/components/parameters/BeforeID" }
@@ -5097,16 +5138,17 @@ components:
     CardCounts:
       type: object
       additionalProperties: false
-      required: [not_active, active, expired, suspended]
+      required: [not_active, active, expired, pending, suspended]
       properties:
         not_active: { type: integer, description: Not activated yet. }
         active: { type: integer, description: Activated, subscription current. }
         expired: { type: integer, description: Activated, subscription ended. }
+        pending: { type: integer, description: Not activated, batch waiting for approval. }
         suspended: { type: integer, description: Not activated, batch suspended. }
     CardBatch:
       type: object
       additionalProperties: false
-      required: [id, name, plan_id, plan_name, plan_duration_days, reseller_id, reseller_name, count, status, counts, created_by, created_at, suspended_at, suspend_reason, removed_at, remove_reason]
+      required: [id, name, plan_id, plan_name, plan_duration_days, reseller_id, reseller_name, count, status, counts, created_by, created_at, approved_at, approved_by, suspended_at, suspend_reason, removed_at, remove_reason]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -5116,10 +5158,12 @@ components:
         reseller_id: { type: [string, "null"], format: uuid, description: Null for a staff batch. }
         reseller_name: { type: [string, "null"] }
         count: { type: integer }
-        status: { type: string, enum: [active, suspended, removed] }
+        status: { type: string, enum: [pending, active, suspended, removed], description: "`pending`: a staff batch waiting for a second administrator's approval; its cards do not work yet." }
         counts: { $ref: "#/components/schemas/CardCounts" }
         created_by: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
+        approved_at: { type: [string, "null"], format: date-time, description: Null while pending. }
+        approved_by: { type: [string, "null"], format: uuid, description: "The approving administrator; null for a reseller's batch (approved when made) and for batches made before approvals existed." }
         suspended_at: { type: [string, "null"], format: date-time }
         suspend_reason: { type: [string, "null"] }
         removed_at: { type: [string, "null"], format: date-time }
@@ -5153,7 +5197,7 @@ components:
         batch_id: { type: string, format: uuid }
         batch_name: { type: string }
         reseller_id: { type: [string, "null"], format: uuid }
-        status: { type: string, enum: [not_active, active, expired, suspended, removed] }
+        status: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }
         activated_at: { type: [string, "null"], format: date-time }
         account_id: { type: [string, "null"], format: uuid, description: The account the card was activated or redeemed on. }
         subscription_id: { type: [string, "null"], format: uuid }
@@ -5179,13 +5223,14 @@ components:
     CardStats:
       type: object
       additionalProperties: false
-      required: [batches, cards, not_active, active, expired, suspended]
+      required: [batches, cards, not_active, active, expired, pending, suspended]
       properties:
         batches: { type: integer }
         cards: { type: integer }
         not_active: { type: integer }
         active: { type: integer }
         expired: { type: integer }
+        pending: { type: integer }
         suspended: { type: integer }
     CardReset:
       type: object

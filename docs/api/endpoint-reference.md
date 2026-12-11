@@ -2307,12 +2307,13 @@ the legacy vouchers. Rules: [cards.md](../modules/cards.md).
 |---|---|---|---|
 | `POST /api/v1/cards/activate` `{code, device}` | anyone (10/hour/IP) | 201 `{tokens, device, subscription, rebound: false}`; 200 with `rebound: true` after a reset | **no** (holds tokens) |
 | `POST /api/v1/cards/redeem` `{code}` | signed in | 200 `{card_id, created, subscription}` | yes |
-| `GET /api/v1/admin/card-stats?reseller_id=` | `cards:read` | 200 `{batches, cards, not_active, active, expired, suspended}` | — |
+| `GET /api/v1/admin/card-stats?reseller_id=` | `cards:read` | 200 `{batches, cards, not_active, active, expired, pending, suspended}` | — |
 | `GET /api/v1/admin/card-batches?reseller_id=&status=&q=` | `cards:read` | 200 batches with `counts` | — |
 | `POST /api/v1/admin/card-batches` `{name, plan_id, count, reseller_id?}` | `cards:write` (+ `resellers:write` with `reseller_id`) | 201 `{batch, numbers}` (+ `balance_before_minor`, `transaction` for a reseller) (numbers in serial order) | **no** |
 | `POST /api/v1/admin/card-batches/{batchID}/export` | `cards:write` (30/hour) | 200 `{batch, cards: [{serial, number}], unavailable}`: unused cards only, audited | — |
 | `GET /api/v1/admin/card-batches/{batchID}` | `cards:read` | 200 | — |
-| `POST …/{batchID}/suspend`, `…/reactivate`, `…/remove` `{reason}` | `cards:write` | 200 the batch; 409 in the wrong state | — |
+| `POST /api/v1/admin/card-batches/{batchID}/approve` `{reason}` | `cards:write`, not the batch's creator (403) | 200 the batch, now `active`; 409 if approved already or removed | — |
+| `POST …/{batchID}/suspend`, `…/reactivate`, `…/remove` `{reason}` | `cards:write` | 200 the batch; 409 in the wrong state (a pending batch cannot be suspended; removing it rejects it) | — |
 | `GET /api/v1/admin/cards?reseller_id=&batch_id=&status=&q=&serial=` | `cards:read` | 200 cards (last 4 digits, state, activation, subscription) | — |
 | `POST /api/v1/admin/cards/reset` `{code, reason}`, `POST …/cards/{cardID}/reset` `{reason}` | `cards:write` | 200 `{card_id, hint, user_id, reset_count, devices_revoked}` | — |
 | `GET /api/v1/reseller/card-stats`, `…/card-batches[/{batchID}]`, `…/cards` | reseller (own batches) | 200 | — |
@@ -2320,8 +2321,10 @@ the legacy vouchers. Rules: [cards.md](../modules/cards.md).
 | `POST /api/v1/reseller/card-batches/{batchID}/export` | active reseller (own batches, 30/hour) | 200 as the admin export | — |
 | `POST /api/v1/reseller/cards/reset`, `…/cards/{cardID}/reset` | reseller (own batches) | 200 | — |
 
-Card `status`: `not_active`, `active`, `expired`, `suspended`, `removed`.
-Batch `status`: `active`, `suspended`, `removed`. `reseller_id` filters by
+Card `status`: `not_active`, `active`, `expired`, `pending`, `suspended`,
+`removed`. Batch `status`: `pending` (a staff batch waiting for a second
+administrator; its cards do not work yet), `active`, `suspended`, `removed`;
+batches carry `approved_at` and `approved_by`. `reseller_id` filters by
 a reseller's UUID or `staff`. `q` on cards is the full number or its last
 1-4 digits, and `serial` the serial printed on a card; `q` on batches is part
 of the name.

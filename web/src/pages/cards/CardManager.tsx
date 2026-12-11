@@ -39,8 +39,8 @@ type Card = Schemas["Card"];
 type CardStatus = Card["status"];
 type BatchStatus = Batch["status"];
 
-const cardTone: Record<CardStatus, Tone> = { not_active: "neutral", active: "ok", expired: "warn", suspended: "danger", removed: "neutral" };
-const batchTone: Record<BatchStatus, Tone> = { active: "ok", suspended: "danger", removed: "neutral" };
+const cardTone: Record<CardStatus, Tone> = { not_active: "neutral", active: "ok", expired: "warn", pending: "warn", suspended: "danger", removed: "neutral" };
+const batchTone: Record<BatchStatus, Tone> = { pending: "warn", active: "ok", suspended: "danger", removed: "neutral" };
 
 export function CardBadge({ status }: { status: CardStatus }) {
   const { t } = useTranslation();
@@ -128,7 +128,15 @@ export default function CardManager({ mode }: { mode: Mode }) {
       <StatRow>
         <Stat label={t("cards.stat.batches")} value={tile(s?.batches)} />
         <Stat label={t("cards.stat.cards")} value={tile(s?.cards)} />
-        <Stat label={t("cards.status.not_active")} value={tile(s?.not_active)} sub={s?.suspended ? t("cards.stat.suspendedSub", { n: num(s.suspended) }) : undefined} />
+        <Stat
+          label={t("cards.status.not_active")}
+          value={tile(s?.not_active)}
+          sub={
+            [s?.pending ? t("cards.stat.pendingSub", { n: num(s.pending) }) : "", s?.suspended ? t("cards.stat.suspendedSub", { n: num(s.suspended) }) : ""]
+              .filter(Boolean)
+              .join(" · ") || undefined
+          }
+        />
         <Stat label={t("cards.status.active")} value={tile(s?.active)} />
         <Stat label={t("cards.status.expired")} value={tile(s?.expired)} tone={s?.expired ? "warn" : undefined} />
       </StatRow>
@@ -173,7 +181,7 @@ function Generate({ mode, defaultReseller }: { mode: Mode; defaultReseller: stri
   const [planId, setPlanId] = useState("");
   const [resellerId, setResellerId] = useState(defaultReseller);
   const [format, setFormat] = useState<ExportFormat>("pdf");
-  const [result, setResult] = useState<{ sheet: CardSheet; id: string } | null>(null);
+  const [result, setResult] = useState<{ sheet: CardSheet; id: string; pending: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
   useEffect(() => setResellerId(defaultReseller), [defaultReseller]);
 
@@ -232,7 +240,7 @@ function Generate({ mode, defaultReseller }: { mode: Mode; defaultReseller: stri
       void qc.invalidateQueries({ queryKey: [mode, "cards"] });
       void qc.invalidateQueries({ queryKey: admin ? ["admin", "resellers"] : ["reseller"] });
       const sheet: CardSheet = { cards: d.numbers.map((number, i) => ({ serial: i + 1, number })), batchName: d.batch.name, planName: d.batch.plan_name, planDays: d.batch.plan_duration_days };
-      setResult({ sheet, id: d.batch.id });
+      setResult({ sheet, id: d.batch.id, pending: d.batch.status === "pending" });
       toast(t("cards.created", { count: d.numbers.length }));
       setName("");
       await exportAs(format, sheet, d.batch.id);
@@ -331,6 +339,7 @@ function Generate({ mode, defaultReseller }: { mode: Mode; defaultReseller: stri
       {result && (
         <Dialog open onOpenChange={(o) => !o && setResult(null)} title={t("cards.readyTitle", { count: result.sheet.cards.length })} wide>
           <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("cards.onceOnly")}</p>
+          {result.pending && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.pendingNote")}</p>}
           <ol className="mt-3 grid max-h-64 grid-cols-2 gap-y-1 overflow-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[13px] sm:grid-cols-3">
             {result.sheet.cards.slice(0, 300).map((c) => (
               <li key={c.number}>
@@ -358,9 +367,11 @@ function Generate({ mode, defaultReseller }: { mode: Mode; defaultReseller: stri
 
 // --- batches ---------------------------------------------------------------------------------
 
-function batchAction(id: string, action: "suspend" | "reactivate" | "remove", reason: string) {
+function batchAction(id: string, action: "approve" | "suspend" | "reactivate" | "remove", reason: string) {
   const path = { params: { path: { batchID: id } }, body: { reason } };
   switch (action) {
+    case "approve":
+      return unwrap(api.POST("/api/v1/admin/card-batches/{batchID}/approve", path));
     case "suspend":
       return unwrap(api.POST("/api/v1/admin/card-batches/{batchID}/suspend", path));
     case "reactivate":
@@ -372,18 +383,28 @@ function batchAction(id: string, action: "suspend" | "reactivate" | "remove", re
 
 function BatchActions({ batch, size = "sm" }: { batch: Batch; size?: "sm" | "md" }) {
   const { t } = useTranslation();
+  const { profile } = useAuth();
   if (batch.status === "removed") return null;
   const inv = [["admin", "cards"]];
   return (
-    <span className="flex flex-wrap gap-1.5" onClick={(e) => e.stopPropagation()}>
-      {batch.status === "active" ? (
+    <span className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+      {batch.status === "pending" ? (
+        // A second administrator approves a staff batch; its creator cannot.
+        profile && batch.created_by !== profile.id ? (
+          <ActionButton size={size} variant="primary" label={t("cards.approve")} title={t("cards.approveTitle", { name: batch.name })}
+            body={t("cards.approveBody", { n: num(batch.counts.pending) })} reason action={(r) => batchAction(batch.id, "approve", r)} invalidate={inv}
+            done={t("cards.approved")} />
+        ) : (
+          <span className="text-[12.5px] text-muted">{t("cards.awaitingOther")}</span>
+        )
+      ) : batch.status === "active" ? (
         <ActionButton size={size} label={t("cards.suspend")} title={t("cards.suspendTitle", { name: batch.name })} body={t("cards.suspendBody")} reason
           action={(r) => batchAction(batch.id, "suspend", r)} invalidate={inv} done={t("cards.suspended")} />
       ) : (
         <ActionButton size={size} label={t("cards.reactivate")} title={t("cards.reactivateTitle", { name: batch.name })} body={t("cards.reactivateBody")} reason
           action={(r) => batchAction(batch.id, "reactivate", r)} invalidate={inv} done={t("cards.reactivated")} />
       )}
-      <ActionButton size={size} variant="danger" label={t("cards.remove")} title={t("cards.removeTitle", { name: batch.name })} body={t("cards.removeBody", { n: num(batch.counts.not_active + batch.counts.suspended) })}
+      <ActionButton size={size} variant="danger" label={t("cards.remove")} title={t("cards.removeTitle", { name: batch.name })} body={t("cards.removeBody", { n: num(batch.counts.not_active + batch.counts.pending + batch.counts.suspended) })}
         reason confirm={t("cards.removeConfirm")} action={(r) => batchAction(batch.id, "remove", r)} invalidate={inv} done={t("cards.removed")} />
     </span>
   );
@@ -408,6 +429,7 @@ function Batches({ mode, reseller, onOpen }: { mode: Mode; reseller: string; onO
         <SearchBox value={q} onChange={setQ} placeholder={t("cards.searchBatches")} label={t("cards.searchBatches")} />
         <FilterSelect label={t("cards.batchStatusLabel")} value={status} onChange={(v) => setStatus(v as "" | BatchStatus)}>
           <option value="">{t("cards.liveBatches")}</option>
+          {mode === "admin" && <option value="pending">{t("cards.batchStatus.pending")}</option>}
           <option value="active">{t("cards.batchStatus.active")}</option>
           <option value="suspended">{t("cards.batchStatus.suspended")}</option>
           <option value="removed">{t("cards.batchStatus.removed")}</option>
@@ -434,7 +456,7 @@ function Batches({ mode, reseller, onOpen }: { mode: Mode; reseller: string; onO
           },
           ...(admin ? [{ key: "issuer", header: t("cards.reseller"), cell: (b: Batch) => b.reseller_name ?? t("cards.staff") }] : []),
           { key: "count", header: t("cards.stat.cards"), numeric: true, cell: (b) => num(b.count) },
-          { key: "na", header: t("cards.status.not_active"), numeric: true, cell: (b) => num(b.counts.not_active + b.counts.suspended) },
+          { key: "na", header: t("cards.status.not_active"), numeric: true, cell: (b) => num(b.counts.not_active + b.counts.pending + b.counts.suspended) },
           { key: "act", header: t("cards.status.active"), numeric: true, cell: (b) => num(b.counts.active) },
           { key: "exp", header: t("cards.status.expired"), numeric: true, cell: (b) => num(b.counts.expired) },
           { key: "st", header: t("cards.batchStatusLabel"), cell: (b) => <BatchBadge status={b.status} /> },
@@ -474,6 +496,7 @@ function BatchDetail({ mode, batch: initial, onClose }: { mode: Mode; batch: Bat
             [t("overview.plan"), `${x.plan_name} · ${t("cards.days", { count: x.plan_duration_days })}`],
             [t("cards.reseller"), x.reseller_name ?? t("cards.staff")],
             [t("cards.createdAt"), dateTime(x.created_at)],
+            ...(x.approved_at && !x.reseller_id ? ([[t("cards.approvedAt"), dateTime(x.approved_at)]] as [ReactNode, ReactNode][]) : []),
             ...(x.suspended_at ? ([[t("cards.suspendedAt"), `${dateTime(x.suspended_at)} · ${x.suspend_reason ?? ""}`]] as [ReactNode, ReactNode][]) : []),
             ...(x.removed_at ? ([[t("cards.removedAt"), `${dateTime(x.removed_at)} · ${x.remove_reason ?? ""}`]] as [ReactNode, ReactNode][]) : []),
           ]}
@@ -482,6 +505,7 @@ function BatchDetail({ mode, batch: initial, onClose }: { mode: Mode; batch: Bat
           items={[
             [t("cards.stat.cards"), num(x.count)],
             [t("cards.status.not_active"), num(x.counts.not_active)],
+            ...(x.counts.pending ? ([[t("cards.status.pending"), num(x.counts.pending)]] as [ReactNode, ReactNode][]) : []),
             [t("cards.status.suspended"), num(x.counts.suspended)],
             [t("cards.status.active"), num(x.counts.active)],
             [t("cards.status.expired"), num(x.counts.expired)],
@@ -573,7 +597,7 @@ function Cards({ mode, reseller, batchId, compact }: { mode: Mode; reseller: str
         <SearchBox value={q} onChange={setQ} placeholder={t("cards.searchCards")} label={t("cards.searchCards")} />
         <FilterSelect label={t("cards.cardStatus")} value={status} onChange={(v) => setStatus(v as "" | CardStatus)}>
           <option value="">{t("cards.allStates")}</option>
-          {(["not_active", "active", "expired", "suspended", "removed"] as const).map((k) => (
+          {(["not_active", "active", "expired", ...(mode === "admin" ? (["pending"] as const) : []), "suspended", "removed"] as const).map((k) => (
             <option key={k} value={k}>
               {t(`cards.status.${k}`)}
             </option>
