@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cardText, cardsCsv, cardsPdf, fileBase, serialText, type CardSheet } from "./export";
+import { cardText, cardsCsv, cardsPdf, csvCell, fileBase, serialText, type CardSheet } from "./export";
 
 const sheet = (n: number): CardSheet => ({
   cards: Array.from({ length: n }, (_, i) => ({ serial: i + 1, number: String(431448376033 + i) })),
@@ -8,13 +8,39 @@ const sheet = (n: number): CardSheet => ({
   planDays: 30,
 });
 
+/** The first data row of a CSV (after the header). A carriage return
+ *  inside a quoted cell does not end the row. */
+const firstRow = (csv: string): string => {
+  const end = csv.indexOf("\r\n", csv.indexOf("\r\n") + 2);
+  const row = csv.slice(csv.indexOf("\r\n") + 2, end);
+  if (!row) throw new Error(`no data row in ${JSON.stringify(csv)}`);
+  return row;
+};
+
 describe("card exports", () => {
-  it("writes one CSV row per card, numbers as 12 plain digits", () => {
+  it("writes one CSV row per card, numbers as 12-digit text", () => {
     const lines = cardsCsv(sheet(3)).trimEnd().split("\r\n");
     expect(lines[0]).toBe("Card Number,Batch Name,Plan,Plan Duration (Days),Status,Serial");
     expect(lines).toHaveLength(4);
-    expect(lines[1]).toBe('431448376033,"Shop ""A"", Dec",Monthly,30,Not Active,#00001');
-    for (const l of lines.slice(1)) expect(l.split(",")[0]).toMatch(/^\d{12}$/);
+    expect(lines[1]).toBe('"=""431448376033""","Shop ""A"", Dec",Monthly,30,Not Active,#00001');
+    for (const l of lines.slice(1)) expect(l.split(",")[0]).toMatch(/^"=""\d{12}"""$/);
+  });
+
+  it("keeps a card number's leading zero", () => {
+    const csv = cardsCsv({ ...sheet(0), cards: [{ serial: 1, number: "043144837603" }] });
+    expect(firstRow(csv).split(",")[0]).toBe('"=""043144837603"""');
+  });
+
+  it("does not let a batch or plan name run as a spreadsheet formula", () => {
+    for (const bad of ['=HYPERLINK("http://x/","y")', "+1+1", "-2+3", "@SUM(A1)", "\tx", "\rx"]) {
+      const row = firstRow(cardsCsv({ ...sheet(1), batchName: bad, planName: bad }));
+      const cells = row.slice(row.indexOf('""",') + 4);
+      expect(cells).not.toMatch(/(^|,)"?[=+\-@\t\r]/);
+    }
+    expect(csvCell("-5 days")).toBe("'-5 days");
+    expect(csvCell("=1")).toBe("'=1");
+    expect(csvCell(30)).toBe("30");
+    expect(csvCell("Monthly")).toBe("Monthly");
   });
 
   it("names files safely", () => {

@@ -60,6 +60,7 @@ type fixture struct {
 	devices *devices.Service
 	svc     *cards.Service
 	boss    *authctx.Principal
+	checker *authctx.Principal // a second administrator, who approves boss's batches
 	plan    *plans.Plan
 	ipN     int
 }
@@ -100,6 +101,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	f.boss = f.staff(admin.RoleSuperadmin)
+	f.checker = f.staff(admin.RoleAdmin)
 	name, days, limit := "Monthly", 30, 3
 	if f.plan, err = plans.NewService(pool).Create(ctx, f.boss, "monthly", plans.Fields{Name: &name, DurationDays: &days,
 		DeviceLimit: &limit}); err != nil {
@@ -140,13 +142,97 @@ func (f *fixture) ctx() context.Context {
 	return reqctx.WithUserAgent(reqctx.WithClientIP(context.Background(), ip), "card-test/1.0")
 }
 
+// batch makes an approved staff batch of n cards.
 func (f *fixture) batch(n int) (*cards.Batch, []string) {
 	f.t.Helper()
 	b, numbers, err := f.svc.CreateBatch(context.Background(), f.boss, cards.NewBatch{Name: "Test", PlanID: f.plan.ID, Count: n})
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	if b, err = f.svc.ApproveBatch(context.Background(), f.checker, b.ID, "checked"); err != nil {
+		f.t.Fatal(err)
+	}
 	return b, numbers
+}
+
+func TestBatchNeedsASecondAdministrator(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	b, numbers, err := f.svc.CreateBatch(ctx, f.boss, cards.NewBatch{Name: "Unchecked", PlanID: f.plan.ID, Count: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Status != cards.BatchPending || b.ApprovedAt != nil || b.Counts.Pending != 3 || b.Counts.NotActive != 0 {
+		t.Fatalf("new batch %+v", b)
+	}
+	// Its cards are worth nothing yet: they neither activate nor redeem,
+	// and the refusal is the same as for a number that does not exist.
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, cards.ErrInvalidCard) {
+		t.Fatalf("activate a pending card: %v", err)
+	}
+	if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: f.emailUser()}, numbers[0]); !errors.Is(err, cards.ErrInvalidCard) {
+		t.Fatalf("redeem a pending card: %v", err)
+	}
+	if list, err := f.svc.AdminListCards(ctx, f.boss, cards.CardFilter{Status: cards.Pending}); err != nil || len(list) != 3 {
+		t.Fatalf("pending cards %d %v", len(list), err)
+	}
+	if list, err := f.svc.AdminListBatches(ctx, f.boss, cards.BatchFilter{Status: cards.BatchPending}); err != nil || len(list) != 1 {
+		t.Fatalf("pending batches %d %v", len(list), err)
+	}
+	if list, err := f.svc.AdminListBatches(ctx, f.boss, cards.BatchFilter{Status: cards.BatchActive}); err != nil || len(list) != 0 {
+		t.Fatalf("active batches %d %v", len(list), err)
+	}
+	if st, err := f.svc.AdminStats(ctx, f.boss, cards.Issuer{}); err != nil || st.Pending != 3 || st.NotActive != 0 {
+		t.Fatalf("stats %+v %v", st, err)
+	}
+	// It cannot be suspended (there is nothing to stop), and its creator
+	// cannot approve it, nor can someone without cards:write.
+	if _, err := f.svc.SuspendBatch(ctx, f.checker, b.ID, "x"); !errors.Is(err, cards.ErrBatchState) {
+		t.Fatalf("suspend a pending batch: %v", err)
+	}
+	if _, err := f.svc.ApproveBatch(ctx, f.boss, b.ID, "mine"); !errors.Is(err, cards.ErrSelfApproval) {
+		t.Fatalf("self-approval: %v", err)
+	}
+	if _, err := f.svc.ApproveBatch(ctx, f.staff(admin.RoleSupport), b.ID, "x"); !errors.Is(err, cards.ErrForbidden) {
+		t.Fatalf("approval without cards:write: %v", err)
+	}
+	if _, err := f.svc.ApproveBatch(ctx, f.checker, uuid.New(), "x"); !errors.Is(err, cards.ErrNotFound) {
+		t.Fatalf("approve a missing batch: %v", err)
+	}
+	// A second administrator approves it, once.
+	if b, err = f.svc.ApproveBatch(ctx, f.checker, b.ID, "counted the box"); err != nil {
+		t.Fatal(err)
+	}
+	if b.Status != cards.BatchActive || b.ApprovedAt == nil || b.ApprovedBy == nil || *b.ApprovedBy != f.checker.UserID ||
+		b.Counts.NotActive != 3 || b.Counts.Pending != 0 {
+		t.Fatalf("approved batch %+v", b)
+	}
+	if _, err := f.svc.ApproveBatch(ctx, f.checker, b.ID, "again"); !errors.Is(err, cards.ErrBatchState) {
+		t.Fatalf("second approval: %v", err)
+	}
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); err != nil {
+		t.Fatalf("activate an approved card: %v", err)
+	}
+	var n int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'admin.card_batch_approved'
+		AND actor_id = $1 AND target_id = $2`, f.checker.UserID, b.ID.String()).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("approval audit entries %d %v", n, err)
+	}
+	// Removing a pending batch rejects it; a removed batch cannot be approved.
+	r, _, err := f.svc.CreateBatch(ctx, f.boss, cards.NewBatch{Name: "Wrong plan", PlanID: f.plan.ID, Count: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveBatch(ctx, f.checker, r.ID, "wrong plan"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ApproveBatch(ctx, f.checker, r.ID, "x"); !errors.Is(err, cards.ErrBatchRemoved) {
+		t.Fatalf("approve a removed batch: %v", err)
+	}
+	// The database refuses a self-approval too.
+	if _, err := f.pool.Exec(ctx, `UPDATE card_batches SET approved_at = now(), approved_by = created_by WHERE id = $1`, r.ID); err == nil {
+		t.Fatal("the database accepted a self-approved batch")
+	}
 }
 
 func device(t *testing.T) devices.Input {
@@ -467,5 +553,117 @@ func TestExportUnused(t *testing.T) {
 	}
 	if _, err := f.svc.ExportUnused(context.Background(), f.boss.UserID, uuid.New(), other.ID); !errors.Is(err, cards.ErrNotFound) {
 		t.Fatalf("another reseller's batch: %v, want ErrNotFound", err)
+	}
+}
+
+// lapse ends the subscription a card started, as if its term ran out.
+func (f *fixture) lapse(subID uuid.UUID) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(context.Background(), `UPDATE subscriptions
+		SET starts_at = now() - interval '40 days', ends_at = now() - interval '1 minute' WHERE id = $1`, subID); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestResetRefusedWhenTheTermEnded(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.lapse(a.Subscription.ID)
+	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); !errors.Is(err, cards.ErrCardLapsed) {
+		t.Fatalf("reset of a lapsed card: %v, want ErrCardLapsed", err)
+	}
+	// Nothing changed: the device and its session are kept, so the card
+	// account can still sign in and redeem a renewal card.
+	d, err := f.devices.AdminGet(context.Background(), f.boss, a.Device.ID)
+	if err != nil || d.Status != devices.StatusActive {
+		t.Fatalf("device after a refused reset %+v %v", d, err)
+	}
+	if _, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken); err != nil {
+		t.Fatalf("session after a refused reset: %v", err)
+	}
+	var resets int
+	var pending bool
+	if err := f.pool.QueryRow(context.Background(), `SELECT reset_count, rebind_allowed_at IS NOT NULL FROM cards WHERE id = $1`,
+		a.CardID).Scan(&resets, &pending); err != nil || resets != 0 || pending {
+		t.Fatalf("card after a refused reset: resets %d pending %v %v", resets, pending, err)
+	}
+	// A suspended subscription is not current either.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE subscriptions SET status = 'suspended', suspended_at = now(),
+		suspend_reason = 'test', starts_at = now() - interval '1 day', ends_at = now() + interval '29 days' WHERE id = $1`,
+		a.Subscription.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); !errors.Is(err, cards.ErrCardLapsed) {
+		t.Fatalf("reset with a suspended subscription: %v, want ErrCardLapsed", err)
+	}
+}
+
+func TestRebindAfterTheTermEnded(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); err != nil {
+		t.Fatal(err)
+	}
+	// The term ends before the card is activated on the new phone.
+	f.lapse(a.Subscription.ID)
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, devices.ErrSubscriptionRequired) {
+		t.Fatalf("rebind of a lapsed card: %v, want ErrSubscriptionRequired", err)
+	}
+	var active int
+	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`,
+		a.UserID).Scan(&active); err != nil || active != 0 {
+		t.Fatalf("active devices %d %v", active, err)
+	}
+}
+
+func TestActivatedCardsOfARemovedBatchStayListed(t *testing.T) {
+	f := newFixture(t)
+	b, numbers := f.batch(2)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveBatch(context.Background(), f.boss, b.ID, "batch withdrawn"); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(cs []*cards.Card) map[uuid.UUID]cards.Status {
+		m := map[uuid.UUID]cards.Status{}
+		for _, c := range cs {
+			m[c.ID] = c.Status
+		}
+		return m
+	}
+	// Every state, no batch: the activated card is found, the unused one is not.
+	all, err := f.svc.ListCards(context.Background(), f.pool, cards.CardFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ids(all)
+	if got[a.CardID] != cards.Active || len(got) != 1 {
+		t.Fatalf("list of every state: %v", got)
+	}
+	// By the last four digits, as support searches.
+	byHint, err := f.svc.ListCards(context.Background(), f.pool, cards.CardFilter{Query: numbers[0][8:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids(byHint)[a.CardID] != cards.Active {
+		t.Fatalf("search by last digits: %v", ids(byHint))
+	}
+	// The unused card is listed as removed when asked for.
+	removed, err := f.svc.ListCards(context.Background(), f.pool, cards.CardFilter{Status: cards.Removed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := ids(removed); len(r) != 1 || r[a.CardID] != "" {
+		t.Fatalf("removed cards: %v", r)
 	}
 }

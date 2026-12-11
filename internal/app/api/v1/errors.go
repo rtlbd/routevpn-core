@@ -250,6 +250,8 @@ func apiError(err error) error {
 
 	case errors.Is(err, cards.ErrInvalidCard):
 		return httpx.NewError(http.StatusUnprocessableEntity, httpx.CodeInvalidCard, "the card number is not valid")
+	case errors.Is(err, cards.ErrSelfApproval):
+		return httpx.NewError(http.StatusForbidden, httpx.CodeForbidden, "a card batch must be approved by another administrator")
 	case errors.Is(err, cards.ErrBatchRemoved):
 		return conflict("the card batch was removed")
 	case errors.Is(err, cards.ErrBatchState):
@@ -263,6 +265,8 @@ func apiError(err error) error {
 		return httpx.ErrNotFound()
 	case errors.Is(err, cards.ErrCardNotBound):
 		return conflict("the card was redeemed by an e-mail account as a renewal; no device is bound to it")
+	case errors.Is(err, cards.ErrCardLapsed):
+		return conflict("the card's subscription has ended or is suspended, so it cannot be moved to a new device")
 
 	case errors.Is(err, reseller.ErrNotReseller):
 		return forbidden("this account is not a reseller")

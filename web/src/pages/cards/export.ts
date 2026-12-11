@@ -17,10 +17,20 @@ export interface CardSheet {
   planDays: number;
 }
 
-const csvCell = (v: string | number) => {
+const quote = (s: string) => (/[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+
+/** A CSV cell. Text that a spreadsheet would run as a formula (a batch
+ *  name is chosen by a reseller) gets a leading apostrophe, so it is shown
+ *  as text instead ("CSV injection"). */
+export const csvCell = (v: string | number) => {
   const s = String(v);
-  return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return quote(typeof v === "string" && /^[=+\-@\t\r]/.test(s) ? `'${s}` : s);
 };
+
+/** The card number as a text formula, ="012345678901": Excel, LibreOffice
+ *  and Google Sheets then keep all 12 digits, a leading zero included,
+ *  instead of showing 4.31448E+11 or dropping the zero. */
+export const csvNumber = (n: string) => quote(`="${n}"`);
 
 /** The serial as printed on the card. */
 export const serialText = (serial: number) => `#${String(serial).padStart(5, "0")}`;
@@ -29,7 +39,9 @@ export const serialText = (serial: number) => `#${String(serial).padStart(5, "0"
  *  activated are exported. */
 export function cardsCsv(s: CardSheet): string {
   const head = ["Card Number", "Batch Name", "Plan", "Plan Duration (Days)", "Status", "Serial"];
-  const rows = s.cards.map((c) => [c.number, s.batchName, s.planName, s.planDays, "Not Active", serialText(c.serial)].map(csvCell).join(","));
+  const rows = s.cards.map((c) =>
+    [csvNumber(c.number), ...[s.batchName, s.planName, s.planDays, "Not Active", serialText(c.serial)].map(csvCell)].join(","),
+  );
   return [head.join(","), ...rows].join("\r\n") + "\r\n";
 }
 

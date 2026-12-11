@@ -278,24 +278,32 @@ func (s *Service) Register(ctx context.Context, p *authctx.Principal, in Input) 
 
 // RegisterTx adds a device for userID inside tx, under the same rules as
 // Register but without its rate limit: the card activation that calls it
-// is rate limited itself. The caller counts nothing; the metric is
-// updated here, before the commit.
+// is rate limited itself. The metric is not updated here, because tx can
+// still roll back: the caller calls Counted once tx has committed.
 func (s *Service) RegisterTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Input) (*Device, error) {
 	key, err := in.validate()
 	if err != nil {
 		return nil, err
 	}
-	d, err := s.register(ctx, tx, userID, in, key)
-	if err != nil {
-		return nil, err
+	return s.register(ctx, tx, userID, in, key)
+}
+
+// Counted updates the device event metric for changes that RegisterTx
+// (event "registered") and RevokeAllTx (event "revoked") made in a
+// transaction that has since committed.
+func (s *Service) Counted(event string, n int) {
+	if n > 0 {
+		s.events.WithLabelValues(event).Add(float64(n))
 	}
-	s.events.WithLabelValues("registered").Inc()
-	return d, nil
 }
 
 func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Input, key []byte) (*Device, error) {
 	var kind string
-	if err := tx.QueryRow(ctx, `SELECT kind FROM users WHERE id = $1 FOR SHARE`, userID).Scan(&kind); err != nil {
+	err := tx.QueryRow(ctx, `SELECT kind FROM users WHERE id = $1 FOR SHARE`, userID).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrSubscriptionRequired // no account, so no subscription (as before kinds)
+	}
+	if err != nil {
 		return nil, err
 	}
 	sub, err := subscriptions.ActiveForUpdate(ctx, tx, userID)
@@ -337,7 +345,8 @@ func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in 
 
 // RevokeAllTx revokes every active device of userID inside tx and queues
 // their peers for removal. reason is a devices.revoked_reason value.
-// It returns how many devices were revoked.
+// It returns how many devices were revoked; the caller passes that to
+// Counted once tx has committed.
 func (s *Service) RevokeAllTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string, by *uuid.UUID) (int, error) {
 	rows, err := tx.Query(ctx, `SELECT id FROM devices WHERE user_id = $1 AND status = 'active' ORDER BY id FOR UPDATE`, userID)
 	if err != nil {
@@ -351,7 +360,6 @@ func (s *Service) RevokeAllTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, 
 		if err := revokeLocked(ctx, tx, id, reason, by); err != nil {
 			return 0, err
 		}
-		s.events.WithLabelValues("revoked").Inc()
 	}
 	return len(ids), nil
 }

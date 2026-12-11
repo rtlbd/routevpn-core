@@ -2522,7 +2522,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerResetCard"];
@@ -2547,7 +2547,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerResetCardByID"];
@@ -2739,7 +2739,7 @@ export interface paths {
         };
         /**
          * Card manager statistics
-         * @description Permission: `cards:read`. Batches and cards by state (not active, active, expired, suspended), over batches that were not removed.
+         * @description Permission: `cards:read`. Batches and cards by state (not active, active, expired, pending approval, suspended), over batches that were not removed.
          */
         get: operations["adminCardStats"];
         put?: never;
@@ -2765,7 +2765,7 @@ export interface paths {
         put?: never;
         /**
          * Create a batch of scratch cards
-         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made. Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
          */
         post: operations["adminCreateCardBatch"];
         delete?: never;
@@ -2794,6 +2794,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/card-batches/{batchID}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a staff card batch
+         * @description Permission: `cards:write`. Makes a pending staff batch's cards usable. A second administrator must approve it: `403` (`forbidden`) for the administrator who created it. `409` if it is approved already or removed. To reject a pending batch, remove it. Audited (`admin.card_batch_approved`).
+         */
+        post: operations["adminApproveCardBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/card-batches/{batchID}/suspend": {
         parameters: {
             query?: never;
@@ -2805,7 +2825,7 @@ export interface paths {
         put?: never;
         /**
          * Suspend a card batch
-         * @description Permission: `cards:write`. Its unused cards cannot be activated or redeemed until it is reactivated; activated cards keep working. `409` if it is suspended already or removed.
+         * @description Permission: `cards:write`. Its unused cards cannot be activated or redeemed until it is reactivated; activated cards keep working. `409` if it is suspended already, pending approval or removed.
          */
         post: operations["adminSuspendCardBatch"];
         delete?: never;
@@ -2845,7 +2865,7 @@ export interface paths {
         put?: never;
         /**
          * Remove a card batch
-         * @description Permission: `cards:write`. Soft removal: unused cards stop working for good, the batch leaves the default listings and the statistics, and every record (cards, redemptions, subscriptions, wallet purchases) is kept. Not reversible. A reseller's batch is not refunded.
+         * @description Permission: `cards:write`. Soft removal: unused cards stop working for good, the batch leaves the default listings and the statistics, and every record (cards, redemptions, subscriptions, wallet purchases) is kept. Not reversible. A reseller's batch is not refunded. Removing a pending batch rejects it.
          */
         post: operations["adminRemoveCardBatch"];
         delete?: never;
@@ -2916,7 +2936,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller.
          */
         post: operations["adminResetCard"];
@@ -2941,7 +2961,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller.
          */
         post: operations["adminResetCardByID"];
@@ -3364,6 +3384,8 @@ export interface components {
             /** @description Activated */
             expired: number;
             /** @description Not activated */
+            pending: number;
+            /** @description Not activated */
             suspended: number;
         };
         CardBatch: {
@@ -3381,13 +3403,26 @@ export interface components {
             reseller_id: string | null;
             reseller_name: string | null;
             count: number;
-            /** @enum {string} */
-            status: "active" | "suspended" | "removed";
+            /**
+             * @description `pending`: a staff batch waiting for a second administrator's approval; its cards do not work yet.
+             * @enum {string}
+             */
+            status: "pending" | "active" | "suspended" | "removed";
             counts: components["schemas"]["CardCounts"];
             /** Format: uuid */
             created_by: string | null;
             /** Format: date-time */
             created_at: string;
+            /**
+             * Format: date-time
+             * @description Null while pending.
+             */
+            approved_at: string | null;
+            /**
+             * Format: uuid
+             * @description The approving administrator; null for a reseller's batch (approved when made) and for batches made before approvals existed.
+             */
+            approved_by: string | null;
             /** Format: date-time */
             suspended_at: string | null;
             suspend_reason: string | null;
@@ -3419,7 +3454,7 @@ export interface components {
             /** Format: uuid */
             reseller_id: string | null;
             /** @enum {string} */
-            status: "not_active" | "active" | "expired" | "suspended" | "removed";
+            status: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
             /** Format: date-time */
             activated_at: string | null;
             /**
@@ -3450,6 +3485,7 @@ export interface components {
             not_active: number;
             active: number;
             expired: number;
+            pending: number;
             suspended: number;
         };
         CardReset: {
@@ -8707,8 +8743,8 @@ export interface operations {
     resellerCardBatches: {
         parameters: {
             query?: {
-                /** @description Default: active and suspended batches. */
-                status?: "active" | "suspended" | "removed";
+                /** @description Default: every batch that was not removed. A reseller's batches are never `pending`. */
+                status?: "pending" | "active" | "suspended" | "removed";
                 /** @description Part of the batch name. */
                 q?: string;
                 /** @description Keyset cursor, the last ID of the previous page. */
@@ -8849,7 +8885,7 @@ export interface operations {
             query?: {
                 batch_id?: string;
                 /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
-                status?: "not_active" | "active" | "expired" | "suspended" | "removed";
+                status?: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
                 /** @description A full 12-digit card number */
                 q?: string;
                 /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
@@ -9307,8 +9343,8 @@ export interface operations {
             query?: {
                 /** @description A reseller's UUID, or `staff` for batches no reseller bought. */
                 reseller_id?: string;
-                /** @description Default: active and suspended batches. */
-                status?: "active" | "suspended" | "removed";
+                /** @description Default: every batch that was not removed. `pending`: staff batches waiting for approval. */
+                status?: "pending" | "active" | "suspended" | "removed";
                 /** @description Part of the batch name. */
                 q?: string;
                 /** @description Keyset cursor, the last ID of the previous page. */
@@ -9416,6 +9452,46 @@ export interface operations {
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminApproveCardBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardBatch"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminSuspendCardBatch: {
@@ -9576,7 +9652,7 @@ export interface operations {
                 reseller_id?: string;
                 batch_id?: string;
                 /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
-                status?: "not_active" | "active" | "expired" | "suspended" | "removed";
+                status?: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
                 /** @description A full 12-digit card number */
                 q?: string;
                 /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */

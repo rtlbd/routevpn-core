@@ -368,8 +368,16 @@ func TestConcurrentPurchasesNeverOverdraw(t *testing.T) {
 	f.reconciled()
 }
 
+// staffBatch makes a staff batch, which a second administrator approves.
 func (f *fixture) staffBatch(actor *authctx.Principal, name string, planID uuid.UUID, n int) (*cards.Batch, []string, error) {
-	return f.cards.CreateBatch(f.ctx, actor, cards.NewBatch{Name: name, PlanID: planID, Count: n})
+	b, numbers, err := f.cards.CreateBatch(f.ctx, actor, cards.NewBatch{Name: name, PlanID: planID, Count: n})
+	if err != nil {
+		return nil, nil, err
+	}
+	if b, err = f.cards.ApproveBatch(f.ctx, f.staff(admin.RoleAdmin), b.ID, "checked"); err != nil {
+		return nil, nil, err
+	}
+	return b, numbers, nil
 }
 
 func TestCardBatchesAndRedemption(t *testing.T) {
@@ -482,6 +490,10 @@ func TestCardBatchesAndRedemption(t *testing.T) {
 	if err != nil || len(bought.Numbers) != 3 || bought.BalanceBefore != 1000 || bought.Transaction.AmountMinor != -300 ||
 		bought.Transaction.BalanceAfter != 700 || bought.Transaction.Kind != "card_batch" || *bought.Transaction.CardBatchID != bought.Batch.ID {
 		t.Fatalf("reseller batch: %+v %v", bought, err)
+	}
+	// The wallet paid for it, so it needs no approval.
+	if bought.Batch.Status != cards.BatchActive || bought.Batch.ApprovedAt == nil || bought.Batch.ApprovedBy != nil {
+		t.Fatalf("reseller batch approval: %+v", bought.Batch)
 	}
 	if _, err := f.cards.Redeem(f.ctx, &authctx.Principal{UserID: f.user()}, bought.Numbers[0]); err != nil {
 		t.Fatalf("reseller card: %v", err)

@@ -163,6 +163,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/card-batches", admin.PermCardsRead, h.adminListCardBatches},
 		{http.MethodPost, "/card-batches", admin.PermCardsWrite, h.adminCreateCardBatch},
 		{http.MethodGet, "/card-batches/{batchID}", admin.PermCardsRead, h.adminGetCardBatch},
+		{http.MethodPost, "/card-batches/{batchID}/approve", admin.PermCardsWrite, h.adminCardBatchAction("approve")},
 		{http.MethodPost, "/card-batches/{batchID}/suspend", admin.PermCardsWrite, h.adminCardBatchAction("suspend")},
 		{http.MethodPost, "/card-batches/{batchID}/reactivate", admin.PermCardsWrite, h.adminCardBatchAction("reactivate")},
 		{http.MethodPost, "/card-batches/{batchID}/remove", admin.PermCardsWrite, h.adminCardBatchAction("remove")},
