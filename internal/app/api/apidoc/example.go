@@ -12,6 +12,9 @@ import (
 
 // opaqueToken has the shape of the API's opaque tokens (refresh, e-mail and
 // second-factor tokens): 32 random bytes in unpadded base64url.
+//
+// The made-up tokens in this file are allowlisted for gitleaks by exact
+// value in .gitleaks.toml; change both together.
 const opaqueToken = "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c" //nolint:gosec // G101: made-up value shown in the docs, not a credential
 
 // Fixed instants, so examples are stable from one generation to the next.
