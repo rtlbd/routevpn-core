@@ -99,6 +99,59 @@ var (
 	ruleExportActor = ratelimit.Rule{Name: "cards.export.user", Limit: 30, Window: time.Hour}
 )
 
+// The fleet-wide budget of failed attempts. The limits above are per
+// address and per account, so a guesser with many addresses is bounded
+// only by this one: every attempt that answers invalid_card, on activation
+// or redemption, from any client, counts against one counter (successes
+// and refusals do not). Both rules share the counter (same Name, hence
+// the same Valkey key and window) and differ only in where they refuse:
+//
+//   - ruleFailedAnonymous refuses activations (no account, nothing to
+//     hold a guesser to) once 250 attempts failed in the window;
+//   - ruleFailedSignedIn refuses redemptions only at 1000. A redemption
+//     needs a signed-in, active account and is held to 10 an hour per
+//     account, so it continues during an attack on activation: card
+//     accounts and e-mail accounts can still renew. Refused activations
+//     are not attempts and do not count, so anonymous guessing alone
+//     never reaches 1000 (beyond requests in flight when the budget runs
+//     out); getting there takes about 75 accounts guessing at once.
+//
+// Values: 250 per 15 minutes (1000 an hour) is 2.5 times the burst that
+// fires RouteVPNCardGuessing (100 in 15 minutes), so operators are warned
+// before customers are refused, and far above honest typos (the check
+// digit catches them before the database, but they count). It bounds
+// guessing at 24 000 numbers a day for activation (96 000 with
+// redemption): with 100 000 unused cards among 10^11 numbers, one card
+// every 40 days (10 days), instead of about two a day for 10 000 addresses
+// at the per-address limit. The 15-minute window keeps a refusal short:
+// Retry-After is at most 15 minutes. Fail closed, like every card limit.
+const (
+	failedWindow         = 15 * time.Minute
+	failedLimitAnonymous = 250
+	failedLimitSignedIn  = 1000
+	// failedKey is the one key of the fleet-wide counter.
+	failedKey = "all"
+)
+
+var (
+	ruleFailedAnonymous = ratelimit.Rule{Name: "cards.failed.global", Limit: failedLimitAnonymous, Window: failedWindow}
+	ruleFailedSignedIn  = ratelimit.Rule{Name: "cards.failed.global", Limit: failedLimitSignedIn, Window: failedWindow}
+)
+
+// Endpoints, as metric labels.
+const (
+	endpointActivate = "activate"
+	endpointRedeem   = "redeem"
+)
+
+// Limiter is the part of *ratelimit.Limiter the service uses: Hit for the
+// per-address and per-account limits, Exceeded for the fleet-wide budget
+// of failed attempts, which counts failures only.
+type Limiter interface {
+	ratelimit.Hitter
+	Exceeded(ctx context.Context, r ratelimit.Rule, key string) (ratelimit.Decision, error)
+}
+
 // BatchStatus is a batch's state.
 type BatchStatus string
 
@@ -233,7 +286,7 @@ type RoleGranter interface {
 type Config struct {
 	Pool    *pgxpool.Pool
 	Subs    *subscriptions.Service
-	Limiter ratelimit.Hitter
+	Limiter Limiter
 	Log     *slog.Logger
 	// Registerer may be nil.
 	Registerer prometheus.Registerer
@@ -249,7 +302,7 @@ type Config struct {
 type Service struct {
 	pool         *pgxpool.Pool
 	subs         *subscriptions.Service
-	limiter      ratelimit.Hitter
+	limiter      Limiter
 	log          *slog.Logger
 	key          []byte
 	sealer       cipher.AEAD
@@ -260,6 +313,10 @@ type Service struct {
 	redeemed     prometheus.Counter
 	rejected     prometheus.Counter
 	events       *prometheus.CounterVec
+	// failed and refused follow the fleet-wide budget of failed attempts,
+	// by endpoint (activate, redeem).
+	failed  *prometheus.CounterVec
+	refused *prometheus.CounterVec
 }
 
 // NewService returns the service.
@@ -280,13 +337,19 @@ func NewService(c Config) (*Service, error) {
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "events_total",
 			Help: "Card events: activated, rebound, redeemed, reset, in_use, batch_created, batch_suspended, batch_reactivated, batch_removed, numbers_exported."},
 			[]string{"event"}),
+		failed: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "failed_attempts_total",
+			Help: "Activations and redemptions that failed with invalid_card, counted against the fleet-wide budget, by endpoint."},
+			[]string{"endpoint"}),
+		refused: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "global_limit_refused_total",
+			Help: "Activations and redemptions refused because the fleet-wide budget of failed attempts is used up, by endpoint."},
+			[]string{"endpoint"}),
 	}
 	var err error
 	if s.sealer, err = newSealer(c.Key); err != nil {
 		return nil, err
 	}
 	if c.Registerer != nil {
-		for _, col := range []prometheus.Collector{s.redeemed, s.rejected, s.events} {
+		for _, col := range []prometheus.Collector{s.redeemed, s.rejected, s.events, s.failed, s.refused} {
 			if err := c.Registerer.Register(col); err != nil {
 				return nil, err
 			}

@@ -118,8 +118,9 @@ Derived from the card, its batch and the subscription it started:
 ## Activation and renewal
 
 - **Activation:** `POST /api/v1/cards/activate {code, device}`, without an
-  account (rate limit `cards.activate.ip`, 10 per hour per address, fail
-  closed). The device is validated first.
+  account (rate limits `cards.activate.ip`, 10 per hour per address, and
+  the fleet-wide budget of failed attempts below; both fail closed). The
+  device is validated first.
 
   | Card | Result |
   |---|---|
@@ -139,6 +140,45 @@ Derived from the card, its batch and the subscription it started:
   An e-mail account can redeem a card too; that card is not bound to a
   device. A staff batch cannot be redeemed by the administrator who created
   it. An inactive account is refused before the number is looked up.
+
+### Fleet-wide budget of failed attempts
+
+The limits per address and per account do not bound a guesser with many
+addresses. A second, fleet-wide limit does: every activation or redemption
+that answers `422 invalid_card` (malformed, bad check digit, unknown,
+pending, suspended or removed batch, already used for a renewal), from any
+client, counts against one Valkey counter, `cards.failed.global`, in a
+15-minute fixed window. Successes, `card_in_use`, validation errors and
+refused requests do not count. The counter has two thresholds:
+
+| Threshold | Refuses | Why |
+|---|---|---|
+| 250 failures in the window | `POST /api/v1/cards/activate` | Activation needs no account, so nothing else holds a guesser. |
+| 1000 failures in the window | `POST /api/v1/cards/redeem` | Redemption needs a signed-in, active account and is held to 10 an hour per account, so it **continues** while activation is refused: card accounts and e-mail accounts can still renew. Refused activations do not count, so anonymous guessing alone stops at 250 (plus requests in flight); reaching 1000 takes about 75 accounts guessing at once. |
+
+When a threshold is reached the request is refused, **before** the number is
+looked up (the card is not spent), with the usual `429 rate_limited` and a
+`Retry-After` until the window ends (at most 15 minutes). The check does
+not use the caller's per-address or per-account allowance. Without Valkey
+the request is refused with `503 service_unavailable`, like every card
+limit. If the counter cannot be written after a failed attempt, the answer
+stays `invalid_card` and a warning is logged (without the number).
+
+**Values.** 250 per 15 minutes is 2.5 times the burst that fires
+`RouteVPNCardGuessing` (100 in 15 minutes), so operators are warned before
+customers are refused, and far above honest typos. It bounds guessing at
+24 000 numbers a day through activation (96 000 with redemption): with
+100 000 unused cards among 10^11 numbers, about one card every 40 days (10
+days), instead of about two a day for 10 000 addresses at the per-address
+limit. The values are constants in `internal/cards/cards.go`, like the
+other card limits.
+
+**Trade-off.** While the activation threshold is reached, nobody can
+activate a new card: a guesser with many addresses can keep activation
+refused for as long as they keep failing. This is preferred over letting
+them find cards; `RouteVPNCardGlobalLimitReached` tells the operator (see
+the monitoring runbook). Signed-in renewal is not affected until the
+higher threshold.
 
 ## Reset
 
@@ -191,15 +231,30 @@ creation response:
   (activations and redemptions with an unusable number; the alert
   `RouteVPNCardGuessing` fires on bursts) and
   `routevpn_cards_events_total{event}`.
+- `routevpn_cards_failed_attempts_total{endpoint="activate|redeem"}`: the
+  same failures by endpoint, counted against the fleet-wide budget;
+  `routevpn_cards_global_limit_refused_total{endpoint}`: requests refused
+  because the budget is used up (the alert
+  `RouteVPNCardGlobalLimitReached` fires on any). The limiter's own
+  `routevpn_ratelimit_decisions_total{rule="cards.failed.global"}` shows
+  checks and backend errors.
 
 ## Tests
 
 - `internal/cards/number_test.go`: the format; strict parsing; every
   single-digit typo and adjacent swap is rejected; keyed hashes.
+- `internal/cards/failure_budget_test.go` (unit, in-memory limiter): the
+  budget's values; activation refused at 250 before the lookup, without
+  using the address's allowance; redemption continuing until 1000;
+  redemption failures counting for activation; only `invalid_card`
+  counting; failing closed; an uncounted failure still answering
+  `invalid_card`.
 - `internal/cards/activate_test.go` (integration, real auth and devices
   services): numbers and order, activation and its term, one device per
   card account, every rejected number, suspension, no expiry, the address
-  limit, reset and rebind, renewal, statistics, **8 parallel activations of
+  limit, **the fleet-wide budget** (`TestFailedAttemptsHaveAFleetWideBudget`,
+  `TestRedemptionHasASignedInBudget`), reset and rebind, renewal,
+  statistics, **8 parallel activations of
   one card: exactly one wins**, a 10 000-card batch, and
   `TestBatchNeedsASecondAdministrator` (a pending batch's cards neither
   activate nor redeem; the creator, support and a second approval are
