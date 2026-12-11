@@ -44,13 +44,13 @@ function Item({ item }: { item: AttentionItem }) {
       );
     case "nodesMore":
       return (
-        <Link to="/admin/nodes" className={row}>
+        <Link to="/admin/nodes" search={{ health: "unhealthy" }} className={row}>
           <span className="font-medium">{t("attention.moreNodes", { count: item.count, n: num(item.count) })}</span>
         </Link>
       );
     case "payments":
       return (
-        <Link to="/admin/payments" className={row}>
+        <Link to="/admin/payments" search={{ status: "review" }} className={row}>
           <span className="min-w-0">
             <span className="flex flex-wrap items-center gap-2">
               <Status value="review" />
