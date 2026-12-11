@@ -109,14 +109,15 @@ proposal হলে সেখানেও আপডেট করুন।
   - `error` + `onRetry` prop, সব list পেজে লাগানো;
   - যেসব list পুরো লোড হয় সেখানে sorting (Nodes, Plans; ফোনে sort select)
 - [x] **P1** Admin-এ **Sessions পেজ** (`/admin/sessions`, API `GET /admin/vpn-sessions`, permission `peers:read`)
-- [ ] **P2** Roles list-এ sorting; `UsageChart`-এ skeleton (এখনও লেখা দিয়ে loading দেখায়)
+- [x] **P2** Roles list-এ sorting (DataTable); `UsageChart`-এ skeleton আর `error`/`onRetry`
 - [x] **P1** Card e2e (`web/e2e/cards.spec.ts`) CI-তে চালু: আগে admin-এর তথ্য না পেয়ে skip হতো; এখন আলাদা দুজন web admin পায় (একজন batch বানায়, অন্যজন approve করে) আর নিজের plan নিজে বানায়
 - [x] **P1** বাগ: card manager-এর "Awaiting approval" filter `422` দিত (handler-এ `pending` বাদ পড়েছিল); ঠিক করা হয়েছে, integration test সহ
-- [ ] **P2** Admin list-এর filter URL search param-এ রাখা (`validateSearch`)
-- [ ] **P2** Overview-তে "Needs attention": অসুস্থ node, review-এ থাকা payment, failed peer; নিচের duplicate node table বাদ
-- [ ] **P2** `regionName` কে `pages/app/ConfigFlow.tsx` থেকে `lib/`-এ সরানো
-- [ ] **P3** বড় পেজ panel অনুযায়ী ভাগ করা: `CardManager.tsx`, `admin/User.tsx`, `app/Account.tsx`
-- [ ] **P3** `NodeLoad` meter-এ শুধু রঙ নয়, টেক্সটেও warning দেখানো
+- [x] **P2** Admin list-এর filter URL search param-এ রাখা (`validateSearch`, `lib/search.ts`): Users, Nodes, Peers, Sessions, Subscriptions, Payments, Audit; Nodes-এ "Show decommissioned"
+- [x] **P2** Overview-তে "Needs attention": অসুস্থ node আর review-এ থাকা payment, filter-করা list-এ link; duplicate node table বাদ
+- [ ] **P2** "Needs attention"-এ failed peer: আগে `GET /admin/peers?status=failed` (index আর কত দিনের failed দেখাবে সেই সিদ্ধান্ত লাগবে)
+- [x] **P2** `regionName` কে `lib/format.ts`-এ সরানো, টেস্ট সহ
+- [x] **P3** বড় পেজ panel অনুযায়ী ভাগ করা: `cards/manager/`, `admin/user/`, `app/account/`
+- [x] **P3** `NodeLoad` meter-এ শুধু রঙ নয়, আইকন আর "High load" লেখাতেও warning
 
 ## ৩. ব্যবসা ও আয়
 
@@ -130,7 +131,8 @@ proposal হলে সেখানেও আপডেট করুন।
 - [ ] **P2** Reseller নিজে wallet top-up করবে (gateway হলে)
 - [ ] **P2** Reseller নিজের retail দাম সেট করবে
 - [ ] **P3** Reseller-এর credit বা postpaid account
-- [ ] **P2** Web dashboard থেকে customer-এর scratch card activate
+- [x] **P2** Web dashboard থেকে লগ-ইন করা customer-এর scratch card redeem (`app/Plans.tsx`)
+- [ ] **P3** Web-এ account ছাড়া card activate (এখন শুধু app-এ): সিদ্ধান্ত লাগবে
 - [ ] **P3** কার্ড শুধু reseller "sold" মার্ক করার পর ব্যবহারযোগ্য হবে
 - [ ] **P3** Reseller batch remove করলে wallet-এ স্বয়ংক্রিয় refund
 - [ ] **P3** কার্ড PDF-এ বাংলা font (এখন Latin-1, বাংলা নাম বাদ পড়ে)
@@ -141,7 +143,8 @@ proposal হলে সেখানেও আপডেট করুন।
 - [ ] **P1** **Aggregate statistics endpoint** (API design + ADR); overview-এ সঠিক সংখ্যা
 - [ ] **P2** আয়, subscription আর churn রিপোর্ট
 - [ ] **P2** Fleet-wide usage রিপোর্ট; per-connection statistics endpoint
-- [ ] **P2** **Node decommission/delete endpoint**, আর আটকে থাকা `revoking` peer পরিষ্কার
+- [x] **P2** **Node decommission** (`POST /admin/nodes/{id}/decommission`, migration 00033): peer revoked, certificate আর token বাতিল, node row থাকে; dashboard-এ বোতাম
+- [ ] **P3** `sessions.CloseForPeers` helper: `provisioning/retire.go` এখন `sessions.CloseForPeer`-এর SQL নিজে আবার লেখে
 - [ ] **P2** Agent রিলিজ রোলআউট: কোন node কোন version চালাচ্ছে, ধাপে ধাপে আপগ্রেড
 - [ ] **P2** Edge TLS certificate expiry-র বাইরের probe আর alert
 - [ ] **P2** স্বয়ংক্রিয় deployment pipeline
@@ -168,8 +171,10 @@ proposal হলে সেখানেও আপডেট করুন।
 - [ ] **P1** বাইরের penetration test বা external review
 - [ ] **P2** Passkey/WebAuthn (অন্তত স্টাফের জন্য)
 - [ ] **P2** Lockout-এ progressive delay বা CAPTCHA
-- [ ] **P2** `AUTH_TOTP_ENCRYPTION_KEY` rotation কমান্ড (TOTP আর card key re-encrypt)
-- [ ] **P2** Scratch card activation-এ global failed-attempt limit
+- [x] **P2** `AUTH_TOTP_ENCRYPTION_KEY` rotation কমান্ড: `admin rotate-totp-key` (runbook `docs/operations/key-rotation.md`)
+- [ ] **P2** Compose-এ `admin` সার্ভিসে TOTP key secret mount, যাতে rotation কমান্ড container থেকে চলে
+- [x] **P2** Scratch card-এ fleet-wide failed-attempt limit (১৫ মিনিটে activate ২৫০, redeem ১০০০), metric আর alert সহ
+- [ ] **P3** Card metric-এর জন্য Grafana panel
 - [ ] **P2** ইমেইল ঠিকানা বদলানো, নতুন ঠিকানা ভেরিফাই করে
 - [ ] **P3** Reseller বা integration-এর জন্য API key (আগে API design + ADR)
 - [ ] **P3** Card account-এ ইমেইল যোগ করা আর ডিভাইস হারালে recovery
@@ -184,17 +189,17 @@ proposal হলে সেখানেও আপডেট করুন।
 - [ ] **P3** Live peer স্বয়ংক্রিয়ভাবে অন্য node বা engine-এ সরানো
 - [ ] **P3** Connection response-এ একাধিক endpoint বা engine, client বেছে নেবে
 - [ ] **P3** Client config pull-এর বদলে push (এখন polling)
-- [ ] **P3** Connect rate limit প্রতি device-এ (এখন প্রতি account-এ)
+- [x] **P3** Connect rate limit প্রতি device-এ (ঘণ্টায় ৬০), আর account-এ ঘণ্টায় ২৪০
 - [ ] **P3** Node setup script আসল হোস্টে, আর RHEL ও Arch-এ পরীক্ষা
 - [ ] **P3** 3x-ui ছাড়া সরাসরি `awg` engine (fallback, Agent repo-তে)
 
 ## ৮. টেস্ট ও কোডের মান
 
-- [ ] **P2** `billing`, `sessions`, `usage`, `retention` প্যাকেজের coverage দেখা; দরকার হলে টেস্ট যোগ
+- [x] **P2** `billing`, `sessions`, `usage`, `retention` প্যাকেজে টেস্ট যোগ (একটা বাগ ধরা পড়ে ঠিক হয়েছে: invoice-এর বাংলা বর্ণনা UTF-8-এর মাঝখানে কাটা হতো)
   - `make test-integration`
   - `make cover`
-- [ ] **P2** `Makefile`-এ `web/node_modules` বাদ দেওয়া; `npm ci`-এর পর Go tool `flatted` প্যাকেজ ধরে ফেলে
-- [ ] **P3** `internal/vpn/doc.go`-এর পুরনো "NOT IMPLEMENTED" মন্তব্য ঠিক করা
-- [ ] **P3** `docs/security/security-checklist.md` আর `docs/development/testing-strategy.md`-এর "Phase 1" লেখা আপডেট
-- [ ] **P3** Root `README.md`-এর status অংশ ছোট তালিকায় সাজানো
+- [x] **P2** `Makefile` আর `go.mod` (`ignore`)-এ `web/node_modules` বাদ
+- [x] **P3** `vpn`, `billing`, `usage`, `reseller`, `notifications`, `payments`-এর পুরনো "NOT IMPLEMENTED" মন্তব্য ঠিক করা
+- [x] **P3** `docs/security/security-checklist.md` আর `docs/development/testing-strategy.md`-এর "Phase 1" লেখা আপডেট
+- [x] **P3** Root `README.md`-এর status অংশ phase table-এ সাজানো
 - [ ] **P3** ইমেইল বদলানো, passkey আর payment-এর e2e টেস্ট (ফিচার আসার পর)
