@@ -19,8 +19,10 @@ func TestUsage(t *testing.T) {
 	if code := run(nil, strings.NewReader(""), &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "usage") {
 		t.Fatalf("no args: %d", code)
 	}
-	for _, args := range [][]string{{"nope"}, {"create-superadmin"}, {"create-superadmin", "--mail", "a@example.com"}, {"audit-verify", "x"}} {
-		if err := execute(context.Background(), nil, nil, args, strings.NewReader(""), &bytes.Buffer{}); !errors.Is(err, errUsage) {
+	for _, args := range [][]string{{"nope"}, {"create-superadmin"}, {"create-superadmin", "--mail", "a@example.com"}, {"audit-verify", "x"},
+		{"rotate-totp-key"}, {"rotate-totp-key", "--new-key-file"}, {"rotate-totp-key", "--new-key-file", ""},
+		{"rotate-totp-key", "--new-key-file", "k", "extra"}, {"rotate-totp-key", "--dry-run"}, {"rotate-totp-key", "--new-key", "k"}} {
+		if err := execute(context.Background(), deps{}, args, strings.NewReader(""), &bytes.Buffer{}); !errors.Is(err, errUsage) {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -47,7 +49,7 @@ func TestCreateSuperadminAndAuditVerify(t *testing.T) {
 	}
 	var out bytes.Buffer
 	args := []string{"create-superadmin", "--email", "Ops@Example.com"}
-	if err := execute(ctx, pool, hasher, args, strings.NewReader("operator passphrase 1\n"), &out); err != nil {
+	if err := execute(ctx, deps{pool: pool, hasher: hasher}, args, strings.NewReader("operator passphrase 1\n"), &out); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "passphrase") {
@@ -64,15 +66,15 @@ func TestCreateSuperadminAndAuditVerify(t *testing.T) {
 	if len(roles) != 1 || roles[0] != admin.RoleSuperadmin {
 		t.Fatalf("roles %v", roles)
 	}
-	if err := execute(ctx, pool, hasher, args, strings.NewReader("operator passphrase 2\n"), &out); !errors.Is(err, users.ErrEmailTaken) {
+	if err := execute(ctx, deps{pool: pool, hasher: hasher}, args, strings.NewReader("operator passphrase 2\n"), &out); !errors.Is(err, users.ErrEmailTaken) {
 		t.Fatalf("duplicate: %v", err)
 	}
 	var ve *users.ValidationError
-	if err := execute(ctx, pool, hasher, []string{"create-superadmin", "--email", "x@example.com"}, strings.NewReader("short\n"), &out); !errors.As(err, &ve) {
+	if err := execute(ctx, deps{pool: pool, hasher: hasher}, []string{"create-superadmin", "--email", "x@example.com"}, strings.NewReader("short\n"), &out); !errors.As(err, &ve) {
 		t.Fatalf("weak password: %v", err)
 	}
 	out.Reset()
-	if err := execute(ctx, pool, hasher, []string{"audit-verify"}, nil, &out); err != nil || !strings.Contains(out.String(), "1 entries verified") {
+	if err := execute(ctx, deps{pool: pool, hasher: hasher}, []string{"audit-verify"}, nil, &out); err != nil || !strings.Contains(out.String(), "1 entries verified") {
 		t.Fatalf("audit-verify: %q %v", out.String(), err)
 	}
 }

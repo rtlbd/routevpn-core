@@ -101,7 +101,13 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 - **A5:** The rate limiter's fixed windows allow up to twice the limit across
   a window boundary. Acceptable for brute-force protection at these limits.
 - **A6:** Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every authenticator (users
-  fall back to recovery codes). Back it up with the database credentials.
+  fall back to recovery codes) and every scratch card. Back it up with the
+  database credentials. If it may be exposed, rotate it with
+  `admin rotate-totp-key` ([key-rotation.md](../operations/key-rotation.md)):
+  the API is stopped for the duration, and backups taken before the rotation
+  still need the old key, so a leaked old key stays useful to whoever also
+  holds such a backup. Cards made before migration 00031 (no sealed number)
+  cannot be re-keyed and stop working.
 - **A7:** Revocation reaches a node only while its Agent is connected. A
   node that is offline keeps its peers until it reconnects; the
   reconciliation queued on reconnect then removes them. An attacker who

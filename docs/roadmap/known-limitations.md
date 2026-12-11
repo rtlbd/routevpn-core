@@ -116,8 +116,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   redemption keeps working. Not built: cards usable only once a reseller
   marks them sold.
 - **The card key comes from `AUTH_TOTP_ENCRYPTION_KEY`.** Losing that key
-  makes every unused card unusable; rotating it would need the old key kept
-  for card numbers (not built, like TOTP key rotation itself).
+  makes every unused card unusable. `admin rotate-totp-key`
+  ([key-rotation.md](../operations/key-rotation.md)) re-keys cards through
+  their sealed numbers; cards made before migration 00031 have none, so a
+  rotation abandons them (it refuses unless told to while any are in a live
+  batch).
 - **Resets are unlimited per card** (60 an hour per reseller or
   administrator); `reset_count` and the audit log show them.
 - **A card account cannot add an e-mail address**, and has no way back in
@@ -288,8 +291,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   changes the user agent, so it can trigger a new sign-in e-mail.
 - No WebAuthn/passkeys; TOTP only.
 - Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every enrolled authenticator.
-  There is no key-rotation command for it yet (rotation would re-encrypt
-  `user_totp`).
+  Rotating it (`admin rotate-totp-key`,
+  [key-rotation.md](../operations/key-rotation.md)) is offline: every API
+  instance is stopped while `user_totp` and `cards` are re-encrypted in one
+  transaction. There is no dual-key (old and new) online rotation, and the
+  admin compose service does not mount the key (the runbook mounts it per
+  run).
 - E-mails are plain text in English only.
 
 ## Engine compatibility risk
