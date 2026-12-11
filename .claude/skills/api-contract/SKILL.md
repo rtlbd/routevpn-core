@@ -13,8 +13,12 @@ backward compatible.
 New or changed endpoint, field, enum value, error code, or pagination.
 
 ## Project context
-- Canonical spec: `api/openapi/openapi.yaml` (OpenAPI 3.1). Copy:
-  `docs/api/openapi.yaml` via `make openapi-sync`.
+- Canonical spec: `api/openapi/openapi.yaml` (OpenAPI 3.2.1, ADR-0033).
+  Copy: `docs/api/openapi.yaml` via `make openapi-sync`. Use only
+  constructs 3.1 also has (no `query` operation, `additionalOperations`,
+  `querystring` parameter, `itemSchema`, `dataValue`/`serializedValue`,
+  tag `parent`/`kind`): `openapi-typescript` reads 3.2 as 3.1. Use
+  `examples` (a list), not the deprecated schema-level `example`.
 - Contract tests in `internal/app/api/api_test.go`: `TestOpenAPICoversRoutes`
   (router ⇔ spec), `TestOpenAPIErrorCodesMatchCatalogue` (`ErrorCode` enum ⇔
   `httpx`), `TestDocsOpenAPICopyIsInSync`.

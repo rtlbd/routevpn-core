@@ -39,5 +39,6 @@ ADR-NNNN*.
 | [0030](0030-one-command-node-setup.md) | One-command node setup, with a Core-chosen /16 and a real-connection probe before enabling | Accepted |
 | [0031](0031-scratch-cards-and-email-sign-in-codes.md) | Scratch cards bound to one device, and e-mail sign-in codes | Accepted (amended by 0032) |
 | [0032](0032-card-manager-replaces-vouchers.md) | Scratch cards replace vouchers; the card manager | Accepted |
+| [0033](0033-openapi-3-2.md) | The API contract is written in OpenAPI 3.2.1 | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

@@ -51,7 +51,7 @@ internal/<module>/  auth users admin audit plans subscriptions devices nodes ipa
                     scheduler provisioning vpn sessions usage billing payments
                     reseller cards notifications nodeprobe retention backups
 migrations/         goose SQL, embedded
-api/openapi/        canonical OpenAPI 3.1 (copy in docs/api/ via make openapi-sync)
+api/openapi/        canonical OpenAPI 3.2.1 (copy in docs/api/ via make openapi-sync)
 api/proto/          Agent gRPC contract; api/gen/go is generated — never hand-edit
 web/                dashboard SPA (web/README.md)
 configs/ deployments/ scripts/   nginx/prometheus/grafana/postgres, overlays, ops scripts

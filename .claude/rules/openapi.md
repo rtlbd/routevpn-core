@@ -8,6 +8,11 @@ paths:
 
 - `api/openapi/openapi.yaml` is canonical. `docs/api/openapi.yaml` is a
   copy made by `make openapi-sync`; never edit the copy.
+- The spec is OpenAPI 3.2.1 (ADR-0033). Use no 3.2-only construct
+  (`query`, `additionalOperations`, `querystring`, `itemSchema`,
+  `dataValue`/`serializedValue`, tag `parent`/`kind`) until
+  `openapi-typescript` supports it, and no deprecated field: in schemas
+  use `examples: [...]`, not `example`.
 - v1 is additive. Breaking changes need `/api/v2` and explicit approval.
 - After a change:
   1. run `make openapi-sync` and `make api-docs` (regenerates

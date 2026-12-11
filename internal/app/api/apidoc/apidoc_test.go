@@ -6,7 +6,7 @@ import (
 )
 
 const tinySpec = `
-openapi: 3.1.0
+openapi: 3.2.1
 info: { title: t, version: "1" }
 security: [ { bearerAuth: [] } ]
 paths:
@@ -80,8 +80,8 @@ func TestGenerateTinySpec(t *testing.T) {
 			t.Errorf("devices.md lacks %q", want)
 		}
 	}
-	if _, ok := res.Files["README.md"]; !ok {
-		t.Error("README.md not generated")
+	if index := string(res.Files["README.md"]); !strings.Contains(index, "(OpenAPI 3.2.1)") {
+		t.Error("README.md does not name the spec's OpenAPI version")
 	}
 }
 
@@ -100,6 +100,15 @@ func TestValidateReportsMismatches(t *testing.T) {
 	for _, want := range []string{"id", "created_at", "revoked_at", "extra"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("validation did not report %q; got:\n%s", want, got)
+		}
+	}
+}
+
+func TestGenerateRefusesUnsupportedPathItemFields(t *testing.T) {
+	for _, field := range []string{"query", "additionalOperations", "head"} {
+		spec := strings.Replace(tinySpec, "    post:\n", "    "+field+": {}\n    post:\n", 1)
+		if _, err := Generate([]byte(spec), Options{}); err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("Generate with path item field %q: err = %v, want an error naming it", field, err)
 		}
 	}
 }

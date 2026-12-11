@@ -68,7 +68,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 
 ## API
 
-- [api/openapi.yaml](api/openapi.yaml): OpenAPI 3.1 spec (copy of `api/openapi/openapi.yaml`; kept in sync by test)
+- [api/openapi.yaml](api/openapi.yaml): OpenAPI 3.2.1 spec ([ADR-0033](architecture/architecture-decisions/0033-openapi-3-2.md); copy of `api/openapi/openapi.yaml`; kept in sync by test)
 - [api/api-conventions.md](api/api-conventions.md): envelopes, pagination, idempotency, versioning
 - [api/authentication.md](api/authentication.md): token model, sign-in and refresh flows, revocation semantics
 - [api/error-codes.md](api/error-codes.md): error code catalogue

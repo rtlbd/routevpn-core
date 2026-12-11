@@ -1,4 +1,4 @@
-openapi: 3.1.0
+openapi: 3.2.1
 info:
   title: RouteVPN Core API
   version: 0.1.0
@@ -5550,11 +5550,11 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/FieldError"
-      example:
-        error:
-          code: not_found
-          message: resource not found
-          request_id: 0193a4c2-6f1e-7c2b-9d55-3f0a8b7e1c42
+      examples:
+        - error:
+            code: not_found
+            message: resource not found
+            request_id: 0193a4c2-6f1e-7c2b-9d55-3f0a8b7e1c42
 
     Password:
       type: string
@@ -6448,7 +6448,7 @@ components:
         address:
           type: string
           description: The interface addresses, comma-separated (IPv4 first, then IPv6 on a dual-stack server).
-          example: "10.8.0.2/32, fd86:ea04:1115::2/128"
+          examples: ["10.8.0.2/32, fd86:ea04:1115::2/128"]
         dns: { type: array, items: { type: string }, examples: [["1.1.1.1", "1.0.0.1"]] }
         mtu: { type: integer, examples: [1280] }
         obfuscation:

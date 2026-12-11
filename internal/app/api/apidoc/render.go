@@ -3,6 +3,7 @@ package apidoc
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -41,6 +42,12 @@ type operation struct {
 }
 
 var methods = []string{"get", "post", "put", "patch", "delete"}
+
+// pathItemFields are the other Path Item fields the generator understands.
+// Anything else (head, options, trace, OpenAPI 3.2's query and
+// additionalOperations, $ref) would be left out of the reference silently,
+// so Generate refuses it instead.
+var pathItemFields = map[string]bool{"summary": true, "description": true, "parameters": true}
 
 // adminPages groups /api/v1/admin/<resource> by page.
 var adminPages = []struct {
@@ -135,6 +142,11 @@ func (sp *spec) pages() ([]*page, error) {
 
 	for _, pp := range pairs(get(sp.root, "paths")) {
 		path := pp[0].Value
+		for _, f := range pairs(pp[1]) {
+			if k := f[0].Value; !pathItemFields[k] && !slices.Contains(methods, k) {
+				return nil, fmt.Errorf("apidoc: %s: path item field %q is not supported by the reference generator", path, k)
+			}
+		}
 		for _, m := range methods {
 			n := get(pp[1], m)
 			if n == nil {
@@ -534,7 +546,7 @@ func (sp *spec) typeText(s *yaml.Node) string {
 func (sp *spec) renderIndex(pages []*page, opt Options) string {
 	var b strings.Builder
 	b.WriteString(generatedNote)
-	b.WriteString(indexIntro)
+	b.WriteString(strings.ReplaceAll(indexIntro, "{openapi}", str(sp.root, "openapi")))
 	total := 0
 	for _, p := range pages {
 		total += len(p.ops)
@@ -576,8 +588,8 @@ const indexIntro = `# API Reference
 
 Every endpoint of the RouteVPN Core REST API, with its authentication,
 permission, parameters, an example request and example responses. The pages
-are generated from the contract, [api/openapi/openapi.yaml](../openapi.yaml),
-and the router's route tables, so they always list exactly the implemented
+are generated from the contract, [api/openapi/openapi.yaml](../openapi.yaml)
+(OpenAPI {openapi}), and the router's route tables, so they always list exactly the implemented
 endpoints. Change the spec and run ` + "`make api-docs`" + `; never edit these
 files by hand.
 

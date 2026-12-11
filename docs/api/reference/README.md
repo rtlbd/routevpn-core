@@ -4,8 +4,8 @@
 
 Every endpoint of the RouteVPN Core REST API, with its authentication,
 permission, parameters, an example request and example responses. The pages
-are generated from the contract, [api/openapi/openapi.yaml](../openapi.yaml),
-and the router's route tables, so they always list exactly the implemented
+are generated from the contract, [api/openapi/openapi.yaml](../openapi.yaml)
+(OpenAPI 3.2.1), and the router's route tables, so they always list exactly the implemented
 endpoints. Change the spec and run `make api-docs`; never edit these
 files by hand.
 
