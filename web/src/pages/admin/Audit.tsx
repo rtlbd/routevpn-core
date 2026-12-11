@@ -40,6 +40,8 @@ export default function Audit() {
         <DataTable
           rows={list.rows}
           loading={list.isLoading}
+          error={list.error}
+          onRetry={() => void list.refetch()}
           rowKey={(e) => String(e.id)}
           onRowClick={setOpen}
           columns={[

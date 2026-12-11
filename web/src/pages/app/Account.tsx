@@ -337,6 +337,8 @@ function Sessions() {
       <DataTable
         rows={list.data}
         loading={list.isLoading}
+        error={list.error}
+        onRetry={() => void list.refetch()}
         rowKey={(s) => s.id}
         columns={[
           {

@@ -311,6 +311,8 @@ function Devices({ userId }: { userId: string }) {
       <DataTable
         rows={list.data}
         loading={list.isLoading}
+        error={list.error}
+        onRetry={() => void list.refetch()}
         rowKey={(d) => d.id}
         columns={[
           { key: "name", header: t("devices.name"), primary: true, cell: (d) => <span className="font-medium">{d.name}</span> },
@@ -389,13 +391,25 @@ function Payments({ userId, self }: { userId: string; self: boolean }) {
         )
       }
     >
-      <PaymentTable rows={list.data} loading={list.isLoading} invalidate={[key]} />
+      <PaymentTable rows={list.data} loading={list.isLoading} error={list.error} onRetry={() => void list.refetch()} invalidate={[key]} />
     </Panel>
   );
 }
 
 /** Payments with approve and refund actions; shared with the payments page. */
-export function PaymentTable({ rows, loading, invalidate }: { rows: Schemas["Payment"][] | undefined; loading?: boolean; invalidate: unknown[][] }) {
+export function PaymentTable({
+  rows,
+  loading,
+  error,
+  onRetry,
+  invalidate,
+}: {
+  rows: Schemas["Payment"][] | undefined;
+  loading?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
+  invalidate: unknown[][];
+}) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const [amount, setAmount] = useState("");
@@ -403,6 +417,8 @@ export function PaymentTable({ rows, loading, invalidate }: { rows: Schemas["Pay
     <DataTable
       rows={rows}
       loading={loading}
+      error={error}
+      onRetry={onRetry}
       rowKey={(p) => p.id}
       columns={[
         { key: "amt", header: t("billing.amount"), primary: true, cell: (p) => <span className="num font-medium">{money(p.amount_minor, p.currency)}</span> },
@@ -457,6 +473,8 @@ function SessionsPanel({ userId }: { userId: string }) {
       <DataTable
         rows={list.data}
         loading={list.isLoading}
+        error={list.error}
+        onRetry={() => void list.refetch()}
         rowKey={(s) => s.id}
         columns={[
           { key: "a", header: t("account.browser"), primary: true, cell: (s) => describeAgent(s.user_agent) },
@@ -483,6 +501,8 @@ function CustomerPrices({ userId }: { userId: string }) {
       <DataTable
         rows={prices.data}
         loading={prices.isLoading}
+        error={prices.error}
+        onRetry={() => void prices.refetch()}
         rowKey={(p) => p.plan_id + p.currency}
         onRowClick={write ? setEdit : undefined}
         columns={[

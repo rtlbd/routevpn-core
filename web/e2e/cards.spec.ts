@@ -127,5 +127,14 @@ test("staff generate, export, export again, suspend and remove a batch of scratc
   await page.getByLabel("Status", { exact: true }).selectOption("removed");
   await expect(page.getByRole("row").filter({ hasText: name })).toContainText("Removed");
 
+  // VPN sessions are reachable from the sidebar; the stack has no node
+  // traffic, so the list is either empty or real rows, never an error.
+  await page.goto("/admin");
+  await page.getByRole("link", { name: "Sessions" }).first().click();
+  await expect(page.getByRole("heading", { level: 1, name: "Sessions" })).toBeVisible();
+  await expect(page.getByRole("table").or(page.getByText("No sessions match."))).toBeVisible();
+  await page.getByLabel("User ID").fill("not-a-uuid");
+  await expect(page.getByLabel("User ID")).toHaveAttribute("aria-invalid", "true");
+
   expect(problems).toEqual([]);
 });

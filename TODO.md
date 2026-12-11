@@ -101,14 +101,17 @@ proposal হলে সেখানেও আপডেট করুন।
 
 বিস্তারিত: `docs/dashboard/ux-assessment.md`।
 
-- [ ] **P1** মোবাইল drawer-কে Radix Dialog দিয়ে বানানো: focus trap, Escape, dialog role
-- [ ] **P1** Shell-এর `aria-label` ("Menu", "Close", "Loading") অনুবাদ করা
-- [ ] **P1** Desktop table row keyboard দিয়ে খোলা যায় এমন করা (primary cell-এ link)
-- [ ] **P1** `DataTable`-এ:
+- [x] **P1** মোবাইল drawer-কে Radix Dialog দিয়ে বানানো: focus trap, Escape, dialog role, বন্ধ হলে focus menu বোতামে ফেরে
+- [x] **P1** Shell-এর `aria-label` ("Menu", "Close", "Loading") অনুবাদ করা
+- [x] **P1** Desktop table row keyboard দিয়ে খোলা যায় এমন করা (row focusable, Enter/Space দিয়ে খোলে)
+- [x] **P1** `DataTable`-এ:
   - loading skeleton;
-  - `error` prop (এখন query fail করলে খালি list মনে হয়);
-  - যেসব list পুরো লোড হয় সেখানে sorting
-- [ ] **P1** Admin-এ **Sessions পেজ** (`/admin/sessions`, API `GET /admin/vpn-sessions`, permission `peers:read`)
+  - `error` + `onRetry` prop, সব list পেজে লাগানো;
+  - যেসব list পুরো লোড হয় সেখানে sorting (Nodes, Plans; ফোনে sort select)
+- [x] **P1** Admin-এ **Sessions পেজ** (`/admin/sessions`, API `GET /admin/vpn-sessions`, permission `peers:read`)
+- [ ] **P2** Roles list-এ sorting; `UsageChart`-এ skeleton (এখনও লেখা দিয়ে loading দেখায়)
+- [ ] **P2** `NodeLoad` meter: সতর্কতার সীমা শুধু রঙে বোঝানো (ux-assessment finding 11)
+- [ ] **P1** Card e2e (`web/e2e/cards.spec.ts`) একটা active plan ধরে নেয়, কিন্তু CI-র নতুন ডাটাবেসে কোনো plan seed হয় না: টেস্ট নিজেই API দিয়ে plan বানাক
 - [ ] **P2** Admin list-এর filter URL search param-এ রাখা (`validateSearch`)
 - [ ] **P2** Overview-তে "Needs attention": অসুস্থ node, review-এ থাকা payment, failed peer; নিচের duplicate node table বাদ
 - [ ] **P2** `regionName` কে `pages/app/ConfigFlow.tsx` থেকে `lib/`-এ সরানো

@@ -21,6 +21,8 @@ export default function Resellers() {
         <DataTable
           rows={list.data}
           loading={list.isLoading}
+          error={list.error}
+          onRetry={() => void list.refetch()}
           rowKey={(r) => r.id}
           onRowClick={(r) => void navigate({ to: "/admin/resellers/$resellerId", params: { resellerId: r.id } })}
           columns={[

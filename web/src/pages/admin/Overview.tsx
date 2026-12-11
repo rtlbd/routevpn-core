@@ -79,6 +79,8 @@ export default function Overview() {
             <DataTable
               rows={review.data?.slice(0, 6)}
               loading={review.isLoading}
+              error={review.error}
+              onRetry={() => void review.refetch()}
               rowKey={(p) => p.id}
               columns={[
                 { key: "amt", header: t("billing.amount"), primary: true, cell: (p) => <span className="num">{money(p.amount_minor, p.currency)}</span> },

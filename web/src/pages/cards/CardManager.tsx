@@ -416,6 +416,8 @@ function Batches({ mode, reseller, onOpen }: { mode: Mode; reseller: string; onO
       <DataTable
         rows={list.rows}
         loading={list.isLoading}
+        error={list.error}
+        onRetry={() => void list.refetch()}
         rowKey={(b) => b.id}
         onRowClick={onOpen}
         columns={[
@@ -584,6 +586,8 @@ function Cards({ mode, reseller, batchId, compact }: { mode: Mode; reseller: str
       <DataTable
         rows={valid ? list.rows : []}
         loading={list.isLoading}
+        error={list.error}
+        onRetry={() => void list.refetch()}
         rowKey={(c) => c.id}
         columns={[
           { key: "serial", header: t("cards.serial"), cell: (c) => <span className="font-mono text-muted">{serialText(c.serial)}</span> },

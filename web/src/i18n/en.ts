@@ -42,6 +42,10 @@ const en = {
     roles: "Roles",
     audit: "Audit log",
     pricing: "Price manager",
+    sessions: "Sessions",
+    main: "Main menu",
+    openMenu: "Open menu",
+    tabs: "Shortcuts",
   },
   gate: {
     mfaTitle: "Turn on two-factor authentication first",
@@ -696,6 +700,25 @@ const en = {
     lastFailed: "Failed {{when}} at: {{stage}}",
     testTitle: "Test a connection through {{name}}?",
     testBody: "The Core connects through the node with a temporary peer and removes it. Adding and removing a peer briefly interrupts connected clients (about 15 seconds).",
+  },
+  table: {
+    sortBy: "Sort",
+    defaultOrder: "Default order",
+    ascending: "ascending",
+    descending: "descending",
+  },
+  vpnSessions: {
+    lead: "VPN connections reported by the nodes' handshakes, newest first.",
+    open: "Open",
+    all: "All, including ended",
+    ended: "Ended",
+    none: "No sessions match.",
+    noneOpen: "No device is connected right now, or the nodes have not reported a handshake yet.",
+    newestOnly: "Showing the newest {{n}} sessions. Filter by node or user to see older ones.",
+    endReason: {
+      timeout: "No handshake for 10 minutes",
+      peer_revoked: "Connection removed",
+    },
   },
   peers: {
     lead: "WireGuard peers placed on nodes. One per connected device.",

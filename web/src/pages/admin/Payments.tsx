@@ -47,7 +47,7 @@ export default function Payments() {
             </Select>
           }
         >
-          <PaymentTable rows={payments.rows} loading={payments.isLoading} invalidate={[["admin", "payments"]]} />
+          <PaymentTable rows={payments.rows} loading={payments.isLoading} error={payments.error} onRetry={() => void payments.refetch()} invalidate={[["admin", "payments"]]} />
           <LoadMore hasMore={!!payments.hasNextPage} loading={payments.isFetchingNextPage} onClick={() => void payments.fetchNextPage()} />
         </Panel>
       ) : (
@@ -55,6 +55,8 @@ export default function Payments() {
           <DataTable
             rows={invoices.rows}
             loading={invoices.isLoading}
+            error={invoices.error}
+            onRetry={() => void invoices.refetch()}
             rowKey={(i) => i.id}
             columns={[
               { key: "no", header: t("billing.number"), primary: true, cell: (i) => <span className="num font-mono">#{i.number}</span> },

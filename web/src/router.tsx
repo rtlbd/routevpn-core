@@ -6,6 +6,7 @@ import {
   Navigate,
   Outlet,
 } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
 import { AppArea, AdminArea, ResellerArea } from "@/layout/areas";
 
@@ -98,7 +99,8 @@ const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", co
 const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$resellerId", component: lazyRouteComponent(() => import("@/pages/admin/Reseller")) });
 const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
 const admR14 = createRoute({ getParentRoute: () => admin, path: "/pricing", component: lazyRouteComponent(() => import("@/pages/admin/Pricing")) });
-const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14] as const;
+const admR15 = createRoute({ getParentRoute: () => admin, path: "/sessions", component: lazyRouteComponent(() => import("@/pages/admin/Sessions")) });
+const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14, admR15] as const;
 
 const tree = root.addChildren([
   guest.addChildren([login, register, forgot]),
@@ -121,9 +123,11 @@ declare module "@tanstack/react-router" {
 }
 
 export function Splash() {
+  const { t } = useTranslation();
   return (
-    <div className="grid min-h-dvh place-items-center">
-      <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-r-transparent" aria-label="Loading" />
+    <div className="grid min-h-dvh place-items-center" role="status">
+      <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-r-transparent" aria-hidden />
+      <span className="sr-only">{t("common.loading")}</span>
     </div>
   );
 }

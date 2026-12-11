@@ -30,7 +30,7 @@ dashboard have today. "API" means an endpoint exists in
 | Subscriptions | yes | `/admin/subscriptions`, user detail | |
 | Nodes, node health, setup | yes | `/admin/nodes`, `/admin/nodes/$id` | Heartbeats, certificates, IP pools, probe and reconcile are on the node page. |
 | Peers | yes | `/admin/peers` | |
-| **VPN sessions (fleet-wide)** | `GET /admin/vpn-sessions` | **not shown** | The best candidate for a new page, since it needs no backend work. |
+| VPN sessions (fleet-wide) | `GET /admin/vpn-sessions` | `/admin/sessions` | Newest 200, filtered by node, user and open/all; refreshes every 30 s. |
 | Devices | per user | user detail; `/app/devices` | |
 | Usage, bandwidth | per user | user detail; `/app` chart | No fleet-wide usage endpoint (known limitation). |
 | Payments, invoices | yes | `/admin/payments` | No real payment provider (known limitation). |
@@ -62,6 +62,10 @@ dashboard have today. "API" means an endpoint exists in
    the current depth (two levels); breadcrumbs are not needed yet.
 
 ### Feedback states
+
+> Findings 5–10 are implemented (proposals 1 and 2). `UsageChart`
+> still shows a text loading state, roles are not sortable yet, and
+> finding 11 is open.
 
 5. **Loading is a line of text.** `DataTable` and `UsageChart` render
    "Loading…". Skeleton rows sized like the real rows would stop the layout
@@ -99,15 +103,15 @@ dashboard have today. "API" means an endpoint exists in
 Each step is one pull request. It reuses `web/src/ui`, changes no API
 contract unless stated, and ships with tests and both translations.
 
-1. **Shell accessibility.** Rebuild the phone drawer on Radix Dialog.
+1. **Done.** **Shell accessibility.** Rebuild the phone drawer on Radix Dialog.
    Translate the shell's aria-labels. Make table rows keyboard-reachable.
    (Findings 8–10.)
-2. **`DataTable` states.** Add skeleton rows, an `error` prop that shows
+2. **Done.** **`DataTable` states.** Add skeleton rows, an `error` prop that shows
    `ErrorNote`, and optional sorting for fully loaded lists.
    (Findings 5–7.)
 3. **URL-backed filters** on admin lists through `validateSearch`.
    (Finding 1.)
-4. **Fleet sessions page** at `/admin/sessions` over
+4. **Done.** **Fleet sessions page** at `/admin/sessions` over
    `GET /admin/vpn-sessions` (permission `peers:read`). Add it to the admin
    navigation. (Module gap.)
 5. **Overview "needs attention"** that combines unhealthy nodes, payments

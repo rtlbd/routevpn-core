@@ -75,6 +75,8 @@ export default function Nodes() {
         <DataTable
           rows={nodes.data}
           loading={nodes.isLoading}
+          error={nodes.error}
+          onRetry={() => void nodes.refetch()}
           rowKey={(n) => n.id}
           onRowClick={(n) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: n.id } })}
           columns={[
@@ -82,6 +84,7 @@ export default function Nodes() {
               key: "name",
               header: t("nodes.node"),
               primary: true,
+              sort: (n) => n.name,
               cell: (n) => (
                 <span className="flex flex-col">
                   <span className="font-medium">{n.name}</span>
@@ -91,10 +94,10 @@ export default function Nodes() {
                 </span>
               ),
             },
-            { key: "h", header: t("nodes.health"), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
-            { key: "s", header: t("nodes.state"), cell: (n) => <Status value={n.admin_state} /> },
-            { key: "load", header: t("nodes.peers"), numeric: true, cell: (n) => <NodeLoad n={n} /> },
-            { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
+            { key: "h", header: t("nodes.health"), sort: (n) => (n.enrolment_status === "pending" ? "pending" : n.health), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
+            { key: "s", header: t("nodes.state"), sort: (n) => n.admin_state, cell: (n) => <Status value={n.admin_state} /> },
+            { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} /> },
+            { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
             { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
           ]}
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}

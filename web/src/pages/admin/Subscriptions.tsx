@@ -35,6 +35,8 @@ export default function Subscriptions() {
         <DataTable
           rows={list.rows}
           loading={list.isLoading}
+          error={list.error}
+          onRetry={() => void list.refetch()}
           rowKey={(s) => s.id}
           onRowClick={(s) => void navigate({ to: "/admin/users/$userId", params: { userId: s.user_id } })}
           columns={[

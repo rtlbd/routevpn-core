@@ -60,6 +60,8 @@ export default function Devices() {
         <DataTable
           rows={devices.data}
           loading={devices.isLoading}
+          error={devices.error}
+          onRetry={() => void devices.refetch()}
           rowKey={(d) => d.id}
           columns={[
             {

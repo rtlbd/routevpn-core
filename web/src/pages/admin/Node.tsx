@@ -164,6 +164,8 @@ function Pools({ node }: { node: Schemas["Node"] }) {
       <DataTable
         rows={pools.data}
         loading={pools.isLoading}
+        error={pools.error}
+        onRetry={() => void pools.refetch()}
         rowKey={(p) => `${p.engine_id}/${p.family}`}
         columns={[
           { key: "c", header: "CIDR", primary: true, cell: (p) => <span className="font-mono">{p.cidr}</span> },
@@ -231,6 +233,8 @@ function Heartbeats({ nodeId }: { nodeId: string }) {
       <DataTable
         rows={q.data}
         loading={q.isLoading}
+        error={q.error}
+        onRetry={() => void q.refetch()}
         rowKey={(h) => h.received_at}
         columns={[
           { key: "at", header: t("common.date"), primary: true, cell: (h) => dateTime(h.received_at) },
@@ -250,7 +254,7 @@ function NodePeers({ nodeId }: { nodeId: string }) {
     queryKey: ["admin", "peers", { node_id: nodeId }],
     queryFn: () => unwrap(api.GET("/api/v1/admin/peers", { params: { query: { node_id: nodeId, status: "live", limit: 50 } } })).then((r) => r.data),
   });
-  return <PeerTable rows={q.data} loading={q.isLoading} />;
+  return <PeerTable rows={q.data} loading={q.isLoading} error={q.error} onRetry={() => void q.refetch()} />;
 }
 
 function Certificates({ nodeId }: { nodeId: string }) {
@@ -265,6 +269,8 @@ function Certificates({ nodeId }: { nodeId: string }) {
       <DataTable
         rows={q.data}
         loading={q.isLoading}
+        error={q.error}
+        onRetry={() => void q.refetch()}
         rowKey={(c) => c.id}
         columns={[
           { key: "s", header: t("nodes.serial"), primary: true, cell: (c) => <span className="font-mono text-[12.5px]">{c.serial.slice(0, 16)}</span> },

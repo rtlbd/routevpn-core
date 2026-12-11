@@ -10,13 +10,27 @@ import { Status } from "../status";
 import { ActionButton, Filters } from "./common";
 import { nodesQuery } from "./Nodes";
 
-export function PeerTable({ rows, loading, nodeName }: { rows: Schemas["AdminPeer"][] | undefined; loading: boolean; nodeName?: (id: string) => string }) {
+export function PeerTable({
+  rows,
+  loading,
+  error,
+  onRetry,
+  nodeName,
+}: {
+  rows: Schemas["AdminPeer"][] | undefined;
+  loading: boolean;
+  error?: unknown;
+  onRetry?: () => void;
+  nodeName?: (id: string) => string;
+}) {
   const { t } = useTranslation();
   const { can } = useAuth();
   return (
     <DataTable
       rows={rows}
       loading={loading}
+      error={error}
+      onRetry={onRetry}
       rowKey={(p) => p.id}
       columns={[
         {
@@ -105,7 +119,7 @@ export default function Peers() {
           </Filters>
         }
       >
-        <PeerTable rows={peers.data} loading={peers.isLoading} nodeName={nodeName} />
+        <PeerTable rows={peers.data} loading={peers.isLoading} error={peers.error} onRetry={() => void peers.refetch()} nodeName={nodeName} />
       </Panel>
     </>
   );

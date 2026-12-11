@@ -101,6 +101,8 @@ export default function Overview() {
           <DataTable
             rows={devices.data?.slice(0, 5)}
             loading={devices.isLoading}
+            error={devices.error}
+            onRetry={() => void devices.refetch()}
             rowKey={(d) => d.id}
             columns={[
               { key: "name", header: t("devices.name"), cell: (d) => d.name, primary: true },
