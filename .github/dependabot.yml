@@ -13,9 +13,17 @@ updates:
         versions: [">=0.7.0"]
   # The dashboard. Minor and patch updates come as one weekly pull request
   # per group; a major update comes on its own, since it may need code changes.
+  # A @playwright/test update also needs the browser image in e2e.yml moved to
+  # the same version (web.yml fails until it is).
   - package-ecosystem: npm
     directory: /web
     schedule: { interval: weekly }
+    ignore:
+      # TypeScript 7 cannot be installed: openapi-typescript 7.13.0, which
+      # generates src/api/schema.d.ts, declares peer typescript@^5, so npm ci
+      # fails. Remove this once an openapi-typescript release accepts 7.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       web-production:
         dependency-type: production

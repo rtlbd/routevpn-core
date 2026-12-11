@@ -99,6 +99,14 @@ npm run e2e   # ROUTEVPN_WEB_URL / ROUTEVPN_MAIL_URL override the defaults
 Registration is limited to 10 per hour per IP; repeated local runs can hit
 it.
 
+CI runs the browser tests in the official Playwright image
+(`mcr.microsoft.com/playwright:v<version>-noble` in `.github/workflows/e2e.yml`),
+whose browsers match one Playwright release. When `@playwright/test` changes,
+move that image to the same version in the same change. `web.yml` fails
+until the two agree. TypeScript stays on 5.x for now: `openapi-typescript`
+7.13.0 accepts only `typescript@^5`, so Dependabot does not offer
+TypeScript 7.
+
 ## Known limitations
 
 - Card checkout depends on a payment provider, which the Core does not have

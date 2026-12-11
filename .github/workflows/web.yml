@@ -30,6 +30,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Dependabot bumps @playwright/test but not the browser image that
+      # e2e.yml runs it in, and a mismatch only shows up as missing browsers
+      # in the end-to-end job. Fail early here with the fix.
+      - name: Playwright image matches @playwright/test
+        run: |
+          want=$(sed -n 's/^ *"@playwright\/test": "\([^"]*\)".*/\1/p' web/package.json)
+          have=$(sed -n 's/.*mcr\.microsoft\.com\/playwright:v\([0-9.]*\)-.*/\1/p' .github/workflows/e2e.yml)
+          if [ -z "$want" ] || [ "$want" != "$have" ]; then
+            echo "::error file=.github/workflows/e2e.yml::Playwright image is v${have:-?}, but web/package.json has @playwright/test ${want:-?}. Set the image in e2e.yml to mcr.microsoft.com/playwright:v${want}-noble."
+            exit 1
+          fi
+          echo "Playwright ${want}: image and package agree"
       - name: Lint, type check, unit tests, build, API types
         run: |
           docker run --rm -v "$PWD:/src" -w /src/web -e CI=1 node:22-alpine sh -euc '
