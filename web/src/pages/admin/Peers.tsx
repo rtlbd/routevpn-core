@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { relative } from "@/lib/format";
+import { relative, shortId } from "@/lib/format";
+import { isUuid, PEER_STATUS_DEFAULT, PEER_USER_MAX, useDebouncedParam, validatePeersSearch } from "@/lib/search";
 import { DataTable, Empty, Input, PageHeader, Panel, Select } from "@/ui";
 import { Status } from "../status";
 import { ActionButton, Filters } from "./common";
@@ -84,14 +84,17 @@ export function PeerTable({
   );
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const route = getRouteApi("/authed/admin/peers");
 
 export default function Peers() {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<"live" | "all">("live");
-  const [node, setNode] = useState("");
-  const [user, setUser] = useState("");
-  const userId = UUID.test(user.trim()) ? user.trim() : undefined;
+  const search = route.useSearch();
+  const setSearch = route.useNavigate();
+  const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validatePeersSearch({ ...prev, ...patch }), replace: true });
+  const status = search.status ?? PEER_STATUS_DEFAULT;
+  const node = search.node ?? "";
+  const [user, setUser] = useDebouncedParam(search.user ?? "", (v) => update({ user: v }), PEER_USER_MAX);
+  const userId = search.user && isUuid(search.user) ? search.user.toLowerCase() : undefined;
   const nodes = useQuery(nodesQuery());
   const peers = useQuery({
     queryKey: ["admin", "peers", { status, node, userId }],
@@ -107,12 +110,13 @@ export default function Peers() {
         flush
         actions={
           <Filters>
-            <Input value={user} onChange={(e) => setUser(e.target.value)} placeholder={t("peers.userId")} aria-label={t("peers.userId")} className="h-9 w-full font-mono text-[13px] sm:w-72" />
-            <Select value={node} onChange={(e) => setNode(e.target.value)} className="h-9 w-auto" aria-label={t("nodes.node")}>
+            <Input value={user} onChange={(e) => setUser(e.target.value)} maxLength={PEER_USER_MAX} placeholder={t("peers.userId")} aria-label={t("peers.userId")} className="h-9 w-full font-mono text-[13px] sm:w-72" />
+            <Select value={node} onChange={(e) => update({ node: e.target.value })} className="h-9 w-auto" aria-label={t("nodes.node")}>
               <option value="">{t("peers.anyNode")}</option>
               {nodes.data?.map((n) => <option key={n.id} value={n.id}>{n.name}</option>)}
+              {node && nodes.data && !nodes.data.some((n) => n.id === node) && <option value={node}>{shortId(node)}</option>}
             </Select>
-            <Select value={status} onChange={(e) => setStatus(e.target.value as "live" | "all")} className="h-9 w-auto" aria-label={t("common.status")}>
+            <Select value={status} onChange={(e) => update({ status: e.target.value })} className="h-9 w-auto" aria-label={t("common.status")}>
               <option value="live">{t("peers.live")}</option>
               <option value="all">{t("peers.all")}</option>
             </Select>

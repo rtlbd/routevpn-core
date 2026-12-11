@@ -1,29 +1,33 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, relative } from "@/lib/format";
 import { useCursorPages } from "@/lib/paging";
+import { EMAIL_PREFIX_MAX, USER_STATUSES, useDebouncedParam, validateUsersSearch } from "@/lib/search";
 import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, LoadMore, PageHeader, Panel, Select, useToast } from "@/ui";
 import { Status } from "../status";
 import { Filters } from "./common";
 
-const STATUSES = ["active", "pending_verification", "suspended", "deleted"] as const;
+const route = getRouteApi("/authed/admin/users");
 
 export default function Users() {
   const { t } = useTranslation();
   const { can } = useAuth();
   const navigate = useNavigate();
-  const [q, setQ] = useState("");
-  const [status, setStatus] = useState<string>("");
+  const search = route.useSearch();
+  const setSearch = route.useNavigate();
+  const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateUsersSearch({ ...prev, ...patch }), replace: true });
+  const [q, setQ] = useDebouncedParam(search.q ?? "", (v) => update({ q: v }), EMAIL_PREFIX_MAX);
+  const status = search.status;
   const [inviting, setInviting] = useState(false);
-  const prefix = q.trim().toLowerCase();
-  const list = useCursorPages(["admin", "users", prefix, status], (cursor) =>
+  const prefix = (search.q ?? "").toLowerCase();
+  const list = useCursorPages(["admin", "users", prefix, status ?? ""], (cursor) =>
     unwrap(
       api.GET("/api/v1/admin/users", {
-        params: { query: { cursor, limit: 50, ...(prefix ? { email_prefix: prefix } : {}), ...(status ? { status: status as (typeof STATUSES)[number] } : {}) } },
+        params: { query: { cursor, limit: 50, ...(prefix ? { email_prefix: prefix } : {}), ...(status ? { status } : {}) } },
       }),
     ),
   );
@@ -43,10 +47,10 @@ export default function Users() {
         flush
         actions={
           <Filters>
-            <Input type="search" placeholder={t("admin.emailStarts")} aria-label={t("admin.emailStarts")} value={q} onChange={(e) => setQ(e.target.value)} className="h-9 min-w-0 flex-1 sm:w-64" />
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-auto" aria-label={t("common.status")}>
+            <Input type="search" placeholder={t("admin.emailStarts")} aria-label={t("admin.emailStarts")} value={q} onChange={(e) => setQ(e.target.value)} maxLength={EMAIL_PREFIX_MAX} className="h-9 min-w-0 flex-1 sm:w-64" />
+            <Select value={status ?? ""} onChange={(e) => update({ status: e.target.value })} className="h-9 w-auto" aria-label={t("common.status")}>
               <option value="">{t("admin.anyStatus")}</option>
-              {STATUSES.map((s) => (
+              {USER_STATUSES.map((s) => (
                 <option key={s} value={s}>
                   {t(`status.${s}`)}
                 </option>

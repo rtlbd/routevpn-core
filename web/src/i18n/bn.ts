@@ -729,6 +729,14 @@ const bn: Dict = {
       peer_revoked: "সংযোগ সরানো হয়েছে",
     },
   },
+  filters: {
+    roleType: "ধরন",
+    roleCustom: "নিজস্ব",
+    permissions: "অনুমতি",
+    updated: "হালনাগাদ",
+    highLoad: "লোড বেশি",
+    highLoadHint: "নোডের পিয়ার সীমার {{pct}} %-এর বেশি ব্যবহার হচ্ছে।",
+  },
   peers: {
     lead: "নোডে বসানো WireGuard পিয়ার। প্রতিটি যুক্ত ডিভাইসের জন্য একটা।",
     address: "অ্যাড্রেস",

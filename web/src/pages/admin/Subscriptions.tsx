@@ -1,20 +1,22 @@
-import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { date, relative } from "@/lib/format";
 import { useCursorPages } from "@/lib/paging";
+import { SUB_STATUS_DEFAULT, SUB_STATUSES, validateSubscriptionsSearch } from "@/lib/search";
 import { DataTable, Empty, LoadMore, PageHeader, Panel, Select } from "@/ui";
 import { Status } from "../status";
 
-const STATUSES = ["active", "suspended", "expired", "cancelled"] as const;
+const route = getRouteApi("/authed/admin/subscriptions");
 
 export default function Subscriptions() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [status, setStatus] = useState<string>("active");
+  const setSearch = route.useNavigate();
+  // "any" lifts the filter; the page opens on active subscriptions.
+  const status = route.useSearch().status ?? SUB_STATUS_DEFAULT;
   const list = useCursorPages(["admin", "subscriptions", status], (cursor) =>
-    unwrap(api.GET("/api/v1/admin/subscriptions", { params: { query: { cursor, limit: 50, ...(status ? { status: status as (typeof STATUSES)[number] } : {}) } } })),
+    unwrap(api.GET("/api/v1/admin/subscriptions", { params: { query: { cursor, limit: 50, ...(status !== "any" ? { status } : {}) } } })),
   );
   return (
     <>
@@ -22,9 +24,14 @@ export default function Subscriptions() {
       <Panel
         flush
         actions={
-          <Select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-auto" aria-label={t("common.status")}>
-            <option value="">{t("admin.anyStatus")}</option>
-            {STATUSES.map((s) => (
+          <Select
+            value={status}
+            onChange={(e) => void setSearch({ search: (prev) => validateSubscriptionsSearch({ ...prev, status: e.target.value }), replace: true })}
+            className="h-9 w-auto"
+            aria-label={t("common.status")}
+          >
+            <option value="any">{t("admin.anyStatus")}</option>
+            {SUB_STATUSES.map((s) => (
               <option key={s} value={s}>
                 {t(`status.${s}`)}
               </option>
