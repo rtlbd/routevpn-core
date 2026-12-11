@@ -678,6 +678,7 @@ const en = {
     confirm: "Decommission for good",
     done: "Node decommissioned",
     badge: "Decommissioned",
+    show: "Show decommissioned",
     since: "Decommissioned {{when}}",
     enabledHint: "To decommission this node, disable it, or put it into maintenance or draining, first.",
   },

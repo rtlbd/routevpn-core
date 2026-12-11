@@ -26,6 +26,12 @@ export function enumParam<T extends string>(raw: unknown, allowed: readonly T[])
   return typeof raw === "string" && (allowed as readonly string[]).includes(raw) ? (raw as T) : undefined;
 }
 
+/** An on/off switch: true when set, undefined (left out of the URL) otherwise. */
+export function flagParam(raw: unknown): true | undefined {
+  // The router JSON-parses values, so "?x=true" arrives as a boolean.
+  return raw === true || raw === "true" ? true : undefined;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export function isUuid(s: string): boolean {
@@ -55,9 +61,9 @@ export function validateUsersSearch(raw: Raw): UsersSearch {
 // Admin nodes.
 export const NODE_HEALTH = ["healthy", "unhealthy", "unknown"] as const satisfies readonly Schemas["NodeHealth"][];
 export const NODE_STATES = ["enabled", "disabled", "maintenance", "draining"] as const satisfies readonly Schemas["NodeAdminState"][];
-export type NodesSearch = { health?: (typeof NODE_HEALTH)[number]; state?: (typeof NODE_STATES)[number] };
+export type NodesSearch = { health?: (typeof NODE_HEALTH)[number]; state?: (typeof NODE_STATES)[number]; gone?: true };
 export function validateNodesSearch(raw: Raw): NodesSearch {
-  return { health: enumParam(raw.health, NODE_HEALTH), state: enumParam(raw.state, NODE_STATES) };
+  return { health: enumParam(raw.health, NODE_HEALTH), state: enumParam(raw.state, NODE_STATES), gone: flagParam(raw.gone) };
 }
 
 // Admin peers. The user field is free text until it holds a whole UUID.

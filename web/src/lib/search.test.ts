@@ -72,7 +72,7 @@ describe("route validators", () => {
   it("never throw and fall back to defaults", () => {
     const junk = { q: { x: 1 }, status: "nope", health: 7, state: null, node: "x", user: [], tab: "other", action: false, target: "" };
     expect(validateUsersSearch(junk)).toEqual({ q: undefined, status: undefined });
-    expect(validateNodesSearch(junk)).toEqual({ health: undefined, state: undefined });
+    expect(validateNodesSearch(junk)).toEqual({ health: undefined, state: undefined, gone: undefined });
     expect(validatePeersSearch(junk)).toEqual({ status: undefined, node: undefined, user: undefined });
     expect(validateSessionsSearch(junk)).toEqual({ status: undefined, node: undefined, user: undefined });
     expect(validateSubscriptionsSearch(junk)).toEqual({ status: undefined });
@@ -83,7 +83,11 @@ describe("route validators", () => {
 
   it("keep valid values", () => {
     expect(validateUsersSearch({ q: " Ann ", status: "suspended" })).toEqual({ q: "Ann", status: "suspended" });
-    expect(validateNodesSearch({ health: "unhealthy", state: "draining" })).toEqual({ health: "unhealthy", state: "draining" });
+    expect(validateNodesSearch({ health: "unhealthy", state: "draining" })).toEqual({ health: "unhealthy", state: "draining", gone: undefined });
+    expect(validateNodesSearch({ gone: true }).gone).toBe(true);
+    expect(validateNodesSearch({ gone: "true" }).gone).toBe(true);
+    expect(validateNodesSearch({ gone: false }).gone).toBeUndefined();
+    expect(validateNodesSearch({ gone: "yes" }).gone).toBeUndefined();
     expect(validatePeersSearch({ status: "all", node: ID, user: "0f8f" })).toEqual({ status: "all", node: ID, user: "0f8f" });
     expect(validateSessionsSearch({ status: "all", node: ID, user: ID })).toEqual({ status: "all", node: ID, user: ID });
     expect(validateSubscriptionsSearch({ status: "expired" })).toEqual({ status: "expired" });

@@ -116,7 +116,8 @@ contract unless stated, and ships with tests and both translations.
    `ErrorNote`, and optional sorting for fully loaded lists.
    (Findings 5–7.)
 3. **Done.** **URL-backed filters** on admin lists through `validateSearch`.
-   (Finding 1.)
+   (Finding 1.) The node list also has "Show decommissioned" (`?gone=true`,
+   which asks the API for `include_decommissioned=true`).
 4. **Done.** **Fleet sessions page** at `/admin/sessions` over
    `GET /admin/vpn-sessions` (permission `peers:read`). Add it to the admin
    navigation. (Module gap.)

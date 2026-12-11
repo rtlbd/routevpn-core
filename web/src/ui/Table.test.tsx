@@ -76,7 +76,7 @@ describe("DataTable", () => {
     render(
       <DataTable
         rows={rows}
-        columns={[...columns, { key: "act", header: "Act", cell: () => <button type="button">inner</button> }]}
+        columns={[...columns, { key: "act", header: "Act", cell: () => <span tabIndex={0} data-testid="inner">inner</span> }]}
         rowKey={(r) => r.id}
         onRowClick={open}
       />,
@@ -89,7 +89,8 @@ describe("DataTable", () => {
     expect(open).toHaveBeenCalledTimes(2);
     expect(open).toHaveBeenCalledWith(rows[0]);
 
-    fireEvent.keyDown(within(first).getByRole("button", { name: "inner" }), { key: "Enter" });
+    // Focusable content, not a control: a clickable row is a <button> on phones.
+    fireEvent.keyDown(within(first).getByTestId("inner"), { key: "Enter" });
     expect(open).toHaveBeenCalledTimes(2);
   });
 

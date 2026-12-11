@@ -62,6 +62,10 @@ export function DataTable<T>({
   rows: T[] | undefined;
   columns: Column<T>[];
   rowKey: (row: T) => string;
+  /**
+   * Makes each row open something. On phones the whole card is then a
+   * <button>, so the cells of a clickable table must not hold buttons or links.
+   */
   onRowClick?: (row: T) => void;
   empty?: ReactNode;
   loading?: boolean;

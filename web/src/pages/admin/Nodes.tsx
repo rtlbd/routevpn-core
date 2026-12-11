@@ -7,12 +7,12 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { num, regionName, relative } from "@/lib/format";
 import { NODE_HEALTH, NODE_STATES, validateNodesSearch } from "@/lib/search";
-import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select } from "@/ui";
+import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select } from "@/ui";
 import { Status } from "../status";
 import { Filters } from "./common";
 import { SetupForm } from "./NodeSetup";
 
-export const nodesQuery = (filter: { health?: string; admin_state?: string } = {}) => ({
+export const nodesQuery = (filter: { health?: string; admin_state?: string; include_decommissioned?: boolean } = {}) => ({
   queryKey: ["admin", "nodes", filter],
   queryFn: () =>
     unwrap(
@@ -21,6 +21,7 @@ export const nodesQuery = (filter: { health?: string; admin_state?: string } = {
           query: {
             ...(filter.health ? { health: filter.health as (typeof NODE_HEALTH)[number] } : {}),
             ...(filter.admin_state ? { admin_state: filter.admin_state as (typeof NODE_STATES)[number] } : {}),
+            ...(filter.include_decommissioned ? { include_decommissioned: true } : {}),
           },
         },
       }),
@@ -61,11 +62,11 @@ export default function Nodes() {
   const { t } = useTranslation();
   const { can } = useAuth();
   const navigate = useNavigate();
-  const { health = "", state = "" } = route.useSearch();
+  const { health = "", state = "", gone = false } = route.useSearch();
   const setSearch = route.useNavigate();
   const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateNodesSearch({ ...prev, ...patch }), replace: true });
   const [creating, setCreating] = useState(false);
-  const nodes = useQuery(nodesQuery({ health, admin_state: state }));
+  const nodes = useQuery(nodesQuery({ health, admin_state: state, include_decommissioned: gone }));
   return (
     <>
       <PageHeader title={t("nav.nodes")} description={t("nodes.lead")} actions={can("nodes:write") && <Button variant="primary" onClick={() => setCreating(true)}>{t("nodes.add")}</Button>} />
@@ -81,6 +82,10 @@ export default function Nodes() {
               <option value="">{t("nodes.anyState")}</option>
               {NODE_STATES.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
             </Select>
+            <label className="flex items-center gap-2 text-[13px] text-ink-2">
+              <input type="checkbox" checked={gone} onChange={(e) => update({ gone: e.target.checked || undefined })} />
+              {t("decommission.show")}
+            </label>
           </Filters>
         }
       >
@@ -107,7 +112,12 @@ export default function Nodes() {
               ),
             },
             { key: "h", header: t("nodes.health"), sort: (n) => (n.enrolment_status === "pending" ? "pending" : n.health), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
-            { key: "s", header: t("nodes.state"), sort: (n) => n.admin_state, cell: (n) => <Status value={n.admin_state} /> },
+            {
+              key: "s",
+              header: t("nodes.state"),
+              sort: (n) => (n.decommissioned_at ? "~decommissioned" : n.admin_state),
+              cell: (n) => (n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />),
+            },
             { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} /> },
             { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
             { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
