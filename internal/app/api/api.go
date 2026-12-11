@@ -20,6 +20,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
@@ -42,7 +43,6 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
@@ -213,11 +213,19 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
-	vouchersSvc, err := vouchers.NewService(pool, subsSvc, limiter, log, reg)
+	// Card numbers are hashed under a key derived from the TOTP
+	// encryption key (ADR-0031): a copy of the database alone cannot
+	// reveal unused cards.
+	cardKey, err := cards.DeriveKey(cfg.Auth.TOTPEncryptionKey)
 	if err != nil {
 		return v1.Deps{}, err
 	}
-	resellerSvc := reseller.NewService(pool, subsSvc, usersSvc, authSvc, rbac, limiter, log)
+	cardsSvc, err := cards.NewService(cards.Config{Pool: pool, Subs: subsSvc, Limiter: limiter, Log: log, Registerer: reg,
+		Key: cardKey, Devices: devicesSvc, Sessions: authSvc, Roles: rbac, CustomerRole: admin.RoleCustomer})
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	resellerSvc := reseller.NewService(pool, subsSvc, cardsSvc, usersSvc, authSvc, rbac, limiter, log)
 	usersSvc.AddLifecycleHook(resellerSvc)
 	// The API only reads usage; the node gateway records it.
 	usageSvc, err := usage.NewService(pool, log, nil)
@@ -226,7 +234,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	}
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
-		Payments: paymentsSvc, Vouchers: vouchersSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
+		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idempotency.NewStore(pool),
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
 			GatewayServerName: cfg.NodeSetup.GatewayServerName, CAFile: cfg.NodeSetup.CAFile, AgentDir: cfg.NodeSetup.AgentDir,

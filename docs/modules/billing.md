@@ -78,7 +78,7 @@ that both levels report it.
 | `GET /api/v1/admin/transactions` | `payments:read` |
 
 Lists are newest first, at most 200 per page, paged with `before`. See the
-[endpoint reference](../api/endpoint-reference.md#phase-6--payments-vouchers-resellers-usage-notifications).
+[endpoint reference](../api/endpoint-reference.md#phase-6--payments-resellers-usage-notifications).
 
 ## Tests
 

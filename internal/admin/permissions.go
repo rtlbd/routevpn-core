@@ -42,8 +42,8 @@ const (
 	PermPaymentsRead   authctx.Permission = "payments:read"
 	PermPaymentsWrite  authctx.Permission = "payments:write"
 	PermPaymentsRefund authctx.Permission = "payments:refund"
-	PermVouchersRead   authctx.Permission = "vouchers:read"
-	PermVouchersWrite  authctx.Permission = "vouchers:write"
+	PermCardsRead      authctx.Permission = "cards:read"
+	PermCardsWrite     authctx.Permission = "cards:write"
 	PermResellersRead  authctx.Permission = "resellers:read"
 	PermResellersWrite authctx.Permission = "resellers:write"
 	PermUsageRead      authctx.Permission = "usage:read"
@@ -81,8 +81,8 @@ var catalogue = []Definition{
 	{PermPaymentsRead, "View invoices, payments and the transaction ledger"},
 	{PermPaymentsWrite, "Record manual payments and approve payments held for review"},
 	{PermPaymentsRefund, "Refund payments"},
-	{PermVouchersRead, "View voucher batches and voucher status"},
-	{PermVouchersWrite, "Create and revoke voucher batches"},
+	{PermCardsRead, "View scratch card batches, cards and their statistics"},
+	{PermCardsWrite, "Create, suspend, reactivate and remove card batches, and reset cards"},
 	{PermResellersRead, "View resellers, their wallets, plans and customers"},
 	{PermResellersWrite, "Create, suspend and edit resellers, credit or adjust their wallets and set their plans"},
 	{PermUsageRead, "View users' traffic usage"},

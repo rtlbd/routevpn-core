@@ -60,7 +60,7 @@ func TestDataRetention(t *testing.T) {
 			cust.UserID, n.key, n.status, n.age)
 	}
 	exec(`INSERT INTO notifications (user_id, template, dedup_key, status, sent_at, created_at)
-		SELECT $1, 'voucher_redeemed', 'bulk-' || g, 'sent', now(), now() - interval '200 days' FROM generate_series(1, 12000) g`, cust.UserID)
+		SELECT $1, 'card_redeemed', 'bulk-' || g, 'sent', now(), now() - interval '200 days' FROM generate_series(1, 12000) g`, cust.UserID)
 	// Payment events: old processed, old unprocessed, recent processed.
 	exec(`INSERT INTO payment_events (provider, provider_event_id, type, provider_ref, received_at, processed_at, outcome) VALUES
 		('testpay', 'e-old', 'payment.succeeded', 'r', now() - interval '60 days', now() - interval '60 days', 'succeeded'),

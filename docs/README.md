@@ -48,7 +48,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [billing.md](modules/billing.md) | **Implemented** (Phase 6) |
 | [payments.md](modules/payments.md) | **Implemented** (Phase 6; interface and manual payments, no real provider) |
 | [reseller.md](modules/reseller.md) | **Implemented** (Phase 6) |
-| [vouchers.md](modules/vouchers.md) | **Implemented** (Phase 6) |
+| [cards.md](modules/cards.md) | **Implemented** (scratch cards and the card manager; replaced vouchers, ADR-0032) |
 | [notifications.md](modules/notifications.md) | **Implemented** (Phase 6; e-mail only) |
 | [monitoring.md](modules/monitoring.md) | **Implemented** (foundation: health, metrics, logging, job queue) |
 

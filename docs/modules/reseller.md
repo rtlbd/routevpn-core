@@ -40,7 +40,7 @@
   | `credit` | > 0 | an administrator, for money the reseller paid |
   | `adjustment` | ≠ 0 | an administrator, to correct a balance (never below zero) |
   | `subscription` | −wholesale | the reseller, selling one term |
-  | `voucher_batch` | −wholesale × count | the reseller, buying vouchers |
+  | `card_batch` | −wholesale × count | the reseller buying scratch cards, or staff issuing a batch to the reseller (`voucher_batch` rows from before migration 00030 remain) |
 
 - **Margin.** Purchases record the quantity, the wholesale unit price, the
   suggested retail value and the margin (retail − wholesale). The margin
@@ -67,7 +67,7 @@
 | `GET /reseller/customers`, `GET /reseller/customers/{userID}` | Own customers only (others: `404`), with their current subscription |
 | `POST /reseller/customers {email}` | Invite a **new** account. Uses `auth.Service.Invite`: the customer gets an invitation e-mail to choose a password. An existing address gives `409 conflict`. Resellers can therefore tell whether an address has an account. This is accepted: resellers are vetted partners with 2FA, the rate limit is 50 per reseller per hour, and every invite is audited as `reseller.customer_invited`. |
 | `POST /reseller/customers/{userID}/subscriptions {plan_id}` | Sell one term of an offered plan to an own customer, through `subscriptions.Fulfil` with source `reseller`. Debits the wholesale price. The customer must be active (e-mail verified), so an invitation must be accepted first. Audited as `reseller.term_sold`. |
-| `GET /reseller/voucher-batches`, `POST /reseller/voucher-batches {plan_id, count, expires_at, note?}` | Buy vouchers for an offered plan. Debits wholesale × count; the codes are returned once. Audited as `reseller.vouchers_bought`. |
+| Card manager: `GET /reseller/card-stats`, `GET /reseller/card-batches[/{batchID}]`, `POST /reseller/card-batches {name, plan_id, count}`, `GET /reseller/cards`, `POST /reseller/cards/reset`, `POST /reseller/cards/{cardID}/reset` | Buy scratch cards for an offered plan (debits wholesale × count; the numbers are returned once, with the balance before and after; audited as `reseller.cards_bought`), and follow and reset the cards of its own batches. See [cards.md](cards.md). |
 
 ## Administrator endpoints (`/api/v1/admin/resellers/…`)
 
@@ -96,12 +96,12 @@
   accounts are refused;
 - sales and the margin calculation;
 - an insufficient balance;
-- **concurrent purchases never overdraw**: 12 sales and 3 voucher
+- **concurrent purchases never overdraw**: 12 sales and 3 card batch
   purchases race for a wallet that covers 5 terms; the final balance and
   the ledger reconcile;
-- voucher purchases;
+- card batches: purchases, staff issuing to a reseller, listings, statistics and resets scoped to the reseller;
 - **administrative wallet actions racing purchases do not deadlock**: 25
-  rounds of credits, voucher purchases, sales and renames; without the
+  rounds of credits, card purchases, sales and renames; without the
   lock order the same test hit 49 deadlocks;
 - an administrator cannot redeem their own batch, and an inactive account
   is refused before the code is looked up;

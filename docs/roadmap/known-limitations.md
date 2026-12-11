@@ -12,7 +12,7 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - Phase 4: node inventory, enrolment, node PKI, heartbeats and health.
   - Phase 5: provisioning, IPAM, scheduling, sessions, client configuration.
   - Phase 6: billing ledger, payments (interface and manual payments),
-    vouchers, reseller wallets, usage accounting with bandwidth
+    vouchers (replaced by scratch cards, ADR-0032), reseller wallets, usage accounting with bandwidth
     enforcement, notifications.
   - Phase 7: least-privilege database roles, data retention, daily audit
     chain verification, verified PostgreSQL TLS in production, a Valkey ACL,
@@ -49,7 +49,7 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     against an in-repository test double.
   - A real adapter needs its own ADR, `_FILE` secrets, and a test against
     the provider's sandbox.
-  - Payments today are manual (recorded by staff), vouchers and reseller
+  - Payments today are manual (recorded by staff), scratch cards and reseller
     sales.
 - **Payments.**
   - No plan changes (upgrade or downgrade, proration): buying a different
@@ -69,8 +69,21 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     `retail_minor` is a suggestion used for margin reporting.
   - A reseller cannot take over an existing account; customers must be
     invited.
-- **Vouchers.** One plan term per voucher. Revoking a reseller's batch
-  does not refund the wallet; adjust it by hand.
+- **Scratch cards** (ADR-0032).
+  - One plan term per card. Removing a reseller's batch does not refund the
+    wallet; adjust it by hand.
+  - **Legacy vouchers were removed** by migration 00030: their unused codes
+    stopped working, and unused codes a reseller had bought were not
+    refunded automatically.
+  - **Exporting again** returns only cards that are still not active, and
+    only those made after migration 00031 (older cards have no sealed copy
+    of their number).
+  - The PDF uses the standard PDF fonts (Latin-1): Bangla batch or plan
+    names are left out of the printed cards.
+  - Spreadsheet programs may show 12-digit numbers in scientific notation;
+    format the column as text.
+  - Card states are derived on every read; lists and statistics stay quick
+    for tens of thousands of cards, but have not been measured at millions.
 - **Usage.**
   - Accounting and enforcement depend on the Agent's `PeerUsage` reports.
     The Agent sends them; the `agent-e2e` test checks the bytes of a
@@ -88,6 +101,28 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - Push is an interface without a provider, and nothing queues push
     notifications.
   - No user preferences or unsubscribe for non-security notices.
+
+## Scratch cards and e-mail sign-in codes (ADR-0031)
+
+- **Unused cards can be guessed, slowly.** 12-digit cards leave 10^11
+  numbers; with N unused cards, one guess in 10^11/N finds one. Activation
+  is limited per client address (10 an hour), not globally, so a large
+  botnet could find some. `RouteVPNCardGuessing` fires on bursts of
+  rejections. Not built: a global limit on failed activations, or cards
+  usable only once a reseller marks them sold.
+- **The card key comes from `AUTH_TOTP_ENCRYPTION_KEY`.** Losing that key
+  makes every unused card unusable; rotating it would need the old key kept
+  for card numbers (not built, like TOTP key rotation itself).
+- **Resets are unlimited per card** (60 an hour per reseller or
+  administrator); `reset_count` and the audit log show them.
+- **A card account cannot add an e-mail address**, and has no way back in
+  if its device is lost except a reset by the seller or support.
+- **The mobile app is not in this repository.** Activation and code
+  sign-in are covered by service-level integration tests and by an e2e test
+  through Nginx (`tests/e2e/cards_test.go`). The web dashboard lets staff
+  and resellers create card batches and reset cards; it does not offer
+  card activation or code sign-in to customers.
+- Sign-in codes are e-mailed in English only, like the other e-mails.
 
 ## Nodes (Phase 4)
 
@@ -195,7 +230,7 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Revocation reaches nodes from Phase 5 on.** `vpn.revoke_peers` jobs
   queued earlier find no peers and complete.
 - Since Phase 6, subscriptions are activated by administrators, payments,
-  vouchers and reseller sales.
+  scratch cards and reseller sales.
   - There are no plan changes (upgrade or downgrade) of a current
     subscription, and no future start dates.
   - Expiry reminders are e-mailed 7 days and 1 day before the end.

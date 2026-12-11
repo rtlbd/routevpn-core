@@ -42,7 +42,7 @@ const (
 	SubscriptionExpiring  Template = "subscription_expiring"
 	PaymentReceipt        Template = "payment_receipt"
 	PaymentRefunded       Template = "payment_refunded"
-	VoucherRedeemed       Template = "voucher_redeemed"
+	CardRedeemed          Template = "card_redeemed"
 	BandwidthLimitReached Template = "bandwidth_limit_reached"
 	PasswordChanged       Template = "password_changed"
 	MFAEnabled            Template = "mfa_enabled"
@@ -56,7 +56,7 @@ var params = map[Template][]string{
 	SubscriptionExpiring:  {"plan_name", "ends_at"},
 	PaymentReceipt:        {"invoice_number", "amount_minor", "currency", "plan_name", "ends_at"},
 	PaymentRefunded:       {"invoice_number", "amount_minor", "currency"},
-	VoucherRedeemed:       {"plan_name", "ends_at"},
+	CardRedeemed:          {"plan_name", "ends_at"},
 	BandwidthLimitReached: {"plan_name", "term_ends_at"},
 	PasswordChanged:       {"occurred_at"},
 	MFAEnabled:            {"occurred_at"},

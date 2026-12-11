@@ -5,7 +5,6 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 )
 
 // --- the reseller's own endpoints (/api/v1/reseller) --------------------------------
@@ -147,46 +146,6 @@ func (h *handlers) resellerSellTerm(w http.ResponseWriter, r *http.Request) erro
 	return writeData(w, r, status, map[string]any{"subscription": newSubscriptionView(sale.Subscription), "created": sale.Created,
 		"transaction": newWalletTransactionView(sale.Transaction)})
 }
-
-func (h *handlers) resellerBuyVouchers(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	var req batchRequest
-	if err := decode(r, &req); err != nil {
-		return err
-	}
-	planID, at, err := req.parse()
-	if err != nil {
-		return err
-	}
-	buy, err := h.Reseller.BuyVouchers(r.Context(), p, planID, req.Count, at, req.Note)
-	if err != nil {
-		return err
-	}
-	return writeData(w, r, http.StatusCreated, map[string]any{"batch": newBatchView(buy.Batch, buy.Codes),
-		"transaction": newWalletTransactionView(buy.Transaction)})
-}
-
-func (h *handlers) resellerBatches(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	var fc fieldCheck
-	before, limit := beforeID(r, &fc), listLimit(r, vouchers.MaxListed, &fc)
-	if err := fc.err(); err != nil {
-		return err
-	}
-	list, err := h.Reseller.Batches(r.Context(), p, before, limit)
-	if err != nil {
-		return err
-	}
-	return writeData(w, r, http.StatusOK, newBatchViews(list))
-}
-
-// --- resellers (admin) ---------------------------------------------------------------
 
 func (h *handlers) adminListResellers(w http.ResponseWriter, r *http.Request) error {
 	p, err := principal(r)

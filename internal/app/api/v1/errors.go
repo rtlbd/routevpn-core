@@ -13,6 +13,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/billing"
+	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
@@ -26,7 +27,6 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
@@ -93,6 +93,8 @@ func apiError(err error) error {
 		return httpx.NewError(http.StatusBadRequest, httpx.CodeInvalidToken, "the sign-in challenge is invalid or expired; sign in again")
 	case errors.Is(err, auth.ErrInvalidMFACode):
 		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidMFACode, "invalid authentication code")
+	case errors.Is(err, auth.ErrInvalidLoginCode):
+		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLoginCode, "the sign-in code is invalid or expired; ask for a new one")
 	case errors.Is(err, auth.ErrMFAAlreadyEnabled):
 		return conflict("two-factor authentication is already enabled")
 	case errors.Is(err, auth.ErrMFANotEnabled):
@@ -239,17 +241,28 @@ func apiError(err error) error {
 		return conflict("a payment with this reference was already recorded")
 	case errors.Is(err, payments.ErrInvalidReference):
 		return validation("reference", "is required: at most 200 characters without control characters")
-	case errors.Is(err, payments.ErrNotFound), errors.Is(err, billing.ErrNotFound), errors.Is(err, vouchers.ErrNotFound),
+	case errors.Is(err, payments.ErrNotFound), errors.Is(err, billing.ErrNotFound), errors.Is(err, cards.ErrNotFound),
 		errors.Is(err, reseller.ErrNotFound), errors.Is(err, reseller.ErrCustomerNotFound), errors.Is(err, notifications.ErrNotFound):
 		return httpx.ErrNotFound()
-	case errors.Is(err, payments.ErrForbidden), errors.Is(err, vouchers.ErrForbidden), errors.Is(err, reseller.ErrForbidden),
+	case errors.Is(err, payments.ErrForbidden), errors.Is(err, cards.ErrForbidden), errors.Is(err, reseller.ErrForbidden),
 		errors.Is(err, usage.ErrForbidden):
 		return httpx.ErrForbidden()
 
-	case errors.Is(err, vouchers.ErrInvalidCode):
-		return httpx.NewError(http.StatusUnprocessableEntity, httpx.CodeInvalidVoucher, "the voucher code is not valid")
-	case errors.Is(err, vouchers.ErrPlanArchived):
+	case errors.Is(err, cards.ErrInvalidCard):
+		return httpx.NewError(http.StatusUnprocessableEntity, httpx.CodeInvalidCard, "the card number is not valid")
+	case errors.Is(err, cards.ErrBatchRemoved):
+		return conflict("the card batch was removed")
+	case errors.Is(err, cards.ErrBatchState):
+		return conflict("not allowed in the card batch's current state")
+	case errors.Is(err, cards.ErrPlanArchived):
 		return conflict("the plan is archived")
+	case errors.Is(err, cards.ErrCardInUse):
+		return httpx.NewError(http.StatusConflict, httpx.CodeCardInUse,
+			"this card is already in use on another device; ask the seller or support to reset it")
+	case errors.Is(err, cards.ErrCardNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, cards.ErrCardNotBound):
+		return conflict("the card was redeemed by an e-mail account as a renewal; no device is bound to it")
 
 	case errors.Is(err, reseller.ErrNotReseller):
 		return forbidden("this account is not a reseller")

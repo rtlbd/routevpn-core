@@ -174,6 +174,7 @@ func (e *env) deliver() []mail.Message {
 		KindSendVerificationEmail:   e.mailer.sendVerification,
 		KindSendResetEmail:          e.mailer.sendReset,
 		KindSendAccountExistsNotice: e.mailer.sendAccountExists,
+		KindSendLoginCode:           e.mailer.sendLoginCode,
 	}
 	for _, j := range jobs {
 		if j.Kind == notifications.KindSend {

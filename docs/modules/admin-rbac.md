@@ -44,8 +44,8 @@
 | `payments:read` | View invoices, payments and the transaction ledger (Phase 6) |
 | `payments:write` | Record manual payments and approve payments held for review (Phase 6) |
 | `payments:refund` | Refund payments, or return payments held for review (Phase 6) |
-| `vouchers:read` | View voucher batches and voucher status, never codes (Phase 6) |
-| `vouchers:write` | Create and revoke voucher batches (Phase 6) |
+| `cards:read` | View scratch card batches, cards and their statistics, never numbers (ADR-0032; was `vouchers:read`) |
+| `cards:write` | Create, suspend, reactivate and remove card batches, and reset cards (ADR-0032; was `vouchers:write`) |
 | `resellers:read` | View resellers, their wallets, plans and customers (Phase 6) |
 | `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans (Phase 6) |
 | `usage:read` | View users' traffic usage (Phase 6) |
@@ -54,7 +54,7 @@
 |---|---|
 | `superadmin` | all |
 | `admin` | all except `roles:write` |
-| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read`, `peers:read`, `peers:revoke`, `payments:read`, `vouchers:read`, `resellers:read`, `usage:read` |
+| `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read`, `peers:read`, `peers:revoke`, `payments:read`, `cards:read`, `resellers:read`, `usage:read` |
 | `reseller` | none. Reseller access comes from a `resellers` record, not from a permission ([reseller.md](reseller.md)). |
 
 **Rules for money operations.**
@@ -64,7 +64,7 @@
 - Nobody acts on their own account, and nobody acts on a more privileged
   one. That includes paying for, refunding or crediting their own account
   or reseller wallet.
-- An administrator also cannot redeem a voucher from a batch they created.
+- An administrator also cannot redeem a card from a staff batch they created.
 | `customer` | none (customer features are authorised by ownership, not permissions) |
 
 New accounts get `customer`. The first `superadmin` is created with the admin

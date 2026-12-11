@@ -50,9 +50,30 @@ func ValidStatus(s Status) bool {
 // password; it never matches any password.
 const NoPassword = "!"
 
+// Kind tells e-mail accounts from card accounts (ADR-0031).
+type Kind string
+
+// Account kinds.
+const (
+	// KindEmail accounts sign in with their e-mail address.
+	KindEmail Kind = "email"
+	// KindCard accounts were created by activating a scratch card. They
+	// have no e-mail address and no password, and at most one device.
+	KindCard Kind = "card"
+)
+
+// CardEmail is the placeholder address of a card account. The .invalid
+// domain is reserved (RFC 2606), so nothing is ever delivered to it.
+func CardEmail(id uuid.UUID) string { return fmt.Sprintf("card-%s@card.invalid", id) }
+
+// Mailable reports whether an address can receive mail: card accounts and
+// anonymised accounts have placeholders in the reserved .invalid domain.
+func Mailable(email string) bool { return !strings.HasSuffix(email, ".invalid") }
+
 // User is an account with its profile.
 type User struct {
 	ID              uuid.UUID
+	Kind            Kind
 	Email           string
 	EmailVerifiedAt *time.Time
 	PasswordHash    string
@@ -101,6 +122,11 @@ func NormalizeEmail(raw string) (string, error) {
 	local, domain := s[:at], s[at+1:]
 	if local == "" || len(local) > 64 || !strings.Contains(domain, ".") ||
 		strings.HasPrefix(domain, ".") || strings.HasSuffix(domain, ".") || strings.Contains(domain, "..") {
+		return "", ErrInvalidEmail
+	}
+	// The reserved .invalid domain holds the placeholders of card and
+	// anonymised accounts; nobody can own an address there.
+	if domain == "invalid" || strings.HasSuffix(domain, ".invalid") {
 		return "", ErrInvalidEmail
 	}
 	return s, nil

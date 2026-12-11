@@ -1,0 +1,892 @@
+// Package cards issues scratch cards and manages them: batches of 12-digit
+// card numbers for a plan, activated from the app without an account and
+// bound to one device (ADR-0031), and the card manager for administrators
+// and resellers (ADR-0032): statistics, batch suspension and removal, and
+// card resets.
+//
+// A card number is shown when its batch is created. It is stored as a keyed
+// hash, to look it up, and sealed (AES-GCM), so the unused cards of a batch
+// can be exported again; a number is never stored in the clear. Activation
+// and redemption are single-use under concurrency (a conditional update on a card locked in the same
+// transaction), rate limited, and answer the same error for every number
+// that cannot be used.
+//
+// Design: docs/modules/cards.md.
+package cards
+
+import (
+	"context"
+	"crypto/cipher"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// Permissions used by this module (members of the admin catalogue).
+const (
+	PermRead  authctx.Permission = "cards:read"
+	PermWrite authctx.Permission = "cards:write"
+)
+
+// Limits.
+const (
+	MaxBatch     = 10000
+	maxNameChars = 100
+	// MaxListed bounds batch and card listings.
+	MaxListed = 200
+)
+
+// Errors.
+var (
+	// ErrInvalidCard is returned for every number that cannot be used
+	// (malformed, unknown, in a suspended or removed batch, or already
+	// used, for a renewal).
+	ErrInvalidCard = errors.New("cards: the card number is not valid")
+	// ErrCardInUse is returned when a card bound to a device is activated
+	// again without a reset. Only someone holding a real number sees it.
+	ErrCardInUse = errors.New("cards: the card is already in use on another device")
+	// ErrCardNotFound is returned by a reset for a card that is not a used
+	// card the caller may reset.
+	ErrCardNotFound = errors.New("cards: card not found")
+	// ErrCardNotBound is returned by a reset for a card an e-mail account
+	// redeemed as a renewal: no device is bound to it.
+	ErrCardNotBound = errors.New("cards: the card was redeemed by an e-mail account and is not bound to a device")
+	ErrNotFound     = errors.New("cards: batch not found")
+	ErrForbidden    = errors.New("cards: forbidden")
+	ErrPlanArchived = errors.New("cards: the plan is archived")
+	// ErrBatchRemoved is returned for a change to a removed batch.
+	ErrBatchRemoved = errors.New("cards: the batch was removed")
+	// ErrBatchState is returned when a batch is not in the state an
+	// operation needs (suspending a suspended batch, reactivating an active one).
+	ErrBatchState = errors.New("cards: not allowed in the batch's current state")
+)
+
+var (
+	ruleRedeemUser = ratelimit.Rule{Name: "cards.redeem.user", Limit: 10, Window: time.Hour}
+	ruleRedeemIP   = ratelimit.Rule{Name: "cards.redeem.ip", Limit: 30, Window: time.Hour}
+	// ruleActivateIP limits activations, which need no account, per client
+	// address (fail closed). Guessing shows in rejected_total.
+	ruleActivateIP = ratelimit.Rule{Name: "cards.activate.ip", Limit: 10, Window: time.Hour}
+	ruleResetActor = ratelimit.Rule{Name: "cards.reset.user", Limit: 60, Window: time.Hour}
+	// ruleExportActor limits exports of unused card numbers per user.
+	ruleExportActor = ratelimit.Rule{Name: "cards.export.user", Limit: 30, Window: time.Hour}
+)
+
+// BatchStatus is a batch's state.
+type BatchStatus string
+
+// Batch states.
+const (
+	BatchActive    BatchStatus = "active"
+	BatchSuspended BatchStatus = "suspended"
+	BatchRemoved   BatchStatus = "removed"
+)
+
+// Status is a card's state, derived from the card, its batch and the
+// subscription it started.
+type Status string
+
+// Card states.
+const (
+	// NotActive: not activated yet; it can be.
+	NotActive Status = "not_active"
+	// Active: activated, and its subscription is current.
+	Active Status = "active"
+	// Expired: activated, and its subscription has ended.
+	Expired Status = "expired"
+	// Suspended: not activated, and its batch is suspended.
+	Suspended Status = "suspended"
+	// Removed: not activated, and its batch was removed.
+	Removed Status = "removed"
+)
+
+// ValidStatus reports whether s is a card state.
+func ValidStatus(s Status) bool {
+	switch s {
+	case NotActive, Active, Expired, Suspended, Removed:
+		return true
+	}
+	return false
+}
+
+// statusSQL derives a card's Status from c (cards), b (card_batches) and s
+// (the card's subscription, LEFT JOINed).
+const statusSQL = `CASE
+	WHEN c.status = 'redeemed' THEN
+		CASE WHEN s.status IN ('active', 'suspended') AND s.ends_at > now() THEN 'active' ELSE 'expired' END
+	WHEN c.status = 'revoked' OR b.removed_at IS NOT NULL THEN 'removed'
+	WHEN b.suspended_at IS NOT NULL THEN 'suspended'
+	ELSE 'not_active' END`
+
+// Counts are cards by state.
+type Counts struct {
+	NotActive, Active, Expired, Suspended, Removed int
+}
+
+// Batch is a set of cards for one plan.
+type Batch struct {
+	ID            uuid.UUID
+	Name          string
+	PlanID        uuid.UUID
+	PlanName      string
+	PlanDays      int
+	ResellerID    *uuid.UUID
+	ResellerName  *string
+	Count         int
+	Status        BatchStatus
+	Counts        Counts
+	CreatedBy     *uuid.UUID
+	CreatedAt     time.Time
+	SuspendedAt   *time.Time
+	SuspendReason *string
+	RemovedAt     *time.Time
+	RemoveReason  *string
+}
+
+// Card is one card's state (never its number).
+type Card struct {
+	ID uuid.UUID
+	// Serial is the card's place in its batch, from 1, printed on the card.
+	Serial      int
+	Hint        string
+	BatchID     uuid.UUID
+	BatchName   string
+	ResellerID  *uuid.UUID
+	Status      Status
+	ActivatedAt *time.Time
+	// AccountID is the account the card was activated or redeemed on.
+	AccountID          *uuid.UUID
+	SubscriptionID     *uuid.UUID
+	SubscriptionEndsAt *time.Time
+	ResetCount         int
+	// RebindPending: reset, waiting to be activated on a new device.
+	RebindPending bool
+}
+
+// Stats summarise batches that were not removed.
+type Stats struct {
+	Batches int
+	Cards   int
+	Counts
+}
+
+// DeviceBinder registers and revokes devices inside a transaction
+// (implemented by *devices.Service).
+type DeviceBinder interface {
+	RegisterTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in devices.Input) (*devices.Device, error)
+	RevokeAllTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string, by *uuid.UUID) (int, error)
+}
+
+// Sessions signs card accounts in and out inside a transaction
+// (implemented by *auth.Service).
+type Sessions interface {
+	StartSessionTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string) (*auth.TokenPair, error)
+	RevokeSessionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) (int64, error)
+}
+
+// RoleGranter grants a role by name (implemented by internal/admin).
+type RoleGranter interface {
+	GrantRole(ctx context.Context, db database.DBTX, userID uuid.UUID, role string, grantedBy *uuid.UUID) error
+}
+
+// Config wires the service.
+type Config struct {
+	Pool    *pgxpool.Pool
+	Subs    *subscriptions.Service
+	Limiter ratelimit.Hitter
+	Log     *slog.Logger
+	// Registerer may be nil.
+	Registerer prometheus.Registerer
+	// Key keys the stored hashes of card numbers (DeriveKey).
+	Key          []byte
+	Devices      DeviceBinder
+	Sessions     Sessions
+	Roles        RoleGranter
+	CustomerRole string
+}
+
+// Service implements card use cases.
+type Service struct {
+	pool         *pgxpool.Pool
+	subs         *subscriptions.Service
+	limiter      ratelimit.Hitter
+	log          *slog.Logger
+	key          []byte
+	sealer       cipher.AEAD
+	devices      DeviceBinder
+	sessions     Sessions
+	roles        RoleGranter
+	customerRole string
+	redeemed     prometheus.Counter
+	rejected     prometheus.Counter
+	events       *prometheus.CounterVec
+}
+
+// NewService returns the service.
+func NewService(c Config) (*Service, error) {
+	if c.Pool == nil || c.Subs == nil || c.Limiter == nil || c.Log == nil || c.Devices == nil || c.Sessions == nil ||
+		c.Roles == nil || c.CustomerRole == "" {
+		return nil, errors.New("cards: incomplete service configuration")
+	}
+	if len(c.Key) != KeySize {
+		return nil, ErrKey
+	}
+	s := &Service{pool: c.Pool, subs: c.Subs, limiter: c.Limiter, log: c.Log, key: c.Key,
+		devices: c.Devices, sessions: c.Sessions, roles: c.Roles, customerRole: c.CustomerRole,
+		redeemed: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "redeemed_total",
+			Help: "Cards activated or redeemed."}),
+		rejected: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "rejected_total",
+			Help: "Activation and redemption attempts with a number that cannot be used (guessing shows here)."}),
+		events: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "events_total",
+			Help: "Card events: activated, rebound, redeemed, reset, in_use, batch_created, batch_suspended, batch_reactivated, batch_removed, numbers_exported."},
+			[]string{"event"}),
+	}
+	var err error
+	if s.sealer, err = newSealer(c.Key); err != nil {
+		return nil, err
+	}
+	if c.Registerer != nil {
+		for _, col := range []prometheus.Collector{s.redeemed, s.rejected, s.events} {
+			if err := c.Registerer.Register(col); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return s, nil
+}
+
+// NewBatch describes a batch to create.
+type NewBatch struct {
+	Name       string
+	PlanID     uuid.UUID
+	Count      int
+	ResellerID *uuid.UUID
+}
+
+// ValidateName checks a batch name and returns it trimmed.
+func ValidateName(name string) (string, bool) {
+	n := strings.TrimSpace(name)
+	return n, n != "" && utf8.RuneCountInString(n) <= maxNameChars && strings.IndexFunc(n, unicode.IsControl) < 0
+}
+
+func (n *NewBatch) validate() error {
+	var fe []users.FieldError
+	var ok bool
+	if n.Name, ok = ValidateName(n.Name); !ok {
+		fe = append(fe, users.FieldError{Field: "name", Reason: fmt.Sprintf("is required: at most %d characters without control characters", maxNameChars)})
+	}
+	if n.Count < 1 || n.Count > MaxBatch {
+		fe = append(fe, users.FieldError{Field: "count", Reason: fmt.Sprintf("must be 1-%d", MaxBatch)})
+	}
+	if len(fe) > 0 {
+		return &users.ValidationError{Fields: fe}
+	}
+	return nil
+}
+
+// CreateBatchTx creates a batch and its cards in tx and returns the card
+// numbers. The plan must be active. The caller authorises and audits
+// (administrators, or the reseller module, which debits the wallet in the
+// same transaction). Cards never expire with their batch.
+func (s *Service) CreateBatchTx(ctx context.Context, tx pgx.Tx, n NewBatch, createdBy uuid.UUID) (*Batch, []string, error) {
+	if err := n.validate(); err != nil {
+		return nil, nil, err
+	}
+	p, err := plans.GetForShare(ctx, tx, n.PlanID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if p.Status != plans.StatusActive {
+		return nil, nil, ErrPlanArchived
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO card_batches (id, name, plan_id, reseller_id, count, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6)`, id, n.Name, n.PlanID, n.ResellerID, n.Count, createdBy); err != nil {
+		return nil, nil, fmt.Errorf("cards: insert batch: %w", err)
+	}
+	numbers := make([]string, 0, n.Count)
+	seen := make(map[string]bool, n.Count)
+	for len(numbers) < n.Count {
+		c, err := newNumber()
+		if err != nil {
+			return nil, nil, err
+		}
+		if !seen[c] {
+			seen[c] = true
+			numbers = append(numbers, c)
+		}
+	}
+	if err := s.insertNumbers(ctx, tx, id, numbers); err != nil {
+		return nil, nil, err
+	}
+	b, err := getBatch(ctx, tx, id, uuid.Nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	s.events.WithLabelValues("batch_created").Inc()
+	return b, numbers, nil
+}
+
+// maxNumberRounds bounds the rounds of replacing numbers that clash with
+// existing cards. With 10^11 numbers a clash is rare; several rounds in a
+// row mean something else is wrong.
+const maxNumberRounds = 5
+
+// insertNumbers inserts the batch's cards, numbers[i] with serial i+1. A
+// number that already exists is replaced, in place in numbers, and inserted
+// again with the same serial.
+func (s *Service) insertNumbers(ctx context.Context, tx pgx.Tx, batchID uuid.UUID, numbers []string) error {
+	pending := make([]int, len(numbers))
+	for i := range pending {
+		pending[i] = i
+	}
+	for round := 0; len(pending) > 0; round++ {
+		if round == maxNumberRounds {
+			return errors.New("cards: could not generate unique card numbers")
+		}
+		ids := make([]uuid.UUID, len(pending))
+		hashes := make([][]byte, len(pending))
+		hints := make([]string, len(pending))
+		serials := make([]int, len(pending))
+		sealed := make([][]byte, len(pending))
+		for j, i := range pending {
+			id, err := uuid.NewV7()
+			if err != nil {
+				return err
+			}
+			if sealed[j], err = sealNumber(s.sealer, id, numbers[i]); err != nil {
+				return err
+			}
+			ids[j], hashes[j], hints[j], serials[j] = id, numberHash(s.key, numbers[i]), hint(numbers[i]), i+1
+		}
+		rows, err := tx.Query(ctx, `INSERT INTO cards (id, batch_id, code_hash, code_hint, serial, code_sealed)
+			SELECT i, $1, h, x, n, z FROM unnest($2::uuid[], $3::bytea[], $4::text[], $5::int[], $6::bytea[]) AS t(i, h, x, n, z)
+			ON CONFLICT (code_hash) DO NOTHING RETURNING code_hash`, batchID, ids, hashes, hints, serials, sealed)
+		if err != nil {
+			return err
+		}
+		inserted, err := pgx.CollectRows(rows, pgx.RowTo[[]byte])
+		if err != nil {
+			return err
+		}
+		// Each inserted row accounts for one number: two equal new numbers
+		// in one round insert one row, and the other is replaced.
+		done := make(map[string]int, len(inserted))
+		for _, h := range inserted {
+			done[string(h)]++
+		}
+		var clashing []int
+		for j, i := range pending {
+			if h := string(hashes[j]); done[h] > 0 {
+				done[h]--
+				continue
+			}
+			c, err := newNumber()
+			if err != nil {
+				return err
+			}
+			numbers[i] = c
+			clashing = append(clashing, i)
+		}
+		pending = clashing
+	}
+	return nil
+}
+
+// CreateBatch creates a staff batch (cards:write): no reseller, no wallet.
+func (s *Service) CreateBatch(ctx context.Context, actor *authctx.Principal, n NewBatch) (*Batch, []string, error) {
+	if !actor.Has(PermWrite) {
+		return nil, nil, ErrForbidden
+	}
+	n.ResellerID = nil
+	var b *Batch
+	var numbers []string
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		if b, numbers, err = s.CreateBatchTx(ctx, tx, n, actor.UserID); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_batch_created").Target("card_batch", b.ID.String()).
+			With("name", b.Name).With("plan_id", n.PlanID.String()).With("count", n.Count))
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return b, numbers, nil
+}
+
+// --- reading ---------------------------------------------------------------------
+
+// Issuer narrows listings to who issued a batch.
+type Issuer struct {
+	// Staff: batches no reseller bought.
+	Staff bool
+	// ResellerID: one reseller's batches (uuid.Nil: any).
+	ResellerID uuid.UUID
+}
+
+func (i Issuer) where(col string, args *[]any) string {
+	switch {
+	case i.Staff:
+		return " AND " + col + " IS NULL"
+	case i.ResellerID != uuid.Nil:
+		*args = append(*args, i.ResellerID)
+		return fmt.Sprintf(" AND %s = $%d", col, len(*args))
+	}
+	return ""
+}
+
+const batchSelect = `SELECT b.id, b.name, b.plan_id, p.name, p.duration_days, b.reseller_id, r.name, b.count,
+	b.created_by, b.created_at, b.suspended_at, b.suspend_reason, b.removed_at, b.remove_reason,
+	k.not_active, k.active, k.expired, k.suspended, k.removed
+FROM card_batches b
+JOIN plans p ON p.id = b.plan_id
+LEFT JOIN resellers r ON r.id = b.reseller_id
+CROSS JOIN LATERAL (
+	SELECT count(*) FILTER (WHERE st = 'not_active') AS not_active, count(*) FILTER (WHERE st = 'active') AS active,
+	       count(*) FILTER (WHERE st = 'expired') AS expired, count(*) FILTER (WHERE st = 'suspended') AS suspended,
+	       count(*) FILTER (WHERE st = 'removed') AS removed
+	FROM (SELECT ` + statusSQL + ` AS st FROM cards c LEFT JOIN subscriptions s ON s.id = c.subscription_id WHERE c.batch_id = b.id) x
+) k`
+
+func scanBatch(row pgx.Row) (*Batch, error) {
+	var b Batch
+	err := row.Scan(&b.ID, &b.Name, &b.PlanID, &b.PlanName, &b.PlanDays, &b.ResellerID, &b.ResellerName, &b.Count,
+		&b.CreatedBy, &b.CreatedAt, &b.SuspendedAt, &b.SuspendReason, &b.RemovedAt, &b.RemoveReason,
+		&b.Counts.NotActive, &b.Counts.Active, &b.Counts.Expired, &b.Counts.Suspended, &b.Counts.Removed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case b.RemovedAt != nil:
+		b.Status = BatchRemoved
+	case b.SuspendedAt != nil:
+		b.Status = BatchSuspended
+	default:
+		b.Status = BatchActive
+	}
+	return &b, nil
+}
+
+// getBatch loads a batch; resellerID (not uuid.Nil) requires it to be that
+// reseller's.
+func getBatch(ctx context.Context, db database.DBTX, id, resellerID uuid.UUID) (*Batch, error) {
+	b, err := scanBatch(db.QueryRow(ctx, batchSelect+` WHERE b.id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if resellerID != uuid.Nil && (b.ResellerID == nil || *b.ResellerID != resellerID) {
+		return nil, ErrNotFound
+	}
+	return b, nil
+}
+
+// BatchFilter selects batches, newest first.
+type BatchFilter struct {
+	Issuer Issuer
+	// Status: "" for active and suspended batches, or one BatchStatus.
+	Status BatchStatus
+	// Query matches the batch name (case-insensitive substring).
+	Query  string
+	Before uuid.UUID
+	Limit  int
+}
+
+// ListBatches returns batches with their card counts.
+func ListBatches(ctx context.Context, db database.DBTX, f BatchFilter) ([]*Batch, error) {
+	var args []any
+	q := batchSelect + ` WHERE true`
+	q += f.Issuer.where("b.reseller_id", &args)
+	switch f.Status {
+	case "":
+		q += ` AND b.removed_at IS NULL`
+	case BatchActive:
+		q += ` AND b.removed_at IS NULL AND b.suspended_at IS NULL`
+	case BatchSuspended:
+		q += ` AND b.removed_at IS NULL AND b.suspended_at IS NOT NULL`
+	case BatchRemoved:
+		q += ` AND b.removed_at IS NOT NULL`
+	default:
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be active, suspended or removed"}}}
+	}
+	if f.Query = strings.TrimSpace(f.Query); f.Query != "" {
+		args = append(args, "%"+likeEscape(f.Query)+"%")
+		q += fmt.Sprintf(` AND b.name ILIKE $%d`, len(args))
+	}
+	if f.Before != uuid.Nil {
+		args = append(args, f.Before)
+		q += fmt.Sprintf(` AND b.id < $%d`, len(args))
+	}
+	args = append(args, limit(f.Limit))
+	q += fmt.Sprintf(` ORDER BY b.id DESC LIMIT $%d`, len(args))
+	rows, err := db.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Batch{}
+	for rows.Next() {
+		b, err := scanBatch(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func limit(n int) int {
+	if n <= 0 || n > MaxListed {
+		return MaxListed
+	}
+	return n
+}
+
+func likeEscape(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// CardFilter selects cards, newest first.
+type CardFilter struct {
+	Issuer  Issuer
+	BatchID uuid.UUID
+	// Status: "" for every state, or one Status.
+	Status Status
+	// Query is a full card number, or its last 1-4 digits.
+	Query string
+	// Serial (not 0) is a card's serial, within BatchID or across batches.
+	Serial int
+	Before uuid.UUID
+	Limit  int
+}
+
+const cardSelect = `SELECT c.id, c.serial, c.code_hint, c.batch_id, b.name, b.reseller_id, ` + statusSQL + `,
+	c.redeemed_at, c.redeemed_by, c.subscription_id, s.ends_at, c.reset_count, c.rebind_allowed_at IS NOT NULL
+FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN subscriptions s ON s.id = c.subscription_id`
+
+func scanCard(row pgx.Row) (*Card, error) {
+	var c Card
+	var st string
+	err := row.Scan(&c.ID, &c.Serial, &c.Hint, &c.BatchID, &c.BatchName, &c.ResellerID, &st, &c.ActivatedAt, &c.AccountID,
+		&c.SubscriptionID, &c.SubscriptionEndsAt, &c.ResetCount, &c.RebindPending)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrCardNotFound
+	}
+	c.Status = Status(st)
+	return &c, err
+}
+
+// ListCards returns cards. Cards of removed batches are listed only when
+// asked for by status or batch.
+func (s *Service) ListCards(ctx context.Context, db database.DBTX, f CardFilter) ([]*Card, error) {
+	if f.Status != "" && !ValidStatus(f.Status) {
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be not_active, active, expired, suspended or removed"}}}
+	}
+	var args []any
+	q := cardSelect + ` WHERE true`
+	q += f.Issuer.where("b.reseller_id", &args)
+	if f.BatchID != uuid.Nil {
+		args = append(args, f.BatchID)
+		q += fmt.Sprintf(` AND c.batch_id = $%d`, len(args))
+	} else if f.Status != Removed {
+		q += ` AND b.removed_at IS NULL`
+	}
+	if f.Status != "" {
+		args = append(args, string(f.Status))
+		q += fmt.Sprintf(` AND (`+statusSQL+`) = $%d`, len(args))
+	}
+	if query := strings.TrimSpace(f.Query); query != "" {
+		if n, ok := ParseNumber(query); ok {
+			args = append(args, numberHash(s.key, n))
+			q += fmt.Sprintf(` AND c.code_hash = $%d`, len(args))
+		} else if len(query) <= 4 && strings.Trim(query, "0123456789") == "" {
+			args = append(args, "%"+query)
+			q += fmt.Sprintf(` AND c.code_hint LIKE $%d`, len(args))
+		} else {
+			return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "q", Reason: "must be a 12-digit card number or its last 1-4 digits"}}}
+		}
+	}
+	if f.Serial != 0 {
+		if f.Serial < 1 || f.Serial > MaxBatch {
+			return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "serial", Reason: fmt.Sprintf("must be 1-%d", MaxBatch)}}}
+		}
+		args = append(args, f.Serial)
+		q += fmt.Sprintf(` AND c.serial = $%d`, len(args))
+	}
+	if f.Before != uuid.Nil {
+		args = append(args, f.Before)
+		q += fmt.Sprintf(` AND c.id < $%d`, len(args))
+	}
+	args = append(args, limit(f.Limit))
+	q += fmt.Sprintf(` ORDER BY c.id DESC LIMIT $%d`, len(args))
+	rows, err := db.Query(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*Card{}
+	for rows.Next() {
+		c, err := scanCard(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// GetStats summarises the batches that were not removed.
+func GetStats(ctx context.Context, db database.DBTX, issuer Issuer) (*Stats, error) {
+	var args []any
+	q := `SELECT count(DISTINCT b.id), count(c.id),
+		count(*) FILTER (WHERE c.id IS NOT NULL AND st.v = 'not_active'), count(*) FILTER (WHERE st.v = 'active'),
+		count(*) FILTER (WHERE st.v = 'expired'), count(*) FILTER (WHERE c.id IS NOT NULL AND st.v = 'suspended')
+		FROM card_batches b
+		LEFT JOIN cards c ON c.batch_id = b.id
+		LEFT JOIN subscriptions s ON s.id = c.subscription_id
+		CROSS JOIN LATERAL (SELECT ` + statusSQL + ` AS v) st
+		WHERE b.removed_at IS NULL`
+	q += issuer.where("b.reseller_id", &args)
+	var st Stats
+	err := db.QueryRow(ctx, q, args...).Scan(&st.Batches, &st.Cards, &st.NotActive, &st.Active, &st.Expired, &st.Suspended)
+	return &st, err
+}
+
+// AdminListBatches lists batches (cards:read).
+func (s *Service) AdminListBatches(ctx context.Context, actor *authctx.Principal, f BatchFilter) ([]*Batch, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	return ListBatches(ctx, s.pool, f)
+}
+
+// AdminGetBatch returns a batch (cards:read).
+func (s *Service) AdminGetBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Batch, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	return getBatch(ctx, s.pool, id, uuid.Nil)
+}
+
+// AdminListCards lists cards (cards:read).
+func (s *Service) AdminListCards(ctx context.Context, actor *authctx.Principal, f CardFilter) ([]*Card, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	return s.ListCards(ctx, s.pool, f)
+}
+
+// AdminStats summarises batches (cards:read).
+func (s *Service) AdminStats(ctx context.Context, actor *authctx.Principal, issuer Issuer) (*Stats, error) {
+	if !actor.Has(PermRead) {
+		return nil, ErrForbidden
+	}
+	return GetStats(ctx, s.pool, issuer)
+}
+
+// ResellerBatch returns one of a reseller's batches.
+func (s *Service) ResellerBatch(ctx context.Context, resellerID, id uuid.UUID) (*Batch, error) {
+	return getBatch(ctx, s.pool, id, resellerID)
+}
+
+// Pool exposes the database for the reseller module's scoped reads.
+func (s *Service) Pool() *pgxpool.Pool { return s.pool }
+
+// --- exporting unused cards again -------------------------------------------------
+
+// Numbered is a card number with its serial.
+type Numbered struct {
+	Serial int
+	Number string
+}
+
+// Export is a batch's unused cards, to print or sell again.
+type Export struct {
+	Batch *Batch
+	Cards []Numbered
+	// Unavailable counts unused cards whose number was not stored sealed
+	// (made before numbers were sealed): they cannot be exported.
+	Unavailable int
+}
+
+// ExportUnused returns the numbers of the batch's cards that are not active
+// (never activated, in a batch that is neither suspended nor removed), in
+// serial order. Activated cards are never exported. resellerID (not
+// uuid.Nil) requires the batch to be that reseller's. The export is audited
+// and rate limited per actor.
+func (s *Service) ExportUnused(ctx context.Context, actorID, resellerID, batchID uuid.UUID) (*Export, error) {
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleExportActor, actorID.String()); err != nil {
+		return nil, err
+	}
+	out := &Export{Cards: []Numbered{}}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		if out.Batch, err = getBatch(ctx, tx, batchID, resellerID); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT c.id, c.serial, c.code_sealed FROM cards c
+			JOIN card_batches b ON b.id = c.batch_id LEFT JOIN subscriptions s ON s.id = c.subscription_id
+			WHERE c.batch_id = $1 AND (`+statusSQL+`) = 'not_active' ORDER BY c.serial`, batchID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var (
+				id     uuid.UUID
+				serial int
+				sealed []byte
+			)
+			if err := rows.Scan(&id, &serial, &sealed); err != nil {
+				return err
+			}
+			if sealed == nil {
+				out.Unavailable++
+				continue
+			}
+			number, err := openNumber(s.sealer, id, sealed)
+			if err != nil {
+				return fmt.Errorf("cards: card %s: %w", id, err)
+			}
+			out.Cards = append(out.Cards, Numbered{Serial: serial, Number: number})
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		e := audit.User(actorID, "cards.numbers_exported").Target("card_batch", batchID.String()).
+			With("count", len(out.Cards)).With("unavailable", out.Unavailable)
+		if resellerID != uuid.Nil {
+			e = e.With("reseller_id", resellerID.String())
+		}
+		return audit.Record(ctx, tx, e)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues("numbers_exported").Inc()
+	return out, nil
+}
+
+// AdminExportUnused exports any batch's unused cards (cards:write: whoever
+// holds the numbers can use them).
+func (s *Service) AdminExportUnused(ctx context.Context, actor *authctx.Principal, batchID uuid.UUID) (*Export, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	return s.ExportUnused(ctx, actor.UserID, uuid.Nil, batchID)
+}
+
+// --- batch administration ---------------------------------------------------------
+
+// lockBatch locks a batch for a change.
+func lockBatch(ctx context.Context, tx pgx.Tx, id uuid.UUID) (suspended, removed bool, err error) {
+	var s, r *time.Time
+	err = tx.QueryRow(ctx, `SELECT suspended_at, removed_at FROM card_batches WHERE id = $1 FOR UPDATE`, id).Scan(&s, &r)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, ErrNotFound
+	}
+	return s != nil, r != nil, err
+}
+
+// SuspendBatch stops the batch's unused cards from being activated or
+// redeemed until it is reactivated (cards:write). Cards already activated
+// keep working.
+func (s *Service) SuspendBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
+	return s.changeBatch(ctx, actor, id, reason, "batch_suspended", func(ctx context.Context, tx pgx.Tx, suspended, removed bool, reason string) error {
+		if removed {
+			return ErrBatchRemoved
+		}
+		if suspended {
+			return ErrBatchState
+		}
+		_, err := tx.Exec(ctx, `UPDATE card_batches SET suspended_at = now(), suspended_by = $2, suspend_reason = $3 WHERE id = $1`,
+			id, actor.UserID, reason)
+		return err
+	})
+}
+
+// ReactivateBatch lifts a suspension (cards:write).
+func (s *Service) ReactivateBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
+	return s.changeBatch(ctx, actor, id, reason, "batch_reactivated", func(ctx context.Context, tx pgx.Tx, suspended, removed bool, _ string) error {
+		if removed {
+			return ErrBatchRemoved
+		}
+		if !suspended {
+			return ErrBatchState
+		}
+		_, err := tx.Exec(ctx, `UPDATE card_batches SET suspended_at = NULL, suspended_by = NULL, suspend_reason = NULL WHERE id = $1`, id)
+		return err
+	})
+}
+
+// RemoveBatch removes a batch (cards:write). Removal is soft: the batch and
+// its cards stay for the records (redemptions, subscriptions, wallet
+// purchases), unused cards stop working for good, and the batch leaves the
+// default listings and the statistics. It cannot be undone through the API.
+// Reseller batches are not refunded.
+func (s *Service) RemoveBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
+	return s.changeBatch(ctx, actor, id, reason, "batch_removed", func(ctx context.Context, tx pgx.Tx, _, removed bool, reason string) error {
+		if removed {
+			return ErrBatchRemoved
+		}
+		_, err := tx.Exec(ctx, `UPDATE card_batches SET removed_at = now(), removed_by = $2, remove_reason = $3 WHERE id = $1`,
+			id, actor.UserID, reason)
+		return err
+	})
+}
+
+func (s *Service) changeBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason, event string,
+	change func(ctx context.Context, tx pgx.Tx, suspended, removed bool, reason string) error) (*Batch, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	reason, err := users.ValidateReason(reason)
+	if err != nil {
+		return nil, err
+	}
+	var out *Batch
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		suspended, removed, err := lockBatch(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := change(ctx, tx, suspended, removed, reason); err != nil {
+			return err
+		}
+		if out, err = getBatch(ctx, tx, id, uuid.Nil); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_"+event).Target("card_batch", id.String()).
+			With("reason", reason).With("not_active", out.Counts.NotActive+out.Counts.Suspended))
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues(event).Inc()
+	return out, nil
+}

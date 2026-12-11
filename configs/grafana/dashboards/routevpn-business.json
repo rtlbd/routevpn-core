@@ -1,7 +1,7 @@
 {
   "uid": "routevpn-business",
   "title": "RouteVPN — Business and security",
-  "description": "Authentication, rate limits, payments, vouchers, notifications and the audit chain.",
+  "description": "Authentication, rate limits, payments, scratch cards, notifications and the audit chain.",
   "tags": [
     "routevpn",
     "business",
@@ -237,7 +237,7 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Vouchers (1h)",
+      "title": "Scratch cards (1h)",
       "datasource": {
         "type": "prometheus",
         "uid": "routevpn-prometheus"
@@ -254,7 +254,7 @@
             "type": "prometheus",
             "uid": "routevpn-prometheus"
           },
-          "expr": "sum(increase(routevpn_vouchers_redeemed_total[1h]))",
+          "expr": "sum(increase(routevpn_cards_redeemed_total[1h]))",
           "refId": "A",
           "range": true,
           "legendFormat": "redeemed"
@@ -264,7 +264,7 @@
             "type": "prometheus",
             "uid": "routevpn-prometheus"
           },
-          "expr": "sum(increase(routevpn_vouchers_rejected_total[1h]))",
+          "expr": "sum(increase(routevpn_cards_rejected_total[1h]))",
           "refId": "B",
           "range": true,
           "legendFormat": "rejected"

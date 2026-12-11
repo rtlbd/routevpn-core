@@ -102,7 +102,7 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/admin/nodes` | add a VPN node (Phase 4) |
 | `POST /api/v1/vpn/connect` | connect a device (Phase 5). A replay returns the stored response; a new key returns the device's current connection (`200`) unless it must move. |
 | `POST /api/v1/payments` | start a checkout (Phase 6) |
-| `POST /api/v1/vouchers/redeem` | redeem a voucher (Phase 6) |
+| `POST /api/v1/cards/redeem` | redeem a scratch card (ADR-0032) |
 | `POST /api/v1/reseller/customers` | invite a customer (Phase 6) |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` | sell a term (Phase 6) |
 | `POST /api/v1/admin/payments` | record a manual payment (Phase 6) |
@@ -117,14 +117,14 @@ that must never be stored, and storing the response for replay would store
 it. The header is ignored there; every call issues a new token and
 invalidates the node's previous unused one, so a client whose response was
 lost simply calls again. The same applies to `POST
-/api/v1/admin/voucher-batches` and `POST /api/v1/reseller/voucher-batches`:
-their responses hold the plaintext voucher codes. A retry creates (and, for
+/api/v1/admin/card-batches` and `POST /api/v1/reseller/card-batches`:
+their responses hold the plaintext card numbers. A retry creates (and, for
 a reseller, pays for) a **new** batch, so clients must not retry them
 blindly. Check the batch list first.
 
 Every other endpoint ignores the header. Requests without the header are
 processed normally, with no idempotency protection. Future endpoints with
-side effects (VPN connect, payment checkout, voucher redemption, Phases 5
+side effects (VPN connect, payment checkout, card redemption, Phases 5
 and 6) will join this list when they are implemented.
 
 Behaviour:
@@ -189,7 +189,7 @@ may not see (e.g. another account's session or device) return 404
   endpoints in Valkey (Phase 2: registration, login, MFA verification,
   refresh, e-mail and reset tokens, password and 2FA changes, account
   deletion; Phase 3: device registration and device key rotation, 10 per
-  hour per account each; voucher redemption follows in Phase 6). They return the same 429
+  hour per account each; card activation and redemption since). They return the same 429
   format with `Retry-After` in whole seconds (rounded up, at least 1). They
   fail closed: when Valkey is unavailable the request is refused with 503
   `service_unavailable` and `Retry-After: 5`. Limits per endpoint:

@@ -104,7 +104,7 @@ function Redeem() {
   const toast = useToast();
   const [code, setCode] = useState("");
   const m = useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/vouchers/redeem", { params: { header: idem() }, body: { code: code.trim() } })),
+    mutationFn: () => unwrap(api.POST("/api/v1/cards/redeem", { params: { header: idem() }, body: { code: code.trim() } })),
     onSuccess: (r) => {
       setCode("");
       toast(r.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
@@ -113,7 +113,7 @@ function Redeem() {
     },
   });
   return (
-    <Panel title={t("plans.voucher")} className="self-start">
+    <Panel title={t("plans.card")} className="self-start">
       <form
         className="flex flex-col gap-3"
         onSubmit={(e) => {
@@ -121,16 +121,19 @@ function Redeem() {
           m.mutate();
         }}
       >
-        <Field label={t("plans.voucherCode")} hint={t("plans.voucherHint")}>
+        <Field label={t("plans.cardNumber")} hint={t("plans.cardHint")}>
           {(p) => (
             <Input
               {...p}
               value={code}
-              onChange={(e) => setCode(e.target.value)}
-              className="font-mono uppercase tracking-wider"
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 12))}
+              className="font-mono tracking-wider"
+              inputMode="numeric"
+              pattern="[0-9]{12}"
+              placeholder="431448376033"
               autoComplete="off"
               spellCheck={false}
-              maxLength={64}
+              maxLength={12}
               required
             />
           )}

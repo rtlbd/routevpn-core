@@ -183,6 +183,30 @@ Two rules added after the Phase 7 security review:
   `was_unverified`). A reset of a verified account keeps it, so a reset is
   never a way around 2FA.
 
+### E-mail sign-in codes
+
+[ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md).
+Customers can sign in without a password:
+
+1. `POST /api/v1/auth/email-code {email}` answers `202` for every valid
+   address. It queues `auth.send_login_code` with the address only.
+2. The worker looks the address up. An account that holds any permission,
+   uses two-factor authentication, is suspended or deleted, or is a card
+   account gets **no code** (it signs in with its password). Otherwise the
+   worker makes a 6-digit code, stores `SHA-256(address, code)` in
+   `email_login_codes` (replacing the address's previous code) and e-mails
+   it.
+3. `POST /api/v1/auth/email-code/verify {email, code}`: the code is valid
+   10 minutes, once, for 5 attempts (wrong attempts are committed; the 5th
+   uses the code up). Every unusable code is `401 invalid_login_code`. An
+   address without an account gets a customer account with no password,
+   verified by the code; an unverified account becomes verified. The answer
+   is a token pair, as for a password sign-in (cookie transport included).
+
+Password sign-in is unchanged; an account may use both. The eligibility
+check runs again when the code is verified, so an account that gained a
+permission or a second factor in the meantime is refused.
+
 ## Rate limits
 
 Fixed windows in Valkey (`internal/platform/ratelimit`). Keys are hashed, and
@@ -205,6 +229,10 @@ processed without brute-force protection.
 | `auth.password_change.user` | 5 / 15 minutes | account |
 | `auth.mfa_manage.user` | 10 / 15 minutes | account (all 2FA management operations) |
 | `auth.account_delete.user` | 5 / 15 minutes | account |
+| `auth.login_code.ip` | 10 / hour | client IP (code requests) |
+| `auth.login_code.email` | 5 / hour | normalised address (code requests) |
+| `auth.login_code_verify.ip` | 20 / minute | client IP |
+| `auth.login_code.failures` | 10 attempts / hour; a correct code resets it | normalised address (any input) |
 
 Per-account counters are **reserved before the check**: the attempt is
 counted atomically (`INCR`) before the password or code is verified, and a
@@ -224,6 +252,7 @@ The client IP is taken from `X-Forwarded-For` only when the peer is in
 | `auth.send_verification_email` | `{user_id}` | skipped if the account is verified, suspended or deleted; otherwise replaces the token and sends |
 | `auth.send_password_reset` | `{user_id, purpose}` | `reset` (30 min) or `invite` (72 h); skipped for suspended/deleted accounts and for accepted invitations |
 | `auth.send_account_exists_notice` | `{user_id}` | no token; links to `/forgot-password` |
+| `auth.send_login_code` | `{email}` | makes and sends a sign-in code; nothing for accounts that may not use codes (3 attempts) |
 
 SMTP 5xx replies and malformed messages are permanent failures; other errors
 are retried with backoff (8 attempts). Links are built from
@@ -234,13 +263,15 @@ earlier attempt.
 The worker runs the periodic task `auth_cleanup` hourly (one instance at a
 time, PostgreSQL advisory lock): it deletes sessions that ended more than 30
 days ago, used refresh tokens of ended sessions, and e-mail tokens and MFA
-challenges more than a day past expiry or use, in batches of 10 000.
+challenges more than a day past expiry or use, and sign-in codes more than
+a day past expiry, in batches of 10 000.
 
 ## Audit events
 
 `auth.registered`, `auth.registration_existing_email`, `auth.login_succeeded`
-(`method`: `password`, `password+totp`, `password+recovery_code`),
-`auth.login_failed` (`reason`: `unknown_account`, `wrong_password`),
+(`method`: `password`, `password+totp`, `password+recovery_code`,
+`email_code`, `card`), `auth.login_failed` (`reason`: `unknown_account`,
+`wrong_password`, `wrong_code`),
 `auth.login_blocked` (`account_suspended`), `auth.mfa_failed`,
 `auth.refresh_token_reused`, `auth.logout`, `auth.session_revoked`,
 `auth.email_verified`, `auth.password_reset_requested`,
@@ -256,7 +287,9 @@ are never written to the audit log or to logs.
   (`created`, `existing_account`), `login` (`succeeded`, `failed`,
   `mfa_required`, `suspended`, `rate_limited`), `mfa_verify` (`succeeded`,
   `failed`), `refresh` (`succeeded`, `invalid`, `race`, `race_retried` (cookie mode, ADR-0029), `reused`, `expired`,
-  `inactive_account`), `mfa_enable` (`succeeded`).
+  `inactive_account`), `mfa_enable` (`succeeded`), `login_code_request`
+  (`queued`, `rate_limited`), `login_code_verify` (`succeeded`, `failed`,
+  `rate_limited`).
 - `routevpn_ratelimit_decisions_total{rule, result}` (`allowed`, `limited`, `error`).
 - `routevpn_periodic_runs_total{task, result}`.
 

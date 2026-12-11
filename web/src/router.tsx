@@ -78,7 +78,7 @@ const reseller = createRoute({
 const resR0 = createRoute({ getParentRoute: () => reseller, path: "/", component: lazyRouteComponent(() => import("@/pages/reseller/Wallet")) });
 const resR1 = createRoute({ getParentRoute: () => reseller, path: "/customers", component: lazyRouteComponent(() => import("@/pages/reseller/Customers")) });
 const resR2 = createRoute({ getParentRoute: () => reseller, path: "/customers/$userId", component: lazyRouteComponent(() => import("@/pages/reseller/Customer")) });
-const resR3 = createRoute({ getParentRoute: () => reseller, path: "/vouchers", component: lazyRouteComponent(() => import("@/pages/reseller/Vouchers")) });
+const resR3 = createRoute({ getParentRoute: () => reseller, path: "/cards", component: lazyRouteComponent(() => import("@/pages/reseller/Cards")) });
 const resellerRoutes = [resR0, resR1, resR2, resR3] as const;
 
 // Staff area.
@@ -93,7 +93,7 @@ const admR6 = createRoute({ getParentRoute: () => admin, path: "/nodes", compone
 const admR7 = createRoute({ getParentRoute: () => admin, path: "/nodes/$nodeId", component: lazyRouteComponent(() => import("@/pages/admin/Node")) });
 const admR8 = createRoute({ getParentRoute: () => admin, path: "/peers", component: lazyRouteComponent(() => import("@/pages/admin/Peers")) });
 const admR9 = createRoute({ getParentRoute: () => admin, path: "/payments", component: lazyRouteComponent(() => import("@/pages/admin/Payments")) });
-const admR10 = createRoute({ getParentRoute: () => admin, path: "/vouchers", component: lazyRouteComponent(() => import("@/pages/admin/Vouchers")) });
+const admR10 = createRoute({ getParentRoute: () => admin, path: "/cards", component: lazyRouteComponent(() => import("@/pages/admin/Cards")) });
 const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", component: lazyRouteComponent(() => import("@/pages/admin/Resellers")) });
 const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$resellerId", component: lazyRouteComponent(() => import("@/pages/admin/Reseller")) });
 const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });

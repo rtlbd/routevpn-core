@@ -93,6 +93,11 @@ func (s *Sender) handle(ctx context.Context, job *queue.Job) error {
 		s.outcomes.WithLabelValues(string(n.Template), "skipped").Inc()
 		return s.finish(ctx, n.ID, "skipped", "")
 	}
+	if n.Channel == "email" && !users.Mailable(u.Email) {
+		// Card accounts have no address (ADR-0031).
+		s.outcomes.WithLabelValues(string(n.Template), "skipped").Inc()
+		return s.finish(ctx, n.ID, "skipped", "")
+	}
 	msg, err := s.Render(n)
 	if err != nil {
 		s.outcomes.WithLabelValues(string(n.Template), "failed").Inc()
@@ -179,9 +184,9 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 	case PaymentRefunded:
 		return mail.Message{Subject: "Your RouteVPN refund",
 			Text: fmt.Sprintf("A refund of %s was issued for invoice %s.\n\nIt can take a few days to reach your account.\n", amount(d), d["invoice_number"]) + signature}, nil
-	case VoucherRedeemed:
-		return mail.Message{Subject: "Your RouteVPN voucher was redeemed",
-			Text: fmt.Sprintf("A voucher for %s was redeemed on your account.\nYour subscription now ends on %s.\n", d["plan_name"], when(d["ends_at"])) + signature}, nil
+	case CardRedeemed:
+		return mail.Message{Subject: "Your RouteVPN card was redeemed",
+			Text: fmt.Sprintf("A scratch card for %s was redeemed on your account.\nYour subscription now ends on %s.\n", d["plan_name"], when(d["ends_at"])) + signature}, nil
 	case BandwidthLimitReached:
 		return mail.Message{Subject: "You reached your RouteVPN data limit",
 			Text: fmt.Sprintf("You have used all the data included in your %s plan for the current period.\n"+

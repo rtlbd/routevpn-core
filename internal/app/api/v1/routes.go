@@ -10,6 +10,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/payments"
@@ -22,7 +23,6 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
@@ -40,7 +40,7 @@ type Deps struct {
 	Nodes         *nodes.Service
 	VPN           *vpn.Service
 	Payments      *payments.Service
-	Vouchers      *vouchers.Service
+	Cards         *cards.Service
 	Reseller      *reseller.Service
 	Usage         *usage.Service
 	// Pool serves the notification inbox.
@@ -157,10 +157,19 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/invoices/{invoiceID}", admin.PermPaymentsRead, h.adminGetInvoice},
 		{http.MethodGet, "/transactions", admin.PermPaymentsRead, h.adminListTransactions},
 
-		{http.MethodGet, "/voucher-batches", admin.PermVouchersRead, h.adminListVoucherBatches},
-		{http.MethodPost, "/voucher-batches", admin.PermVouchersWrite, h.adminCreateVoucherBatch},
-		{http.MethodGet, "/voucher-batches/{batchID}", admin.PermVouchersRead, h.adminGetVoucherBatch},
-		{http.MethodPost, "/voucher-batches/{batchID}/revoke", admin.PermVouchersWrite, h.adminRevokeVoucherBatch},
+		// Card manager (ADR-0032). Creating a reseller's batch also needs
+		// resellers:write, which the reseller service checks.
+		{http.MethodGet, "/card-stats", admin.PermCardsRead, h.adminCardStats},
+		{http.MethodGet, "/card-batches", admin.PermCardsRead, h.adminListCardBatches},
+		{http.MethodPost, "/card-batches", admin.PermCardsWrite, h.adminCreateCardBatch},
+		{http.MethodGet, "/card-batches/{batchID}", admin.PermCardsRead, h.adminGetCardBatch},
+		{http.MethodPost, "/card-batches/{batchID}/suspend", admin.PermCardsWrite, h.adminCardBatchAction("suspend")},
+		{http.MethodPost, "/card-batches/{batchID}/reactivate", admin.PermCardsWrite, h.adminCardBatchAction("reactivate")},
+		{http.MethodPost, "/card-batches/{batchID}/remove", admin.PermCardsWrite, h.adminCardBatchAction("remove")},
+		{http.MethodPost, "/card-batches/{batchID}/export", admin.PermCardsWrite, h.adminExportCards},
+		{http.MethodGet, "/cards", admin.PermCardsRead, h.adminListCards},
+		{http.MethodPost, "/cards/reset", admin.PermCardsWrite, h.adminResetCard},
+		{http.MethodPost, "/cards/{cardID}/reset", admin.PermCardsWrite, h.adminResetCardByID},
 
 		{http.MethodGet, "/resellers", admin.PermResellersRead, h.adminListResellers},
 		{http.MethodPost, "/resellers", admin.PermResellersWrite, h.adminCreateReseller},
@@ -197,7 +206,7 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/nodes":                                 true,
 	"POST /api/v1/vpn/connect":                                 true,
 	"POST /api/v1/payments":                                    true,
-	"POST /api/v1/vouchers/redeem":                             true,
+	"POST /api/v1/cards/redeem":                                true,
 	"POST /api/v1/reseller/customers":                          true,
 	"POST /api/v1/reseller/customers/{userID}/subscriptions":   true,
 	"POST /api/v1/admin/payments":                              true,
@@ -206,9 +215,11 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/resellers/{resellerID}/credit":         true,
 	"POST /api/v1/admin/resellers/{resellerID}/adjust":         true,
 	// Not POST .../enrolment-token, POST /admin/nodes/setup, POST
-	// .../setup-command, POST /admin/voucher-batches or POST
-	// /reseller/voucher-batches: their responses hold secrets (an enrolment
-	// token, voucher codes) that must never be stored.
+	// .../setup-command, POST /admin/card-batches, POST
+	// /reseller/card-batches, POST .../card-batches/{batchID}/export or POST
+	// /cards/activate: their responses hold
+	// secrets (an enrolment token, card numbers, session tokens) that must
+	// never be stored.
 }
 
 // IdempotentRoutes lists the endpoints that honour Idempotency-Key (for
@@ -251,6 +262,8 @@ func Mount(r chi.Router, d Deps) {
 			r.Post("/verify-email", h.wrap(h.verifyEmail))
 			r.Post("/forgot-password", h.wrap(h.forgotPassword))
 			r.Post("/reset-password", h.wrap(h.resetPassword))
+			r.Post("/email-code", h.wrap(h.requestLoginCode))
+			r.Post("/email-code/verify", h.wrap(h.verifyLoginCode))
 			r.With(requireAuth).Post("/logout", h.wrap(h.logout))
 			r.With(requireAuth).Post("/resend-verification", h.wrap(h.resendVerification))
 		})
@@ -293,7 +306,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Get("/invoices", h.wrap(h.listInvoices))
 			r.Get("/invoices/{invoiceID}", h.wrap(h.getInvoice))
 			r.Get("/transactions", h.wrap(h.listTransactions))
-			r.Method(http.MethodPost, "/vouchers/redeem", idem(http.MethodPost, "/api/v1/vouchers/redeem", h.wrap(h.redeemVoucher)))
+			r.Method(http.MethodPost, "/cards/redeem", idem(http.MethodPost, "/api/v1/cards/redeem", h.wrap(h.redeemCard)))
 			r.Get("/usage", h.wrap(h.ownUsage))
 			r.Get("/notifications", h.wrap(h.listNotifications))
 			r.Patch("/notifications/{notificationID}", h.wrap(h.markNotification))
@@ -316,9 +329,20 @@ func Mount(r chi.Router, d Deps) {
 			r.Get("/customers/{userID}", h.wrap(h.resellerGetCustomer))
 			r.Method(http.MethodPost, "/customers/{userID}/subscriptions",
 				idem(http.MethodPost, "/api/v1/reseller/customers/{userID}/subscriptions", h.wrap(h.resellerSellTerm)))
-			r.Get("/voucher-batches", h.wrap(h.resellerBatches))
-			r.Post("/voucher-batches", h.wrap(h.resellerBuyVouchers))
+			r.Get("/card-stats", h.wrap(h.resellerCardStats))
+			r.Get("/card-batches", h.wrap(h.resellerCardBatches))
+			r.Post("/card-batches", h.wrap(h.resellerBuyCards))
+			r.Get("/card-batches/{batchID}", h.wrap(h.resellerCardBatch))
+			r.Post("/card-batches/{batchID}/export", h.wrap(h.resellerExportCards))
+			r.Get("/cards", h.wrap(h.resellerCards))
+			r.Post("/cards/reset", h.wrap(h.resellerResetCard))
+			r.Post("/cards/{cardID}/reset", h.wrap(h.resellerResetCardByID))
 		})
+
+		// Scratch card activation (ADR-0031): no account needed; the
+		// answer signs the device in. Not idempotent: the answer holds
+		// tokens, which must never be stored.
+		r.Post("/cards/activate", h.wrap(h.activateCard))
 
 		// Public catalogue.
 		r.Get("/plans", h.wrap(h.catalogue))

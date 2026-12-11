@@ -1,0 +1,173 @@
+# Scratch Cards
+
+- **Status:** Implemented, in `internal/cards`
+  ([ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md),
+  [ADR-0032](../architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md)).
+  Scratch cards replaced the legacy 26-character vouchers (migration 00030).
+- **Purpose:** Prepaid 12-digit card numbers that give one term of a plan,
+  activated from the app without an account and bound to one device; and
+  the card manager for staff and resellers.
+
+## Numbers
+
+- **Format.** Exactly 12 digits, with no separators: `431448376033`. Eleven
+  digits come from `crypto/rand`; the twelfth is a Damm check digit, which
+  catches every single-digit typo and every swap of adjacent digits before
+  the database is queried (tested exhaustively). Input may have white space
+  around it; hyphens or spaces inside are refused.
+- **Storage.** `HMAC-SHA-256(card key, number)`, where the card key is
+  derived with HKDF from `AUTH_TOTP_ENCRYPTION_KEY`. The hash column has a
+  unique index, so a number exists once; a new number that repeats an
+  existing card is replaced while the batch is created. The hint is the last
+  four digits.
+- **Sealed copy** (migration 00031). Each number is also stored sealed:
+  AES-256-GCM under a second key derived (HKDF, label `routevpn card numbers
+  sealed v1`) from the card key, with the card's ID as additional data, so a
+  sealed number cannot be copied to another card. Never in the clear. Cards
+  made before 00031 have no sealed copy.
+- **Serial.** Each card has a serial, its place in the batch from 1
+  (`cards.serial`, unique per batch). The PDF prints it (`#00042`), the CSV
+  has it, and the dashboard shows it and searches by it (`?serial=42`, or
+  `#42` in the search box), so a printed card can be matched to its state.
+- **Export.** The creation response has the numbers (in serial order); the
+  dashboard turns it into the PDF or CSV in the browser. The creation routes
+  do not accept `Idempotency-Key`, so no replay store ever holds numbers.
+- **Export again.** `POST /api/v1/admin/card-batches/{batchID}/export`
+  (`cards:write`) and `POST /api/v1/reseller/card-batches/{batchID}/export`
+  (an active reseller, own batches) answer `{batch, cards: [{serial,
+  number}], unavailable}`: the numbers of the cards that are `not_active`
+  (never activated, batch neither suspended nor removed). Activated,
+  suspended and removed cards are never exported; `unavailable` counts unused
+  cards made before 00031. Each export is audited
+  (`cards.numbers_exported`, with the count) and limited to 30 per hour per
+  caller.
+
+## Batches
+
+- **Create** (one transaction: every card or none):
+  - `POST /api/v1/admin/card-batches {name, plan_id, count, reseller_id?}`
+    needs `cards:write`. Without `reseller_id` it is a staff batch (free).
+    With it, the batch is the reseller's and its wholesale price is debited
+    from the reseller's wallet (also `resellers:write`).
+  - `POST /api/v1/reseller/card-batches {name, plan_id, count}`: a reseller
+    buys a batch from its wallet. The answer has `balance_before_minor` and
+    the wallet transaction (`balance_after`).
+  - `name`: 1-100 characters. `count`: 1-10 000. The plan must be active (for
+    a reseller: offered to it).
+  - **No expiry.** Cards never expire with their batch; a card's term starts
+    when it is activated or redeemed.
+- **Read:** `GET /api/v1/admin/card-batches` (`cards:read`), filtered by
+  `reseller_id` (a UUID, or `staff`), `status` (`active`, `suspended`,
+  `removed`; default active and suspended) and `q` (part of the name).
+  `GET .../card-batches/{batchID}`. Each batch has its plan (name and
+  duration), its reseller, and its cards counted by state. Resellers see
+  their own: `GET /api/v1/reseller/card-batches[/{batchID}]`.
+- **Suspend / reactivate:** `POST .../{batchID}/suspend {reason}` and
+  `.../reactivate {reason}` (`cards:write`). A suspended batch's unused
+  cards cannot be activated or redeemed; activated cards keep working.
+- **Remove:** `POST .../{batchID}/remove {reason}` (`cards:write`). Soft
+  removal: unused cards stop working for good, the batch leaves the default
+  listings and the statistics, and every record stays (cards, redemptions,
+  subscriptions, wallet purchases). Not reversible from the API; a
+  reseller's batch is not refunded.
+
+## Card states
+
+Derived from the card, its batch and the subscription it started:
+
+| State | Meaning |
+|---|---|
+| `not_active` | Not activated; it can be. |
+| `active` | Activated, and its subscription is current. |
+| `expired` | Activated, and its subscription has ended. |
+| `suspended` | Not activated; its batch is suspended. |
+| `removed` | Not activated; its batch was removed (or a legacy voucher). |
+
+- **Cards:** `GET /api/v1/admin/cards` (`cards:read`) and `GET
+  /api/v1/reseller/cards`, filtered by `reseller_id` (admin), `batch_id`,
+  `status` and `q` (the full number, or its last 1-4 digits). Each card has
+  its state, when it was activated, the account and subscription, and its
+  resets. Never the number.
+- **Statistics:** `GET /api/v1/admin/card-stats[?reseller_id=]` and `GET
+  /api/v1/reseller/card-stats`: batches, cards, and cards by state, over
+  batches that were not removed.
+
+## Activation and renewal
+
+- **Activation:** `POST /api/v1/cards/activate {code, device}`, without an
+  account (rate limit `cards.activate.ip`, 10 per hour per address, fail
+  closed). The device is validated first.
+
+  | Card | Result |
+  |---|---|
+  | unused, batch active | **201**: a card account, one term of the plan **starting now**, the device registered, tokens |
+  | reset (`rebind_allowed_at` set) | **200** `rebound: true`: the device registered on the same account, tokens; the subscription is kept |
+  | bound to a device | **409 `card_in_use`** |
+  | anything else (unknown, bad check digit, suspended or removed batch) | **422 `invalid_card`** |
+
+  A reset card whose account's subscription has ended answers `403
+  subscription_required`: the customer activates a new card.
+- **Card accounts** (`users.kind = 'card'`) have no address (a placeholder
+  in `.invalid`), no password and **one device at most**, whatever the
+  plan's device limit. They receive no e-mail.
+- **Renewal:** `POST /api/v1/cards/redeem {code}` (signed in; rate limits
+  10 per hour per account, 30 per address; accepts `Idempotency-Key`) adds
+  a new subscription or one more term of the current one to the same plan.
+  An e-mail account can redeem a card too; that card is not bound to a
+  device. A staff batch cannot be redeemed by the administrator who created
+  it. An inactive account is refused before the number is looked up.
+
+## Reset
+
+`POST /api/v1/admin/cards/reset {code, reason}` or `.../cards/{cardID}/reset
+{reason}` (`cards:write`); `POST /api/v1/reseller/cards/reset` and
+`.../cards/{cardID}/reset` (only cards from the reseller's own batches;
+active reseller with 2FA). It revokes the card account's devices
+(`card_reset`; their peers are removed from the nodes), ends its sessions
+(`card_reset`), sets `rebind_allowed_at` and increments `reset_count`. Rate
+limit: 60 per hour per caller. An unused, unknown or foreign card is `404`; a
+card an e-mail account redeemed is `409`.
+
+## Dashboard
+
+The **Card Manager** (admin sidebar, `cards:read`; reseller sidebar) shows
+the statistics, a bulk generation form (batch name, quantity, plan, export
+format, and for staff an optional reseller; it shows the cost and the wallet
+balance before and after), the batches (search, status and reseller
+filters, suspend, reactivate and remove with a confirmation) and the cards
+(search, state filter, reset). Exports, made in the browser from the
+creation response:
+
+- **PDF:** A4, ten bank-card-sized cards per page with cut guides. Each card
+  has the RouteVPN mark, the plan's duration and name, the number inside a
+  framed area to be covered with a scratch-off label, how to activate, the
+  batch name and a serial.
+- **CSV:** `Card Number, Batch Name, Plan, Plan Duration (Days), Status`.
+
+## Audit and metrics
+
+- Audit: `admin.card_batch_created`, `reseller.cards_bought`,
+  `admin.card_batch_suspended`, `admin.card_batch_reactivated`,
+  `admin.card_batch_removed`, `cards.activated`, `cards.rebound`,
+  `cards.redeemed`, `cards.reset`, and `auth.registered` with `kind: card`.
+  Numbers are never logged or audited.
+- `routevpn_cards_redeemed_total`, `routevpn_cards_rejected_total`
+  (activations and redemptions with an unusable number; the alert
+  `RouteVPNCardGuessing` fires on bursts) and
+  `routevpn_cards_events_total{event}`.
+
+## Tests
+
+- `internal/cards/number_test.go`: the format; strict parsing; every
+  single-digit typo and adjacent swap is rejected; keyed hashes.
+- `internal/cards/activate_test.go` (integration, real auth and devices
+  services): numbers and order, activation and its term, one device per
+  card account, every rejected number, suspension, no expiry, the address
+  limit, reset and rebind, renewal, statistics, **8 parallel activations of
+  one card: exactly one wins**, a 10 000-card batch.
+- `internal/reseller/reseller_test.go`: batches, redemption, suspension,
+  reactivation and removal, listings, filters and search, wallet purchases
+  (also by staff for a reseller), **10 parallel redemptions: one wins**,
+  rate limits, reseller-scoped resets.
+- `web/src/pages/cards/export.test.ts`: the CSV and the PDF.
+- The HTTP flow (`internal/app/api`) and the e2e tests cover the endpoints.

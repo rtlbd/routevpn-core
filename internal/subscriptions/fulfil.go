@@ -17,7 +17,7 @@ import (
 const (
 	SourceAdmin    = "admin"
 	SourcePayment  = "payment"
-	SourceVoucher  = "voucher"
+	SourceCard     = "card"
 	SourceReseller = "reseller"
 )
 
@@ -36,7 +36,7 @@ type FulfilRequest struct {
 	// the system (a payment).
 	Actor *authctx.Principal
 	// AllowArchived honours a term bought while the plan was still active
-	// (a payment or a voucher); a new sale requires an active plan.
+	// (a payment or a card); a new sale requires an active plan.
 	AllowArchived bool
 	// Reason is recorded in the subscription history (no secrets).
 	Reason string
@@ -59,7 +59,7 @@ type Fulfilment struct {
 // SHARE), the current subscription (FOR UPDATE).
 func (s *Service) Fulfil(ctx context.Context, tx pgx.Tx, r FulfilRequest) (*Fulfilment, error) {
 	switch r.Source {
-	case SourcePayment, SourceVoucher, SourceReseller:
+	case SourcePayment, SourceCard, SourceReseller:
 	default:
 		return nil, fmt.Errorf("subscriptions: invalid fulfilment source %q", r.Source)
 	}

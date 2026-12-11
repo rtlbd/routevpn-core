@@ -1,0 +1,670 @@
+package v1
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/routevpn-core/internal/cards"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/reseller"
+)
+
+// Scratch cards (ADR-0031, ADR-0032) and e-mail sign-in codes (ADR-0031).
+
+// maxCardInput bounds a card number as sent (12 digits and white space).
+const maxCardInput = 32
+
+// --- views -----------------------------------------------------------------------------
+
+type cardCountsView struct {
+	NotActive int `json:"not_active"`
+	Active    int `json:"active"`
+	Expired   int `json:"expired"`
+	Suspended int `json:"suspended"`
+}
+
+type cardBatchView struct {
+	ID            uuid.UUID      `json:"id"`
+	Name          string         `json:"name"`
+	PlanID        uuid.UUID      `json:"plan_id"`
+	PlanName      string         `json:"plan_name"`
+	PlanDays      int            `json:"plan_duration_days"`
+	ResellerID    *uuid.UUID     `json:"reseller_id"`
+	ResellerName  *string        `json:"reseller_name"`
+	Count         int            `json:"count"`
+	Status        string         `json:"status"`
+	Counts        cardCountsView `json:"counts"`
+	CreatedBy     *uuid.UUID     `json:"created_by"`
+	CreatedAt     time.Time      `json:"created_at"`
+	SuspendedAt   *time.Time     `json:"suspended_at"`
+	SuspendReason *string        `json:"suspend_reason"`
+	RemovedAt     *time.Time     `json:"removed_at"`
+	RemoveReason  *string        `json:"remove_reason"`
+}
+
+func newCardBatchView(b *cards.Batch) cardBatchView {
+	return cardBatchView{ID: b.ID, Name: b.Name, PlanID: b.PlanID, PlanName: b.PlanName, PlanDays: b.PlanDays, ResellerID: b.ResellerID,
+		ResellerName: b.ResellerName, Count: b.Count, Status: string(b.Status),
+		Counts:    cardCountsView{NotActive: b.Counts.NotActive, Active: b.Counts.Active, Expired: b.Counts.Expired, Suspended: b.Counts.Suspended},
+		CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, SuspendedAt: b.SuspendedAt, SuspendReason: b.SuspendReason,
+		RemovedAt: b.RemovedAt, RemoveReason: b.RemoveReason}
+}
+
+func newCardBatchViews(list []*cards.Batch) []cardBatchView {
+	out := make([]cardBatchView, len(list))
+	for i, b := range list {
+		out[i] = newCardBatchView(b)
+	}
+	return out
+}
+
+type cardView struct {
+	ID                 uuid.UUID  `json:"id"`
+	Serial             int        `json:"serial"`
+	Hint               string     `json:"hint"`
+	BatchID            uuid.UUID  `json:"batch_id"`
+	BatchName          string     `json:"batch_name"`
+	ResellerID         *uuid.UUID `json:"reseller_id"`
+	Status             string     `json:"status"`
+	ActivatedAt        *time.Time `json:"activated_at"`
+	AccountID          *uuid.UUID `json:"account_id"`
+	SubscriptionID     *uuid.UUID `json:"subscription_id"`
+	SubscriptionEndsAt *time.Time `json:"subscription_ends_at"`
+	ResetCount         int        `json:"reset_count"`
+	RebindPending      bool       `json:"rebind_pending"`
+}
+
+func newCardViews(list []*cards.Card) []cardView {
+	out := make([]cardView, len(list))
+	for i, c := range list {
+		out[i] = cardView{ID: c.ID, Serial: c.Serial, Hint: c.Hint, BatchID: c.BatchID, BatchName: c.BatchName, ResellerID: c.ResellerID, Status: string(c.Status),
+			ActivatedAt: c.ActivatedAt, AccountID: c.AccountID, SubscriptionID: c.SubscriptionID, SubscriptionEndsAt: c.SubscriptionEndsAt,
+			ResetCount: c.ResetCount, RebindPending: c.RebindPending}
+	}
+	return out
+}
+
+// newCardExportView answers an export of a batch's unused cards.
+func newCardExportView(e *cards.Export) map[string]any {
+	list := make([]map[string]any, len(e.Cards))
+	for i, c := range e.Cards {
+		list[i] = map[string]any{"serial": c.Serial, "number": c.Number}
+	}
+	return map[string]any{"batch": newCardBatchView(e.Batch), "cards": list, "unavailable": e.Unavailable}
+}
+
+func newCardStatsView(s *cards.Stats) map[string]any {
+	return map[string]any{"batches": s.Batches, "cards": s.Cards, "not_active": s.NotActive, "active": s.Active,
+		"expired": s.Expired, "suspended": s.Suspended}
+}
+
+func newCardResetView(c *cards.Reset) map[string]any {
+	return map[string]any{"card_id": c.CardID, "hint": c.Hint, "user_id": c.UserID,
+		"reset_count": c.ResetCount, "devices_revoked": c.DevicesRevoked}
+}
+
+// newCardPurchaseView answers a batch creation: the numbers (once), and
+// for a reseller batch the wallet transaction and the balance before it.
+func newCardPurchaseView(b *cards.Batch, numbers []string, buy *reseller.CardPurchase) map[string]any {
+	v := map[string]any{"batch": newCardBatchView(b), "numbers": numbers}
+	if buy != nil {
+		v["transaction"] = newWalletTransactionView(buy.Transaction)
+		v["balance_before_minor"] = buy.BalanceBefore
+	}
+	return v
+}
+
+// --- query parsing ---------------------------------------------------------------------
+
+// issuer parses reseller_id: a reseller's UUID, or "staff" for batches no
+// reseller bought.
+func issuer(r *http.Request, fc *fieldCheck) cards.Issuer {
+	if r.URL.Query().Get("reseller_id") == "staff" {
+		return cards.Issuer{Staff: true}
+	}
+	return cards.Issuer{ResellerID: optionalUUID(r, "reseller_id", fc)}
+}
+
+func batchFilter(r *http.Request, fc *fieldCheck) cards.BatchFilter {
+	q := r.URL.Query().Get("q")
+	fc.optional("q", q, 100)
+	return cards.BatchFilter{Status: cards.BatchStatus(oneOf(r, "status", fc, "active", "suspended", "removed")), Query: q,
+		Before: beforeID(r, fc), Limit: listLimit(r, cards.MaxListed, fc)}
+}
+
+func cardFilter(r *http.Request, fc *fieldCheck) cards.CardFilter {
+	q := r.URL.Query().Get("q")
+	fc.optional("q", q, maxCardInput)
+	return cards.CardFilter{BatchID: optionalUUID(r, "batch_id", fc),
+		Status: cards.Status(oneOf(r, "status", fc, "not_active", "active", "expired", "suspended", "removed")), Query: q,
+		Serial: serialParam(r, fc), Before: beforeID(r, fc), Limit: listLimit(r, cards.MaxListed, fc)}
+}
+
+// serialParam parses serial: a card's serial in its batch (0: absent).
+func serialParam(r *http.Request, fc *fieldCheck) int {
+	raw := r.URL.Query().Get("serial")
+	if raw == "" {
+		return 0
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 || n > cards.MaxBatch {
+		*fc = append(*fc, httpx.FieldError{Field: "serial", Reason: "must be an integer between 1 and " + strconv.Itoa(cards.MaxBatch)})
+	}
+	return n
+}
+
+type cardBatchRequest struct {
+	Name       string `json:"name"`
+	PlanID     string `json:"plan_id"`
+	Count      int    `json:"count"`
+	ResellerID string `json:"reseller_id"`
+}
+
+func (b cardBatchRequest) parse(allowReseller bool) (planID, resellerID uuid.UUID, err error) {
+	var fc fieldCheck
+	fc.required("name", b.Name, 400)
+	planID = parseUUIDField(&fc, "plan_id", b.PlanID)
+	if b.ResellerID != "" {
+		if !allowReseller {
+			fc = append(fc, httpx.FieldError{Field: "reseller_id", Reason: "is not allowed here"})
+		} else {
+			resellerID = parseUUIDField(&fc, "reseller_id", b.ResellerID)
+		}
+	}
+	return planID, resellerID, fc.err()
+}
+
+type reasonRequest struct {
+	Reason string `json:"reason"`
+}
+
+func decodeReason(r *http.Request) (string, error) {
+	var req reasonRequest
+	if err := decode(r, &req); err != nil {
+		return "", err
+	}
+	var fc fieldCheck
+	fc.required("reason", req.Reason, 2000)
+	return req.Reason, fc.err()
+}
+
+// --- customer ----------------------------------------------------------------------------
+
+type cardActivationView struct {
+	Tokens       tokenView        `json:"tokens"`
+	Device       deviceView       `json:"device"`
+	Subscription subscriptionView `json:"subscription"`
+	// Rebound is true when a reset card was bound to this new device.
+	Rebound bool `json:"rebound"`
+}
+
+// activateCard is POST /api/v1/cards/activate: no account is needed. The
+// app sends the card number and its device (with the public key it
+// generated); the answer signs the device in.
+func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Code   string `json:"code"`
+		Device struct {
+			Name       string `json:"name"`
+			Platform   string `json:"platform"`
+			AppVersion string `json:"app_version"`
+			PublicKey  string `json:"public_key"`
+		} `json:"device"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("code", req.Code, maxCardInput)
+	fc.required("device.name", req.Device.Name, 256)
+	fc.required("device.platform", req.Device.Platform, 16)
+	fc.required("device.public_key", req.Device.PublicKey, 64)
+	fc.optional("device.app_version", req.Device.AppVersion, 64)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	a, err := h.Cards.Activate(r.Context(), req.Code, devices.Input{Name: req.Device.Name,
+		Platform: devices.Platform(req.Device.Platform), AppVersion: req.Device.AppVersion, PublicKey: req.Device.PublicKey})
+	if err != nil {
+		return err
+	}
+	status := http.StatusCreated
+	if a.Rebound {
+		status = http.StatusOK
+	}
+	v := cardActivationView{Tokens: newTokenView(a.Tokens, h.Now()), Device: newDeviceView(a.Device), Rebound: a.Rebound}
+	if a.Subscription != nil {
+		v.Subscription = newSubscriptionView(a.Subscription)
+	}
+	return writeData(w, r, status, v)
+}
+
+// redeemCard is POST /api/v1/cards/redeem: a signed-in account adds a
+// card's term (renewal).
+func (h *handlers) redeemCard(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("code", req.Code, maxCardInput)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	red, err := h.Cards.Redeem(r.Context(), p, req.Code)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, map[string]any{
+		"card_id": red.CardID, "created": red.Created, "subscription": newSubscriptionView(red.Subscription),
+	})
+}
+
+// --- admin ---------------------------------------------------------------------------------
+
+func (h *handlers) adminCardStats(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	iss := issuer(r, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	st, err := h.Cards.AdminStats(r.Context(), p, iss)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardStatsView(st))
+}
+
+func (h *handlers) adminListCardBatches(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := batchFilter(r, &fc)
+	f.Issuer = issuer(r, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Cards.AdminListBatches(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardBatchViews(list))
+}
+
+// adminCreateCardBatch is POST /api/v1/admin/card-batches. With
+// reseller_id the batch is the reseller's and its wholesale price is
+// debited from the reseller's wallet (resellers:write as well).
+func (h *handlers) adminCreateCardBatch(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req cardBatchRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	planID, resellerID, err := req.parse(true)
+	if err != nil {
+		return err
+	}
+	var v map[string]any
+	var id uuid.UUID
+	if resellerID != uuid.Nil {
+		buy, err := h.Reseller.IssueCards(r.Context(), p, resellerID, req.Name, planID, req.Count)
+		if err != nil {
+			return err
+		}
+		v, id = newCardPurchaseView(buy.Batch, buy.Numbers, buy), buy.Batch.ID
+	} else {
+		b, numbers, err := h.Cards.CreateBatch(r.Context(), p, cards.NewBatch{Name: req.Name, PlanID: planID, Count: req.Count})
+		if err != nil {
+			return err
+		}
+		v, id = newCardPurchaseView(b, numbers, nil), b.ID
+	}
+	w.Header().Set("Location", "/api/v1/admin/card-batches/"+id.String())
+	return writeData(w, r, http.StatusCreated, v)
+}
+
+func (h *handlers) adminGetCardBatch(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "batchID", "batch ID")
+	if err != nil {
+		return err
+	}
+	b, err := h.Cards.AdminGetBatch(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardBatchView(b))
+}
+
+// adminExportCards is POST /api/v1/admin/card-batches/{batchID}/export:
+// the numbers of the batch's unused cards (cards:write). POST, because it
+// is audited and rate limited; the response holds card numbers, so it is
+// not idempotent-cached.
+func (h *handlers) adminExportCards(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "batchID", "batch ID")
+	if err != nil {
+		return err
+	}
+	e, err := h.Cards.AdminExportUnused(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardExportView(e))
+}
+
+// adminCardBatchAction is suspend, reactivate or remove.
+func (h *handlers) adminCardBatchAction(action string) func(w http.ResponseWriter, r *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		p, err := principal(r)
+		if err != nil {
+			return err
+		}
+		id, err := uuidParam(r, "batchID", "batch ID")
+		if err != nil {
+			return err
+		}
+		reason, err := decodeReason(r)
+		if err != nil {
+			return err
+		}
+		var b *cards.Batch
+		switch action {
+		case "suspend":
+			b, err = h.Cards.SuspendBatch(r.Context(), p, id, reason)
+		case "reactivate":
+			b, err = h.Cards.ReactivateBatch(r.Context(), p, id, reason)
+		default:
+			b, err = h.Cards.RemoveBatch(r.Context(), p, id, reason)
+		}
+		if err != nil {
+			return err
+		}
+		return writeData(w, r, http.StatusOK, newCardBatchView(b))
+	}
+}
+
+func (h *handlers) adminListCards(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := cardFilter(r, &fc)
+	f.Issuer = issuer(r, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Cards.AdminListCards(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardViews(list))
+}
+
+type cardResetRequest struct {
+	Code   string `json:"code"`
+	Reason string `json:"reason"`
+}
+
+func (c *cardResetRequest) decode(r *http.Request, needCode bool) error {
+	if err := decode(r, c); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	if needCode {
+		fc.required("code", c.Code, maxCardInput)
+	} else if c.Code != "" {
+		fc = append(fc, httpx.FieldError{Field: "code", Reason: "is not allowed here"})
+	}
+	fc.required("reason", c.Reason, 2000)
+	return fc.err()
+}
+
+// adminResetCard is POST /api/v1/admin/cards/reset {code, reason}.
+func (h *handlers) adminResetCard(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req cardResetRequest
+	if err := req.decode(r, true); err != nil {
+		return err
+	}
+	res, err := h.Cards.AdminResetByNumber(r.Context(), p, req.Code, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardResetView(res))
+}
+
+// adminResetCardByID is POST /api/v1/admin/cards/{cardID}/reset {reason}.
+func (h *handlers) adminResetCardByID(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "cardID", "card ID")
+	if err != nil {
+		return err
+	}
+	var req cardResetRequest
+	if err := req.decode(r, false); err != nil {
+		return err
+	}
+	res, err := h.Cards.AdminResetByID(r.Context(), p, id, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardResetView(res))
+}
+
+// --- reseller ------------------------------------------------------------------------------
+
+func (h *handlers) resellerCardStats(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	st, err := h.Reseller.CardStats(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardStatsView(st))
+}
+
+func (h *handlers) resellerCardBatches(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := batchFilter(r, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Reseller.CardBatches(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardBatchViews(list))
+}
+
+func (h *handlers) resellerBuyCards(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req cardBatchRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	planID, _, err := req.parse(false)
+	if err != nil {
+		return err
+	}
+	buy, err := h.Reseller.BuyCards(r.Context(), p, req.Name, planID, req.Count)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusCreated, newCardPurchaseView(buy.Batch, buy.Numbers, buy))
+}
+
+func (h *handlers) resellerCardBatch(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "batchID", "batch ID")
+	if err != nil {
+		return err
+	}
+	b, err := h.Reseller.CardBatch(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardBatchView(b))
+}
+
+// resellerExportCards is POST /api/v1/reseller/card-batches/{batchID}/export.
+func (h *handlers) resellerExportCards(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "batchID", "batch ID")
+	if err != nil {
+		return err
+	}
+	e, err := h.Reseller.ExportCards(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardExportView(e))
+}
+
+func (h *handlers) resellerCards(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := cardFilter(r, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Reseller.Cards(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardViews(list))
+}
+
+// resellerResetCard is POST /api/v1/reseller/cards/reset {code, reason}.
+func (h *handlers) resellerResetCard(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req cardResetRequest
+	if err := req.decode(r, true); err != nil {
+		return err
+	}
+	res, err := h.Reseller.ResetCard(r.Context(), p, req.Code, uuid.Nil, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardResetView(res))
+}
+
+// resellerResetCardByID is POST /api/v1/reseller/cards/{cardID}/reset.
+func (h *handlers) resellerResetCardByID(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "cardID", "card ID")
+	if err != nil {
+		return err
+	}
+	var req cardResetRequest
+	if err := req.decode(r, false); err != nil {
+		return err
+	}
+	res, err := h.Reseller.ResetCard(r.Context(), p, "", id, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newCardResetView(res))
+}
+
+// --- e-mail sign-in codes --------------------------------------------------------------------
+
+// requestLoginCode is POST /api/v1/auth/email-code: 202 for every valid
+// address, registered or not.
+func (h *handlers) requestLoginCode(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("email", req.Email, 320)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	if err := h.Auth.RequestLoginCode(r.Context(), req.Email); err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusAccepted, map[string]any{
+		"message": "if this address can sign in with a code, a code is on its way",
+	})
+}
+
+// verifyLoginCode is POST /api/v1/auth/email-code/verify.
+func (h *handlers) verifyLoginCode(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Email string `json:"email"`
+		Code  string `json:"code"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("email", req.Email, 320)
+	fc.required("code", req.Code, maxCodeLength)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	pair, err := h.Auth.VerifyLoginCode(r.Context(), req.Email, req.Code)
+	if err != nil {
+		return err
+	}
+	return h.writeTokens(w, r, newTokenView(pair, h.Now()))
+}

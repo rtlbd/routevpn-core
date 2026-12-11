@@ -65,6 +65,7 @@ func (m *Mailer) Register(reg *queue.Registry) error {
 		KindSendVerificationEmail:   m.sendVerification,
 		KindSendResetEmail:          m.sendReset,
 		KindSendAccountExistsNotice: m.sendAccountExists,
+		KindSendLoginCode:           m.sendLoginCode,
 	} {
 		if err := reg.Register(kind, h); err != nil {
 			return err
@@ -92,6 +93,9 @@ func (m *Mailer) loadRecipient(ctx context.Context, id uuid.UUID) (*users.User, 
 	}
 	if u.Status != users.StatusActive && u.Status != users.StatusPendingVerification {
 		return nil, nil
+	}
+	if !users.Mailable(u.Email) {
+		return nil, nil // a card account (ADR-0031)
 	}
 	return u, nil
 }

@@ -1,0 +1,94 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"regexp"
+	"testing"
+)
+
+var (
+	cardNumber = regexp.MustCompile(`^\d{12}$`)
+	signInCode = regexp.MustCompile(`\b(\d{6})\b`)
+)
+
+func activate(t *testing.T, code string) apiResponse {
+	t.Helper()
+	return call(t, "POST", "/api/v1/cards/activate", "", map[string]any{"code": code,
+		"device": map[string]string{"name": "E2E phone", "platform": "android", "public_key": publicKey(t)}})
+}
+
+// TestScratchCardsAndEmailCodes covers ADR-0031 through Nginx: a card
+// activated without an account, bound to one device, reset and bound to a
+// new one, and a password-less sign-in with an e-mailed code.
+func TestScratchCardsAndEmailCodes(t *testing.T) {
+	adminToken, _ := adminSession(t)
+	plan := must(t, call(t, "POST", "/api/v1/admin/plans", adminToken, map[string]any{"code": "e2e-card-" + randomSuffix(),
+		"name": "E2E cards", "duration_days": 30, "device_limit": 3}), 201, "").data()
+	created := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": "E2E cards",
+		"plan_id": plan["id"], "count": 2}), 201, "").data()
+	batch := created["batch"].(map[string]any)
+	if batch["status"] != "active" || batch["plan_duration_days"].(float64) != 30 {
+		t.Fatalf("batch %v", batch)
+	}
+	codes := created["numbers"].([]any)
+	card, renewal := codes[0].(string), codes[1].(string)
+	if !cardNumber.MatchString(card) {
+		t.Fatalf("card number %q", card)
+	}
+
+	// Activation: no account needed; the term starts now.
+	first := must(t, activate(t, card), 201, "").data()
+	access := first["tokens"].(map[string]any)["access_token"].(string)
+	sub := first["subscription"].(map[string]any)
+	if first["rebound"] != false || sub["status"] != "active" {
+		t.Fatalf("activation %v", first)
+	}
+	must(t, call(t, "GET", "/api/v1/subscriptions/current", access, nil), 200, "")
+	// One device per card, whatever the plan allows.
+	must(t, call(t, "POST", "/api/v1/devices", access, map[string]string{"name": "Second", "platform": "ios",
+		"public_key": publicKey(t)}), 409, "device_limit_reached")
+	must(t, activate(t, card), 409, "card_in_use")
+	must(t, activate(t, "000000000000"), 422, "invalid_card")
+	must(t, activate(t, card[:4]+"-"+card[4:8]+"-"+card[8:]), 422, "invalid_card")
+
+	// The seller or support resets it: the old device is signed out, and
+	// the card works once more on a new device, on the same subscription.
+	must(t, call(t, "POST", "/api/v1/admin/cards/reset", adminToken, map[string]string{"code": card, "reason": "e2e lost phone"}), 200, "")
+	must(t, call(t, "GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+	again := must(t, activate(t, card), 200, "").data()
+	if again["rebound"] != true || again["subscription"].(map[string]any)["id"] != sub["id"] {
+		t.Fatalf("rebind %v", again)
+	}
+	access = again["tokens"].(map[string]any)["access_token"].(string)
+
+	// Renewal with a second card adds a term.
+	red := must(t, call(t, "POST", "/api/v1/cards/redeem", access, map[string]string{"code": renewal}), 200, "").data()
+	if red["created"] != false {
+		t.Fatalf("renewal %v", red)
+	}
+
+	// The card manager sees both cards active; suspending the batch keeps
+	// activated cards working.
+	if st := must(t, call(t, "GET", "/api/v1/admin/card-stats", adminToken, nil), 200, "").data(); st["active"].(float64) < 2 {
+		t.Fatalf("stats %v", st)
+	}
+	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+batch["id"].(string)+"/suspend", adminToken, map[string]string{"reason": "e2e"}), 200, "")
+	must(t, call(t, "GET", "/api/v1/subscriptions/current", access, nil), 200, "")
+
+	// E-mail sign-in code: no password; the first code creates the account.
+	email := uniqueEmail("e2e-code")
+	must(t, call(t, "POST", "/api/v1/auth/email-code", "", map[string]string{"email": email}), 202, "")
+	text := waitForMailText(t, email, "sign-in code")
+	m := signInCode.FindStringSubmatch(text)
+	if m == nil {
+		t.Fatalf("no code in %q", text)
+	}
+	wrong := []byte(m[1])
+	wrong[0] = '0' + (wrong[0]-'0'+1)%10
+	must(t, call(t, "POST", "/api/v1/auth/email-code/verify", "", map[string]string{"email": email, "code": string(wrong)}), 401, "invalid_login_code")
+	tokens := must(t, call(t, "POST", "/api/v1/auth/email-code/verify", "", map[string]string{"email": email, "code": m[1]}), 200, "").data()
+	if got := custEmail(t, tokens["access_token"].(string)); got != email {
+		t.Fatalf("signed in as %s, want %s", got, email)
+	}
+}

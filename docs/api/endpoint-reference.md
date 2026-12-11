@@ -835,7 +835,7 @@ terminal.
 
 | Transition | From | To | How |
 |---|---|---|---|
-| grant | — | `active` | `POST /admin/subscriptions` (Phase 3 has admin grants only; payments and vouchers follow in Phase 6) |
+| grant | — | `active` | `POST /admin/subscriptions` (Phase 3 has admin grants only; payments, scratch cards and resellers followed) |
 | extend | `active`, `suspended` | unchanged | `POST /admin/subscriptions/{id}/extend` |
 | suspend | `active` | `suspended` | `POST /admin/subscriptions/{id}/suspend` |
 | reactivate | `suspended` | `active`, or `expired` / `cancelled` if the period ended while suspended | `POST /admin/subscriptions/{id}/reactivate` |
@@ -2080,10 +2080,10 @@ Filters: `user_id`, `device_id`, `node_id`, `connection_id`, `open`
 (`true`/`false`), `limit` (at most 200). Session objects add `user_id` and
 `node_id`. Errors: 401, 403, 422.
 
-## Phase 6 — payments, vouchers, resellers, usage, notifications
+## Phase 6 — payments, resellers, usage, notifications
 
 Design: [payments.md](../modules/payments.md), [billing.md](../modules/billing.md),
-[vouchers.md](../modules/vouchers.md), [reseller.md](../modules/reseller.md),
+[cards.md](../modules/cards.md) (scratch cards, which replaced vouchers: see [Scratch cards](#scratch-cards-adr-0031-adr-0032)), [reseller.md](../modules/reseller.md),
 [usage.md](../modules/usage.md), [notifications.md](../modules/notifications.md),
 [ADR-0020](../architecture/architecture-decisions/0020-payment-provider-interface-and-ledgers.md).
 
@@ -2096,13 +2096,13 @@ Design: [payments.md](../modules/payments.md), [billing.md](../modules/billing.m
   Another account's record is `404`.
 - **Lists.** Lists are newest first, with `limit` (at most 200;
   notifications 100) and the `before` cursor:
-  - an ID for payments, invoices, voucher batches and notifications;
+  - an ID for payments, invoices, card batches, cards and notifications;
   - a numeric row ID for ledgers.
 - **Status codes in the `Idempotency-Key` column.** "yes" means the route
   stores responses for `Idempotency-Key`
   ([api-conventions.md](api-conventions.md#idempotency)). The
-  voucher batch creation routes **do not**, because their responses
-  contain the codes.
+  card batch creation routes **do not**, because their responses
+  contain the card numbers.
 
 ### Customer endpoints
 
@@ -2112,7 +2112,7 @@ Design: [payments.md](../modules/payments.md), [billing.md](../modules/billing.m
 | `GET /api/v1/payments`, `GET /api/v1/payments/{paymentID}` | 200 | — | — |
 | `GET /api/v1/invoices`, `GET /api/v1/invoices/{invoiceID}` | 200 invoices with their lines | — | — |
 | `GET /api/v1/transactions` | 200 own ledger rows | — | — |
-| `POST /api/v1/vouchers/redeem` | 200 redemption | yes | 10/hour/account and 30/hour/IP |
+| `POST /api/v1/cards/redeem` | 200 redemption | yes | 10/hour/account and 30/hour/IP |
 | `GET /api/v1/usage?from=&to=` | 200 current term and daily traffic | — | — |
 | `GET /api/v1/notifications` | 200 | — | — |
 | `PATCH /api/v1/notifications/{notificationID}` | 200 | — | — |
@@ -2169,29 +2169,13 @@ shown to customers.
 {"data":[{"id":1,"user_id":"01a21e92-44a1-724d-be7e-f4d07bc6a632","invoice_id":"01a21e92-44e3-78e2-b2f7-3ebdeaa27b52","payment_id":"01a21e92-44e7-749f-b477-44077580f4e2","kind":"payment","amount_minor":30000,"currency":"BDT","description":"Payment, invoice 1","actor_id":null,"created_at":"2026-11-27T19:53:52.097009Z"}],"meta":{"request_id":"01a21e92-44fb-79fc-9e31-59d917fef4fe"}}
 ```
 
-#### `POST /api/v1/vouchers/redeem` — redeem a voucher
+#### `POST /api/v1/cards/redeem` — redeem a scratch card
 
-Body: `{"code": "…"}`. Case, hyphens and spaces do not matter. The response
-has:
-- `created`: whether a new subscription was created, as opposed to an
-  extension;
-- `subscription`: the subscription;
-- `voucher_id`.
-
-Errors:
-- 401;
-- 409 `conflict`: the current subscription is for another plan;
-- **422 `invalid_voucher` for any unusable code**: unknown, malformed,
-  redeemed, revoked or expired;
-- 429.
-
-```json
-{"data":{"created":true,"subscription":{"id":"01a21e92-4591-7980-a558-f6cbb5befabc","status":"active","plan":{"id":"01a21e92-44d8-77a2-a936-e2b8deb59706","code":"month","name":"Month"},"duration_days":30,"device_limit":2,"bandwidth_limit_bytes":107374182400,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T19:53:52.271805Z","ends_at":"2026-12-27T19:53:52.271805Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T19:53:52.271805Z"},"voucher_id":"f88a5724-5711-4f72-8575-02ede15d6cab"},"meta":{"request_id":"01a21e92-458e-73c8-a070-7997100c7e16"}}
-```
-
-```json
-{"error":{"code":"invalid_voucher","message":"the voucher code is not valid","request_id":"01a21e92-4597-727f-8e3f-382804146112"}}
-```
+Body: `{"code": "431448376033"}` (exactly 12 digits). See
+[Scratch cards](#scratch-cards-adr-0031-adr-0032). The response has
+`created` (a new subscription, as opposed to an extension), `subscription`
+and `card_id`. Errors: 401; 409 `conflict` (the current subscription is for
+another plan); **422 `invalid_card` for any unusable number**; 429.
 
 #### `GET /api/v1/usage` — own traffic
 
@@ -2251,7 +2235,7 @@ The notification object has:
 | `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — |
 | `POST /api/v1/reseller/customers` `{email}` | 201 new invited customer (409 if the address exists; 50/hour) | yes |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes |
-| `GET /api/v1/reseller/voucher-batches`, `POST …` `{plan_id, count, expires_at, note?}` | 200 / 201 batch with `codes` and `transaction` | **no** |
+| Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | | |
 
 - **409 `insufficient_balance`:** the wallet cannot pay the wholesale price.
 - **409 `conflict`:** the customer has not accepted the invitation yet,
@@ -2261,7 +2245,7 @@ The notification object has:
 Sale:
 
 ```json
-{"data":{"created":true,"subscription":{"id":"01a21e92-4604-79e0-b048-4fae227814d0","status":"active","plan":{"id":"01a21e92-44d8-77a2-a936-e2b8deb59706","code":"month","name":"Month"},"duration_days":30,"device_limit":2,"bandwidth_limit_bytes":107374182400,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T19:53:52.386591Z","ends_at":"2026-12-27T19:53:52.386591Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T19:53:52.386591Z"},"transaction":{"id":2,"kind":"subscription","amount_minor":-20000,"balance_after":10000,"currency":"BDT","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","quantity":1,"unit_wholesale_minor":20000,"retail_minor":30000,"margin_minor":10000,"subscription_id":"01a21e92-4604-79e0-b048-4fae227814d0","customer_id":"01a21e92-45fd-72d3-8cfd-bd449491b61e","voucher_batch_id":null,"description":"Month for a customer","created_at":"2026-11-27T19:53:52.386591Z"}},"meta":{"request_id":"01a21e92-4601-77a8-86e4-d67a6fce2e78"}}
+{"data":{"created":true,"subscription":{"id":"01a21e92-4604-79e0-b048-4fae227814d0","status":"active","plan":{"id":"01a21e92-44d8-77a2-a936-e2b8deb59706","code":"month","name":"Month"},"duration_days":30,"device_limit":2,"bandwidth_limit_bytes":107374182400,"tier":"standard","allowed_regions":[],"starts_at":"2026-11-27T19:53:52.386591Z","ends_at":"2026-12-27T19:53:52.386591Z","cancel_at_period_end":false,"suspended_at":null,"ended_at":null,"end_reason":null,"created_at":"2026-11-27T19:53:52.386591Z"},"transaction":{"id":2,"kind":"subscription","amount_minor":-20000,"balance_after":10000,"currency":"BDT","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","quantity":1,"unit_wholesale_minor":20000,"retail_minor":30000,"margin_minor":10000,"subscription_id":"01a21e92-4604-79e0-b048-4fae227814d0","customer_id":"01a21e92-45fd-72d3-8cfd-bd449491b61e","card_batch_id":null,"description":"Month for a customer","created_at":"2026-11-27T19:53:52.386591Z"}},"meta":{"request_id":"01a21e92-4601-77a8-86e4-d67a6fce2e78"}}
 ```
 
 ```json
@@ -2279,10 +2263,7 @@ Sale:
 | `POST /api/v1/admin/payments/{paymentID}/refund` `{amount_minor, reason}` | `payments:refund` | 200. A `succeeded` payment is refunded in part or in full; a `review` payment is returned in full (`amount_minor` must equal the amount received) and becomes `returned`. | yes |
 | `GET /api/v1/admin/invoices?user_id=&status=`, `GET …/{invoiceID}` | `payments:read` | 200 | — |
 | `GET /api/v1/admin/transactions?user_id=` | `payments:read` | 200 | — |
-| `GET /api/v1/admin/voucher-batches?reseller_id=` | `vouchers:read` | 200 | — |
-| `GET /api/v1/admin/voucher-batches/{batchID}` | `vouchers:read` | 200 `{batch, vouchers}` (hints only, never codes) | — |
-| `POST /api/v1/admin/voucher-batches` `{plan_id, count, expires_at, note?}` | `vouchers:write` | 201 batch with `codes` (**shown once**) | **no** |
-| `POST /api/v1/admin/voucher-batches/{batchID}/revoke` `{reason}` | `vouchers:write` | 200 | — |
+| Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | `cards:read`, `cards:write` | | |
 | `GET /api/v1/admin/resellers`, `GET …/{resellerID}` | `resellers:read` | 200 | — |
 | `GET …/{resellerID}/transactions`, `…/plans`, `…/customers` | `resellers:read` | 200 | — |
 | `POST /api/v1/admin/resellers` `{user_id, name, currency}` | `resellers:write` | 201 | yes |
@@ -2310,17 +2291,45 @@ Manual payment (`POST /api/v1/admin/payments`):
 {"data":{"id":"01a21e92-44e7-749f-b477-44077580f4e2","invoice_id":"01a21e92-44e3-78e2-b2f7-3ebdeaa27b52","provider":"manual","amount_minor":30000,"currency":"BDT","status":"succeeded","checkout_url":null,"failure_reason":null,"refunded_minor":0,"created_at":"2026-11-27T19:53:52.097009Z","succeeded_at":"2026-11-27T19:53:52.097009Z","failed_at":null,"user_id":"01a21e92-44a1-724d-be7e-f4d07bc6a632","provider_ref":"BANK-2026-11-27-0042","review_reason":null,"received_minor":30000,"received_currency":"BDT","recorded_by":"01a21e92-441e-7266-b1f7-877ae7d339f8","updated_at":"2026-11-27T19:53:52.097009Z"},"meta":{"request_id":"01a21e92-44df-722d-a183-7cf21530ab09"}}
 ```
 
-Voucher batch (`POST /api/v1/admin/voucher-batches`):
-
-```json
-{"data":{"id":"01a21e92-450c-78ca-b530-5e5f78ec4d3d","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","reseller_id":null,"count":2,"available":2,"redeemed":0,"revoked":0,"expires_at":"2026-11-30T19:53:52Z","note":"promo","created_by":"01a21e92-441e-7266-b1f7-877ae7d339f8","created_at":"2026-11-27T19:53:52.139987Z","revoked_at":null,"codes":["0JTG4-CFEMD-308Y8-TPEPQ-TN2H5-0J","5C17G-A1WBF-X87ZA-S6Q8W-F6D2Z-KP"]},"meta":{"request_id":"01a21e92-450a-7dff-b07c-71dfae67a8c2"}}
-```
-
 Wallet credit (`POST /api/v1/admin/resellers/{id}/credit`):
 
 ```json
-{"data":{"id":1,"kind":"credit","amount_minor":30000,"balance_after":30000,"currency":"BDT","plan_id":null,"quantity":null,"unit_wholesale_minor":null,"retail_minor":null,"margin_minor":null,"subscription_id":null,"customer_id":null,"voucher_batch_id":null,"description":"Wallet credit: deposit","created_at":"2026-11-27T19:53:52.370387Z"},"meta":{"request_id":"01a21e92-45f1-72d8-937b-5e600807c1e1"}}
+{"data":{"id":1,"kind":"credit","amount_minor":30000,"balance_after":30000,"currency":"BDT","plan_id":null,"quantity":null,"unit_wholesale_minor":null,"retail_minor":null,"margin_minor":null,"subscription_id":null,"customer_id":null,"card_batch_id":null,"description":"Wallet credit: deposit","created_at":"2026-11-27T19:53:52.370387Z"},"meta":{"request_id":"01a21e92-45f1-72d8-937b-5e600807c1e1"}}
 ```
+
+## Scratch cards (ADR-0031, ADR-0032)
+
+Prepaid 12-digit card numbers (`431448376033`, no separators), activated
+from the app without an account and bound to one device. They replaced
+the legacy vouchers. Rules: [cards.md](../modules/cards.md).
+
+| Endpoint | Who | Success | Idempotency-Key |
+|---|---|---|---|
+| `POST /api/v1/cards/activate` `{code, device}` | anyone (10/hour/IP) | 201 `{tokens, device, subscription, rebound: false}`; 200 with `rebound: true` after a reset | **no** (holds tokens) |
+| `POST /api/v1/cards/redeem` `{code}` | signed in | 200 `{card_id, created, subscription}` | yes |
+| `GET /api/v1/admin/card-stats?reseller_id=` | `cards:read` | 200 `{batches, cards, not_active, active, expired, suspended}` | — |
+| `GET /api/v1/admin/card-batches?reseller_id=&status=&q=` | `cards:read` | 200 batches with `counts` | — |
+| `POST /api/v1/admin/card-batches` `{name, plan_id, count, reseller_id?}` | `cards:write` (+ `resellers:write` with `reseller_id`) | 201 `{batch, numbers}` (+ `balance_before_minor`, `transaction` for a reseller) (numbers in serial order) | **no** |
+| `POST /api/v1/admin/card-batches/{batchID}/export` | `cards:write` (30/hour) | 200 `{batch, cards: [{serial, number}], unavailable}`: unused cards only, audited | — |
+| `GET /api/v1/admin/card-batches/{batchID}` | `cards:read` | 200 | — |
+| `POST …/{batchID}/suspend`, `…/reactivate`, `…/remove` `{reason}` | `cards:write` | 200 the batch; 409 in the wrong state | — |
+| `GET /api/v1/admin/cards?reseller_id=&batch_id=&status=&q=&serial=` | `cards:read` | 200 cards (last 4 digits, state, activation, subscription) | — |
+| `POST /api/v1/admin/cards/reset` `{code, reason}`, `POST …/cards/{cardID}/reset` `{reason}` | `cards:write` | 200 `{card_id, hint, user_id, reset_count, devices_revoked}` | — |
+| `GET /api/v1/reseller/card-stats`, `…/card-batches[/{batchID}]`, `…/cards` | reseller (own batches) | 200 | — |
+| `POST /api/v1/reseller/card-batches` `{name, plan_id, count}` | reseller | 201 `{batch, numbers, balance_before_minor, transaction}` | **no** |
+| `POST /api/v1/reseller/card-batches/{batchID}/export` | active reseller (own batches, 30/hour) | 200 as the admin export | — |
+| `POST /api/v1/reseller/cards/reset`, `…/cards/{cardID}/reset` | reseller (own batches) | 200 | — |
+
+Card `status`: `not_active`, `active`, `expired`, `suspended`, `removed`.
+Batch `status`: `active`, `suspended`, `removed`. `reseller_id` filters by
+a reseller's UUID or `staff`. `q` on cards is the full number or its last
+1-4 digits, and `serial` the serial printed on a card; `q` on batches is part
+of the name.
+
+Errors: `422 invalid_card` (any unusable number), `409 card_in_use` (bound
+to another device), `409 insufficient_balance`, `404` (unknown batch or a
+card outside the caller's batches), `409 conflict` (batch state, a card an
+e-mail account redeemed).
 
 ## Phase 8 — engines, IPv6 and tiers
 
@@ -2507,8 +2516,8 @@ request and response examples here when implemented. The Phase 2 prefixes
 device part of `/api/v1/admin/`), the Phase 4 prefix (`/api/v1/admin/nodes`)
 the Phase 5 endpoints (`/api/v1/vpn/…`, `/api/v1/admin/peers`,
 `/api/v1/admin/vpn-sessions`, a node's `ip-pool` and `reconcile`) and the
-Phase 6 endpoints (payments, invoices, transactions, vouchers, the reseller
-API, usage, notifications and their admin surfaces) and the Phase 8
+Phase 6 endpoints (payments, invoices, transactions, the reseller
+API, usage, notifications and their admin surfaces), the scratch card endpoints and the Phase 8
 engine pool endpoints are documented above. There is no `/api/v1/users/`
 prefix: the caller's account is `/api/v1/profile`, other accounts are
 under `/api/v1/admin/users`.
