@@ -1,7 +1,7 @@
 # Security Checklist
 
 Use this for every pull request, and fully before each release. Items marked
-✅ are enforced by code or tests as of Phase 1.
+✅ are enforced by code or tests (Phases 1–8 are implemented).
 
 ## Every change
 
@@ -16,7 +16,7 @@ Use this for every pull request, and fully before each release. Items marked
 - [ ] New dependencies are justified, maintained and pinned. govulncheck is clean.
 - [ ] Docs updated (threat model if a boundary changed)
 
-## Platform (Phase 1)
+## Platform
 
 - ✅ Containers run as non-root, read-only, with capabilities dropped and `no-new-privileges`
 - ✅ Distroless runtime image, Trivy scan in CI (fails on fixable HIGH/CRITICAL)

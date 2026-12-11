@@ -1,3 +1,4 @@
+import * as D from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { ChevronDown, Menu as MenuIcon, X, type LucideIcon } from "lucide-react";
@@ -25,9 +26,18 @@ type Area = "app" | "reseller" | "admin";
  * full menu, and a bottom tab bar for the most used pages (thumb reach).
  */
 export function Shell({ area, nav }: { area: Area; nav: NavItem[] }) {
+  const { t } = useTranslation();
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
   useEffect(() => setDrawer(false), [path]);
+  // The drawer is a modal dialog on phones only. Close it when the window
+  // grows to the sidebar layout, or it would stay modal while hidden.
+  useEffect(() => {
+    const wide = matchMedia("(min-width: 48rem)");
+    const close = () => wide.matches && setDrawer(false);
+    wide.addEventListener("change", close);
+    return () => wide.removeEventListener("change", close);
+  }, []);
   const tabs = nav.filter((n) => n.tab).slice(0, 5);
 
   return (
@@ -37,37 +47,43 @@ export function Shell({ area, nav }: { area: Area; nav: NavItem[] }) {
           <Logo />
         </div>
         <AreaSwitch area={area} />
-        <NavList nav={nav} path={path} />
+        <nav aria-label={t("nav.main")} className="min-h-0 overflow-y-auto">
+          <NavList nav={nav} path={path} />
+        </nav>
         <div className="mt-auto border-t border-line p-2">
           <AccountMenu />
         </div>
       </aside>
 
-      <header className="sticky top-0 z-30 flex h-13 items-center justify-between border-b border-line bg-surface/95 px-3 backdrop-blur md:hidden">
-        <button type="button" className="rounded p-2 -ml-1 hover:bg-surface-2" onClick={() => setDrawer(true)} aria-label="Menu">
-          <MenuIcon size={20} />
-        </button>
-        <Logo />
-        <AccountMenu compact />
-      </header>
-
-      {drawer && (
-        <div className="fixed inset-0 z-40 md:hidden">
-          <div className="absolute inset-0 bg-black/40" onClick={() => setDrawer(false)} />
-          <nav className="absolute inset-y-0 left-0 flex w-[82%] max-w-xs flex-col bg-surface shadow-xl">
+      {/* The trigger sets aria-expanded/aria-controls and gets focus back on close. */}
+      <D.Root open={drawer} onOpenChange={setDrawer}>
+        <header className="sticky top-0 z-30 flex h-13 items-center justify-between border-b border-line bg-surface/95 px-3 backdrop-blur md:hidden">
+          <D.Trigger className="rounded p-2 -ml-1 hover:bg-surface-2" aria-label={t("nav.openMenu")}>
+            <MenuIcon size={20} aria-hidden />
+          </D.Trigger>
+          <Logo />
+          <AccountMenu compact />
+        </header>
+        <D.Portal>
+          <D.Overlay className="fixed inset-0 z-40 bg-black/40 md:hidden" />
+          <D.Content
+            aria-describedby={undefined}
+            className="fixed inset-y-0 left-0 z-50 flex w-[82%] max-w-xs flex-col bg-surface shadow-xl focus:outline-none md:hidden"
+          >
+            <D.Title className="sr-only">{t("nav.main")}</D.Title>
             <div className="flex h-13 items-center justify-between border-b border-line px-3">
               <Logo />
-              <button type="button" className="rounded p-2 hover:bg-surface-2" onClick={() => setDrawer(false)} aria-label="Close">
-                <X size={20} />
-              </button>
+              <D.Close className="rounded p-2 hover:bg-surface-2" aria-label={t("common.close")}>
+                <X size={20} aria-hidden />
+              </D.Close>
             </div>
             <AreaSwitch area={area} />
-            <div className="overflow-y-auto">
+            <nav aria-label={t("nav.main")} className="overflow-y-auto">
               <NavList nav={nav} path={path} />
-            </div>
-          </nav>
-        </div>
-      )}
+            </nav>
+          </D.Content>
+        </D.Portal>
+      </D.Root>
 
       <main className={cx("min-w-0 px-4 pt-5 pb-8 sm:px-6 md:px-8 md:pt-7", tabs.length > 0 && "pb-24 md:pb-8")}>
         <div className="mx-auto max-w-6xl">
@@ -76,7 +92,7 @@ export function Shell({ area, nav }: { area: Area; nav: NavItem[] }) {
       </main>
 
       {tabs.length > 0 && (
-        <nav className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface safe-bottom md:hidden">
+        <nav aria-label={t("nav.tabs")} className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface safe-bottom md:hidden">
           <ul className="grid" style={{ gridTemplateColumns: `repeat(${tabs.length}, 1fr)` }}>
             {tabs.map((n) => {
               const active = isActive(path, n);

@@ -91,7 +91,12 @@ func TestEnsureAppLogin(t *testing.T) {
 		if tc.role == "routevpn_t_member" || tc.role == "routevpn_t_owner" {
 			continue // not privileged as such, only not an application role
 		}
-		u, _ := url.Parse(dbtest.AdminURL(t)) // the test database admits only routevpn_app
+		// The maintenance database: test databases admit only routevpn_app,
+		// and so does the admin URL's database once a dev stack has migrated
+		// it (00020 revokes CONNECT from PUBLIC). These roles are privileged
+		// by global attributes, so any database shows it.
+		u, _ := url.Parse(dbtest.AdminURL(t))
+		u.Path = "/postgres"
 		u.User = url.UserPassword(tc.role, "routevpn-t-password-0123")
 		c, err := pgx.Connect(ctx, u.String())
 		if err != nil {

@@ -131,6 +131,9 @@ func (s *Service) SetupToken(ctx context.Context, actor *authctx.Principal, node
 		if err != nil {
 			return err
 		}
+		if n.DecommissionedAt != nil {
+			return ErrDecommissioned
+		}
 		if out.Pool, err = ipam.Get(ctx, tx, nodeID, DefaultEngineID, ipam.IPv4, false); err != nil {
 			return err
 		}
@@ -196,6 +199,9 @@ func (s *Service) RequestProbe(ctx context.Context, actor *authctx.Principal, no
 		if err != nil {
 			return err
 		}
+		if n.DecommissionedAt != nil {
+			return ErrDecommissioned
+		}
 		if n.EnrolmentStatus != EnrolmentEnrolled {
 			return ErrNotEnrolled
 		}
@@ -241,7 +247,7 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness t
 		JOIN vpn_node_status s ON s.node_id = n.id
 		LEFT JOIN ip_pools p4 ON p4.node_id = n.id AND p4.engine_id = 'default' AND p4.family = 4
 		LEFT JOIN ip_pools p6 ON p6.node_id = n.id AND p6.engine_id = 'default' AND p6.family = 6
-		WHERE n.enrolment_status = 'enrolled' AND (
+		WHERE n.enrolment_status = 'enrolled' AND n.decommissioned_at IS NULL AND (
 		      s.probe_requested_at IS NOT NULL
 		   OR (n.auto_enable AND n.admin_state = 'disabled' AND s.health = 'healthy'
 		       AND COALESCE(s.stream_seen_at > now() - make_interval(secs => $2), false)
@@ -337,7 +343,7 @@ func (s *Service) RecordProbe(ctx context.Context, nodeID uuid.UUID, o ProbeOutc
 			WHERE node_id = $1`, nodeID, o.OK, o.Stage, errText, ms, failures, next, o.StartedAt); err != nil {
 			return err
 		}
-		if !o.OK || !n.AutoEnable || n.AdminState != StateDisabled || n.EnrolmentStatus != EnrolmentEnrolled {
+		if !o.OK || !n.AutoEnable || n.AdminState != StateDisabled || n.EnrolmentStatus != EnrolmentEnrolled || n.DecommissionedAt != nil {
 			return nil
 		}
 		if _, err := tx.Exec(ctx, `

@@ -45,6 +45,8 @@ export default function Wallet() {
           <DataTable
             rows={plans.data}
             loading={plans.isLoading}
+            error={plans.error}
+            onRetry={() => void plans.refetch()}
             rowKey={(p) => p.plan_id}
             columns={[
               {
@@ -68,6 +70,8 @@ export default function Wallet() {
           <DataTable
             rows={ledger.rows}
             loading={ledger.isLoading}
+            error={ledger.error}
+            onRetry={() => void ledger.refetch()}
             rowKey={(x) => String(x.id)}
             columns={[
               {

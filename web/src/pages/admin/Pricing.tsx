@@ -130,6 +130,8 @@ export default function Pricing() {
         <DataTable
           rows={rows}
           loading={plans.isLoading}
+          error={plans.error}
+          onRetry={() => void plans.refetch()}
           rowKey={(p) => p.id}
           columns={[
             {

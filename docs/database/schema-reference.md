@@ -1998,3 +1998,46 @@ Index: `card_batches_pending_idx` (`id` where pending and not removed). The
 `cards:write` description now names approval. Rolling back removes batches
 still pending (`removed_at`, reason "pending approval when migration 00032
 was rolled back"), so none becomes usable without approval.
+
+## 00033_node_decommission
+
+File: `migrations/00033_node_decommission.sql`. Design:
+[nodes.md](../modules/nodes.md#decommissioning).
+
+### `vpn_nodes` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `decommissioned_at` | timestamptz | yes | | Set when the node was retired for good with `POST /admin/nodes/{id}/decommission`; never cleared. The row is kept: peers, sessions, the usage ledger and the audit log refer to it (all `ON DELETE RESTRICT`). |
+| `decommissioned_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** (`vpn_nodes_decommissioned_by_fkey`): the administrator |
+| `decommission_reason` | text | yes | | 1–500 characters, required with `decommissioned_at` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_nodes_decommission_consistency` | `decommissioned_at` and `decommission_reason` are set together; `decommissioned_by` only with them |
+| `vpn_nodes_decommission_reason_length` | 1–500 characters |
+| `vpn_nodes_decommissioned_disabled` | a decommissioned node is `disabled` without `auto_enable`, so nothing (an older binary included) can enable it again |
+
+Index: `vpn_nodes_decommissioned_by_idx` (`decommissioned_by` where set).
+
+### `vpn_peers` (changed)
+
+`vpn_peers_revoke_reason_valid` also accepts `node_decommissioned`: a peer
+that was `provisioning` or `active` when its node was decommissioned (the
+Core marks it `revoked` itself; a peer already `revoking` keeps its
+reason).
+
+### `vpn_node_certificates` (changed)
+
+`vpn_node_certificates_revoked_reason_valid` also accepts `decommissioned`:
+the certificates revoked when the node was decommissioned (`revoked_by` is
+the administrator).
+
+No new table: the columns inherit `routevpn_app`'s row privileges on
+`vpn_nodes` (00020).
+
+**Down** refuses (raises an exception) while a decommissioned node, a peer
+revoked as `node_decommissioned` or a certificate revoked as
+`decommissioned` exists; the earlier schema could not keep such a node out
+of service. Otherwise it restores the earlier CHECKs and drops the columns,
+constraints and index.

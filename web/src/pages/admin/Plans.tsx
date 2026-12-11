@@ -21,6 +21,8 @@ export default function Plans() {
         <DataTable
           rows={plans.data}
           loading={plans.isLoading}
+          error={plans.error}
+          onRetry={() => void plans.refetch()}
           rowKey={(p) => p.id}
           onRowClick={can("plans:write") ? setEdit : undefined}
           columns={[
@@ -28,6 +30,7 @@ export default function Plans() {
               key: "name",
               header: t("overview.plan"),
               primary: true,
+              sort: (p) => p.name,
               cell: (p) => (
                 <span className="flex flex-col">
                   <span className="flex items-center gap-2 font-medium">
@@ -38,13 +41,13 @@ export default function Plans() {
                 </span>
               ),
             },
-            { key: "d", header: t("adminPlans.term"), cell: (p) => t("plans.days", { count: p.duration_days }) },
-            { key: "dev", header: t("overview.devices"), numeric: true, cell: (p) => p.device_limit },
-            { key: "data", header: t("admin.data"), numeric: true, cell: (p) => (p.bandwidth_limit_bytes ? bytes(p.bandwidth_limit_bytes) : "∞") },
-            { key: "tier", header: t("adminPlans.tier"), cell: (p) => p.tier },
+            { key: "d", header: t("adminPlans.term"), sort: (p) => p.duration_days, cell: (p) => t("plans.days", { count: p.duration_days }) },
+            { key: "dev", header: t("overview.devices"), numeric: true, sort: (p) => p.device_limit, cell: (p) => p.device_limit },
+            { key: "data", header: t("admin.data"), numeric: true, sort: (p) => p.bandwidth_limit_bytes ?? Number.MAX_SAFE_INTEGER, cell: (p) => (p.bandwidth_limit_bytes ? bytes(p.bandwidth_limit_bytes) : "∞") },
+            { key: "tier", header: t("adminPlans.tier"), sort: (p) => p.tier, cell: (p) => p.tier },
             { key: "price", header: t("adminPlans.price"), numeric: true, cell: (p) => p.prices.map((x) => money(x.amount_minor, x.currency)).join(" · ") || "—" },
             { key: "rprice", header: t("adminPlans.resellerPrice"), numeric: true, cell: (p) => p.reseller_prices.map((x) => money(x.wholesale_minor, x.currency)).join(" · ") || "—" },
-            { key: "s", header: t("common.status"), cell: (p) => <Status value={p.status} /> },
+            { key: "s", header: t("common.status"), sort: (p) => p.status, cell: (p) => <Status value={p.status} /> },
           ]}
           empty={<Empty title={t("plans.none")} />}
         />

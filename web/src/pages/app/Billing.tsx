@@ -22,6 +22,8 @@ export default function Billing() {
           <DataTable
             rows={invoices.rows}
             loading={invoices.isLoading}
+            error={invoices.error}
+            onRetry={() => void invoices.refetch()}
             rowKey={(i) => i.id}
             onRowClick={setOpen}
             columns={[
@@ -39,6 +41,8 @@ export default function Billing() {
           <DataTable
             rows={subs.data}
             loading={subs.isLoading}
+            error={subs.error}
+            onRetry={() => void subs.refetch()}
             rowKey={(s) => s.id}
             columns={[
               { key: "plan", header: t("overview.plan"), primary: true, cell: (s) => s.plan.name },

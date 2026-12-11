@@ -42,6 +42,8 @@ export default function Customers() {
         <DataTable
           rows={rows}
           loading={list.isLoading}
+          error={list.error}
+          onRetry={() => void list.refetch()}
           rowKey={(c) => c.user_id}
           onRowClick={(c) => void navigate({ to: "/reseller/customers/$userId", params: { userId: c.user_id } })}
           columns={[

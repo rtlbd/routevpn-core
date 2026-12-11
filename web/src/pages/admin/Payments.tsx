@@ -1,20 +1,24 @@
-import { useState } from "react";
+import { getRouteApi } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { date, money } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
+import { PAYMENT_STATUSES, PAYMENT_TABS, validatePaymentsSearch } from "@/lib/search";
 import { DataTable, Empty, LoadMore, PageHeader, Panel, Select } from "@/ui";
 import { Status } from "../status";
 import { PaymentTable } from "./User";
 
-const STATUSES = ["review", "pending", "succeeded", "failed", "refunded", "returned"] as const;
+const route = getRouteApi("/authed/admin/payments");
 
 export default function Payments() {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<string>("");
-  const [tab, setTab] = useState<"payments" | "invoices">("payments");
+  const search = route.useSearch();
+  const setSearch = route.useNavigate();
+  const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validatePaymentsSearch({ ...prev, ...patch }), replace: true });
+  const status = search.status ?? "";
+  const tab = search.tab ?? "payments";
   const payments = useBeforePages<Schemas["Payment"], string>(["admin", "payments", status], (before, limit) =>
-    unwrap(api.GET("/api/v1/admin/payments", { params: { query: { before, limit, ...(status ? { status: status as (typeof STATUSES)[number] } : {}) } } })).then((r) => r.data),
+    unwrap(api.GET("/api/v1/admin/payments", { params: { query: { before, limit, ...(search.status ? { status: search.status } : {}) } } })).then((r) => r.data),
   );
   const invoices = useBeforePages<Schemas["Invoice"], string>(
     ["admin", "invoices"],
@@ -26,8 +30,8 @@ export default function Payments() {
     <>
       <PageHeader title={t("nav.payments")} description={t("adminPay.lead")} />
       <div className="mb-3 inline-flex rounded-[var(--radius)] border border-line bg-surface p-0.5" role="tablist">
-        {(["payments", "invoices"] as const).map((x) => (
-          <button key={x} type="button" role="tab" aria-selected={tab === x} onClick={() => setTab(x)}
+        {PAYMENT_TABS.map((x) => (
+          <button key={x} type="button" role="tab" aria-selected={tab === x} onClick={() => update({ tab: x })}
             className={`rounded-[var(--radius-sm)] px-3 py-1.5 text-sm ${tab === x ? "bg-ink text-bg" : "text-muted hover:text-ink"}`}>
             {t(`adminPay.${x}`)}
           </button>
@@ -37,9 +41,9 @@ export default function Payments() {
         <Panel
           flush
           actions={
-            <Select value={status} onChange={(e) => setStatus(e.target.value)} className="h-9 w-auto" aria-label={t("common.status")}>
+            <Select value={status} onChange={(e) => update({ status: e.target.value })} className="h-9 w-auto" aria-label={t("common.status")}>
               <option value="">{t("admin.anyStatus")}</option>
-              {STATUSES.map((s) => (
+              {PAYMENT_STATUSES.map((s) => (
                 <option key={s} value={s}>
                   {t(`status.${s}`)}
                 </option>
@@ -47,7 +51,7 @@ export default function Payments() {
             </Select>
           }
         >
-          <PaymentTable rows={payments.rows} loading={payments.isLoading} invalidate={[["admin", "payments"]]} />
+          <PaymentTable rows={payments.rows} loading={payments.isLoading} error={payments.error} onRetry={() => void payments.refetch()} invalidate={[["admin", "payments"]]} />
           <LoadMore hasMore={!!payments.hasNextPage} loading={payments.isFetchingNextPage} onClick={() => void payments.fetchNextPage()} />
         </Panel>
       ) : (
@@ -55,6 +59,8 @@ export default function Payments() {
           <DataTable
             rows={invoices.rows}
             loading={invoices.isLoading}
+            error={invoices.error}
+            onRetry={() => void invoices.refetch()}
             rowKey={(i) => i.id}
             columns={[
               { key: "no", header: t("billing.number"), primary: true, cell: (i) => <span className="num font-mono">#{i.number}</span> },

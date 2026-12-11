@@ -136,7 +136,7 @@ func issuer(r *http.Request, fc *fieldCheck) cards.Issuer {
 func batchFilter(r *http.Request, fc *fieldCheck) cards.BatchFilter {
 	q := r.URL.Query().Get("q")
 	fc.optional("q", q, 100)
-	return cards.BatchFilter{Status: cards.BatchStatus(oneOf(r, "status", fc, "active", "suspended", "removed")), Query: q,
+	return cards.BatchFilter{Status: cards.BatchStatus(oneOf(r, "status", fc, "pending", "active", "suspended", "removed")), Query: q,
 		Before: beforeID(r, fc), Limit: listLimit(r, cards.MaxListed, fc)}
 }
 
@@ -144,7 +144,7 @@ func cardFilter(r *http.Request, fc *fieldCheck) cards.CardFilter {
 	q := r.URL.Query().Get("q")
 	fc.optional("q", q, maxCardInput)
 	return cards.CardFilter{BatchID: optionalUUID(r, "batch_id", fc),
-		Status: cards.Status(oneOf(r, "status", fc, "not_active", "active", "expired", "suspended", "removed")), Query: q,
+		Status: cards.Status(oneOf(r, "status", fc, "not_active", "active", "expired", "pending", "suspended", "removed")), Query: q,
 		Serial: serialParam(r, fc), Before: beforeID(r, fc), Limit: listLimit(r, cards.MaxListed, fc)}
 }
 

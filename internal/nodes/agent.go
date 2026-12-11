@@ -54,6 +54,7 @@ const (
 	AuthExpired            = "expired"
 	AuthIdentityMismatch   = "identity_mismatch"
 	AuthNoIdentity         = "no_node_identity"
+	AuthDecommissioned     = "node_decommissioned"
 )
 
 // --- enrolment tokens ---------------------------------------------------------
@@ -90,6 +91,9 @@ func (s *Service) IssueEnrolmentToken(ctx context.Context, actor *authctx.Princi
 		n, err := get(ctx, tx, nodeID, true)
 		if err != nil {
 			return err
+		}
+		if n.DecommissionedAt != nil {
+			return ErrDecommissioned
 		}
 		out, err = issueToken(ctx, tx, actor, n)
 		return err
@@ -267,6 +271,9 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*Enrolment, e
 			return err
 		}
 		switch {
+		case n.DecommissionedAt != nil:
+			// Its tokens were revoked with it; checked anyway.
+			rejected = "decommissioned"
 		case used:
 			rejected = "used"
 		case revoked:
@@ -382,11 +389,12 @@ func (s *Service) Authenticate(ctx context.Context, leaf *x509.Certificate) (*Id
 	}
 	fp := pki.CertFingerprint(leaf.Raw)
 	var id Identity
-	var revoked, expired bool
+	var revoked, expired, decommissioned bool
 	err = s.pool.QueryRow(ctx, `
-		SELECT id, node_id, not_before, not_after, revoked_at IS NOT NULL, not_after <= now()
-		FROM vpn_node_certificates WHERE fingerprint = $1`, fp[:]).
-		Scan(&id.CertificateID, &id.NodeID, &id.NotBefore, &id.NotAfter, &revoked, &expired)
+		SELECT c.id, c.node_id, c.not_before, c.not_after, c.revoked_at IS NOT NULL, c.not_after <= now(),
+		       n.decommissioned_at IS NOT NULL
+		FROM vpn_node_certificates c JOIN vpn_nodes n ON n.id = c.node_id WHERE c.fingerprint = $1`, fp[:]).
+		Scan(&id.CertificateID, &id.NodeID, &id.NotBefore, &id.NotAfter, &revoked, &expired, &decommissioned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fail(AuthUnknownCertificate)
 	}
@@ -405,6 +413,10 @@ func (s *Service) Authenticate(ctx context.Context, leaf *x509.Certificate) (*Id
 		s.log.ErrorContext(ctx, "node certificate names another node", slog.String("node_id", id.NodeID.String()),
 			slog.String("certificate_node_id", sanNode.String()))
 		return fail(AuthIdentityMismatch)
+	}
+	if decommissioned {
+		// Its certificates were revoked with it; checked anyway.
+		return fail(AuthDecommissioned)
 	}
 	if revoked {
 		return fail(AuthRevoked)

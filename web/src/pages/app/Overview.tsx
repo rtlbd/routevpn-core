@@ -85,7 +85,7 @@ export default function Overview() {
 
       <div className="mt-5 grid gap-5 lg:grid-cols-[3fr_2fr]">
         <Panel title={t("overview.traffic30")}>
-          <UsageChart days={usage.data?.daily} loading={usage.isLoading} />
+          <UsageChart days={usage.data?.daily} loading={usage.isLoading} error={usage.error} onRetry={() => void usage.refetch()} />
         </Panel>
         <Panel
           title={t("nav.devices")}
@@ -101,6 +101,8 @@ export default function Overview() {
           <DataTable
             rows={devices.data?.slice(0, 5)}
             loading={devices.isLoading}
+            error={devices.error}
+            onRetry={() => void devices.refetch()}
             rowKey={(d) => d.id}
             columns={[
               { key: "name", header: t("devices.name"), cell: (d) => d.name, primary: true },

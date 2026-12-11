@@ -67,9 +67,14 @@ type nodeView struct {
 	// connection probe (ADR-0030).
 	AutoEnable bool          `json:"auto_enable"`
 	Probe      nodeProbeView `json:"probe"`
-	CreatedBy  *uuid.UUID    `json:"created_by"`
-	CreatedAt  time.Time     `json:"created_at"`
-	UpdatedAt  time.Time     `json:"updated_at"`
+	// DecommissionedAt is set once the node was retired for good, with the
+	// administrator and the reason.
+	DecommissionedAt   *time.Time `json:"decommissioned_at"`
+	DecommissionedBy   *uuid.UUID `json:"decommissioned_by"`
+	DecommissionReason *string    `json:"decommission_reason"`
+	CreatedBy          *uuid.UUID `json:"created_by"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 // nodeProbeView is the state of the node's connection probe.
@@ -105,6 +110,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
 		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n.Status.Probe),
+		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {
 		hv := newHeartbeatView(*n.Latest)
@@ -228,9 +234,17 @@ func (h *handlers) adminListNodes(w http.ResponseWriter, r *http.Request) error 
 		return err
 	}
 	q := r.URL.Query()
-	list, err := h.Nodes.AdminList(r.Context(), p, nodes.Filter{
+	f := nodes.Filter{
 		AdminState: nodes.AdminState(q.Get("admin_state")), Health: nodes.Health(q.Get("health")), RegionCode: q.Get("region_code"),
-	})
+	}
+	switch q.Get("include_decommissioned") {
+	case "", "false":
+	case "true":
+		f.IncludeDecommissioned = true
+	default:
+		return httpx.ErrValidation(httpx.FieldError{Field: "include_decommissioned", Reason: "must be true or false"})
+	}
+	list, err := h.Nodes.AdminList(r.Context(), p, f)
 	if err != nil {
 		return err
 	}
@@ -342,6 +356,34 @@ func (h *handlers) adminNodeState(state nodes.AdminState) func(http.ResponseWrit
 		}
 		return writeData(w, r, http.StatusOK, newNodeView(n))
 	}
+}
+
+// adminDecommissionNode retires a node for good (nodes.Service.Decommission).
+func (h *handlers) adminDecommissionNode(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("reason", req.Reason, maxReasonLength*4)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	n, err := h.Nodes.Decommission(r.Context(), p, id, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newNodeView(n))
 }
 
 func (h *handlers) adminIssueEnrolmentToken(w http.ResponseWriter, r *http.Request) error {

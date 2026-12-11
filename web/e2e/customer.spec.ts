@@ -56,6 +56,26 @@ test("a customer registers, confirms the email, signs in and stays signed in", a
   expect(refresh?.path).toBe("/api/v1/auth");
   expect(await page.evaluate(() => document.cookie)).not.toContain("routevpn_refresh");
 
+  // On a phone the menu is a modal drawer: it traps focus, closes on Escape
+  // and hands focus back to the button that opened it.
+  if (info.project.name === "phone") {
+    const menu = page.getByRole("button", { name: "Open menu" });
+    await menu.click();
+    const drawer = page.getByRole("dialog", { name: "Main menu" });
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByRole("navigation", { name: "Main menu" })).toBeVisible();
+    await page.keyboard.press("Tab");
+    expect(await drawer.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+    await expect(menu).toBeFocused();
+    // Following a link closes it.
+    await menu.click();
+    await drawer.getByRole("link", { name: "Plans" }).click();
+    await expect(page).toHaveURL(/\/app\/plans$/);
+    await expect(drawer).toBeHidden();
+  }
+
   // A full reload resumes the session from the cookie.
   await page.goto("/app/devices");
   await expect(page).toHaveURL(/\/app\/devices$/);

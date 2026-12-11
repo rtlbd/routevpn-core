@@ -1,8 +1,7 @@
-// Package payments — Payments: provider adapter interface and server-side payment verification. Client-reported payment status is never trusted.
-//
-// Status: NOT IMPLEMENTED. This package currently contains no code; it
-// reserves the module boundary defined in the architecture. Implementation is
-// scheduled for Phase 6 (docs/roadmap/implementation-plan.md).
+// Package payments takes payments through provider adapters with
+// server-side confirmation (webhooks; client-reported status is never
+// trusted), records manual payments, approvals and refunds, and manages
+// customer prices. No real payment provider is integrated yet.
 //
 // Design: docs/modules/payments.md
 package payments

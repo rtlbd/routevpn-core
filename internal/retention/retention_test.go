@@ -1,0 +1,271 @@
+package retention_test
+
+import (
+	"context"
+	"crypto/rand"
+	"net/netip"
+	"testing"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/retention"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// Integration tests: they skip without ROUTEVPN_TEST_DATABASE_URL
+// (make test-integration). The rules' basic behaviour and the usage-ledger
+// guard are covered by TestDataRetention in internal/vpn; these tests pin
+// the window boundaries at the configured minimums and the tables that
+// are never pruned.
+
+// minimum is the shortest retention the configuration accepts
+// (internal/platform/config: 90 days for the usage ledger, 7 for the rest).
+var minimum = config.RetentionConfig{UsageLedgerDays: 90, NotificationsDays: 7, PaymentEventsDays: 7, VPNSessionsDays: 7, PeerEventsDays: 7}
+
+func ptr[T any](v T) *T { return &v }
+
+type fixture struct {
+	t     *testing.T
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	owner *pgxpool.Pool
+	user  uuid.UUID
+	sub   uuid.UUID
+	node  uuid.UUID
+	dev   uuid.UUID
+	peer  uuid.UUID
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	pool, url := dbtest.NewMigratedPool(t)
+	f := &fixture{t: t, ctx: context.Background(), pool: pool, owner: dbtest.OwnerPool(t, url)}
+	rbac := admin.Repository{}
+	boss := f.newUser()
+	if err := rbac.GrantRole(f.ctx, pool, boss, admin.RoleSuperadmin, nil); err != nil {
+		t.Fatal(err)
+	}
+	perms, err := rbac.UserPermissions(f.ctx, pool, boss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := &authctx.Principal{UserID: boss, Permissions: perms}
+	plan, err := plans.NewService(pool).Create(f.ctx, actor, "monthly", plans.Fields{Name: ptr("Monthly"), DurationDays: ptr(30), DeviceLimit: ptr(3)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.user = f.newUser()
+	sub, err := subscriptions.NewService(pool, users.NewService(pool, rbac, auth.Repository{}, rbac), logger.Discard(), nil).
+		Grant(f.ctx, actor, f.user, plan.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.sub = sub.ID
+
+	f.exec(`INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers,
+		bandwidth_mbps, enrolment_status, enrolled_at, admin_state)
+		VALUES ('sg-1', 'SG', 'Singapore', 'sg', 'sg-1.example.net', 51820, 100, 1000, 'enrolled', now(), 'enabled')`)
+	f.scan(&f.node, `SELECT id FROM vpn_nodes WHERE name = 'sg-1'`)
+	var poolID uuid.UUID
+	f.scan(&poolID, `INSERT INTO ip_pools (node_id, family, cidr) VALUES ($1, 4, $2) RETURNING id`, f.node, netip.MustParsePrefix("10.66.0.0/24"))
+	f.scan(&f.dev, `INSERT INTO devices (user_id, name, platform) VALUES ($1, 'Phone', 'android') RETURNING id`, f.user)
+	key := make([]byte, 32)
+	_, _ = rand.Read(key) // crypto/rand.Read never fails
+	var keyID uuid.UUID
+	f.scan(&keyID, `INSERT INTO device_keys (device_id, public_key) VALUES ($1, $2) RETURNING id`, f.dev, key)
+	f.scan(&f.peer, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address, status, activated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'active', now()) RETURNING id`,
+		f.user, f.dev, keyID, f.node, poolID, netip.MustParsePrefix("10.66.0.2/32"))
+	return f
+}
+
+func (f *fixture) newUser() uuid.UUID {
+	f.t.Helper()
+	u, err := users.Create(f.ctx, f.pool, uuid.NewString()+"@example.com", "!")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := users.MarkEmailVerified(f.ctx, f.pool, u.ID); err != nil {
+		f.t.Fatal(err)
+	}
+	return u.ID
+}
+
+// exec and scan use the owner: fixtures back-date rows in tables the
+// application role may only append to.
+func (f *fixture) exec(q string, args ...any) {
+	f.t.Helper()
+	if _, err := f.owner.Exec(f.ctx, q, args...); err != nil {
+		f.t.Fatalf("%s: %v", q, err)
+	}
+}
+
+func (f *fixture) scan(dst any, q string, args ...any) {
+	f.t.Helper()
+	if err := f.owner.QueryRow(f.ctx, q, args...).Scan(dst); err != nil {
+		f.t.Fatalf("%s: %v", q, err)
+	}
+}
+
+func (f *fixture) count(q string, args ...any) int {
+	f.t.Helper()
+	var n int
+	f.scan(&n, q, args...)
+	return n
+}
+
+func (f *fixture) run(cfg config.RetentionConfig) map[string]int64 {
+	f.t.Helper()
+	svc, err := retention.New(f.pool, cfg, logger.Discard(), nil)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	out, err := svc.Run(f.ctx)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return out
+}
+
+// With the shortest windows the configuration allows, rows a day inside
+// the window stay and rows a day outside go; rows still in use (pending
+// notifications, unprocessed events, open sessions) stay at any age.
+func TestRetentionWindowBoundaries(t *testing.T) {
+	f := newFixture(t)
+	// Usage ledger (90 days): 89 days stays, 91 goes.
+	for i, age := range []int{89, 91} {
+		f.exec(`INSERT INTO usage_ledger (peer_id, user_id, device_id, node_id, epoch, sequence, rx_bytes, tx_bytes, recorded_at)
+			VALUES ($1, $2, $3, $4, 0, $5, 1, 1, now() - make_interval(days => $6))`, f.peer, f.user, f.dev, f.node, i+1, age)
+	}
+	// Notifications (7 days): every finished status goes after the window;
+	// pending ones stay.
+	for _, n := range []struct {
+		key, status string
+		age         int
+	}{
+		{"sent-6", "sent", 6}, {"sent-8", "sent", 8}, {"failed-8", "failed", 8}, {"skipped-8", "skipped", 8}, {"pending-30", "pending", 30},
+	} {
+		f.exec(`INSERT INTO notifications (user_id, template, dedup_key, status, sent_at, created_at)
+			VALUES ($1, 'payment_receipt', $2, $3::text, CASE WHEN $3::text = 'sent' THEN now() END, now() - make_interval(days => $4))`,
+			f.user, n.key, n.status, n.age)
+	}
+	// Payment events (7 days, by processing time).
+	f.exec(`INSERT INTO payment_events (provider, provider_event_id, type, provider_ref, received_at, processed_at, outcome) VALUES
+		('testpay', 'e-6', 'payment.succeeded', 'r', now() - interval '6 days', now() - interval '6 days', 'succeeded'),
+		('testpay', 'e-8', 'payment.failed', 'r', now() - interval '8 days', now() - interval '8 days', 'failed'),
+		('testpay', 'e-unprocessed', 'payment.succeeded', 'r', now() - interval '30 days', NULL, NULL)`)
+	// Sessions (7 days, by end time): ended 6 and 8 days ago, and one open
+	// since 30 days ago (silent, but not yet swept).
+	f.exec(`INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason) VALUES
+		($1, $2, $3, $4, now() - interval '9 days', now() - interval '9 days', now() - interval '6 days', 'timeout'),
+		($1, $2, $3, $4, now() - interval '10 days', now() - interval '10 days', now() - interval '8 days', 'peer_revoked'),
+		($1, $2, $3, $4, now() - interval '30 days', now() - interval '30 days', NULL, NULL)`, f.peer, f.user, f.dev, f.node)
+	// Peer events (7 days).
+	f.exec(`INSERT INTO vpn_peer_events (peer_id, event, to_status, generation, created_at) VALUES
+		($1, 'requested', 'provisioning', 1, now() - interval '6 days'),
+		($1, 'activated', 'active', 1, now() - interval '8 days')`, f.peer)
+
+	out := f.run(minimum)
+	want := map[string]int64{"usage_ledger": 1, "notifications": 3, "payment_events": 1, "vpn_sessions": 1, "vpn_peer_events": 1}
+	for table, n := range want {
+		if out[table] != n {
+			t.Errorf("%s: deleted %d, want %d (all: %v)", table, out[table], n, out)
+		}
+	}
+	for q, n := range map[string]int{
+		`SELECT count(*) FROM usage_ledger WHERE recorded_at > now() - interval '90 days'`:                 1,
+		`SELECT count(*) FROM notifications WHERE dedup_key IN ('sent-6', 'pending-30')`:                   2,
+		`SELECT count(*) FROM notifications`:                                                               2,
+		`SELECT count(*) FROM payment_events WHERE provider_event_id IN ('e-6', 'e-unprocessed')`:          2,
+		`SELECT count(*) FROM payment_events`:                                                              2,
+		`SELECT count(*) FROM vpn_sessions WHERE ended_at IS NULL OR ended_at > now() - interval '7 days'`: 2,
+		`SELECT count(*) FROM vpn_sessions`:                                                                2,
+		`SELECT count(*) FROM vpn_peer_events WHERE event = 'requested'`:                                   1,
+		`SELECT count(*) FROM vpn_peer_events`:                                                             1,
+	} {
+		if got := f.count(q); got != n {
+			t.Errorf("%s = %d, want %d", q, got, n)
+		}
+	}
+	// Nothing is left to delete, and every table is reported.
+	again := f.run(minimum)
+	if len(again) != 5 {
+		t.Fatalf("second run: %v", again)
+	}
+	for table, n := range again {
+		if n != 0 {
+			t.Errorf("second run deleted %d from %s", n, table)
+		}
+	}
+}
+
+// Ancient rows in the tables that are never pruned survive a run with the
+// shortest windows, while an ancient usage-ledger row in the same run is
+// pruned (so the run did work).
+func TestRetentionNeverPrunesProtectedTables(t *testing.T) {
+	f := newFixture(t)
+	const ancient = `now() - interval '1000 days'`
+
+	// Money: an invoice with its line, a payment, and payment and refund
+	// ledger rows, all 1000 days old.
+	var inv, pay uuid.UUID
+	f.scan(&inv, `INSERT INTO invoices (user_id, status, currency, total_minor, created_at, updated_at, paid_at, refunded_at)
+		VALUES ($1, 'refunded', 'BDT', 30000, `+ancient+`, `+ancient+`, `+ancient+`, `+ancient+`) RETURNING id`, f.user)
+	f.exec(`INSERT INTO invoice_lines (invoice_id, kind, plan_id, description, quantity, unit_minor, amount_minor, duration_days)
+		SELECT $1, 'plan', plan_id, 'Monthly, 30 days', 1, 30000, 30000, 30 FROM subscriptions WHERE id = $2`, inv, f.sub)
+	f.scan(&pay, `INSERT INTO payments (invoice_id, user_id, provider, amount_minor, currency, status, received_minor, received_currency,
+			refunded_minor, created_at, updated_at, succeeded_at)
+		VALUES ($1, $2, 'manual', 30000, 'BDT', 'refunded', 30000, 'BDT', 30000, `+ancient+`, `+ancient+`, `+ancient+`) RETURNING id`, inv, f.user)
+	f.exec(`INSERT INTO transactions (user_id, invoice_id, payment_id, kind, amount_minor, currency, description, created_at) VALUES
+		($1, $2, $3, 'payment', 30000, 'BDT', 'payment', `+ancient+`),
+		($1, $2, $3, 'refund', -30000, 'BDT', 'refund', `+ancient+`)`, f.user, inv, pay)
+	// History and audit.
+	f.exec(`INSERT INTO subscription_history (subscription_id, event, from_status, to_status, ends_at_after, actor_type, occurred_at)
+		VALUES ($1, 'extended', 'active', 'active', now(), 'system', `+ancient+`)`, f.sub)
+	prev, hash := make([]byte, 32), make([]byte, 32)
+	_, _ = rand.Read(prev) // crypto/rand.Read never fails
+	_, _ = rand.Read(hash)
+	f.exec(`INSERT INTO audit_logs (occurred_at, actor_type, action, prev_hash, hash) VALUES (`+ancient+`, 'system', 'test.ancient_entry', $1, $2)`,
+		prev, hash)
+	// Usage totals and counters.
+	f.exec(`INSERT INTO usage_daily (user_id, device_id, day, rx_bytes, tx_bytes) VALUES ($1, $2, (`+ancient+`)::date, 1, 1)`, f.user, f.dev)
+	f.exec(`INSERT INTO usage_terms (subscription_id, term, bytes, limit_bytes, updated_at) VALUES ($1, 0, 2, NULL, `+ancient+`)`, f.sub)
+	f.exec(`INSERT INTO usage_counters (peer_id, epoch, sequence, rx_bytes, tx_bytes, reported_at) VALUES ($1, 0, 1, 1, 1, `+ancient+`)`, f.peer)
+	// The control: an ancient ledger row that must go.
+	f.exec(`INSERT INTO usage_ledger (peer_id, user_id, device_id, node_id, epoch, sequence, rx_bytes, tx_bytes, recorded_at)
+		VALUES ($1, $2, $3, $4, 0, 1, 1, 1, `+ancient+`)`, f.peer, f.user, f.dev, f.node)
+
+	protected := []string{"invoices", "invoice_lines", "payments", "transactions", "subscriptions", "subscription_history",
+		"audit_logs", "usage_daily", "usage_terms", "usage_counters", "vpn_peers", "devices", "users"}
+	before := map[string]int{}
+	for _, table := range protected {
+		before[table] = f.count(`SELECT count(*) FROM ` + table)
+		if before[table] == 0 {
+			t.Fatalf("fixture left %s empty", table)
+		}
+	}
+
+	if out := f.run(minimum); out["usage_ledger"] != 1 {
+		t.Fatalf("the ancient ledger row was not pruned: %v", out)
+	}
+	for _, table := range protected {
+		if n := f.count(`SELECT count(*) FROM ` + table); n != before[table] {
+			t.Errorf("%s: %d rows, had %d", table, n, before[table])
+		}
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE action = 'test.ancient_entry'`); n != 1 {
+		t.Errorf("ancient audit entry: %d", n)
+	}
+	if n := f.count(`SELECT count(*) FROM transactions WHERE created_at < now() - interval '999 days'`); n != 2 {
+		t.Errorf("ancient ledger rows: %d", n)
+	}
+}

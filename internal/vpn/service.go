@@ -5,9 +5,12 @@
 // asynchronously (internal/provisioning). Design:
 // docs/modules/vpn-provisioning.md.
 //
-// Locking order: user row (FOR SHARE), subscription row (FOR UPDATE),
-// device row (FOR UPDATE), node row (FOR NO KEY UPDATE, scheduler.Lock),
-// pool row (FOR UPDATE, ipam.Allocate), then peer rows.
+// Locking order in Connect: user row (FOR SHARE), subscription row (FOR
+// UPDATE), device row (FOR UPDATE), the device's live peer row (FOR UPDATE,
+// provisioning.LivePeerForDevice), node row (FOR NO KEY UPDATE,
+// scheduler.Lock), pool row (FOR UPDATE, ipam.Allocate), then the new peer
+// row. Anything that locks both a node and its peers takes the peers first
+// (provisioning.LockNodePeers) so it cannot deadlock against Connect.
 package vpn
 
 import (
@@ -44,8 +47,19 @@ const (
 	PermNodesWrite  authctx.Permission = "nodes:write"
 )
 
-// ruleConnect bounds connect calls per account (each creates work on a node).
-var ruleConnect = ratelimit.Rule{Name: "vpn.connect.user", Limit: 60, Window: time.Hour}
+// Connect calls are limited per device, with a ceiling per account (each
+// call can create work on a node). Every device of an account has its own
+// 60 an hour, the limit a whole account had before, so no device gets more
+// than it did and one busy device no longer uses up its siblings'
+// allowance. The account ceiling of 240 an hour (four devices at their
+// limit) keeps one account bounded whatever its device limit (up to 100).
+// Device IDs come from the client and are looked up only after the limits
+// are checked, so the ceiling also bounds calls with made-up IDs. Both
+// fail closed.
+var (
+	ruleConnectDevice = ratelimit.Rule{Name: "vpn.connect.device", Limit: 60, Window: time.Hour}
+	ruleConnectUser   = ratelimit.Rule{Name: "vpn.connect.user", Limit: 240, Window: time.Hour}
+)
 
 // Errors.
 var (
@@ -105,7 +119,7 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 	if err != nil {
 		return nil, false, err
 	}
-	if err := ratelimit.Enforce(ctx, s.limiter, ruleConnect, p.UserID.String()); err != nil {
+	if err := s.enforceConnectLimits(ctx, p.UserID, deviceID); err != nil {
 		return nil, false, err
 	}
 	var out *provisioning.Peer
@@ -287,6 +301,23 @@ func (s *Service) placeOn(ctx context.Context, tx pgx.Tx, pl scheduler.Placement
 		return nil, err
 	}
 	return peer, sp.Commit(ctx)
+}
+
+// enforceConnectLimits applies ruleConnectDevice, then ruleConnectUser.
+// The device is checked first, so a device over its limit does not use the
+// account's allowance. The device key includes the account, so a device ID
+// from another account cannot use up this account's allowance, or the
+// reverse. A refusal by either is *ratelimit.ExceededError (429
+// rate_limited with Retry-After); an unavailable limiter is
+// ratelimit.ErrUnavailable (503).
+func (s *Service) enforceConnectLimits(ctx context.Context, userID, deviceID uuid.UUID) error {
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleConnectDevice, userID.String()+":"+deviceID.String()); err != nil {
+		return fmt.Errorf("vpn: connect limit per device: %w", err)
+	}
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleConnectUser, userID.String()); err != nil {
+		return fmt.Errorf("vpn: connect limit per account: %w", err)
+	}
+	return nil
 }
 
 // Disconnect ends the device's use of its peer without removing it from the

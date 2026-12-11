@@ -122,7 +122,7 @@ the two keys are required in every environment.
 |---|---|---|---|
 | `AUTH_JWT_PRIVATE_KEY` 🔑 | — (**required**) | One PEM `PRIVATE KEY` block (PKCS#8), Ed25519, nothing after it | Signs access tokens (JWT, EdDSA). Its `kid` is derived from the public key. Compose sets `AUTH_JWT_PRIVATE_KEY_FILE=/run/secrets/jwt_private_key`. |
 | `AUTH_JWT_PREVIOUS_PUBLIC_KEYS` | *(empty)* | One or more concatenated PEM `PUBLIC KEY` blocks (PKIX / SubjectPublicKeyInfo), each Ed25519. Any other block type or trailing data is rejected. | Public keys that still **verify** (never sign) access tokens after a key rotation. Also accepts `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` (not secret, but read like one). Not set by `compose.yaml`. |
-| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | Standard base64 (with padding) of exactly 32 bytes | AES-256-GCM key for TOTP secrets at rest. Since ADR-0031 it also keys the stored hashes of scratch card numbers (through HKDF): losing it makes every unused card unusable. Compose sets `AUTH_TOTP_ENCRYPTION_KEY_FILE=/run/secrets/totp_encryption_key`. |
+| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | Standard base64 (with padding) of exactly 32 bytes | AES-256-GCM key for TOTP secrets at rest. Since ADR-0031 it also keys the stored hashes of scratch card numbers (through HKDF): losing it makes every unused card unusable. Compose sets `AUTH_TOTP_ENCRYPTION_KEY_FILE=/run/secrets/totp_encryption_key`. Rotate it with `admin rotate-totp-key` ([key-rotation.md](key-rotation.md)). |
 | `AUTH_JWT_ISSUER` | `routevpn-core` | ≤ 100 bytes | `iss` of access tokens |
 | `AUTH_ACCESS_TOKEN_TTL` | `15m` | 1m–1h | Access-token lifetime |
 | `AUTH_REFRESH_TOKEN_TTL` | `720h` (30 days) | 1h–2160h (90 days) | Refresh-token lifetime (each rotation issues a new one) |
@@ -158,8 +158,10 @@ The previous-keys parser accepts PKIX PEM public keys, which is what
 
 Refresh tokens are opaque values stored as hashes, so sessions are not
 affected by a signing-key rotation. `AUTH_TOTP_ENCRYPTION_KEY` has no
-equivalent: only one key is configured, so replacing it makes the stored TOTP
-secrets undecryptable.
+equivalent: only one key is configured, so replacing it alone makes the
+stored TOTP secrets undecryptable and every scratch card unusable. Rotate it
+with `admin rotate-totp-key`, which re-encrypts that data with the API
+stopped: [key-rotation.md](key-rotation.md).
 
 ## Password hashing (API, admin CLI)
 

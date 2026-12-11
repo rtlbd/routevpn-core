@@ -6,8 +6,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { setLang } from "@/i18n";
 import { Logo } from "@/layout/Logo";
-import { bytes, money } from "@/lib/format";
-import { regionName } from "@/pages/app/ConfigFlow";
+import { bytes, money, regionName } from "@/lib/format";
 
 /**
  * The public home page. Same design language as the console (styles.css):

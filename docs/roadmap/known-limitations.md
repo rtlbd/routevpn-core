@@ -106,13 +106,21 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 
 - **Unused cards can be guessed, slowly.** 12-digit cards leave 10^11
   numbers; with N unused cards, one guess in 10^11/N finds one. Activation
-  is limited per client address (10 an hour), not globally, so a large
-  botnet could find some. `RouteVPNCardGuessing` fires on bursts of
-  rejections. Not built: a global limit on failed activations, or cards
-  usable only once a reseller marks them sold.
+  is limited per client address (10 an hour) and by a fleet-wide budget
+  of failed attempts (250 per 15 minutes for activation, 1000 for signed-in
+  redemption), which caps guessing at about 24k numbers a day.
+  `RouteVPNCardGuessing` fires on bursts of rejections and
+  `RouteVPNCardGlobalLimitReached` when the budget refuses requests. The
+  trade-off: an attacker with many addresses can keep anonymous activation
+  refused for everyone while they guess (threat model A16); signed-in
+  redemption keeps working. Not built: cards usable only once a reseller
+  marks them sold.
 - **The card key comes from `AUTH_TOTP_ENCRYPTION_KEY`.** Losing that key
-  makes every unused card unusable; rotating it would need the old key kept
-  for card numbers (not built, like TOTP key rotation itself).
+  makes every unused card unusable. `admin rotate-totp-key`
+  ([key-rotation.md](../operations/key-rotation.md)) re-keys cards through
+  their sealed numbers; cards made before migration 00031 have none, so a
+  rotation abandons them (it refuses unless told to while any are in a live
+  batch).
 - **Resets are unlimited per card** (60 an hour per reseller or
   administrator); `reset_count` and the audit log show them.
 - **A card account cannot add an e-mail address**, and has no way back in
@@ -212,13 +220,19 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   `revoking`, with their addresses held. Their revoke jobs dead-letter after
   100 attempts (about 50 minutes), which raises the dead-job alert. The
   reconciliation queued when the Agent reconnects completes them. A node
-  that never returns must be cleaned up by hand: there is no node-deletion
-  endpoint yet.
+  that never returns is retired with `POST /admin/nodes/{id}/decommission`
+  ([nodes.md](../modules/nodes.md#decommissioning)), which marks its live
+  peers `revoked` without the Agent's confirmation.
+- **Decommissioning does not touch the server.** The Core never connects
+  to nodes, and decommissioning revokes the node's certificates, so a
+  server that is still running keeps the peers 3x-ui had configured:
+  clients with an old configuration could still connect through it until
+  an operator shuts it down or uninstalls 3x-ui. Its traffic is no longer
+  counted (the Agent cannot report usage). Devices are moved only on
+  their next connect, and need their new configuration then.
 - **Sessions come from the Agent's handshake reports only**, so their
   accuracy depends on the Agent. Byte counters are not stored (usage is a
   later phase).
-- **The connect rate limit** (60 per account per hour) is per account, not
-  per device.
 - **Plan tiers select nodes since Phase 8** (`vpn_nodes.tiers`); allowed
   regions are enforced as before.
 - **An invalid `EngineInfo` rejects the whole heartbeat.** This is
@@ -285,8 +299,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   changes the user agent, so it can trigger a new sign-in e-mail.
 - No WebAuthn/passkeys; TOTP only.
 - Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every enrolled authenticator.
-  There is no key-rotation command for it yet (rotation would re-encrypt
-  `user_totp`).
+  Rotating it (`admin rotate-totp-key`,
+  [key-rotation.md](../operations/key-rotation.md)) is offline: every API
+  instance is stopped while `user_totp` and `cards` are re-encrypted in one
+  transaction. There is no dual-key (old and new) online rotation, and the
+  admin compose service does not mount the key (the runbook mounts it per
+  run).
 - E-mails are plain text in English only.
 
 ## Engine compatibility risk

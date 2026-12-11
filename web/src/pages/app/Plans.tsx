@@ -2,9 +2,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, idem, unwrap, type Schemas } from "@/api/client";
-import { bytes, money } from "@/lib/format";
+import { bytes, money, regionName } from "@/lib/format";
 import { Button, ErrorNote, Field, Input, PageHeader, Panel, useToast } from "@/ui";
-import { regionName } from "./ConfigFlow";
 import { useCurrent } from "./Overview";
 
 export default function Plans() {

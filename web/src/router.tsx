@@ -6,8 +6,18 @@ import {
   Navigate,
   Outlet,
 } from "@tanstack/react-router";
+import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
 import { AppArea, AdminArea, ResellerArea } from "@/layout/areas";
+import {
+  validateAuditSearch,
+  validateNodesSearch,
+  validatePaymentsSearch,
+  validatePeersSearch,
+  validateSessionsSearch,
+  validateSubscriptionsSearch,
+  validateUsersSearch,
+} from "@/lib/search";
 
 const root = createRootRoute({ component: Outlet, notFoundComponent: () => <Navigate to="/" /> });
 
@@ -81,24 +91,25 @@ const resR2 = createRoute({ getParentRoute: () => reseller, path: "/customers/$u
 const resR3 = createRoute({ getParentRoute: () => reseller, path: "/cards", component: lazyRouteComponent(() => import("@/pages/reseller/Cards")) });
 const resellerRoutes = [resR0, resR1, resR2, resR3] as const;
 
-// Staff area.
+// Staff area. List filters live in the URL (validated in lib/search.ts).
 const admin = createRoute({ getParentRoute: () => authed, path: "/admin", component: AdminArea });
 const admR0 = createRoute({ getParentRoute: () => admin, path: "/", component: lazyRouteComponent(() => import("@/pages/admin/Overview")) });
-const admR1 = createRoute({ getParentRoute: () => admin, path: "/users", component: lazyRouteComponent(() => import("@/pages/admin/Users")) });
+const admR1 = createRoute({ getParentRoute: () => admin, path: "/users", validateSearch: validateUsersSearch, component: lazyRouteComponent(() => import("@/pages/admin/Users")) });
 const admR2 = createRoute({ getParentRoute: () => admin, path: "/users/$userId", component: lazyRouteComponent(() => import("@/pages/admin/User")) });
 const admR3 = createRoute({ getParentRoute: () => admin, path: "/roles", component: lazyRouteComponent(() => import("@/pages/admin/Roles")) });
 const admR4 = createRoute({ getParentRoute: () => admin, path: "/plans", component: lazyRouteComponent(() => import("@/pages/admin/Plans")) });
-const admR5 = createRoute({ getParentRoute: () => admin, path: "/subscriptions", component: lazyRouteComponent(() => import("@/pages/admin/Subscriptions")) });
-const admR6 = createRoute({ getParentRoute: () => admin, path: "/nodes", component: lazyRouteComponent(() => import("@/pages/admin/Nodes")) });
+const admR5 = createRoute({ getParentRoute: () => admin, path: "/subscriptions", validateSearch: validateSubscriptionsSearch, component: lazyRouteComponent(() => import("@/pages/admin/Subscriptions")) });
+const admR6 = createRoute({ getParentRoute: () => admin, path: "/nodes", validateSearch: validateNodesSearch, component: lazyRouteComponent(() => import("@/pages/admin/Nodes")) });
 const admR7 = createRoute({ getParentRoute: () => admin, path: "/nodes/$nodeId", component: lazyRouteComponent(() => import("@/pages/admin/Node")) });
-const admR8 = createRoute({ getParentRoute: () => admin, path: "/peers", component: lazyRouteComponent(() => import("@/pages/admin/Peers")) });
-const admR9 = createRoute({ getParentRoute: () => admin, path: "/payments", component: lazyRouteComponent(() => import("@/pages/admin/Payments")) });
+const admR8 = createRoute({ getParentRoute: () => admin, path: "/peers", validateSearch: validatePeersSearch, component: lazyRouteComponent(() => import("@/pages/admin/Peers")) });
+const admR9 = createRoute({ getParentRoute: () => admin, path: "/payments", validateSearch: validatePaymentsSearch, component: lazyRouteComponent(() => import("@/pages/admin/Payments")) });
 const admR10 = createRoute({ getParentRoute: () => admin, path: "/cards", component: lazyRouteComponent(() => import("@/pages/admin/Cards")) });
 const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", component: lazyRouteComponent(() => import("@/pages/admin/Resellers")) });
 const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$resellerId", component: lazyRouteComponent(() => import("@/pages/admin/Reseller")) });
-const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
+const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", validateSearch: validateAuditSearch, component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
 const admR14 = createRoute({ getParentRoute: () => admin, path: "/pricing", component: lazyRouteComponent(() => import("@/pages/admin/Pricing")) });
-const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14] as const;
+const admR15 = createRoute({ getParentRoute: () => admin, path: "/sessions", validateSearch: validateSessionsSearch, component: lazyRouteComponent(() => import("@/pages/admin/Sessions")) });
+const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14, admR15] as const;
 
 const tree = root.addChildren([
   guest.addChildren([login, register, forgot]),
@@ -121,9 +132,11 @@ declare module "@tanstack/react-router" {
 }
 
 export function Splash() {
+  const { t } = useTranslation();
   return (
-    <div className="grid min-h-dvh place-items-center">
-      <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-r-transparent" aria-label="Loading" />
+    <div className="grid min-h-dvh place-items-center" role="status">
+      <span className="size-5 animate-spin rounded-full border-2 border-line-strong border-r-transparent" aria-hidden />
+      <span className="sr-only">{t("common.loading")}</span>
     </div>
   );
 }

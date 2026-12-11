@@ -190,6 +190,16 @@ groups:
         annotations:
           summary: "Many scratch card activations or redemptions are rejected (possible number guessing)"
 
+      - alert: RouteVPNCardGlobalLimitReached
+        # The fleet-wide budget of failed card attempts (250 per 15 minutes
+        # for activation, 1000 for redemption) is used up: card activations
+        # are refused with 429 for every client until the window ends, so
+        # new customers cannot activate cards. Guessing from many addresses.
+        expr: sum by (endpoint) (increase(routevpn_cards_global_limit_refused_total[15m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Card {{ $labels.endpoint }} attempts are refused fleet-wide: the budget of failed card attempts is used up (number guessing)"
+
       - alert: RouteVPNUsageSamplesRejected
         expr: sum by (reason) (increase(routevpn_usage_samples_ignored_total{reason=~"invalid|foreign_peer"}[15m])) > 0
         labels: { severity: warning }

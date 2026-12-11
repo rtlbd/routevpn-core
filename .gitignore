@@ -26,3 +26,6 @@ secrets/
 
 # The Agent release served to new nodes (scripts/fetch-agent-release.sh).
 /agent-release/
+
+# Claude Code agent worktrees
+.claude/worktrees/

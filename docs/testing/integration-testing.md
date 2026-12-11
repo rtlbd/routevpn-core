@@ -83,6 +83,11 @@ parallel-safe.
   a test Agent (`tests/e2e/vpn_test.go`); both are described below. The
   superadmin's 2FA enrolment runs once per test binary (`adminSession`), so
   the e2e tests can run in any order.
+- Dashboard (`web/e2e`, Playwright, desktop and phone): the same stack in a
+  browser. `e2e.yml` gives the staff test two superadmins of its own
+  (`E2E_WEB_ADMIN_EMAIL` creates a card batch, `E2E_WEB_APPROVER_EMAIL`
+  approves it), because it turns their 2FA on and the Go tests skip when
+  theirs already has it. See `web/README.md`.
 
 ## Node gateway end to end
 

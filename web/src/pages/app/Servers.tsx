@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
-import { dateTime, relative } from "@/lib/format";
+import { dateTime, regionName, relative } from "@/lib/format";
 import { Badge, Button, Copy, DataTable, Empty, PageHeader, Panel, useToast } from "@/ui";
 import { Status } from "../status";
-import { regionName } from "./ConfigFlow";
 
 export default function Servers() {
   const { t } = useTranslation();
@@ -41,6 +40,8 @@ export default function Servers() {
           <DataTable
             rows={live}
             loading={conns.isLoading}
+            error={conns.error}
+            onRetry={() => void conns.refetch()}
             rowKey={(c) => c.id}
             columns={[
               { key: "device", header: t("servers.device"), primary: true, cell: (c) => <span className="font-medium">{deviceName(c.device_id)}</span> },
@@ -79,6 +80,8 @@ export default function Servers() {
           <DataTable
             rows={servers.data}
             loading={servers.isLoading}
+            error={servers.error}
+            onRetry={() => void servers.refetch()}
             rowKey={(s) => s.region_code}
             columns={[
               {
@@ -107,6 +110,8 @@ export default function Servers() {
           <DataTable
             rows={sessions.data}
             loading={sessions.isLoading}
+            error={sessions.error}
+            onRetry={() => void sessions.refetch()}
             rowKey={(s) => s.id}
             columns={[
               { key: "device", header: t("servers.device"), primary: true, cell: (s) => deviceName(s.device_id) },

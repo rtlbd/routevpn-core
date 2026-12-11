@@ -4,10 +4,9 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { bytes, date, dateTime, num, relative } from "@/lib/format";
+import { bytes, date, dateTime, num, regionName, relative } from "@/lib/format";
 import { inSetup } from "@/lib/nodesetup";
 import { Badge, Button, Copy, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
-import { regionName } from "../app/ConfigFlow";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
@@ -35,7 +34,9 @@ export default function Node() {
   const path = { params: { path: { nodeID: nodeId } } };
   const inv = [["admin", "node", nodeId], ["admin", "nodes"]];
   const hb = n?.latest_heartbeat;
-  const states = n && can("nodes:write") && (
+  // A decommissioned node is kept for history only: no actions.
+  const gone = n?.decommissioned_at != null;
+  const states = n && !gone && can("nodes:write") && (
     <>
       {n.admin_state !== "enabled" && (
         <ActionButton label={t("nodes.enable")} title={t("nodes.enableTitle", { name: n.name })} body={t("nodes.enableBody")} reason reasonRequired={false} variant="primary"
@@ -53,6 +54,13 @@ export default function Node() {
         <ActionButton label={t("nodes.disable")} variant="danger" title={t("nodes.disableTitle", { name: n.name })} body={t("nodes.disableBody")} reason reasonRequired={false}
           action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/disable", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
       )}
+      {can("nodes:enrol") && n.admin_state !== "enabled" && (
+        <ActionButton label={t("decommission.action")} variant="danger" title={t("decommission.title", { name: n.name })}
+          body={<p className="rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2.5 text-danger">{t("decommission.body")}</p>}
+          reason confirm={t("decommission.confirm")} done={t("decommission.done")}
+          action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/decommission", { ...path, body: { reason } }))} invalidate={inv} />
+      )}
+      {can("nodes:enrol") && n.admin_state === "enabled" && <p className="basis-full text-sm text-muted">{t("decommission.enabledHint")}</p>}
     </>
   );
   return (
@@ -61,17 +69,24 @@ export default function Node() {
         back={<BackLink to="/admin/nodes" label={t("nav.nodes")} />}
         title={n?.name ?? "…"}
         description={n && `${n.city}, ${regionName(n.country_code)} · ${n.public_host}:${n.vpn_port}`}
-        actions={n && can("nodes:write") && <Button onClick={() => setEditing(true)}>{t("common.edit")}</Button>}
+        actions={n && !gone && can("nodes:write") && <Button onClick={() => setEditing(true)}>{t("common.edit")}</Button>}
       />
       {n && (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-2">
             {n.enrolment_status === "pending" ? <Badge tone="info">{t("nodes.notEnrolled")}</Badge> : <Status value={n.health} />}
-            <Status value={n.admin_state} />
+            {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
             {n.health_reason && <span className="text-sm text-muted">{t(`admin.healthReason.${n.health_reason}`)}</span>}
-            {n.admin_state_reason && <span className="text-sm text-muted">· {n.admin_state_reason}</span>}
+            {n.decommissioned_at ? (
+              <span className="text-sm text-muted">
+                {t("decommission.since", { when: dateTime(n.decommissioned_at) })}
+                {n.decommission_reason && ` · ${n.decommission_reason}`}
+              </span>
+            ) : (
+              n.admin_state_reason && <span className="text-sm text-muted">· {n.admin_state_reason}</span>
+            )}
           </div>
-          {inSetup(n) ? <SetupPanel node={n} /> : n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />}
+          {!gone && (inSetup(n) ? <SetupPanel node={n} /> : n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />)}
           <StatRow>
             <Stat label={t("nodes.peers")} value={hb ? `${num(hb.active_peers)} / ${num(n.max_peers)}` : "—"} />
             <Stat label={t("nodes.cpu")} value={hb ? `${Math.round(hb.cpu_percent)}%` : "—"} sub={hb ? t("nodes.memory", { used: bytes(hb.memory_used_bytes), total: bytes(hb.memory_total_bytes) }) : undefined} />
@@ -94,7 +109,7 @@ export default function Node() {
                 ]}
               />
               {n.enrolment_status === "enrolled" && <ProbeDetails node={n} />}
-              {can("nodes:write") && n.enrolment_status === "enrolled" && (
+              {!gone && can("nodes:write") && n.enrolment_status === "enrolled" && (
                 <div className="mt-4 flex flex-wrap gap-2">
                   <ActionButton size="sm" label={t("nodes.reconcile")} title={t("nodes.reconcile")} body={t("nodes.reconcileBody")}
                     action={() => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/reconcile", path))} invalidate={[]} done={t("nodes.reconcileQueued")} />
@@ -102,7 +117,7 @@ export default function Node() {
                 </div>
               )}
             </Panel>
-            <Pools node={n} />
+            <Pools node={n} readOnly={gone} />
           </div>
           <Heartbeats nodeId={n.id} />
           <Panel title={t("nav.peers")} flush className="mt-5">
@@ -151,7 +166,7 @@ function Enrol({ node, again }: { node: Schemas["Node"]; again?: boolean }) {
   );
 }
 
-function Pools({ node }: { node: Schemas["Node"] }) {
+function Pools({ node, readOnly }: { node: Schemas["Node"]; readOnly?: boolean }) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const pools = useQuery({
@@ -160,10 +175,12 @@ function Pools({ node }: { node: Schemas["Node"] }) {
   });
   const engine = node.engine?.engine_id;
   return (
-    <Panel title={t("nodes.pools")} flush actions={engine && can("nodes:write") && <SetPool nodeId={node.id} engineId={engine} />}>
+    <Panel title={t("nodes.pools")} flush actions={engine && !readOnly && can("nodes:write") && <SetPool nodeId={node.id} engineId={engine} />}>
       <DataTable
         rows={pools.data}
         loading={pools.isLoading}
+        error={pools.error}
+        onRetry={() => void pools.refetch()}
         rowKey={(p) => `${p.engine_id}/${p.family}`}
         columns={[
           { key: "c", header: "CIDR", primary: true, cell: (p) => <span className="font-mono">{p.cidr}</span> },
@@ -231,6 +248,8 @@ function Heartbeats({ nodeId }: { nodeId: string }) {
       <DataTable
         rows={q.data}
         loading={q.isLoading}
+        error={q.error}
+        onRetry={() => void q.refetch()}
         rowKey={(h) => h.received_at}
         columns={[
           { key: "at", header: t("common.date"), primary: true, cell: (h) => dateTime(h.received_at) },
@@ -250,7 +269,7 @@ function NodePeers({ nodeId }: { nodeId: string }) {
     queryKey: ["admin", "peers", { node_id: nodeId }],
     queryFn: () => unwrap(api.GET("/api/v1/admin/peers", { params: { query: { node_id: nodeId, status: "live", limit: 50 } } })).then((r) => r.data),
   });
-  return <PeerTable rows={q.data} loading={q.isLoading} />;
+  return <PeerTable rows={q.data} loading={q.isLoading} error={q.error} onRetry={() => void q.refetch()} />;
 }
 
 function Certificates({ nodeId }: { nodeId: string }) {
@@ -265,6 +284,8 @@ function Certificates({ nodeId }: { nodeId: string }) {
       <DataTable
         rows={q.data}
         loading={q.isLoading}
+        error={q.error}
+        onRetry={() => void q.refetch()}
         rowKey={(c) => c.id}
         columns={[
           { key: "s", header: t("nodes.serial"), primary: true, cell: (c) => <span className="font-mono text-[12.5px]">{c.serial.slice(0, 16)}</span> },

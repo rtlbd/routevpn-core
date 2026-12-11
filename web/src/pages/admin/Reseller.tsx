@@ -78,6 +78,8 @@ export default function Reseller() {
               <DataTable
                 rows={customers.data}
                 loading={customers.isLoading}
+                error={customers.error}
+                onRetry={() => void customers.refetch()}
                 rowKey={(c) => c.user_id}
                 columns={[
                   { key: "e", header: t("auth.email"), primary: true, cell: (c) => <Link to="/admin/users/$userId" params={{ userId: c.user_id }} className="hover:underline">{c.email}</Link> },
@@ -92,6 +94,8 @@ export default function Reseller() {
             <DataTable
               rows={ledger.rows}
               loading={ledger.isLoading}
+              error={ledger.error}
+              onRetry={() => void ledger.refetch()}
               rowKey={(x) => String(x.id)}
               columns={[
                 {
@@ -146,6 +150,8 @@ function PlanPrices({ reseller }: { reseller: Schemas["Reseller"] }) {
       <DataTable
         rows={prices.data}
         loading={prices.isLoading}
+        error={prices.error}
+        onRetry={() => void prices.refetch()}
         rowKey={(p) => p.plan_id}
         onRowClick={can("resellers:write") ? (p) => setEdit(p) : undefined}
         columns={[

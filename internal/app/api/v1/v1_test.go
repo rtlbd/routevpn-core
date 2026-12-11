@@ -17,6 +17,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
@@ -80,6 +81,9 @@ func TestAPIErrorMapping(t *testing.T) {
 		{devices.ErrKeyInUse, 409, httpx.CodeConflict},
 		{devices.ErrRevoked, 409, httpx.CodeConflict},
 		{devices.ErrForbidden, 403, httpx.CodeForbidden},
+		{nodes.ErrDecommissioned, 409, httpx.CodeConflict},
+		{nodes.ErrStillEnabled, 409, httpx.CodeConflict},
+		{fmt.Errorf("tx: %w", nodes.ErrDecommissioned), 409, httpx.CodeConflict},
 		{fmt.Errorf("%w: valkey down", ratelimit.ErrUnavailable), 503, httpx.CodeServiceUnavailable},
 		{&ratelimit.ExceededError{}, 429, httpx.CodeRateLimited},
 	}

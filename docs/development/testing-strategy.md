@@ -16,7 +16,7 @@ passed.
 | Load | `tests/load` (k6 and a Go harness, Phase 7) | compose stack or staging | manual (`tests/load/run.sh`) |
 | Security | [security-testing.md](../testing/security-testing.md) | — | CI + periodic |
 
-## Phase 1 coverage map
+## Platform coverage map
 
 | Requirement area | Tests |
 |---|---|
@@ -29,10 +29,11 @@ passed.
 | Job queue: retry, backoff, dead state, idempotency, locking, recovery, timeout, history, shutdown | `internal/platform/queue` (25 tests, incl. 8-way concurrent claim, lease fencing, crash recovery, forced shutdown) |
 | Process lifecycle | `internal/app/api`, `internal/app/worker`, `internal/platform/bootstrap` |
 
-Areas listed in the brief that have no code yet (auth, token rotation, RBAC,
-subscriptions, devices, scheduling, IPAM, provisioning, usage, payments,
-agent authentication, gRPC) get their tests in their phases. See each
-module doc's "Required tests" section.
+The domain modules (auth, token rotation, RBAC, subscriptions, devices,
+scheduling, IPAM, provisioning, usage, payments, cards, Agent authentication,
+gRPC) are implemented. Each module doc in `docs/modules/` lists its tests,
+and [integration-testing.md](../testing/integration-testing.md) describes the
+integration, end-to-end and dashboard browser suites.
 
 ## Conventions
 

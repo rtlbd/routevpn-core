@@ -67,7 +67,7 @@ the sizes listed above; do not add new ones.
 | `Stat`, `StatRow` | labelled figures in a hairline-divided row | **no trend arrows**: the API has no history to back them |
 | `DefList` | key/value list for detail views | |
 | `Empty` | empty state with title, explanation and action | |
-| `DataTable`, `LoadMore` | table on `md+`, card list on phones; `primary`, `numeric`, `desktopOnly` columns | loading state is text, no skeleton |
+| `DataTable`, `LoadMore` | table on `md+`, card list on phones; `primary`, `numeric`, `desktopOnly` columns | skeleton rows while the first load runs; `error` + `onRetry` show `ErrorNote` (in place of the empty state, or above stale rows); a column's `sort` accessor makes its header a sort button (asc, desc, off) and adds a sort select on phones; clickable rows are focusable and open with Enter or Space |
 | `Badge` (`Tone`) | status pill with a dot | tones `ok`, `warn`, `danger`, `info`, `neutral` |
 | `Dialog`, `DialogActions` | Radix dialog: centred on `sm+`, bottom sheet on phones | `wide` for forms |
 | `useToast` / `ToastProvider` | transient confirmation (`ok`) or failure (`danger`) | at most three visible |
@@ -81,7 +81,10 @@ Shared pieces outside `ui/`:
 - `pages/admin/common.tsx`: `ActionButton` (confirmation dialog with an
   optional audit reason), `NumberField`, `Filters`.
 - `layout/Shell.tsx`: sidebar on `md+`; top bar, drawer and bottom tabs on
-  phones; account menu with language and theme.
+  phones; account menu with language and theme. The phone drawer is a
+  Radix Dialog (focus trap, Escape, focus back to the menu button) and
+  closes on navigation or when the window grows to the sidebar layout.
+  Every `aria-label` is translated.
 - `layout/areas.tsx`: the three areas, their navigation, and the
   permission filter for admin navigation.
 - `lib/format.ts`: `money` (minor units), `num`, `bytes`, `date`,
@@ -97,7 +100,19 @@ Shared pieces outside `ui/`:
 - **Destructive or audited actions** go through `ActionButton` with
   `reason` when the API records one. The confirm button repeats the verb.
 - **Lists** use `DataTable` in a `flush` `Panel`, with filters in the
-  panel's `actions` (`Filters`) and `LoadMore` for paging.
+  panel's `actions` (`Filters`) and `LoadMore` for paging. Pass the
+  query's `error` and `onRetry={() => void q.refetch()}` so a failed
+  query never looks like an empty list. Give columns a `sort` accessor
+  only when the whole set is loaded (nodes, plans); never sort one page
+  of a cursor-paginated list on the client.
+- **Filters live in the URL.** Each admin list route declares
+  `validateSearch` with a validator from `lib/search.ts`: unknown or
+  invalid values fall back to the default, defaults are left out of the
+  URL, and free text is trimmed and capped. Pages write with
+  `navigate({ search, replace: true })`; text inputs go through
+  `useDebouncedParam` (300 ms) so typing stays responsive and history is
+  not flooded. Filtered views can be linked (the overview's "Needs
+  attention" rows do).
 - **Detail pages** use `PageHeader` with a back link, `Panel` and `DefList`,
   and actions in the header.
 - **Forms** sit in a `Dialog`, use `Field` with `fieldErrors(m.error)`, and

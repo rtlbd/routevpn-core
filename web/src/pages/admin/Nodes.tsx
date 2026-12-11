@@ -1,28 +1,27 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import { AlertTriangle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { num, relative } from "@/lib/format";
-import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select } from "@/ui";
-import { regionName } from "../app/ConfigFlow";
+import { num, regionName, relative } from "@/lib/format";
+import { NODE_HEALTH, NODE_STATES, validateNodesSearch } from "@/lib/search";
+import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select } from "@/ui";
 import { Status } from "../status";
 import { Filters } from "./common";
 import { SetupForm } from "./NodeSetup";
 
-const HEALTH = ["healthy", "unhealthy", "unknown"] as const;
-const STATES = ["enabled", "disabled", "maintenance", "draining"] as const;
-
-export const nodesQuery = (filter: { health?: string; admin_state?: string } = {}) => ({
+export const nodesQuery = (filter: { health?: string; admin_state?: string; include_decommissioned?: boolean } = {}) => ({
   queryKey: ["admin", "nodes", filter],
   queryFn: () =>
     unwrap(
       api.GET("/api/v1/admin/nodes", {
         params: {
           query: {
-            ...(filter.health ? { health: filter.health as (typeof HEALTH)[number] } : {}),
-            ...(filter.admin_state ? { admin_state: filter.admin_state as (typeof STATES)[number] } : {}),
+            ...(filter.health ? { health: filter.health as (typeof NODE_HEALTH)[number] } : {}),
+            ...(filter.admin_state ? { admin_state: filter.admin_state as (typeof NODE_STATES)[number] } : {}),
+            ...(filter.include_decommissioned ? { include_decommissioned: true } : {}),
           },
         },
       }),
@@ -30,30 +29,44 @@ export const nodesQuery = (filter: { health?: string; admin_state?: string } = {
   refetchInterval: 30_000,
 });
 
+/** Above this share of `max_peers` a node counts as highly loaded. */
+const HIGH_LOAD_PCT = 85;
+
 export function NodeLoad({ n }: { n: Schemas["Node"] }) {
+  const { t } = useTranslation();
   const peers = n.latest_heartbeat?.active_peers ?? 0;
   const pct = n.max_peers ? Math.min(100, Math.round((peers / n.max_peers) * 100)) : 0;
+  const high = pct > HIGH_LOAD_PCT;
   return (
     <span className="inline-flex items-center gap-2">
+      {high && (
+        <span className="inline-flex items-center text-warn" title={t("filters.highLoadHint", { pct: num(HIGH_LOAD_PCT) })}>
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+          <span className="sr-only">{t("filters.highLoad")}</span>
+        </span>
+      )}
       <span className="num">
         {num(peers)}
         <span className="text-muted">/{num(n.max_peers)}</span>
       </span>
       <span className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-line sm:block" aria-hidden>
-        <span className={`block h-full ${pct > 85 ? "bg-warn" : "bg-ink"}`} style={{ width: `${pct}%` }} />
+        <span className={`block h-full ${high ? "bg-warn" : "bg-ink"}`} style={{ width: `${pct}%` }} />
       </span>
     </span>
   );
 }
 
+const route = getRouteApi("/authed/admin/nodes");
+
 export default function Nodes() {
   const { t } = useTranslation();
   const { can } = useAuth();
   const navigate = useNavigate();
-  const [health, setHealth] = useState("");
-  const [state, setState] = useState("");
+  const { health = "", state = "", gone = false } = route.useSearch();
+  const setSearch = route.useNavigate();
+  const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateNodesSearch({ ...prev, ...patch }), replace: true });
   const [creating, setCreating] = useState(false);
-  const nodes = useQuery(nodesQuery({ health, admin_state: state }));
+  const nodes = useQuery(nodesQuery({ health, admin_state: state, include_decommissioned: gone }));
   return (
     <>
       <PageHeader title={t("nav.nodes")} description={t("nodes.lead")} actions={can("nodes:write") && <Button variant="primary" onClick={() => setCreating(true)}>{t("nodes.add")}</Button>} />
@@ -61,20 +74,26 @@ export default function Nodes() {
         flush
         actions={
           <Filters>
-            <Select value={health} onChange={(e) => setHealth(e.target.value)} className="h-9 w-auto" aria-label={t("nodes.health")}>
+            <Select value={health} onChange={(e) => update({ health: e.target.value })} className="h-9 w-auto" aria-label={t("nodes.health")}>
               <option value="">{t("nodes.anyHealth")}</option>
-              {HEALTH.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
+              {NODE_HEALTH.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
             </Select>
-            <Select value={state} onChange={(e) => setState(e.target.value)} className="h-9 w-auto" aria-label={t("nodes.state")}>
+            <Select value={state} onChange={(e) => update({ state: e.target.value })} className="h-9 w-auto" aria-label={t("nodes.state")}>
               <option value="">{t("nodes.anyState")}</option>
-              {STATES.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
+              {NODE_STATES.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
             </Select>
+            <label className="flex items-center gap-2 text-[13px] text-ink-2">
+              <input type="checkbox" checked={gone} onChange={(e) => update({ gone: e.target.checked || undefined })} />
+              {t("decommission.show")}
+            </label>
           </Filters>
         }
       >
         <DataTable
           rows={nodes.data}
           loading={nodes.isLoading}
+          error={nodes.error}
+          onRetry={() => void nodes.refetch()}
           rowKey={(n) => n.id}
           onRowClick={(n) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: n.id } })}
           columns={[
@@ -82,6 +101,7 @@ export default function Nodes() {
               key: "name",
               header: t("nodes.node"),
               primary: true,
+              sort: (n) => n.name,
               cell: (n) => (
                 <span className="flex flex-col">
                   <span className="font-medium">{n.name}</span>
@@ -91,10 +111,15 @@ export default function Nodes() {
                 </span>
               ),
             },
-            { key: "h", header: t("nodes.health"), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
-            { key: "s", header: t("nodes.state"), cell: (n) => <Status value={n.admin_state} /> },
-            { key: "load", header: t("nodes.peers"), numeric: true, cell: (n) => <NodeLoad n={n} /> },
-            { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
+            { key: "h", header: t("nodes.health"), sort: (n) => (n.enrolment_status === "pending" ? "pending" : n.health), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
+            {
+              key: "s",
+              header: t("nodes.state"),
+              sort: (n) => (n.decommissioned_at ? "~decommissioned" : n.admin_state),
+              cell: (n) => (n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />),
+            },
+            { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} /> },
+            { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
             { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
           ]}
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}
