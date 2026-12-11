@@ -108,7 +108,8 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [development/coding-standards.md](development/coding-standards.md)
 - [development/testing-strategy.md](development/testing-strategy.md)
 - [development/git-workflow.md](development/git-workflow.md)
-- [development/contribution-guide.md](development/contribution-guide.md)
+- [development/contribution-guide.md](development/contribution-guide.md), with [CONTRIBUTING.md](../CONTRIBUTING.md) and [CODE_REVIEW.md](../CODE_REVIEW.md) at the repository root
+- [development/branch-protection.md](development/branch-protection.md): required checks and the GitHub settings for `main` (manual)
 - [development/claude-code-workflow.md](development/claude-code-workflow.md): Claude Code skills, agents, multi-agent feature workflow, optional official plugins
 - [testing/unit-testing.md](testing/unit-testing.md)
 - [testing/integration-testing.md](testing/integration-testing.md)

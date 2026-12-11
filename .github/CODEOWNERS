@@ -1,0 +1,49 @@
+# Code owners: GitHub asks these people to review a pull request that changes
+# the matching files. The last matching pattern wins. Every owner must have
+# write access to the repository.
+#
+# There is one maintainer today, so every area has the same owner. The
+# sensitive areas are listed separately so that a second reviewer or a team
+# (e.g. @rtlbd/security) can be added to them without rewriting the file.
+#
+# Do not turn on "Require review from Code Owners" while the only owner is
+# also the author of most pull requests: GitHub does not count an author's
+# own approval, so such pull requests could not be merged
+# (docs/development/branch-protection.md).
+
+*                                   @zamibd
+
+# Authentication, authorisation, sessions and secrets.
+/internal/auth/                     @zamibd
+/internal/admin/                    @zamibd
+/internal/app/api/v1/routes.go      @zamibd
+/internal/platform/config/          @zamibd
+/internal/platform/ratelimit/       @zamibd
+
+# Money: billing, payments, reseller wallets, scratch cards.
+/internal/billing/                  @zamibd
+/internal/payments/                 @zamibd
+/internal/reseller/                 @zamibd
+/internal/cards/                    @zamibd
+
+# Node trust: gateway, PKI, the Agent contract.
+/internal/app/nodegw/               @zamibd
+/internal/platform/pki/             @zamibd
+/api/proto/                         @zamibd
+
+# Contracts and schema.
+/api/openapi/                       @zamibd
+/migrations/                        @zamibd
+
+# Supply chain, CI and deployment.
+/.github/                           @zamibd
+/Dockerfile                         @zamibd
+/web/Dockerfile                     @zamibd
+/compose*.yaml                      @zamibd
+/deployments/                       @zamibd
+/configs/nginx/                     @zamibd
+/scripts/                           @zamibd
+/go.mod                             @zamibd
+/go.sum                             @zamibd
+/web/package.json                   @zamibd
+/web/package-lock.json              @zamibd

@@ -1,4 +1,8 @@
-# Dependency vulnerability scan (govulncheck). Needs access to vuln.go.dev.
+# Dependency vulnerability scans: the Go module graph and standard library
+# (govulncheck, needs vuln.go.dev) and the dashboard's npm packages (npm
+# audit against package-lock.json, needs registry.npmjs.org). The images are
+# scanned by Trivy in docker.yml, but the edge image holds only the built
+# dashboard, not its node_modules.
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
 # defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
@@ -37,3 +41,20 @@ jobs:
           go-version-file: go.mod
       - name: govulncheck
         run: make vuln
+  npm-audit:
+    name: Dashboard dependency audit (npm)
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Reads web/package-lock.json only; nothing is installed or run.
+      # Packages shipped to the browser fail on high or critical advisories;
+      # build and test tooling fails on critical ones.
+      - name: npm audit
+        run: |
+          docker run --rm -v "$PWD/web:/web:ro" -w /web node:22-alpine sh -euc '
+            npm audit --omit=dev --audit-level=high
+            npm audit --audit-level=critical
+          '

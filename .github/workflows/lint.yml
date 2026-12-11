@@ -1,4 +1,5 @@
-# Formatting, vet, staticcheck and module hygiene.
+# Formatting, vet, staticcheck, module hygiene, the proto contract and the
+# workflow files themselves (actionlint).
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
 # defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
@@ -49,3 +50,5 @@ jobs:
           make tidy-check
       - name: proto lint, breaking changes and generated code drift (buf)
         run: make proto-check
+      - name: GitHub Actions workflows (actionlint)
+        run: make actionlint

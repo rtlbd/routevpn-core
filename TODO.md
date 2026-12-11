@@ -149,6 +149,7 @@ proposal হলে সেখানেও আপডেট করুন।
 - [ ] **P2** Edge TLS certificate expiry-র বাইরের probe আর alert
 - [ ] **P2** স্বয়ংক্রিয় deployment pipeline
 - [ ] **P2** `release.yml` আর `dast.yml` প্রথমবার চালানো
+- [ ] **P1** `main` branch protection চালু করা: org-কে GitHub Team plan-এ নেওয়া (বা repo public), তারপর `docs/development/main-branch-ruleset.json` import; দ্বিতীয় একজন reviewer যোগ করা (`docs/development/branch-protection.md`)
 - [ ] **P2** Alert threshold production data দিয়ে ঠিক করা
 - [ ] **P2** systemd backup timer আসল হোস্টে চালিয়ে দেখা
 - [ ] **P3** Workflow আর compose-এ Docker image digest দিয়ে pin করা

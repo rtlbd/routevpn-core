@@ -20,7 +20,7 @@ Use this for every pull request, and fully before each release. Items marked
 
 - ✅ Containers run as non-root, read-only, with capabilities dropped and `no-new-privileges`
 - ✅ Distroless runtime image, Trivy scan in CI (fails on fixable HIGH/CRITICAL)
-- ✅ govulncheck in CI, `go mod verify`, Dependabot for Go, Docker and Actions
+- ✅ govulncheck and npm audit (`web/`) in CI, `go mod verify`, Dependabot for Go, npm, Docker and Actions
 - ✅ Structured logs with redaction. No query strings in API or Nginx access logs (e2e leak probe in CI).
 - ✅ Security headers on all responses. `server_tokens off`.
 - ✅ Client IP from `X-Forwarded-For` only via trusted proxies
@@ -31,7 +31,7 @@ Use this for every pull request, and fully before each release. Items marked
 - ✅ Production config validation (Valkey password, DB TLS unless waived, https CORS only)
 - ✅ Migrations: rollback guarded in production
 - ✅ gosec (via golangci-lint) and secret scanning of the full git history (gitleaks) in CI
-- ✅ CI uses least-privilege `permissions: contents: read`, no secrets, `persist-credentials: false`
+- ✅ CI uses least-privilege `permissions: contents: read`, no secrets, `persist-credentials: false`; the workflow files are linted (actionlint)
 
 ## Before production (Phase 7 gate)
 
@@ -61,5 +61,6 @@ are open.
   ([incident-response.md](../operations/incident-response.md)); an on-call
   rota is an organisational step.
 - [ ] **GitHub.** Actions are pinned to commit SHAs (done). Branch
-  protection with required checks is a repository setting for the owner
-  to enable.
+  protection with required checks needs a plan that offers it for private
+  repositories; the ruleset and settings are ready in
+  [branch-protection.md](../development/branch-protection.md).

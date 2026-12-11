@@ -175,7 +175,9 @@ Check the diff against this file, the security checklist and the relevant
 skills. Code, tests, docs, OpenAPI, schema reference and translations change
 together (`docs/development/git-workflow.md`). No change to existing API
 behaviour, merged migrations or proto field numbers without approval. No new
-dependency without a reason; pin it.
+dependency without a reason; pin it. Full standards: `CODE_REVIEW.md`; process,
+branch and commit conventions: `CONTRIBUTING.md`; PRs use
+`.github/pull_request_template.md`.
 
 ## 18. Production readiness (skill `change-readiness`)
 
