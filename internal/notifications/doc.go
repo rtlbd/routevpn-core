@@ -1,8 +1,7 @@
-// Package notifications — Notifications: email delivery, push-provider interface, expiry/payment/security alerts and notification history, delivered through background jobs.
-//
-// Status: NOT IMPLEMENTED. This package currently contains no code; it
-// reserves the module boundary defined in the architecture. Implementation is
-// scheduled for Phase 6 (docs/roadmap/implementation-plan.md).
+// Package notifications records in-app notifications in the same
+// transaction as the event, delivers them by e-mail through the job queue,
+// and queues expiry reminders. A push provider interface exists, but no
+// provider is integrated yet.
 //
 // Design: docs/modules/notifications.md
 package notifications
