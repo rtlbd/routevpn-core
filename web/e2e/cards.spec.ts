@@ -9,7 +9,10 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  * the dashboard, generates a batch, downloads the CSV and the PDF, downloads
  * the unused cards again from the batch, finds a card by the serial printed
  * on it, and suspends and removes the batch. The account is left with 2FA on: use a
- * new one for each run.
+ * new one for each run, and not the account the Go e2e tests sign in with.
+ *
+ * The test brings its own plan (a fresh database has none), so it depends on
+ * nothing but the account.
  */
 const EMAIL = process.env.ROUTEVPN_E2E_ADMIN_EMAIL ?? "";
 const PASSWORD = process.env.ROUTEVPN_E2E_ADMIN_PASSWORD ?? "";
@@ -32,7 +35,8 @@ function totp(secret: Buffer, at: number): string {
   return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
-async function enableMfa(api: APIRequestContext): Promise<Buffer> {
+/** Turns on 2FA; returns the secret and the enrolling session's auth header. */
+async function enableMfa(api: APIRequestContext): Promise<{ secret: Buffer; auth: Record<string, string> }> {
   const login = await api.post("/api/v1/auth/login", { data: { email: EMAIL, password: PASSWORD } });
   expect(login.status(), await login.text()).toBe(200);
   const body = await login.json();
@@ -42,7 +46,19 @@ async function enableMfa(api: APIRequestContext): Promise<Buffer> {
   const secret = base32(setup.data.secret);
   const on = await api.post("/api/v1/profile/2fa/enable", { headers: auth, data: { password: PASSWORD, code: totp(secret, Date.now()) } });
   expect(on.status(), await on.text()).toBe(200);
-  return secret;
+  // The session that enrolled the second factor may use the admin API.
+  return { secret, auth };
+}
+
+/** A plan of its own to issue cards for. */
+async function createPlan(api: APIRequestContext, auth: Record<string, string>): Promise<string> {
+  const stamp = Date.now().toString(36);
+  const res = await api.post("/api/v1/admin/plans", {
+    headers: auth,
+    data: { code: `e2e-cards-${stamp}`, name: `E2E cards ${stamp}`, public: false, duration_days: 30, device_limit: 2 },
+  });
+  expect(res.status(), await res.text()).toBe(201);
+  return (await res.json()).data.id as string;
 }
 
 async function signIn(page: Page, secret: Buffer) {
@@ -62,7 +78,8 @@ test("staff generate, export, export again, suspend and remove a batch of scratc
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(String(e)));
 
-  const secret = await enableMfa(request);
+  const { secret, auth } = await enableMfa(request);
+  const planId = await createPlan(request, auth);
   await signIn(page, secret);
 
   // The sidebar has the card manager.
@@ -77,6 +94,7 @@ test("staff generate, export, export again, suspend and remove a batch of scratc
   const name = `E2E batch ${Date.now()}`;
   await page.getByRole("textbox", { name: "Batch name", exact: true }).fill(name);
   await page.getByRole("spinbutton", { name: "Quantity" }).fill("12");
+  await page.getByRole("combobox", { name: "Plan", exact: true }).selectOption(planId);
   await page.getByLabel("Export format").selectOption("csv");
   const csvDownload = page.waitForEvent("download");
   await page.getByRole("button", { name: "Create", exact: true }).click();

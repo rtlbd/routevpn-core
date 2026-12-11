@@ -41,6 +41,9 @@ jobs:
       MAILPIT_SMTP_PORT: "11025"
       NODEGW_PORT: "19443"
       E2E_ADMIN_EMAIL: e2e-admin@example.com
+      # A second superadmin for the dashboard tests: they turn on its 2FA,
+      # which the Go e2e tests' account must not have.
+      E2E_WEB_ADMIN_EMAIL: e2e-web-admin@example.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -59,6 +62,10 @@ jobs:
           echo "::add-mask::$pw"
           echo "E2E_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
           printf '%s' "$pw" | docker compose run --rm -T admin create-superadmin --email "$E2E_ADMIN_EMAIL"
+          webpw="e2e-$(openssl rand -hex 16)"
+          echo "::add-mask::$webpw"
+          echo "E2E_WEB_ADMIN_PASSWORD=$webpw" >> "$GITHUB_ENV"
+          printf '%s' "$webpw" | docker compose run --rm -T admin create-superadmin --email "$E2E_WEB_ADMIN_EMAIL"
       # The browser runs inside the compose networks, so it reaches Nginx from
       # its own address: registration is limited per IP, and the Go tests
       # below need that budget from the host's address.
@@ -68,6 +75,8 @@ jobs:
             -v "$PWD/web:/web" -w /web -e CI=1 \
             -e ROUTEVPN_WEB_URL=http://nginx:8080 \
             -e ROUTEVPN_MAIL_URL=http://mailpit:8025 \
+            -e ROUTEVPN_E2E_ADMIN_EMAIL="$E2E_WEB_ADMIN_EMAIL" \
+            -e ROUTEVPN_E2E_ADMIN_PASSWORD="$E2E_WEB_ADMIN_PASSWORD" \
             mcr.microsoft.com/playwright:v1.63.0-noble \
             sh -euc 'npm ci --no-audit --no-fund && npx playwright test --trace off')
           docker network connect "${COMPOSE_PROJECT_NAME}_egress" "$id"
@@ -93,7 +102,7 @@ jobs:
           fi
       - name: Check logs for leaked credentials
         run: |
-          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e 'end to end passphrase' -e 'e2e dashboard passphrase'; then
+          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e "$E2E_WEB_ADMIN_PASSWORD" -e 'end to end passphrase' -e 'e2e dashboard passphrase'; then
             echo "a password leaked into logs"; exit 1
           fi
           if docker compose logs 2>&1 | grep -qF -e 'rvn_enrol_' -e 'PRIVATE KEY'; then

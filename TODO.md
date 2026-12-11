@@ -110,8 +110,7 @@ proposal হলে সেখানেও আপডেট করুন।
   - যেসব list পুরো লোড হয় সেখানে sorting (Nodes, Plans; ফোনে sort select)
 - [x] **P1** Admin-এ **Sessions পেজ** (`/admin/sessions`, API `GET /admin/vpn-sessions`, permission `peers:read`)
 - [ ] **P2** Roles list-এ sorting; `UsageChart`-এ skeleton (এখনও লেখা দিয়ে loading দেখায়)
-- [ ] **P2** `NodeLoad` meter: সতর্কতার সীমা শুধু রঙে বোঝানো (ux-assessment finding 11)
-- [ ] **P1** Card e2e (`web/e2e/cards.spec.ts`) একটা active plan ধরে নেয়, কিন্তু CI-র নতুন ডাটাবেসে কোনো plan seed হয় না: টেস্ট নিজেই API দিয়ে plan বানাক
+- [x] **P1** Card e2e (`web/e2e/cards.spec.ts`) CI-তে চালু: আগে admin-এর তথ্য না পেয়ে skip হতো; এখন আলাদা web admin পায় আর নিজের plan নিজে বানায়
 - [ ] **P2** Admin list-এর filter URL search param-এ রাখা (`validateSearch`)
 - [ ] **P2** Overview-তে "Needs attention": অসুস্থ node, review-এ থাকা payment, failed peer; নিচের duplicate node table বাদ
 - [ ] **P2** `regionName` কে `pages/app/ConfigFlow.tsx` থেকে `lib/`-এ সরানো
