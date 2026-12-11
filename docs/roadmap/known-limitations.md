@@ -363,7 +363,7 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   `dast.yml` has run yet.
 - Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
 - GitHub Actions are pinned to commit SHAs (Phase 7). Docker images in workflows and compose are pinned by tag, not digest.
-- Branch protection and required checks are repository settings for the owner to enable.
+- **Branch protection is not enforced.** GitHub offers neither branch protection nor rulesets for this private repository on the organisation's Free plan. The ruleset to import and the other settings are in [branch-protection.md](../development/branch-protection.md); until then the merge rules in CONTRIBUTING.md are a team agreement.
 - `github.com/sethvargo/go-retry` is held at v0.6.0: v0.7.0 removed `retry.BackoffFunc`, which goose v3.30.1 needs (Dependabot is told to ignore it).
 
 ## Engines, IPv6 and tiers (Phase 8)

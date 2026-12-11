@@ -156,20 +156,23 @@ Each check is its own workflow file in `.github/workflows/`:
 
 | File | Check | Required check name |
 |---|---|---|
-| `lint.yml` | gofmt, go vet, staticcheck, `go mod verify`, tidy, `make proto-check` (buf lint and generated-code drift in `api/gen`) | `Format, vet, staticcheck, tidy` |
+| `lint.yml` | gofmt, go vet, staticcheck, `go mod verify`, tidy, `make proto-check` (buf lint and generated-code drift in `api/gen`), `make actionlint` (workflow files) | `Format, vet, staticcheck, tidy` |
 | `test.yml` | unit and integration tests, `-race`, coverage (PostgreSQL + Valkey service containers) | `Tests (unit + integration, race detector)` |
 | `migrations.yml` | up, full rollback, up again, file naming | `Migration validation` |
 | `golangci-lint.yml` | golangci-lint (`.golangci.yml`) and its formatter check | `golangci-lint` |
 | `gitleaks.yml` | secret scan over the full git history (`.gitleaks.toml`) | `gitleaks` |
 | `vulncheck.yml` | govulncheck | `Dependency vulnerability scan` |
+| `vulncheck.yml` | npm audit of `web/package-lock.json`: high or critical in shipped packages, critical in tooling | `Dashboard dependency audit (npm)` |
+| `web.yml` | dashboard lint, type check, unit tests, build, `check:api` | `Lint, type check, test, build` |
 | `build.yml` | `make build` (every binary in `CMDS`: api, worker, nodegw, migrate, admin), smoke check of api, worker, migrate | `Build binaries` |
 | `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |
 | `e2e.yml` | full compose stack (including `nodegw` with a throwaway development PKI) and black-box tests, audit chain check, log scans for leaked secrets | `End-to-end (compose stack)` |
 | `agent-e2e.yml` | this Core's compose stack with the real node Agent (routevpn-agent `main`), a real 3x-ui node of the version the Agent pins (v3.12.0 from 2026-12-06) and real AmneziaWG clients (a second 3x-ui and the official awg-quick client): enrolment, provisioning, traffic through the tunnel, sessions and usage, drift, restarts, revocation (the test lives in routevpn-agent's `test/e2e`) | `End-to-end with the Agent` |
 
 The workflows are independent. They run in parallel, and there is no ordering
-between them (GitHub `needs` works only inside one file). Use branch
-protection to require all of them.
+between them (GitHub `needs` works only inside one file). Which of them
+`main` requires, and how to enable that, is in
+[branch-protection.md](../development/branch-protection.md).
 
 All jobs run on self-hosted runners labelled `docker-runner` by default
 (`runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}`).

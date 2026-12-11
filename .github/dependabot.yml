@@ -11,6 +11,18 @@ updates:
       # the build breaks. Remove this once a goose release supports it.
       - dependency-name: "github.com/sethvargo/go-retry"
         versions: [">=0.7.0"]
+  # The dashboard. Minor and patch updates come as one weekly pull request
+  # per group; a major update comes on its own, since it may need code changes.
+  - package-ecosystem: npm
+    directory: /web
+    schedule: { interval: weekly }
+    groups:
+      web-production:
+        dependency-type: production
+        update-types: [minor, patch]
+      web-development:
+        dependency-type: development
+        update-types: [minor, patch]
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }

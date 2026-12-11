@@ -29,3 +29,5 @@ not claimed ([known limitations](docs/roadmap/known-limitations.md)).
 All documentation lives in [`docs/`](docs/README.md). Start with
 [docs/README.md](docs/README.md), then
 [docs/development/development-setup.md](docs/development/development-setup.md).
+To contribute, read [CONTRIBUTING.md](CONTRIBUTING.md) and
+[CODE_REVIEW.md](CODE_REVIEW.md).

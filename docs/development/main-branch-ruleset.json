@@ -1,0 +1,49 @@
+{
+  "name": "main",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {
+    "ref_name": {
+      "include": ["~DEFAULT_BRANCH"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    { "type": "deletion" },
+    { "type": "non_fast_forward" },
+    { "type": "required_linear_history" },
+    {
+      "type": "pull_request",
+      "parameters": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews_on_push": true,
+        "require_code_owner_review": false,
+        "require_last_push_approval": true,
+        "required_review_thread_resolution": true,
+        "allowed_merge_methods": ["squash", "rebase"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": true,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [
+          { "context": "Format, vet, staticcheck, tidy", "integration_id": 15368 },
+          { "context": "golangci-lint", "integration_id": 15368 },
+          { "context": "Tests (unit + integration, race detector)", "integration_id": 15368 },
+          { "context": "Migration validation", "integration_id": 15368 },
+          { "context": "Build binaries", "integration_id": 15368 },
+          { "context": "Lint, type check, test, build", "integration_id": 15368 },
+          { "context": "Image build, scan and compose validation", "integration_id": 15368 },
+          { "context": "Dependency vulnerability scan", "integration_id": 15368 },
+          { "context": "Dashboard dependency audit (npm)", "integration_id": 15368 },
+          { "context": "gitleaks", "integration_id": 15368 },
+          { "context": "End-to-end (compose stack)", "integration_id": 15368 },
+          { "context": "End-to-end with the Agent", "integration_id": 15368 }
+        ]
+      }
+    }
+  ]
+}

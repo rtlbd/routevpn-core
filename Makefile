@@ -20,6 +20,7 @@ GOVULNCHECK_VERSION ?= v1.10.0
 STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
 GITLEAKS_VERSION ?= v8.30.1
+ACTIONLINT_VERSION ?= v1.7.12
 # promtool for the alert rules and their unit tests (same image as compose).
 PROMETHEUS_IMAGE ?= prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
 BUF_VERSION ?= v1.75.0
@@ -94,6 +95,16 @@ vuln: ## Scan dependencies and stdlib for known vulnerabilities (govulncheck)
 
 .PHONY: lint
 lint: fmt-check vet ## Formatting and vet checks
+
+.PHONY: npm-audit
+npm-audit: ## Audit the dashboard's npm dependencies (as CI does: high for shipped packages, critical for tooling)
+	cd web && npm audit --omit=dev --audit-level=high && npm audit --audit-level=critical
+
+.PHONY: actionlint
+# shellcheck and pyflakes are turned off so the result does not depend on
+# what a runner happens to have installed.
+actionlint: ## Lint the GitHub Actions workflows (pinned actionlint)
+	$(GO) run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) -shellcheck= -pyflakes=
 
 ## --- Tests -----------------------------------------------------------------
 

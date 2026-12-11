@@ -42,6 +42,8 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make golangci-lint` | golangci-lint v2 (pinned, config `.golangci.yml`) plus formatter check |
 | `make gitleaks` | secret scan of the full git history (Docker, pinned, config `.gitleaks.toml`) |
 | `make vuln` | govulncheck (pinned, needs access to vuln.go.dev) |
+| `make npm-audit` | npm audit of `web/` as CI runs it: high or critical in shipped packages, critical in tooling |
+| `make actionlint` | lint the GitHub Actions workflows (pinned actionlint) |
 | `make test` | unit tests. Integration tests **skip** (with a message) without dependencies. |
 | `make test-race` | unit tests with `-race` |
 | `make test-integration` | starts PostgreSQL + Valkey via compose, runs **all** tests with `-race` and coverage |
@@ -119,7 +121,7 @@ git add api/proto api/gen
 ## Pinned tool versions
 
 Set in the `Makefile`: `STATICCHECK_VERSION=v0.8.2`, `GOVULNCHECK_VERSION=v1.10.0`,
-`GOLANGCI_LINT_VERSION=v2.15.0`, `GITLEAKS_VERSION=v8.30.1`, `BUF_VERSION=v1.75.0`
+`GOLANGCI_LINT_VERSION=v2.15.0`, `GITLEAKS_VERSION=v8.30.1`, `ACTIONLINT_VERSION=v1.7.12`, `BUF_VERSION=v1.75.0`
 (the `protoc-gen-go-grpc` version is pinned in `buf.gen.yaml`).
 CI image scanning uses `aquasec/trivy:0.76.2`. Bump these deliberately in a
 dedicated change.
