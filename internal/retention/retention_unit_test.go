@@ -1,0 +1,149 @@
+package retention
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+)
+
+func allDays() config.RetentionConfig {
+	return config.RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30, VPNSessionsDays: 180, PeerEventsDays: 180}
+}
+
+// Tables the package documents as never pruned (ADR-0023): the audit log,
+// subscription history, the money and wallet ledgers, invoices and
+// payments, and the usage totals. No rule may name them, and the usage
+// ledger may only be pruned through prune_usage_ledger (migration 00021).
+func TestRulesNeverTouchProtectedTables(t *testing.T) {
+	s, err := New(nil, allDays(), logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	protected := []string{"audit_logs", "subscription_history", "transactions", "reseller_transactions", "invoices",
+		"invoice_lines", "payments", "usage_daily", "usage_terms", "usage_counters", "subscriptions"}
+	seen := map[string]bool{}
+	for _, r := range s.rules {
+		if seen[r.table] {
+			t.Errorf("table %s has two rules", r.table)
+		}
+		seen[r.table] = true
+		for _, p := range protected {
+			if r.table == p || regexp.MustCompile(`\b`+p+`\b`).MatchString(r.query) {
+				t.Errorf("rule %s touches protected table %s: %s", r.table, p, r.query)
+			}
+		}
+		// Every rule is bounded by the cutoff ($1) and the batch size ($2).
+		if !strings.Contains(r.query, "$1") || !strings.Contains(r.query, "$2") {
+			t.Errorf("rule %s is not bounded by cutoff and batch: %s", r.table, r.query)
+		}
+		if r.table == "usage_ledger" {
+			if !r.counted || r.query != `SELECT prune_usage_ledger($1, $2)` {
+				t.Errorf("the usage ledger must be pruned only by prune_usage_ledger: %+v", r)
+			}
+			continue
+		}
+		if r.counted || !strings.HasPrefix(r.query, "DELETE FROM "+r.table+" ") || !strings.Contains(r.query, "LIMIT $2") {
+			t.Errorf("rule %s: %s", r.table, r.query)
+		}
+	}
+	for _, want := range []string{"usage_ledger", "notifications", "payment_events", "vpn_sessions", "vpn_peer_events"} {
+		if !seen[want] {
+			t.Errorf("no rule for %s", want)
+		}
+	}
+	// The rules that must keep live rows say so in their filter.
+	for table, guard := range map[string]string{
+		"notifications":  "status <> 'pending'",
+		"payment_events": "processed_at IS NOT NULL",
+		"vpn_sessions":   "ended_at IS NOT NULL",
+	} {
+		for _, r := range s.rules {
+			if r.table == table && !strings.Contains(r.query, guard) {
+				t.Errorf("rule %s lost its guard %q", table, guard)
+			}
+		}
+	}
+	// The batch stays within prune_usage_ledger's max_rows (1..100000).
+	if Batch < 1 || Batch > 100_000 {
+		t.Fatalf("Batch %d outside prune_usage_ledger's range", Batch)
+	}
+}
+
+// Each configured window feeds its own rule; 0 disables it.
+func TestWindowsComeFromConfig(t *testing.T) {
+	cfg := config.RetentionConfig{UsageLedgerDays: 91, NotificationsDays: 7, PaymentEventsDays: 8, VPNSessionsDays: 9, PeerEventsDays: 0}
+	s, err := New(nil, cfg, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"usage_ledger": 91, "notifications": 7, "payment_events": 8, "vpn_sessions": 9, "vpn_peer_events": 0}
+	for _, r := range s.rules {
+		if r.days != want[r.table] {
+			t.Errorf("%s: %d days, want %d", r.table, r.days, want[r.table])
+		}
+	}
+}
+
+// With every rule disabled the run does not touch the database (the pool
+// is nil here) and reports nothing.
+func TestRunWithEveryRuleDisabled(t *testing.T) {
+	s, err := New(nil, config.RetentionConfig{}, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.Run(context.Background())
+	if err != nil || len(out) != 0 {
+		t.Fatalf("Run = %v, %v", out, err)
+	}
+	task := s.Task()
+	if task.Name != "data_retention" || task.Interval != time.Hour {
+		t.Fatalf("task: %+v", task)
+	}
+	if err := task.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The deleted-rows counter is exported for every table from the start, so
+// an alert on it never sees a missing series.
+func TestMetricsPreinitialised(t *testing.T) {
+	reg := prometheus.NewRegistry()
+	if _, err := New(nil, allDays(), logger.Discard(), reg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(nil, allDays(), logger.Discard(), reg); err == nil {
+		t.Fatal("duplicate registration accepted")
+	}
+	mfs, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := map[string]float64{}
+	for _, mf := range mfs {
+		if mf.GetName() != "routevpn_retention_deleted_total" {
+			continue
+		}
+		for _, m := range mf.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "table" {
+					tables[l.GetValue()] = m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	if len(tables) != 5 {
+		t.Fatalf("series: %v", tables)
+	}
+	for table, v := range tables {
+		if v != 0 {
+			t.Errorf("%s starts at %v", table, v)
+		}
+	}
+}
