@@ -7,6 +7,10 @@
 //	admin create-superadmin --email ADDRESS   create a verified superadmin; the
 //	                                          password is read from stdin
 //	admin audit-verify                        verify the audit log hash chain
+//	admin rotate-totp-key --new-key-file PATH [--dry-run] [--abandon-unsealed-cards]
+//	                                          re-encrypt the data under
+//	                                          AUTH_TOTP_ENCRYPTION_KEY with a new
+//	                                          key (see rotate.go; stop the API)
 //	admin pki <command>                       create the Core <-> Agent PKI
 //	                                          (no database needed; see pki.go)
 //
@@ -51,6 +55,11 @@ commands:
   create-superadmin --email ADDRESS   create a verified superadmin account;
                                       the password is read from stdin
   audit-verify                        verify the audit log hash chain
+  rotate-totp-key --new-key-file PATH [--dry-run] [--abandon-unsealed-cards]
+                                      re-encrypt TOTP secrets and card numbers
+                                      under AUTH_TOTP_ENCRYPTION_KEY with the key
+                                      in PATH (stop the API first; see
+                                      docs/operations/key-rotation.md)
   pki <command>                       create the Core <-> Agent PKI (run "admin pki"
                                       for its commands; needs no database)
 `
@@ -101,7 +110,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		log.Error("invalid password hashing configuration", slog.String("error", err.Error()))
 		return 2
 	}
-	if err := execute(ctx, pool, hasher, args, stdin, stdout); err != nil {
+	d := deps{pool: pool, hasher: hasher, totpKey: func() ([]byte, error) { return loadCurrentTOTPKey(config.FromEnvironment()) }}
+	if err := execute(ctx, d, args, stdin, stdout); err != nil {
 		if errors.Is(err, errUsage) {
 			_, _ = fmt.Fprint(stderr, usage)
 			return 2
@@ -112,7 +122,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func execute(ctx context.Context, pool *pgxpool.Pool, hasher *auth.Hasher, args []string, stdin io.Reader, out io.Writer) error {
+// deps are what the database commands use.
+type deps struct {
+	pool   *pgxpool.Pool
+	hasher *auth.Hasher
+	// totpKey returns the configured AUTH_TOTP_ENCRYPTION_KEY; only
+	// rotate-totp-key calls it.
+	totpKey func() ([]byte, error)
+}
+
+func execute(ctx context.Context, d deps, args []string, stdin io.Reader, out io.Writer) error {
+	pool := d.pool
 	switch args[0] {
 	case "create-superadmin":
 		if len(args) != 3 || args[1] != "--email" {
@@ -122,7 +142,7 @@ func execute(ctx context.Context, pool *pgxpool.Pool, hasher *auth.Hasher, args 
 		if err != nil {
 			return err
 		}
-		id, err := createSuperadmin(ctx, pool, hasher, args[2], password)
+		id, err := createSuperadmin(ctx, pool, d.hasher, args[2], password)
 		if err != nil {
 			return err
 		}
@@ -141,6 +161,22 @@ func execute(ctx context.Context, pool *pgxpool.Pool, hasher *auth.Hasher, args 
 		}
 		_, _ = fmt.Fprintf(out, "audit log intact: %d entries verified\n", res.Checked)
 		return nil
+	case "rotate-totp-key":
+		o, err := parseRotateArgs(args[1:])
+		if err != nil {
+			return err
+		}
+		next, err := readKeyFile(o.newKeyFile)
+		if err != nil {
+			return err
+		}
+		defer clear(next)
+		current, err := d.totpKey()
+		if err != nil {
+			return err
+		}
+		defer clear(current)
+		return rotateTOTPKey(ctx, pool, current, next, o, out)
 	default:
 		return errUsage
 	}

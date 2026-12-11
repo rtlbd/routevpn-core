@@ -35,6 +35,11 @@ loss: [disaster-recovery.md](disaster-recovery.md).
      - `POSTGRES_APP_PASSWORD` (then `migrate up` re-provisions it);
      - `VALKEY_PASSWORD`;
      - the JWT signing key;
+     - `AUTH_TOTP_ENCRYPTION_KEY`, with `admin rotate-totp-key` (the API is
+       stopped meanwhile; [key-rotation.md](key-rotation.md)). With the key
+       *and* a copy of the database, an attacker can read TOTP secrets and
+       unused card numbers: also have staff re-enrol 2FA and suspend the
+       batches of unused cards;
      - SMTP credentials;
    - revoke sessions (`DELETE /api/v1/admin/users/{userID}/sessions` per
      account);
