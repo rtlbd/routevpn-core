@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go **1.27.4** (`go.mod` pins `toolchain go1.27.4`. With the default
+- Go **1.27.5** (`go.mod` pins `toolchain go1.27.5`. With the default
   `GOTOOLCHAIN=auto`, any Go ≥ 1.21 downloads it automatically.)
 - Docker Engine + the Compose plugin (v2.24+)
 - GNU make, bash, openssl

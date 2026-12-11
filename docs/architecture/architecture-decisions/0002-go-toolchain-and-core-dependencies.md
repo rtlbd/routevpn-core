@@ -1,7 +1,7 @@
 # ADR-0002: Go 1.27 toolchain and core dependencies
 
 - **Status:** Accepted
-- **Date:** 2026-11-24 (updated 2026-11-24: Go 1.27.4)
+- **Date:** 2026-11-24 (updated 2026-11-24: Go 1.27.4; 2026-12-11: Go 1.27.5)
 
 ## Context
 
@@ -10,10 +10,12 @@ maintained libraries.
 
 ## Decision
 
-- `go.mod` declares `go 1.27.0` and `toolchain go1.27.4`. Docker builds use
-  `golang:1.27.4-alpine`. The project started on Go 1.26.11 (current
+- `go.mod` declares `go 1.27.0` and `toolchain go1.27.5`. Docker builds use
+  `golang:1.27.5-alpine`. The project started on Go 1.26.11 (current
   dependency releases then required Go ≥ 1.25/1.26, and Go 1.24 no longer
-  receives security fixes) and moved to 1.27.4 on request. Go 1.27 changed
+  receives security fixes), moved to 1.27.4 on request, and to 1.27.5 for
+  its security fixes (`net/http`, HTTP/2, `mime/multipart`,
+  `encoding/json`; with `golang.org/x/net` v0.64.0) reported by govulncheck. Go 1.27 changed
   `net/http` connection handling enough to expose a latent flaw in a test
   client (see the shutdown test in `internal/app/api`). It was fixed in the
   test, and the production code was unchanged.
