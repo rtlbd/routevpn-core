@@ -43,7 +43,7 @@ func (f *fixture) peerOn(nodeID uuid.UUID, status string, host int) uuid.UUID {
 		     k AS (INSERT INTO device_keys (device_id, public_key) SELECT id, decode(md5($2) || md5($2), 'hex') FROM d RETURNING id, device_id)
 		INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address,
 		                       status, generation, applied_generation, activated_at, revoke_reason, revoke_requested_at, revoked_at)
-		SELECT d.user_id, d.id, k.id, $1, $3, ('10.8.0.' || $4 || '/32')::inet, `+cols+`
+		SELECT d.user_id, d.id, k.id, $1, $3, ('10.8.0.' || $4::int || '/32')::inet, `+cols+`
 		FROM d JOIN k ON k.device_id = d.id RETURNING id`,
 		nodeID, uuid.NewString()+"@example.com", poolID, host).Scan(&id); err != nil {
 		f.t.Fatal(err)
