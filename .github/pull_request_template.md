@@ -84,7 +84,7 @@ Results:
 ## API compatibility and breaking changes
 
 - [ ] No API change
-- [ ] `api/openapi/openapi.yaml` updated, `make openapi-sync` run, `web/src/api/schema.d.ts` regenerated
+- [ ] `api/openapi/openapi.yaml` updated, `make openapi-sync` and `make api-docs` run, `web/src/api/schema.d.ts` regenerated
 - [ ] Additive only within v1 (no removed or renamed fields, no new required inputs, no changed status codes)
 - [ ] New error codes in `httpx`, the spec enum and `docs/api/error-codes.md`
 - [ ] Creating POSTs added to `idempotentRoutes`

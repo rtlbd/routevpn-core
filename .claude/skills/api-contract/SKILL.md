@@ -13,8 +13,12 @@ backward compatible.
 New or changed endpoint, field, enum value, error code, or pagination.
 
 ## Project context
-- Canonical spec: `api/openapi/openapi.yaml` (OpenAPI 3.1). Copy:
-  `docs/api/openapi.yaml` via `make openapi-sync`.
+- Canonical spec: `api/openapi/openapi.yaml` (OpenAPI 3.2.1, ADR-0033).
+  Copy: `docs/api/openapi.yaml` via `make openapi-sync`. Use only
+  constructs 3.1 also has (no `query` operation, `additionalOperations`,
+  `querystring` parameter, `itemSchema`, `dataValue`/`serializedValue`,
+  tag `parent`/`kind`): `openapi-typescript` reads 3.2 as 3.1. Use
+  `examples` (a list), not the deprecated schema-level `example`.
 - Contract tests in `internal/app/api/api_test.go`: `TestOpenAPICoversRoutes`
   (router ⇔ spec), `TestOpenAPIErrorCodesMatchCatalogue` (`ErrorCode` enum ⇔
   `httpx`), `TestDocsOpenAPICopyIsInSync`.
@@ -29,7 +33,9 @@ New or changed endpoint, field, enum value, error code, or pagination.
 1. Read similar existing operations in the spec and the handler.
 2. Edit the spec first: path, `operationId`, security, parameters, request
    schema (`additionalProperties: false`), responses incl. error responses.
-3. `make openapi-sync`.
+3. `make openapi-sync`, then `make api-docs` (regenerates
+   `docs/api/reference/`; `TestAPIReferenceIsInSync` fails if you forget,
+   `TestAPIReferenceExamplesMatchSchemas` if an example breaks the schema).
 4. Implement the handler/route; admin routes go into `adminRoutes()` with a
    permission; creating/time-adding POSTs go into `idempotentRoutes`.
 5. Add examples to `docs/api/endpoint-reference.md`; new error codes to
@@ -60,7 +66,7 @@ New or changed endpoint, field, enum value, error code, or pagination.
 - Responses expose only fields the caller may see (customer vs admin views).
 
 ## Quality checklist
-- [ ] Spec edited before code; `make openapi-sync` run
+- [ ] Spec edited before code; `make openapi-sync` and `make api-docs` run
 - [ ] Contract tests pass; negative (401/403/404) test added
 - [ ] Error codes catalogued in three places
 - [ ] `schema.d.ts` regenerated and committed

@@ -112,7 +112,7 @@ internal/
               health state machine and the worker's sweep/prune tasks (Phase 4)
   auth/ users/ admin/ … audit/   other domain modules (implemented, or a documented package boundary until their phase)
 migrations/   versioned SQL + embed.go
-api/openapi/  canonical OpenAPI 3.1 spec
+api/openapi/  canonical OpenAPI 3.2.1 spec
 api/proto/    gRPC contracts: routevpn/agent/v1/agent.proto (buf.yaml, buf.gen.yaml at the root)
 api/gen/go/   generated Go code for api/proto (committed; `make proto`, never edited by hand)
 configs/      nginx, prometheus, grafana configuration

@@ -39,3 +39,32 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^internal/platform/config/config_test\.go$''']
 regexes = ['''^0123456789abcdef0123$''']
+
+# False positive: the made-up tokens the API reference uses in its examples
+# (`make api-docs`, internal/app/api/apidoc). They are written by hand in
+# apidoc/example.go and api/openapi/openapi.yaml and are not credentials of
+# any system:
+# - an opaque token (refresh, e-mail and second-factor tokens) and a
+#   second-factor challenge token: 43 made-up base64url characters;
+# - a node enrolment token: `rvn_enrol_` followed by 43 made-up characters;
+# - an access token whose header is {"alg":"EdDSA","typ":"JWT"}, whose payload
+#   is {"sub":"0193b4c2..."} and whose signature is the word "signature", so
+#   it verifies against no key.
+# Allowlisted only for exactly these values AND only in the generator, the
+# spec and its copy, and the generated reference. A real-looking token
+# anywhere else, or any other value in these files, is still reported.
+[[allowlists]]
+description = "made-up example tokens in the generated API reference"
+targetRules = ["generic-api-key", "jwt"]
+condition = "AND"
+paths = [
+  '''^docs/api/reference/[a-z-]+\.md$''',
+  '''^internal/app/api/apidoc/example\.go$''',
+  '''^(api/openapi|docs/api)/openapi\.yaml$''',
+]
+regexes = [
+  '''^q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c$''',
+  '''^Xk2vQ9pL7rT4wZ1yB8nM5cF3hJ6dG0sA2eU9iO4kR7t$''',
+  '''^rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q$''',
+  '''^eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9\.c2lnbmF0dXJl$''',
+]

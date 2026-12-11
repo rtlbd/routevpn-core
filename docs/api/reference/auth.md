@@ -1,0 +1,706 @@
+<!-- Generated from api/openapi/openapi.yaml by `make api-docs`. Do not edit by hand. -->
+
+# Authentication
+
+Registration, sign-in, token refresh, e-mail verification and password reset.
+
+Conventions, authentication and how to run the examples: [the reference index](README.md).
+
+| Method | Path | Summary |
+|---|---|---|
+| `POST` | `/api/v1/auth/register` | [Register an account](#register-an-account) |
+| `POST` | `/api/v1/auth/login` | [Sign in with e-mail and password](#sign-in-with-e-mail-and-password) |
+| `POST` | `/api/v1/auth/mfa/verify` | [Complete sign-in with a second factor](#complete-sign-in-with-a-second-factor) |
+| `POST` | `/api/v1/auth/refresh` | [Rotate the refresh token](#rotate-the-refresh-token) |
+| `POST` | `/api/v1/auth/logout` | [Sign out the current session](#sign-out-the-current-session) |
+| `POST` | `/api/v1/auth/verify-email` | [Confirm an e-mail address](#confirm-an-e-mail-address) |
+| `POST` | `/api/v1/auth/resend-verification` | [Send a new verification e-mail](#send-a-new-verification-e-mail) |
+| `POST` | `/api/v1/auth/forgot-password` | [Request a password reset e-mail](#request-a-password-reset-e-mail) |
+| `POST` | `/api/v1/auth/email-code` | [E-mail a sign-in code](#e-mail-a-sign-in-code) |
+| `POST` | `/api/v1/auth/email-code/verify` | [Sign in with an e-mail code](#sign-in-with-an-e-mail-code) |
+| `POST` | `/api/v1/auth/reset-password` | [Set a new password with a reset or invitation token](#set-a-new-password-with-a-reset-or-invitation-token) |
+
+## Register an account
+
+`POST /api/v1/auth/register`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `register` |
+
+Creates an account in `pending_verification` status with the
+`customer` role and e-mails a verification link (valid 24 hours).
+
+The response is `202` whether or not the address is already
+registered, so this endpoint cannot be used to discover accounts; the
+owner of an existing account receives a notice instead (at most one
+per hour). Rate limit: 10 per hour per client IP.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+| `password` | string | yes | On registration the password policy applies (see `Password`). |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/register" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "alice@example.com",
+  "password": "correct horse battery staple"
+}'
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Accepted; any e-mail is sent asynchronously.
+
+```json
+{
+  "data": {
+    "message": "resource not found"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Sign in with e-mail and password
+
+`POST /api/v1/auth/login`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `login` |
+
+Returns tokens, or — when the account has two-factor authentication —
+`mfa_required: true` with a challenge token (valid 5 minutes, at most
+5 code attempts) to complete with `POST /api/v1/auth/mfa/verify`.
+
+Wrong e-mail and wrong password give the same `401
+invalid_credentials`. After 5 failures for one address within 15
+minutes, further attempts for that address are refused with `429`
+until the window passes (also for unknown addresses). Rate limit: 20
+per minute per client IP. A suspended account gets `403
+account_suspended` only when the password is correct.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+| `password` | string | yes | On registration the password policy applies (see `Password`). |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/login" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "alice@example.com",
+  "password": "correct horse battery staple"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): Signed in, or a second factor is required.
+
+```json
+{
+  "data": {
+    "mfa_required": false,
+    "tokens": {
+      "token_type": "Bearer",
+      "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9.c2lnbmF0dXJl",
+      "expires_in": 900,
+      "access_token_expires_at": "2027-01-10T09:30:00Z",
+      "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+      "refresh_token_expires_at": "2027-01-10T09:30:00Z",
+      "session_id": "0193e0ca-fb70-7cc2-8895-56cbcbde871c"
+    },
+    "mfa": {
+      "token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+      "expires_at": "2027-01-10T09:30:00Z"
+    }
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Wrong e-mail address or password (`invalid_credentials`). |
+| `403 Forbidden` | The account is suspended (`account_suspended`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Complete sign-in with a second factor
+
+`POST /api/v1/auth/mfa/verify`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `verifyMfa` |
+
+`code` is a 6-digit authenticator code or a recovery code
+(`xxxxx-xxxxx`, single use). An authenticator code is accepted once.
+The challenge is invalidated after 5 wrong codes. Rate limit: 10 per
+minute per client IP.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `mfa_token` | string | yes |  |
+| `code` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/mfa/verify" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "mfa_token": "Xk2vQ9pL7rT4wZ1yB8nM5cF3hJ6dG0sA2eU9iO4kR7t",
+  "code": "123456"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): New access and refresh tokens.
+
+```json
+{
+  "data": {
+    "token_type": "Bearer",
+    "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9.c2lnbmF0dXJl",
+    "expires_in": 900,
+    "access_token_expires_at": "2027-01-10T09:30:00Z",
+    "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+    "refresh_token_expires_at": "2027-01-10T09:30:00Z",
+    "session_id": "0193e0ca-fb70-7cc2-8895-56cbcbde871c"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
+| `401 Unauthorized` | Wrong authenticator or recovery code (`invalid_mfa_code`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Rotate the refresh token
+
+`POST /api/v1/auth/refresh`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `refreshTokens` |
+
+Exchanges a refresh token for a new access token and a new refresh
+token; the presented one becomes invalid. Presenting an already used
+refresh token more than 2 seconds after it was used is treated as
+theft and revokes the whole session. Rate limit: 60 per minute per
+client IP.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `refresh_token` | string | no |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/refresh" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): New access and refresh tokens.
+
+```json
+{
+  "data": {
+    "token_type": "Bearer",
+    "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9.c2lnbmF0dXJl",
+    "expires_in": 900,
+    "access_token_expires_at": "2027-01-10T09:30:00Z",
+    "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+    "refresh_token_expires_at": "2027-01-10T09:30:00Z",
+    "session_id": "0193e0ca-fb70-7cc2-8895-56cbcbde871c"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Sign out the current session
+
+`POST /api/v1/auth/logout`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `logout` |
+
+Revokes the session of the access token; its refresh token stops working too.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/logout" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`204 No Content`: Signed out. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Confirm an e-mail address
+
+`POST /api/v1/auth/verify-email`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `verifyEmail` |
+
+Consumes the token from the verification e-mail; a
+`pending_verification` account becomes `active`. Rate limit: 10 per
+minute per client IP.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `token` | string | yes | The token from the e-mailed link. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/verify-email" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c"
+}'
+```
+
+### Example response
+
+`204 No Content`: Address confirmed. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Send a new verification e-mail
+
+`POST /api/v1/auth/resend-verification`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `resendVerification` |
+
+Invalidates the previous link. Does nothing for verified accounts.
+Rate limit: 3 per hour per account.
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/resend-verification" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Accepted; any e-mail is sent asynchronously.
+
+```json
+{
+  "data": {
+    "message": "resource not found"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Request a password reset e-mail
+
+`POST /api/v1/auth/forgot-password`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `forgotPassword` |
+
+Always `202`. If the address belongs to an active or unverified
+account, a reset link (valid 30 minutes, single use) is e-mailed;
+requesting again invalidates the previous link. Rate limits: 5 per
+hour per client IP, 3 per hour per address.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/forgot-password" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "customer@example.com"
+}'
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Accepted; any e-mail is sent asynchronously.
+
+```json
+{
+  "data": {
+    "message": "resource not found"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## E-mail a sign-in code
+
+`POST /api/v1/auth/email-code`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `requestLoginCode` |
+
+Sign-in without a password (ADR-0031). Always `202` for a valid
+address. If the address can sign in with a code, a 6-digit code
+(valid 10 minutes, single use, 5 attempts) is e-mailed; a new code
+replaces the previous one. An address without an account gets a
+customer account when its code is verified. Accounts that hold any
+permission or use two-factor authentication sign in with their
+password and receive no code. Rate limits: 10 per hour per client
+IP, 5 per hour per address.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/email-code" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "customer@example.com"
+}'
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Accepted; any e-mail is sent asynchronously.
+
+```json
+{
+  "data": {
+    "message": "resource not found"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Sign in with an e-mail code
+
+`POST /api/v1/auth/email-code/verify`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `verifyLoginCode` |
+
+Exchanges the address and its code for tokens. A new address gets a
+customer account (verified by the code); an unverified account is
+verified. Every code that cannot be used is `401
+invalid_login_code`. Rate limits: 20 per minute per client IP, 10
+failed codes per hour per address.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+| `code` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/email-code/verify" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "customer@example.com",
+  "code": "123456"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): New access and refresh tokens.
+
+```json
+{
+  "data": {
+    "token_type": "Bearer",
+    "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9.c2lnbmF0dXJl",
+    "expires_in": 900,
+    "access_token_expires_at": "2027-01-10T09:30:00Z",
+    "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+    "refresh_token_expires_at": "2027-01-10T09:30:00Z",
+    "session_id": "0193e0ca-fb70-7cc2-8895-56cbcbde871c"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | `invalid_login_code`. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Set a new password with a reset or invitation token
+
+`POST /api/v1/auth/reset-password`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `resetPassword` |
+
+Sets the password, confirms the e-mail address and signs out every
+session of the account. A password rejected by the policy does not
+consume the token. Rate limit: 10 per minute per client IP.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `token` | string | yes |  |
+| `new_password` | string | yes | 12–128 characters (at most 1024 bytes), not blank, no control characters, not one repeated character, not the e-mail address or its local part. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/reset-password" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+  "new_password": "correct horse battery staple"
+}'
+```
+
+### Example response
+
+`204 No Content`: Password set. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

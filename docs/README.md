@@ -68,11 +68,15 @@ Status legend used throughout: **Implemented** (code and tests exist),
 
 ## API
 
-- [api/openapi.yaml](api/openapi.yaml): OpenAPI 3.1 spec (copy of `api/openapi/openapi.yaml`; kept in sync by test)
+- [api/openapi.yaml](api/openapi.yaml): OpenAPI 3.2.1 spec ([ADR-0033](architecture/architecture-decisions/0033-openapi-3-2.md); copy of `api/openapi/openapi.yaml`; kept in sync by test)
 - [api/api-conventions.md](api/api-conventions.md): envelopes, pagination, idempotency, versioning
 - [api/authentication.md](api/authentication.md): token model, sign-in and refresh flows, revocation semantics
 - [api/error-codes.md](api/error-codes.md): error code catalogue
-- [api/endpoint-reference.md](api/endpoint-reference.md): all endpoints with examples
+- [api/reference/README.md](api/reference/README.md): every endpoint with
+  parameters, request and response examples and errors, generated from the
+  spec (`make api-docs`)
+- [api/endpoint-reference.md](api/endpoint-reference.md): hand-written
+  walkthroughs and access requirements
 
 ## Agent gRPC protocol
 
@@ -130,6 +134,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 3. Every schema change gets an entry in `database/schema-reference.md`.
 4. Every significant architectural decision gets an ADR.
 5. `api/openapi/openapi.yaml` is the canonical spec. Run `make openapi-sync`
-   to refresh `docs/api/openapi.yaml`. A test fails if the two differ, or if
-   the spec and the router disagree.
+   to refresh `docs/api/openapi.yaml` and `make api-docs` to regenerate
+   `docs/api/reference/`. A test fails if any of them differ, or if the
+   spec and the router disagree.
 6. Use Mermaid for diagrams.

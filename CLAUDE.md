@@ -51,7 +51,7 @@ internal/<module>/  auth users admin audit plans subscriptions devices nodes ipa
                     scheduler provisioning vpn sessions usage billing payments
                     reseller cards notifications nodeprobe retention backups
 migrations/         goose SQL, embedded
-api/openapi/        canonical OpenAPI 3.1 (copy in docs/api/ via make openapi-sync)
+api/openapi/        canonical OpenAPI 3.2.1 (copy in docs/api/ via make openapi-sync)
 api/proto/          Agent gRPC contract; api/gen/go is generated — never hand-edit
 web/                dashboard SPA (web/README.md)
 configs/ deployments/ scripts/   nginx/prometheus/grafana/postgres, overlays, ops scripts
@@ -80,7 +80,8 @@ in `web/src/styles.css`. Every string goes in `i18n/en.ts` **and**
 
 ## 7. API design (skill `api-contract`)
 
-Spec first (`api/openapi/openapi.yaml`, then `make openapi-sync`);
+Spec first (`api/openapi/openapi.yaml`, then `make openapi-sync` and
+`make api-docs`, which regenerates `docs/api/reference/`);
 `TestOpenAPICoversRoutes` keeps router and spec equal. Envelope and error
 model per ADR-0010; strict JSON (unknown fields → 422); money as
 `amount_minor` + `currency`. v1 is additive only. Admin routes are declared

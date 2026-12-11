@@ -229,8 +229,8 @@ func loadSpec(t *testing.T) openAPIDoc {
 	if err := yaml.Unmarshal(b, &doc); err != nil {
 		t.Fatalf("openapi.yaml is not valid YAML: %v", err)
 	}
-	if doc.OpenAPI != "3.1.0" {
-		t.Fatalf("openapi version = %q, want 3.1.0", doc.OpenAPI)
+	if doc.OpenAPI != "3.2.1" {
+		t.Fatalf("openapi version = %q, want 3.2.1", doc.OpenAPI)
 	}
 	return doc
 }

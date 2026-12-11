@@ -1,8 +1,11 @@
 # Endpoint Reference
 
-Every implemented endpoint, with examples. The machine-readable contract is
-[openapi.yaml](openapi.yaml). `TestOpenAPICoversRoutes` fails if the router
-and the spec disagree.
+Hand-written walkthroughs of the implemented endpoints. The complete
+reference, one entry per operation with parameters, example requests,
+example responses and errors, is generated from the spec into
+[reference/](reference/README.md) (`make api-docs`). The machine-readable
+contract is [openapi.yaml](openapi.yaml). `TestOpenAPICoversRoutes` fails
+if the router and the spec disagree.
 
 ## Implemented (Phase 1)
 
