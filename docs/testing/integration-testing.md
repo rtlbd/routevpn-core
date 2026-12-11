@@ -163,7 +163,7 @@ Each check is its own workflow file in `.github/workflows/`:
 | `gitleaks.yml` | secret scan over the full git history (`.gitleaks.toml`) | `gitleaks` |
 | `vulncheck.yml` | govulncheck | `Dependency vulnerability scan` |
 | `vulncheck.yml` | npm audit of `web/package-lock.json`: high or critical in shipped packages, critical in tooling | `Dashboard dependency audit (npm)` |
-| `web.yml` | dashboard lint, type check, unit tests, build, `check:api` | `Lint, type check, test, build` |
+| `web.yml` | Playwright image in `e2e.yml` matches `@playwright/test`, dashboard lint, type check, unit tests, build, `check:api` | `Lint, type check, test, build` |
 | `build.yml` | `make build` (every binary in `CMDS`: api, worker, nodegw, migrate, admin), smoke check of api, worker, migrate | `Build binaries` |
 | `docker.yml` | compose validation, image build, non-root check, Trivy | `Image build, scan and compose validation` |
 | `e2e.yml` | full compose stack (including `nodegw` with a throwaway development PKI) and black-box tests, audit chain check, log scans for leaked secrets | `End-to-end (compose stack)` |

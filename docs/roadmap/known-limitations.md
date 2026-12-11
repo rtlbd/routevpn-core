@@ -367,6 +367,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   3.2.1, but the dashboard's type generator (`openapi-typescript` 7.13.0)
   reads it as 3.1, so the spec keeps to constructs both versions share
   ([ADR-0033](../architecture/architecture-decisions/0033-openapi-3-2.md)).
+- **TypeScript 7 is held back.** The dashboard stays on TypeScript 5.9:
+  `openapi-typescript` 7.13.0, which generates the API types, accepts only
+  `typescript@^5`, so `npm ci` fails with 7. Dependabot ignores TypeScript
+  major updates until a release accepts 7 (`.github/dependabot.yml`).
 - **Branch protection is not enforced.** GitHub offers neither branch protection nor rulesets for this private repository on the organisation's Free plan. The ruleset to import and the other settings are in [branch-protection.md](../development/branch-protection.md); until then the merge rules in CONTRIBUTING.md are a team agreement.
 - `github.com/sethvargo/go-retry` is held at v0.6.0: v0.7.0 removed `retry.BackoffFunc`, which goose v3.30.1 needs (Dependabot is told to ignore it).
 
