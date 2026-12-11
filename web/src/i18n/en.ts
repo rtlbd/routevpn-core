@@ -408,6 +408,18 @@ const en = {
     reason: "Reason",
     reasonHint: "Kept in the audit log.",
   },
+  attention: {
+    allClear: "Nothing needs attention",
+    allClearBody: "Nothing is waiting on staff right now.",
+    moreNodes_one: "{{n}} more unhealthy node",
+    moreNodes_other: "{{n}} more unhealthy nodes",
+    paymentsWaiting_one: "{{n}} payment waiting for review",
+    paymentsWaiting_other: "{{n}} payments waiting for review",
+    paymentsWaitingMore: "{{n}} or more payments waiting for review",
+    oldest: "Oldest {{when}}",
+    nodesFailed: "Couldn't load node health.",
+    paymentsFailed: "Couldn't load payments in review.",
+  },
   adminPlans: {
     lead: "What customers can buy. Changes apply to new terms; running terms keep what they were sold.",
     new: "New plan",

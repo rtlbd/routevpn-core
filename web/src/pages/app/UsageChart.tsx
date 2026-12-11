@@ -2,16 +2,69 @@ import { Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recha
 import { useTranslation } from "react-i18next";
 import type { Schemas } from "@/api/client";
 import { bytes } from "@/lib/format";
+import { Button, ErrorNote } from "@/ui";
+
+// Fixed bar heights (percent) for the skeleton, so it does not jump between renders.
+const SKELETON_BARS = [38, 52, 30, 64, 46, 70, 34, 58, 42, 76, 50, 28, 62, 44, 68, 36, 54, 72, 40, 60, 32, 66, 48, 74, 38, 56, 44, 70, 52, 62];
+
+/** The chart's shape (legend, bars, baseline) while usage loads. */
+function UsageChartSkeleton() {
+  const { t } = useTranslation();
+  return (
+    <div aria-busy="true">
+      <span className="sr-only" role="status">
+        {t("common.loading")}
+      </span>
+      <div aria-hidden>
+        <div className="mb-2 flex gap-4">
+          <span className="h-3 w-20 rounded-[var(--radius-sm)] bg-surface-2 motion-safe:animate-pulse" />
+          <span className="h-3 w-16 rounded-[var(--radius-sm)] bg-surface-2 motion-safe:animate-pulse" />
+        </div>
+        <div className="flex h-48 items-end gap-[2px] border-b border-line pb-px pl-16">
+          {SKELETON_BARS.map((h, i) => (
+            <span key={i} className="flex-1 rounded-t-[1px] bg-surface-2 motion-safe:animate-pulse" style={{ height: `${h}%` }} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /**
  * Daily download and upload, summed over devices, for the last 30 days.
  * Days without traffic are shown as zero so gaps read as gaps.
+ *
+ * Pass the query's `error` and `refetch` so a failure shows the API's error
+ * with a retry. Without them, missing data after loading still reads as a
+ * failure rather than as "no traffic".
  */
-export function UsageChart({ days, loading }: { days: Schemas["UsageDay"][] | undefined; loading?: boolean }) {
+export function UsageChart({
+  days,
+  loading,
+  error,
+  onRetry,
+}: {
+  days: Schemas["UsageDay"][] | undefined;
+  loading?: boolean;
+  error?: unknown;
+  onRetry?: () => void;
+}) {
   const { t, i18n } = useTranslation();
-  if (loading) return <div className="h-48 text-sm text-muted">{t("common.loading")}</div>;
+  if (loading && !days) return <UsageChartSkeleton />;
+  if (!days) {
+    return (
+      <div className="flex flex-col items-start gap-3">
+        <ErrorNote error={error ?? new Error("usage unavailable")} className="w-full" />
+        {onRetry && (
+          <Button size="sm" onClick={onRetry}>
+            {t("common.retry")}
+          </Button>
+        )}
+      </div>
+    );
+  }
   const byDay = new Map<string, { rx: number; tx: number }>();
-  for (const d of days ?? []) {
+  for (const d of days) {
     const v = byDay.get(d.day) ?? { rx: 0, tx: 0 };
     v.rx += d.rx_bytes;
     v.tx += d.tx_bytes;
