@@ -5,9 +5,12 @@
 // asynchronously (internal/provisioning). Design:
 // docs/modules/vpn-provisioning.md.
 //
-// Locking order: user row (FOR SHARE), subscription row (FOR UPDATE),
-// device row (FOR UPDATE), node row (FOR NO KEY UPDATE, scheduler.Lock),
-// pool row (FOR UPDATE, ipam.Allocate), then peer rows.
+// Locking order in Connect: user row (FOR SHARE), subscription row (FOR
+// UPDATE), device row (FOR UPDATE), the device's live peer row (FOR UPDATE,
+// provisioning.LivePeerForDevice), node row (FOR NO KEY UPDATE,
+// scheduler.Lock), pool row (FOR UPDATE, ipam.Allocate), then the new peer
+// row. Anything that locks both a node and its peers takes the peers first
+// (provisioning.LockNodePeers) so it cannot deadlock against Connect.
 package vpn
 
 import (

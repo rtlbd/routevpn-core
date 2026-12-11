@@ -2324,7 +2324,8 @@ paths:
         `active` to get the configuration. Requesting another region, or
         connecting after a key rotation, moves the device (the old connection
         is revoked). Requires an active subscription and an active device.
-        Accepts `Idempotency-Key`. Rate limit: 60 per hour per account.
+        Accepts `Idempotency-Key`. Rate limits: 60 per hour per device, at
+        most 240 per hour per account.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -2988,8 +2989,10 @@ paths:
 
         Every other number (malformed, unknown, in a suspended or removed
         batch) is `422 invalid_card`. A card account has at most one device.
-        Rate limit: 10 per hour per client IP. Not idempotent: the answer
-        holds tokens.
+        Rate limits: 10 per hour per client IP, and a fleet-wide budget of
+        failed attempts (250 per 15 minutes, shared with redemption): while it
+        is used up every activation is `429` until the window ends. Not
+        idempotent: the answer holds tokens.
       security: []
       requestBody:
         required: true
@@ -3044,7 +3047,8 @@ paths:
         card for another plan is `409`, and the card stays usable). Every
         number that cannot be used is `422 invalid_card`. A card redeemed by
         an e-mail account is not bound to a device. Rate limits: 10 per hour
-        per account and 30 per hour per address. Accepts `Idempotency-Key`.
+        per account and 30 per hour per address, and a fleet-wide budget of
+        failed attempts (1000 per 15 minutes). Accepts `Idempotency-Key`.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:

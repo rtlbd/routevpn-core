@@ -91,7 +91,7 @@ All metrics carry the `routevpn_` prefix unless noted.
 | `routevpn_nodegw_certificate_expiry_timestamp_seconds` | gauge (Unix time) | certificate (`server`, `issuing_ca`, `trust_anchor`) | nodegw (`server` updated on every reload) |
 | `routevpn_node_events_total` | counter | event (`created`, `enrolled`, `enrolment_rejected`, `certificate_renewed`, `certificate_revoked`, `authentication_failed`) | api (`created`, `certificate_revoked`), nodegw (the others) |
 | `routevpn_node_health_transitions_total` | counter | health (`healthy`, `unhealthy`), reason (`heartbeat_missed`, `engine_degraded`, `engine_down`, empty when healthy) | nodegw (heartbeat-driven), worker (`heartbeat_missed`) |
-| `routevpn_nodes` | gauge | health (`unknown`, `healthy`, `unhealthy`), admin_state (`enabled`, `disabled`, `maintenance`, `draining`) | worker (enrolled nodes, refreshed by `node_health_sweep` every 10 s; every combination is published, zeros included) |
+| `routevpn_nodes` | gauge | health (`unknown`, `healthy`, `unhealthy`), admin_state (`enabled`, `disabled`, `maintenance`, `draining`) | worker (enrolled nodes that are not decommissioned, refreshed by `node_health_sweep` every 10 s; every combination is published, zeros included) |
 | `go_*`, `process_*` | standard | — | all |
 
 Cardinality rules: `route` is the chi route pattern (`unmatched` for 404s),
