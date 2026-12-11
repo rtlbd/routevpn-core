@@ -3,6 +3,7 @@ package cards
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,8 +54,14 @@ type Activation struct {
 //   - a card that is bound to a device already gives ErrCardInUse.
 //
 // Every other number gives ErrInvalidCard. Activation is rate limited per
-// client address and fails closed.
+// client address and by the fleet-wide budget of failed attempts
+// (ruleFailedAnonymous), and fails closed.
 func (s *Service) Activate(ctx context.Context, input string, dev devices.Input) (*Activation, error) {
+	// The fleet-wide budget first: while it is used up, an attempt is
+	// refused without using the caller's per-address allowance.
+	if err := s.checkFailureBudget(ctx, ruleFailedAnonymous, endpointActivate); err != nil {
+		return nil, err
+	}
 	ip, _ := reqctx.ClientIP(ctx)
 	if err := ratelimit.Enforce(ctx, s.limiter, ruleActivateIP, ratelimit.IPKey(ip)); err != nil {
 		return nil, err
@@ -66,7 +73,7 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	}
 	number, ok := ParseNumber(input)
 	if !ok {
-		s.rejected.Inc()
+		s.recordFailure(ctx, endpointActivate)
 		return nil, ErrInvalidCard
 	}
 	var out *Activation
@@ -102,7 +109,7 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	})
 	switch {
 	case errors.Is(err, ErrInvalidCard):
-		s.rejected.Inc()
+		s.recordFailure(ctx, endpointActivate)
 	case errors.Is(err, ErrCardInUse):
 		s.events.WithLabelValues("in_use").Inc()
 	}
@@ -210,7 +217,15 @@ type Redemption struct {
 // one more term of the current subscription to the same plan. A card
 // account renews this way; an e-mail account can too (that card is not
 // bound to a device).
+//
+// Redemption is rate limited per account and per client address, and by
+// the fleet-wide budget of failed attempts at its signed-in threshold
+// (ruleFailedSignedIn): it keeps working while guessing has used up the
+// budget for activation.
 func (s *Service) Redeem(ctx context.Context, p *authctx.Principal, input string) (*Redemption, error) {
+	if err := s.checkFailureBudget(ctx, ruleFailedSignedIn, endpointRedeem); err != nil {
+		return nil, err
+	}
 	if err := ratelimit.Enforce(ctx, s.limiter, ruleRedeemUser, p.UserID.String()); err != nil {
 		return nil, err
 	}
@@ -220,7 +235,7 @@ func (s *Service) Redeem(ctx context.Context, p *authctx.Principal, input string
 	}
 	number, ok := ParseNumber(input)
 	if !ok {
-		s.rejected.Inc()
+		s.recordFailure(ctx, endpointRedeem)
 		return nil, ErrInvalidCard
 	}
 	var out *Redemption
@@ -267,7 +282,7 @@ func (s *Service) Redeem(ctx context.Context, p *authctx.Principal, input string
 			With("subscription_id", f.Subscription.ID.String()).With("created", f.Created))
 	})
 	if errors.Is(err, ErrInvalidCard) {
-		s.rejected.Inc()
+		s.recordFailure(ctx, endpointRedeem)
 	}
 	if err != nil {
 		return nil, err
@@ -275,6 +290,36 @@ func (s *Service) Redeem(ctx context.Context, p *authctx.Principal, input string
 	s.redeemed.Inc()
 	s.events.WithLabelValues("redeemed").Inc()
 	return out, nil
+}
+
+// checkFailureBudget refuses an attempt with *ratelimit.ExceededError
+// (429 rate_limited, Retry-After until the window ends) when the
+// fleet-wide budget of failed attempts has reached r's limit. It does not
+// count the attempt; recordFailure counts it if it fails. The check fails
+// closed: without Valkey the answer is ratelimit.ErrUnavailable (503).
+func (s *Service) checkFailureBudget(ctx context.Context, r ratelimit.Rule, endpoint string) error {
+	d, err := s.limiter.Exceeded(ctx, r, failedKey)
+	if err != nil {
+		return err
+	}
+	if !d.Allowed {
+		s.refused.WithLabelValues(endpoint).Inc()
+		return &ratelimit.ExceededError{RetryAfter: d.RetryAfter}
+	}
+	return nil
+}
+
+// recordFailure counts an attempt that answered invalid_card against the
+// fleet-wide budget. The attempt was processed, so its answer stays
+// invalid_card even if the counter cannot be written: that is logged (the
+// limiter also counts it as an error), never the number.
+func (s *Service) recordFailure(ctx context.Context, endpoint string) {
+	s.rejected.Inc()
+	s.failed.WithLabelValues(endpoint).Inc()
+	if _, err := s.limiter.Hit(ctx, ruleFailedSignedIn, failedKey); err != nil {
+		s.log.WarnContext(ctx, "cards: failed attempt not counted against the fleet-wide budget",
+			slog.String("endpoint", endpoint), slog.Any("error", err))
+	}
 }
 
 // Reset is the result of a card reset.

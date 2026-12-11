@@ -44,6 +44,28 @@ func (allow) Hit(context.Context, ratelimit.Rule, string) (ratelimit.Decision, e
 	return ratelimit.Decision{Allowed: true}, nil
 }
 
+// limiting is a rate limiter that enforces each rule's limit per rule and
+// key in memory, like the Valkey limiter.
+type limiting struct {
+	mu   sync.Mutex
+	hits map[string]int64
+}
+
+func (l *limiting) Hit(_ context.Context, r ratelimit.Rule, key string) (ratelimit.Decision, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hits == nil {
+		l.hits = map[string]int64{}
+	}
+	l.hits[r.Name+"|"+key]++
+	n := l.hits[r.Name+"|"+key]
+	d := ratelimit.Decision{Allowed: n <= r.Limit, Count: n, Limit: r.Limit}
+	if !d.Allowed {
+		d.RetryAfter = time.Minute
+	}
+	return d, nil
+}
+
 // fakeAgent is an in-memory Agent behind the command mailbox interface.
 type fakeAgent struct {
 	mu    sync.Mutex
@@ -541,6 +563,45 @@ func TestConnectRules(t *testing.T) {
 	}
 	if _, _, err := f.svc.Connect(f.ctx, sus, dev3, ""); !errors.Is(err, vpn.ErrAccountInactive) {
 		t.Fatalf("suspended account: %v", err)
+	}
+}
+
+// TestConnectRateLimitPerDevice: each device has 60 connects an hour of
+// its own; one device using up its allowance does not stop another device
+// of the same account.
+func TestConnectRateLimitPerDevice(t *testing.T) {
+	f := newFixture(t)
+	f.node("sg-1", nodeOpts{})
+	svc := vpn.NewService(f.pool, scheduler.NewSeeded(7), &limiting{}, f.usersv, vpn.DefaultClientSettings())
+	cust, phone := f.customer(true)
+	laptop := f.device(cust)
+	var first uuid.UUID
+	for i := range 60 {
+		peer, created, err := svc.Connect(f.ctx, cust, phone, "")
+		if err != nil {
+			t.Fatalf("connect %d: %v", i+1, err)
+		}
+		if i == 0 {
+			first = peer.ID
+		} else if created || peer.ID != first {
+			t.Fatalf("connect %d created a new peer", i+1)
+		}
+	}
+	var rl *ratelimit.ExceededError
+	if _, _, err := svc.Connect(f.ctx, cust, phone, ""); !errors.As(err, &rl) || rl.RetryAfter <= 0 {
+		t.Fatalf("61st connect of one device: %v, want a rate limit with Retry-After", err)
+	}
+	if _, created, err := svc.Connect(f.ctx, cust, laptop, ""); err != nil || !created {
+		t.Fatalf("the account's second device: created=%v %v", created, err)
+	}
+	// Another account's device is still not found (the limit is checked
+	// first, but grants nothing).
+	other, otherDev := f.customer(true)
+	if _, _, err := svc.Connect(f.ctx, cust, otherDev, ""); !errors.Is(err, vpn.ErrDeviceNotFound) {
+		t.Fatalf("another account's device: %v", err)
+	}
+	if _, _, err := svc.Connect(f.ctx, other, otherDev, ""); err != nil {
+		t.Fatalf("the other account is not limited: %v", err)
 	}
 }
 

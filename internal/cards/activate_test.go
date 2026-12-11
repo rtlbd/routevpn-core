@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 )
 
 // memLimiter counts hits per rule and key and enforces each rule's limit.
+// Rules with the same name share a counter, as in Valkey.
 type memLimiter struct {
 	mu   sync.Mutex
 	hits map[string]int64
@@ -47,8 +49,32 @@ func (m *memLimiter) Hit(_ context.Context, r ratelimit.Rule, key string) (ratel
 	return ratelimit.Decision{Allowed: n <= r.Limit, Count: n, Limit: r.Limit, RetryAfter: time.Minute}, nil
 }
 
-func (m *memLimiter) Exceeded(_ context.Context, r ratelimit.Rule, _ string) (ratelimit.Decision, error) {
-	return ratelimit.Decision{Allowed: true, Limit: r.Limit}, nil
+func (m *memLimiter) Exceeded(_ context.Context, r ratelimit.Rule, key string) (ratelimit.Decision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := m.hits[r.Name+"|"+key]
+	d := ratelimit.Decision{Allowed: n < r.Limit, Count: n, Limit: r.Limit}
+	if !d.Allowed {
+		d.RetryAfter = time.Minute
+	}
+	return d, nil
+}
+
+// count returns a counter; clear ends a rule's window for every key.
+func (m *memLimiter) count(rule, key string) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.hits[rule+"|"+key]
+}
+
+func (m *memLimiter) clear(rule string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for k := range m.hits {
+		if strings.HasPrefix(k, rule+"|") {
+			delete(m.hits, k)
+		}
+	}
 }
 
 func (m *memLimiter) Reset(context.Context, ratelimit.Rule, string) error { return nil }
@@ -59,6 +85,7 @@ type fixture struct {
 	auth    *auth.Service
 	devices *devices.Service
 	svc     *cards.Service
+	lim     *memLimiter
 	boss    *authctx.Principal
 	checker *authctx.Principal // a second administrator, who approves boss's batches
 	plan    *plans.Plan
@@ -73,6 +100,7 @@ func newFixture(t *testing.T) *fixture {
 	rbac := admin.Repository{}
 	usersv := users.NewService(pool, rbac, auth.Repository{}, rbac)
 	lim := &memLimiter{}
+	f.lim = lim
 	hasher, err := auth.NewHasher(config.Argon2Config{MemoryKiB: 19456, Iterations: 1, Parallelism: 1, Concurrency: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -368,6 +396,82 @@ func TestActivateIsRateLimitedPerAddress(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("11 activations from one address were not limited")
+	}
+}
+
+// TestFailedAttemptsHaveAFleetWideBudget: failed attempts from any address
+// count against one budget; when it is used up, activation is refused with
+// a rate limit (the card is not spent) while a signed-in account still
+// redeems; successes and other refusals do not count.
+func TestFailedAttemptsHaveAFleetWideBudget(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(4)
+	budget := func() int64 { return f.lim.count(cards.FailedRuleName, "all") }
+
+	// A success does not count, nor does a card in use.
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, cards.ErrCardInUse) {
+		t.Fatalf("card in use: %v", err)
+	}
+	if n := budget(); n != 0 {
+		t.Fatalf("success or card in use counted: %d", n)
+	}
+	// Unknown well-formed numbers (looked up in the database) and
+	// malformed ones count, each from its own address.
+	for i := range cards.FailedLimitAnonymous {
+		in := "000000000001"
+		if i%50 == 0 {
+			var err error
+			if in, err = cards.NewNumber(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := f.svc.Activate(f.ctx(), in, device(t)); !errors.Is(err, cards.ErrInvalidCard) {
+			t.Fatalf("attempt %d: %v", i+1, err)
+		}
+	}
+	if n := budget(); n != int64(cards.FailedLimitAnonymous) {
+		t.Fatalf("budget %d, want %d", n, cards.FailedLimitAnonymous)
+	}
+	// A real, unused card is now refused, and is not spent.
+	var rl *ratelimit.ExceededError
+	if _, err := f.svc.Activate(f.ctx(), numbers[1], device(t)); !errors.As(err, &rl) || rl.RetryAfter <= 0 {
+		t.Fatalf("activation over the budget: %v", err)
+	}
+	if list, _ := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Status: cards.NotActive}); len(list) != 3 {
+		t.Fatalf("unused cards %d, want 3", len(list))
+	}
+	// A signed-in account still renews.
+	if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: f.emailUser()}, numbers[2]); err != nil {
+		t.Fatalf("redemption while activation is refused: %v", err)
+	}
+	// When the window passes, the refused card activates.
+	f.lim.clear(cards.FailedRuleName)
+	if _, err := f.svc.Activate(f.ctx(), numbers[1], device(t)); err != nil {
+		t.Fatalf("activation after the window: %v", err)
+	}
+}
+
+// TestRedemptionHasASignedInBudget: at the signed-in threshold, redemption
+// is refused too, before the number is looked up.
+func TestRedemptionHasASignedInBudget(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	f.lim.mu.Lock()
+	if f.lim.hits == nil {
+		f.lim.hits = map[string]int64{}
+	}
+	f.lim.hits[cards.FailedRuleName+"|all"] = int64(cards.FailedLimitSignedIn)
+	f.lim.mu.Unlock()
+	var rl *ratelimit.ExceededError
+	if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: f.emailUser()}, numbers[0]); !errors.As(err, &rl) {
+		t.Fatalf("redemption over the signed-in budget: %v", err)
+	}
+	f.lim.clear(cards.FailedRuleName)
+	if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: f.emailUser()}, numbers[0]); err != nil {
+		t.Fatalf("the card was spent by a refused request: %v", err)
 	}
 }
 

@@ -97,8 +97,18 @@ node → IPv4 pool → IPv6 pool**:
    - Up to 3 placements are tried; one that fails the re-check or has an
      exhausted pool is not tried again. With no eligible engine the request
      fails with `503 no_server_available` (`Retry-After: 30`).
-5. **Rate limit.** 60 connects per account per hour (`vpn.connect.user`),
-   which fails closed.
+5. **Rate limit.** 60 connects per hour **per device**
+   (`vpn.connect.device`, keyed by account and device), and a ceiling of
+   240 per hour per account (`vpn.connect.user`); both fail closed and are
+   checked before the database. Each device has the allowance a whole
+   account had before, so no device gets more than it did, and one busy
+   device does not use up its siblings' allowance. The ceiling (four
+   devices at their limit) keeps an account bounded whatever its device
+   limit (up to 100), and also bounds calls with made-up device IDs, which
+   are only found not to exist after the check. The device is checked
+   first, so a device over its limit does not use the account's
+   allowance. Either refusal is `429 rate_limited` with `Retry-After`;
+   an unavailable limiter is `503`.
 
 The response is the connection in `provisioning` (`201`). The client polls
 `GET /api/v1/vpn/connections/{id}` until it is `active`, which then carries
