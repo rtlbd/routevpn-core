@@ -21,7 +21,6 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
-	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 )
 
@@ -125,7 +124,7 @@ func TestLoadCurrentTOTPKey(t *testing.T) {
 // nopLimiter, noDevices and noSessions satisfy the card service's
 // dependencies; creating and listing cards does not call them.
 type (
-	nopLimiter struct{ ratelimit.Hitter }
+	nopLimiter struct{ cards.Limiter }
 	noDevices  struct{ cards.DeviceBinder }
 	noSessions struct{ cards.Sessions }
 	noManager  struct{ subscriptions.Manager }

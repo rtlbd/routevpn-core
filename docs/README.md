@@ -93,6 +93,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [operations/installation.md](operations/installation.md)
 - [operations/configuration.md](operations/configuration.md): every environment variable
 - [operations/pki.md](operations/pki.md): Core ↔ Agent PKI runbook (root, issuing CA, gateway certificate, rotation)
+- [operations/key-rotation.md](operations/key-rotation.md): rotating `AUTH_TOTP_ENCRYPTION_KEY` (TOTP secrets and scratch cards)
 - [operations/deployment.md](operations/deployment.md)
 - [operations/node-setup.md](operations/node-setup.md): adding a node with one command (ADR-0030)
 - [operations/backup-restore.md](operations/backup-restore.md)
