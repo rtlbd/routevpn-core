@@ -95,6 +95,14 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	if st := s.do("GET", "/api/v1/admin/card-stats", support, nil); st.code != 200 || st.data()["pending"].(float64) != 2 {
 		t.Fatalf("stats while pending: %s", st.raw)
 	}
+	// The dashboard's "Awaiting approval" filters, for batches and for cards.
+	if l := s.do("GET", "/api/v1/admin/card-batches?status=pending", support, nil); l.code != 200 ||
+		len(l.body["data"].([]any)) != 1 || l.body["data"].([]any)[0].(map[string]any)["id"] != batchID {
+		t.Fatalf("pending batches: %s", l.raw)
+	}
+	if c := s.do("GET", "/api/v1/admin/cards?batch_id="+batchID+"&status=pending", support, nil); c.code != 200 || len(c.body["data"].([]any)) != 2 {
+		t.Fatalf("pending cards: %s", c.raw)
+	}
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/suspend", boss, map[string]string{"reason": "x"}), 409, "conflict")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", support, map[string]string{"reason": "x"}), 403, "forbidden")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", boss, map[string]string{"reason": "mine"}), 403, "forbidden")
