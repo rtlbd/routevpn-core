@@ -3,6 +3,7 @@ package nodes_test
 import (
 	"errors"
 	"net/netip"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,7 +145,15 @@ func TestInstallTargetAndSetupToken(t *testing.T) {
 	if _, err := f.svc.InstallTarget(f.ctx, a.Token.Token); err != nil {
 		t.Fatalf("second lookup: %v", err)
 	}
-	for _, bad := range []string{"", "rvn_enrol_", "rvn_enrol_" + a.Token.Token[10:len(a.Token.Token)-1] + "A", "x" + a.Token.Token} {
+	// A well-formed token with its last character changed. The token is
+	// random, so pick a replacement that differs from the real last
+	// character (a fixed "A" matched it once in 64 runs).
+	tok := a.Token.Token
+	last := "A"
+	if strings.HasSuffix(tok, last) {
+		last = "B"
+	}
+	for _, bad := range []string{"", "rvn_enrol_", tok[:len(tok)-1] + last, "x" + tok} {
 		if _, err := f.svc.InstallTarget(f.ctx, bad); !errors.Is(err, nodes.ErrInvalidSetupToken) {
 			t.Fatalf("token %q: %v", bad, err)
 		}
