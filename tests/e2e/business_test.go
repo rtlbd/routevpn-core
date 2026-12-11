@@ -24,7 +24,9 @@ func withMFA(t *testing.T, access string) {
 }
 
 // checkerSession is a second administrator (2FA enrolled, role "admin"),
-// made once per run, who approves the superadmin's card batches.
+// made once per run, who approves the superadmin's card batches. It is
+// invited rather than self-registered, so it does not spend the per-address
+// registration limit the other tests rely on.
 var checkerSession struct {
 	once   sync.Once
 	access string
@@ -34,7 +36,11 @@ func checker(t *testing.T) string {
 	t.Helper()
 	adminToken, _ := adminSession(t)
 	checkerSession.once.Do(func() {
-		access, id := verifiedCustomer(t, "e2e-checker")
+		email := uniqueEmail("e2e-checker")
+		id := must(t, call(t, "POST", "/api/v1/admin/users", adminToken, map[string]string{"email": email}), 201, "").data()["id"].(string)
+		must(t, call(t, "POST", "/api/v1/auth/reset-password", "", map[string]string{"token": waitForMail(t, email, "invited"), "new_password": e2ePassword}), 204, "")
+		login := must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": e2ePassword}), 200, "").data()
+		access := login["tokens"].(map[string]any)["access_token"].(string)
 		withMFA(t, access)
 		must(t, call(t, "PUT", "/api/v1/admin/users/"+id+"/roles", adminToken, map[string]any{"roles": []string{"admin"}}), 200, "")
 		checkerSession.access = access
@@ -95,7 +101,10 @@ func TestPaymentsVouchersResellersAndNotifications(t *testing.T) {
 	// Scratch cards: one redemption per card, and a uniform error otherwise.
 	_, numbers := approvedBatch(t, "E2E counter", planID, 1)
 	card := numbers[0].(string)
-	vcust, _ := verifiedCustomer(t, "e2e-card")
+	// Any signed-in account may redeem a card. The second administrator's
+	// account does here: each new account spends a verification token, and
+	// the run stays within the per-address token limit (10 a minute).
+	vcust := checker(t)
 	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 200, "")
 	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 422, "invalid_card")
 	waitForMail(t, custEmail(t, vcust), "Your RouteVPN card was redeemed")
