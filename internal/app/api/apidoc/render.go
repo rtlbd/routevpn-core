@@ -329,26 +329,30 @@ func (sp *spec) requestBody(op *operation) (example any, schema *yaml.Node, cont
 	if rb == nil {
 		return nil, nil, ""
 	}
-	for _, c := range pairs(get(rb, "content")) {
-		contentType = c[0].Value
-		schema = get(c[1], "schema")
-		switch {
-		case get(c[1], "example") != nil:
-			example = value(get(c[1], "example"))
-		case len(pairs(get(c[1], "examples"))) > 0:
-			ex, _ := sp.deref(pairs(get(c[1], "examples"))[0][1])
-			example = value(get(ex, "value"))
-		case schema != nil:
-			example = sp.newGenerator(true).example(schema, "", op.id)
-		}
-		if contentType == "application/json" && schema != nil {
-			for _, e := range sp.validate(example, schema, op.method+" "+op.path+" request") {
-				sp.problem("%s", e)
-			}
-		}
-		return example, schema, contentType
+	// The reference shows the first media type; every request body in the
+	// spec has exactly one.
+	content := pairs(get(rb, "content"))
+	if len(content) == 0 {
+		return nil, nil, ""
 	}
-	return nil, nil, ""
+	media := content[0][1]
+	contentType = content[0][0].Value
+	schema = get(media, "schema")
+	switch {
+	case get(media, "example") != nil:
+		example = value(get(media, "example"))
+	case len(pairs(get(media, "examples"))) > 0:
+		ex, _ := sp.deref(pairs(get(media, "examples"))[0][1])
+		example = value(get(ex, "value"))
+	case schema != nil:
+		example = sp.newGenerator(true).example(schema, "", op.id)
+	}
+	if contentType == "application/json" && schema != nil {
+		for _, e := range sp.validate(example, schema, op.method+" "+op.path+" request") {
+			sp.problem("%s", e)
+		}
+	}
+	return example, schema, contentType
 }
 
 func (sp *spec) curl(op *operation, params []param, body any, bodyType string, idempotent bool) string {
