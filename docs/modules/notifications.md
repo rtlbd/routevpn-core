@@ -3,7 +3,7 @@
 - **Status:** Implemented (Phase 6), in `internal/notifications`.
   E-mail delivery only. Push is an interface (`PushSender`) with no
   provider, and nothing queues push notifications yet.
-- **Purpose:** Tell customers about payments, vouchers, limits, expiring
+- **Purpose:** Tell customers about payments, scratch cards, limits, expiring
   subscriptions and security changes.
 
 ## Recording
@@ -22,7 +22,7 @@
 |---|---|
 | `payment_receipt` | a payment is settled |
 | `payment_refunded` | a refund is recorded |
-| `voucher_redeemed` | a voucher is redeemed |
+| `card_redeemed` | a scratch card is redeemed on an e-mail account (`voucher_redeemed` before migration 00030) |
 | `bandwidth_limit_reached` | a term reaches its limit |
 | `subscription_expiring` | 7 days and 1 day before the end, except with a scheduled cancellation |
 | `password_changed` | password change, or reset with a reset link (not an invitation) |

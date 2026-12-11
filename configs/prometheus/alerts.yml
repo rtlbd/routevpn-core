@@ -182,13 +182,13 @@ groups:
         annotations:
           summary: "More than 20% of notification deliveries fail or retry (SMTP problem?)"
 
-      - alert: RouteVPNVoucherGuessing
-        # Every unusable code gives the same error; a burst of rejections
-        # across users means someone is guessing.
-        expr: increase(routevpn_vouchers_rejected_total[15m]) > 100
+      - alert: RouteVPNCardGuessing
+        # Every unusable card number gives the same error; a burst of
+        # rejections across users and addresses means someone is guessing.
+        expr: increase(routevpn_cards_rejected_total[15m]) > 100
         labels: { severity: warning }
         annotations:
-          summary: "Many voucher redemptions are rejected (possible code guessing)"
+          summary: "Many scratch card activations or redemptions are rejected (possible number guessing)"
 
       - alert: RouteVPNUsageSamplesRejected
         expr: sum by (reason) (increase(routevpn_usage_samples_ignored_total{reason=~"invalid|foreign_peer"}[15m])) > 0

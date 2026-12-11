@@ -62,7 +62,7 @@ export function ResellerArea() {
   const nav: NavItem[] = [
     { to: "/reseller", label: t("nav.wallet"), icon: Wallet, tab: true, exact: true },
     { to: "/reseller/customers", label: t("nav.customers"), icon: Users, tab: true },
-    { to: "/reseller/vouchers", label: t("nav.vouchers"), icon: Ticket, tab: true },
+    { to: "/reseller/cards", label: t("nav.cardManager"), icon: Ticket, tab: true },
   ];
   return <Shell area="reseller" nav={nav} />;
 }
@@ -81,7 +81,7 @@ export function AdminArea() {
     { to: "/admin/nodes", label: t("nav.nodes"), icon: Server, perm: "nodes:read" },
     { to: "/admin/peers", label: t("nav.peers"), icon: Network, perm: "peers:read" },
     { to: "/admin/payments", label: t("nav.payments"), icon: CreditCard, perm: "payments:read" },
-    { to: "/admin/vouchers", label: t("nav.vouchers"), icon: Ticket, perm: "vouchers:read" },
+    { to: "/admin/cards", label: t("nav.cardManager"), icon: Ticket, perm: "cards:read" },
     { to: "/admin/resellers", label: t("nav.resellers"), icon: Store, perm: "resellers:read" },
     { to: "/admin/roles", label: t("nav.roles"), icon: KeyRound, perm: "roles:read" },
     { to: "/admin/audit", label: t("nav.audit"), icon: ShieldCheck, perm: "audit:read" },

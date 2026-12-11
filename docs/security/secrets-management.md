@@ -9,7 +9,7 @@
 | `VALKEY_PASSWORD` | api, nodegw, valkey | env or `VALKEY_PASSWORD_FILE` | Change it in `.env` and recreate valkey (its ACL file is rewritten at start), then the clients |
 | `GRAFANA_ADMIN_PASSWORD` | grafana | env | On staff change |
 | JWT signing key (Ed25519, PKCS#8 PEM) | api | `AUTH_JWT_PRIVATE_KEY_FILE`; compose secret `jwt_private_key` | Every 90 days, overlapping via `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` ([token-security.md](token-security.md#rotation)) |
-| TOTP encryption key (32 bytes, base64) | api | `AUTH_TOTP_ENCRYPTION_KEY_FILE`; compose secret `totp_encryption_key` | No online rotation yet (re-encryption needed); back it up with the DB credentials |
+| TOTP encryption key (32 bytes, base64) | api | `AUTH_TOTP_ENCRYPTION_KEY_FILE`; compose secret `totp_encryption_key` | No online rotation yet (re-encryption needed); back it up with the DB credentials. Also keys scratch card hashes (ADR-0031): without it, unused cards cannot be activated |
 | Internal CA key + Core certs (Phase 4) | api/worker | files | [certificate-management.md](certificate-management.md) |
 | Payment provider keys and webhook secrets (Phase 6) | api, worker | `_FILE` | Per provider policy |
 | SMTP credentials | worker | `SMTP_PASSWORD` or `SMTP_PASSWORD_FILE` | Annually or on compromise |

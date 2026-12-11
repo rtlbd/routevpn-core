@@ -108,6 +108,16 @@ var mailToken = regexp.MustCompile(`token=([A-Za-z0-9_-]{43})`)
 // contains subject and returns the token in its link ("" if it has none).
 func waitForMail(t *testing.T, addr, subject string) string {
 	t.Helper()
+	if g := mailToken.FindStringSubmatch(waitForMailText(t, addr, subject)); g != nil {
+		return g[1]
+	}
+	return ""
+}
+
+// waitForMailText polls Mailpit for the newest message to addr whose
+// subject contains subject and returns its text.
+func waitForMailText(t *testing.T, addr, subject string) string {
+	t.Helper()
 	base := mailpitURL(t)
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -134,10 +144,7 @@ func waitForMail(t *testing.T, addr, subject string) string {
 				}
 				_ = json.NewDecoder(r.Body).Decode(&msg)
 				r.Body.Close()
-				if g := mailToken.FindStringSubmatch(msg.Text); g != nil {
-					return g[1]
-				}
-				return ""
+				return msg.Text
 			}
 		}
 		time.Sleep(250 * time.Millisecond)

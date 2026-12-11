@@ -18,7 +18,7 @@ export default function Wallet() {
   // This month's figures from the loaded ledger pages (newest first).
   const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).getTime();
   const thisMonth = (ledger.rows ?? []).filter((x) => Date.parse(x.created_at) >= monthStart);
-  const spent = thisMonth.filter((x) => x.kind === "subscription" || x.kind === "voucher_batch").reduce((s, x) => s - x.amount_minor, 0);
+  const spent = thisMonth.filter((x) => x.kind === "subscription" || x.kind === "card_batch" || x.kind === "voucher_batch").reduce((s, x) => s - x.amount_minor, 0);
   const margin = thisMonth.reduce((s, x) => s + (x.margin_minor ?? 0), 0);
 
   return (

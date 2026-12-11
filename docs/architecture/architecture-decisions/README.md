@@ -37,5 +37,7 @@ ADR-NNNN*.
 | [0028](0028-peers-outlive-disconnect.md) | Peers outlive a disconnect; idle peers are swept and the Agent batches peer changes | Accepted |
 | [0029](0029-web-dashboard-and-cookie-token-transport.md) | A web dashboard served from the same origin, with the refresh token in a cookie | Accepted |
 | [0030](0030-one-command-node-setup.md) | One-command node setup, with a Core-chosen /16 and a real-connection probe before enabling | Accepted |
+| [0031](0031-scratch-cards-and-email-sign-in-codes.md) | Scratch cards bound to one device, and e-mail sign-in codes | Accepted (amended by 0032) |
+| [0032](0032-card-manager-replaces-vouchers.md) | Scratch cards replace vouchers; the card manager | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

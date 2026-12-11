@@ -66,8 +66,8 @@ tags:
       integrated yet (ADR-0020): checkout answers payment_provider_unavailable
       until one is configured; administrators record payments received by
       other means.
-  - name: Vouchers
-    description: Redeeming prepaid voucher codes.
+  - name: Cards
+    description: Activating and redeeming scratch cards (12-digit prepaid card numbers).
   - name: Usage
     description: Traffic accounting and the plan's data limit.
   - name: Notifications
@@ -80,7 +80,7 @@ tags:
   - name: Reseller
     description: |
       A reseller's own account: its prepaid wallet, plans, customers and
-      voucher batches. Requires a reseller account and two-factor
+      scratch card batches. Requires a reseller account and two-factor
       authentication.
   - name: Admin
     description: |
@@ -365,6 +365,77 @@ paths:
       responses:
         "202": { $ref: "#/components/responses/Accepted" }
         "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/email-code:
+    post:
+      tags: [Auth]
+      operationId: requestLoginCode
+      summary: E-mail a sign-in code
+      description: |
+        Sign-in without a password (ADR-0031). Always `202` for a valid
+        address. If the address can sign in with a code, a 6-digit code
+        (valid 10 minutes, single use, 5 attempts) is e-mailed; a new code
+        replaces the previous one. An address without an account gets a
+        customer account when its code is verified. Accounts that hold any
+        permission or use two-factor authentication sign in with their
+        password and receive no code. Rate limits: 10 per hour per client
+        IP, 5 per hour per address.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 320 }
+      responses:
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/email-code/verify:
+    post:
+      tags: [Auth]
+      operationId: verifyLoginCode
+      summary: Sign in with an e-mail code
+      description: |
+        Exchanges the address and its code for tokens. A new address gets a
+        customer account (verified by the code); an unverified account is
+        verified. Every code that cannot be used is `401
+        invalid_login_code`. Rate limits: 20 per minute per client IP, 10
+        failed codes per hour per address.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code]
+              properties:
+                email: { type: string, maxLength: 320 }
+                code: { type: string, maxLength: 32, examples: ["123456"] }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`invalid_login_code`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -2848,20 +2919,83 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
-  /api/v1/vouchers/redeem:
+  /api/v1/cards/activate:
     post:
-      tags: [Vouchers]
-      operationId: redeemVoucher
-      summary: Redeem a voucher
+      tags: [Cards]
+      operationId: activateCard
+      summary: Activate a scratch card on this device
       description: |
-        Applies a voucher code to the caller's account: a new subscription,
-                or one more term of the current subscription to the same plan (a
-                voucher for another plan is `409`, and the voucher stays usable).
-                Codes are case-insensitive; hyphens and spaces are ignored. Every
-                code that cannot be redeemed (malformed, unknown, already used,
-                revoked or expired) is the same `422 invalid_voucher`. Rate limits:
-                10 per hour per account and 30 per hour per address. Accepts
-                `Idempotency-Key`.
+        No account is needed (ADR-0031). The app sends the card number
+        (exactly 12 digits, no separators) and its device, with the public
+        key it generated (the private key never leaves the device).
+
+        - An unused card creates a card account (no e-mail, no password),
+          starts one term of the card's plan **now**, registers the device
+          and signs it in: `201`.
+        - A card that was reset by an administrator or its reseller is
+          bound to the new device, on the same account and subscription:
+          `200` with `rebound: true`.
+        - A card already bound to a device is `409 card_in_use`.
+
+        Every other number (malformed, unknown, in a suspended or removed
+        batch) is `422 invalid_card`. A card account has at most one device.
+        Rate limit: 10 per hour per client IP. Not idempotent: the answer
+        holds tokens.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, device]
+              properties:
+                code: { type: string, maxLength: 32, example: "431448376033" }
+                device: { $ref: "#/components/schemas/DeviceCreate" }
+      responses:
+        "200":
+          description: A reset card bound to this new device.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardActivationResponse" }
+        "201":
+          description: Activated.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardActivationResponse" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403":
+          description: "`subscription_required`: a reset card whose subscription has ended (activate a new card)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: "`card_in_use`, `device_limit_reached`, or `conflict` for a public key already registered."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422":
+          description: "`invalid_card`, or `validation_failed` for the device fields."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/cards/redeem:
+    post:
+      tags: [Cards]
+      operationId: redeemCard
+      summary: Redeem a card on the signed-in account (renewal)
+      description: |
+        Adds the card's term to the caller's account: a new subscription,
+        or one more term of the current subscription to the same plan (a
+        card for another plan is `409`, and the card stays usable). Every
+        number that cannot be used is `422 invalid_card`. A card redeemed by
+        an e-mail account is not bound to a device. Rate limits: 10 per hour
+        per account and 30 per hour per address. Accepts `Idempotency-Key`.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -2873,7 +3007,7 @@ paths:
               additionalProperties: false
               required: [code]
               properties:
-                code: { type: string, maxLength: 64, example: 0A1B2-C3D4E-F5G6H-7J8K9-MNPQR-S5 }
+                code: { type: string, maxLength: 32, example: "431448376033" }
       responses:
         "200":
           description: Redeemed.
@@ -2889,9 +3023,9 @@ paths:
                   data:
                     type: object
                     additionalProperties: false
-                    required: [voucher_id, created, subscription]
+                    required: [card_id, created, subscription]
                     properties:
-                      voucher_id: { type: string, format: uuid }
+                      card_id: { type: string, format: uuid }
                       created: { type: boolean, description: True for a new subscription. }
                       subscription: { $ref: "#/components/schemas/Subscription" }
                   meta: { $ref: "#/components/schemas/Meta" }
@@ -2900,7 +3034,7 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422":
-          description: "`invalid_voucher`, or `validation_failed` for a missing code."
+          description: "`invalid_card`, or `validation_failed` for a missing number."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -3232,19 +3366,44 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
-  /api/v1/reseller/voucher-batches:
+  /api/v1/reseller/card-stats:
     get:
       tags: [Reseller]
-      operationId: resellerBatches
-      summary: The reseller's voucher batches
+      operationId: resellerCardStats
+      summary: Statistics of the reseller's cards
       description: |
-        Newest first, with counts by status (never codes). Requires an active reseller account and two-factor authentication.
+        Batches and cards by state, over batches that were not removed. Requires an active reseller account and two-factor authentication.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardStats" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/reseller/card-batches:
+    get:
+      tags: [Reseller]
+      operationId: resellerCardBatches
+      summary: The reseller's card batches
+      description: |
+        With card counts by state (never numbers). Requires an active reseller account and two-factor authentication.
       parameters:
+        - { name: status, in: query, schema: { type: string, enum: [active, suspended, removed] }, description: "Default: active and suspended batches." }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Part of the batch name. }
         - { $ref: "#/components/parameters/BeforeID" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
-          description: Batches.
+          description: Newest first.
           content:
             application/json:
               schema:
@@ -3253,21 +3412,18 @@ paths:
                 properties:
                   data:
                     type: array
-                    items: { $ref: "#/components/schemas/VoucherBatch" }
+                    items: { $ref: "#/components/schemas/CardBatch" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+
     post:
       tags: [Reseller]
-      operationId: resellerBuyVouchers
-      summary: Buy a voucher batch
+      operationId: resellerBuyCards
+      summary: Buy a batch of scratch cards
       description: |
-        Creates `count` vouchers for an offered plan and debits `count` x
-                the wholesale price. **The codes are in this response only**: they
-                are not stored and cannot be shown again, so this endpoint does not
-                accept `Idempotency-Key` (a stored response would store them).
-                 Requires an active reseller account and two-factor authentication.
+        Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account and two-factor authentication.
       requestBody:
         required: true
         content:
@@ -3275,15 +3431,74 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [plan_id, count, expires_at]
+              required: [name, plan_id, count]
               properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
                 plan_id: { type: string, format: uuid }
-                count: { type: integer, minimum: 1, maximum: 1000 }
-                expires_at: { type: string, format: date-time, description: Between 1 hour and 5 years from now. }
-                note: { type: string, maxLength: 500 }
+                count: { type: integer, minimum: 1, maximum: 10000 }
       responses:
         "201":
-          description: The batch with its codes.
+          description: The batch with its card numbers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardBatchCreated" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/reseller/card-batches/{batchID}:
+    get:
+      tags: [Reseller]
+      operationId: resellerCardBatch
+      summary: One of the reseller's card batches
+      description: |
+        Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/reseller/card-batches/{batchID}/export:
+    post:
+      tags: [Reseller]
+      operationId: resellerExportCards
+      summary: Export the batch's unused cards again
+      description: |
+        Requires an active reseller account and two-factor authentication. The numbers of the batch's cards that are not active (never
+        activated, in a batch that is neither suspended nor removed), in
+        serial order, to print or sell again when the export made at
+        creation was lost. Activated cards are never exported. Cards made
+        before numbers were stored sealed (migration 00031) cannot be
+        exported and are counted in `unavailable`. Audited
+        (`cards.numbers_exported`). Rate limit: 30 per hour per caller. No
+        request body.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK.
           content:
             application/json:
               schema:
@@ -3291,20 +3506,136 @@ paths:
                 additionalProperties: false
                 required: [data]
                 properties:
+                  data: { $ref: "#/components/schemas/CardExport" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/reseller/cards:
+    get:
+      tags: [Reseller]
+      operationId: resellerCards
+      summary: Cards of the reseller's batches
+      description: |
+        States and last digits, never numbers. Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { name: batch_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
+        - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: A full 12-digit card number, or its last 1-4 digits. }
+        - { name: serial, in: query, schema: { type: integer, minimum: 1, maximum: 10000 }, description: "The serial printed on a card (#00042 is 42); with batch_id, one card." }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Newest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
                   data:
-                    type: object
-                    additionalProperties: false
-                    required: [batch, transaction]
-                    properties:
-                      batch: { $ref: "#/components/schemas/VoucherBatch" }
-                      transaction: { $ref: "#/components/schemas/WalletTransaction" }
+                    type: array
+                    items: { $ref: "#/components/schemas/Card" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/reseller/cards/reset:
+    post:
+      tags: [Reseller]
+      operationId: resellerResetCard
+      summary: Reset a card from the reseller's batches, by number
+      description: |
+        For a customer who lost the device a card is bound to (ADR-0031):
+        the card account's devices are revoked (their peers are removed), its
+        sessions end, and the card can be activated once more on a new
+        device, keeping the account and its subscription. An unused card is
+        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, reason]
+              properties:
+                code: { type: string, maxLength: 32, example: "431448376033" }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardReset" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/reseller/cards/{cardID}/reset:
+    post:
+      tags: [Reseller]
+      operationId: resellerResetCardByID
+      summary: Reset a card from the reseller's batches, by ID
+      description: |
+        For a customer who lost the device a card is bound to (ADR-0031):
+        the card account's devices are revoked (their peers are removed), its
+        sessions end, and the card can be activated once more on a new
+        device, keeping the account and its subscription. An unused card is
+        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
+      parameters:
+        - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardReset" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/admin/payments:
     get:
@@ -3589,20 +3920,47 @@ paths:
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
-  /api/v1/admin/voucher-batches:
+  /api/v1/admin/card-stats:
     get:
       tags: [Admin]
-      operationId: adminListVoucherBatches
-      summary: List voucher batches
+      operationId: adminCardStats
+      summary: Card manager statistics
       description: |
-        Permission: `vouchers:read`. Newest first, with counts by status.
+        Permission: `cards:read`. Batches and cards by state (not active, active, expired, suspended), over batches that were not removed.
       parameters:
-        - { name: reseller_id, in: query, schema: { type: string, format: uuid } }
+        - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff`." }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardStats" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/card-batches:
+    get:
+      tags: [Admin]
+      operationId: adminListCardBatches
+      summary: List card batches
+      description: |
+        Permission: `cards:read`. With card counts by state, the plan and the reseller.
+      parameters:
+        - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff` for batches no reseller bought." }
+        - { name: status, in: query, schema: { type: string, enum: [active, suspended, removed] }, description: "Default: active and suspended batches." }
+        - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Part of the batch name. }
         - { $ref: "#/components/parameters/BeforeID" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
-          description: Batches.
+          description: Newest first.
           content:
             application/json:
               schema:
@@ -3611,20 +3969,18 @@ paths:
                 properties:
                   data:
                     type: array
-                    items: { $ref: "#/components/schemas/VoucherBatch" }
+                    items: { $ref: "#/components/schemas/CardBatch" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+
     post:
       tags: [Admin]
-      operationId: adminCreateVoucherBatch
-      summary: Create a voucher batch
+      operationId: adminCreateCardBatch
+      summary: Create a batch of scratch cards
       description: |
-        Permission: `vouchers:write`. 
-                Creates `count` single-use vouchers for an active plan. **The codes
-                are in this response only** (only their hashes are stored), so this
-                endpoint does not accept `Idempotency-Key`.
+        Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
       requestBody:
         required: true
         content:
@@ -3632,76 +3988,65 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [plan_id, count, expires_at]
+              required: [name, plan_id, count]
               properties:
+                name: { type: string, minLength: 1, maxLength: 100 }
                 plan_id: { type: string, format: uuid }
-                count: { type: integer, minimum: 1, maximum: 1000 }
-                expires_at: { type: string, format: date-time, description: Between 1 hour and 5 years from now. }
-                note: { type: string, maxLength: 500 }
+                count: { type: integer, minimum: 1, maximum: 10000 }
+                reseller_id: { type: string, format: uuid, description: "Issue the batch to this reseller: its wholesale price is debited from the reseller's wallet (needs resellers:write too)." }
       responses:
         "201":
-          description: The batch with its codes.
-          headers:
-            Location: { description: URL of the created resource., schema: { type: string } }
+          description: The batch with its card numbers.
           content:
             application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data: { $ref: "#/components/schemas/VoucherBatch" }
-                  meta: { $ref: "#/components/schemas/Meta" }
+              schema: { $ref: "#/components/schemas/CardBatchCreated" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
-        "409": { $ref: "#/components/responses/Conflict" }
+        "409":
+          description: "`insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
-  /api/v1/admin/voucher-batches/{batchID}:
-    parameters:
-      - { $ref: "#/components/parameters/BatchID" }
+  /api/v1/admin/card-batches/{batchID}:
     get:
       tags: [Admin]
-      operationId: adminGetVoucherBatch
-      summary: A voucher batch with its vouchers
+      operationId: adminGetCardBatch
+      summary: A card batch
       description: |
-        Permission: `vouchers:read`. Statuses and hints only, never codes.
+        Permission: `cards:read`. Card counts by state; list its cards with `GET /admin/cards?batch_id=`.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         "200":
-          description: The batch.
+          description: OK.
           content:
             application/json:
               schema:
                 type: object
-                additionalProperties: false
                 required: [data]
                 properties:
-                  data:
-                    type: object
-                    additionalProperties: false
-                    required: [batch, vouchers]
-                    properties:
-                      batch: { $ref: "#/components/schemas/VoucherBatch" }
-                      vouchers:
-                        type: array
-                        items: { $ref: "#/components/schemas/Voucher" }
+                  data: { $ref: "#/components/schemas/CardBatch" }
                   meta: { $ref: "#/components/schemas/Meta" }
-        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
 
-  /api/v1/admin/voucher-batches/{batchID}/revoke:
-    parameters:
-      - { $ref: "#/components/parameters/BatchID" }
+  /api/v1/admin/card-batches/{batchID}/suspend:
     post:
       tags: [Admin]
-      operationId: adminRevokeVoucherBatch
-      summary: Revoke a batch's unused vouchers
+      operationId: adminSuspendCardBatch
+      summary: Suspend a card batch
       description: |
-        Permission: `vouchers:write`. Redeemed vouchers keep their effect. A reseller's batch is not refunded (adjust the wallet if needed).
+        Permission: `cards:write`. Its unused cards cannot be activated or redeemed until it is reactivated; activated cards keep working. `409` if it is suspended already or removed.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
         required: true
         content:
@@ -3711,24 +4056,268 @@ paths:
               additionalProperties: false
               required: [reason]
               properties:
-                reason: { type: string, minLength: 1, maxLength: 500, description: Recorded in the audit log. }
+                reason: { type: string, maxLength: 500 }
       responses:
         "200":
-          description: The batch.
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/card-batches/{batchID}/reactivate:
+    post:
+      tags: [Admin]
+      operationId: adminReactivateCardBatch
+      summary: Reactivate a suspended card batch
+      description: |
+        Permission: `cards:write`. `409` if it is not suspended or was removed.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/card-batches/{batchID}/remove:
+    post:
+      tags: [Admin]
+      operationId: adminRemoveCardBatch
+      summary: Remove a card batch
+      description: |
+        Permission: `cards:write`. Soft removal: unused cards stop working for good, the batch leaves the default listings and the statistics, and every record (cards, redemptions, subscriptions, wallet purchases) is kept. Not reversible. A reseller's batch is not refunded.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardBatch" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/card-batches/{batchID}/export:
+    post:
+      tags: [Admin]
+      operationId: adminExportCards
+      summary: Export the batch's unused cards again
+      description: |
+        Permission: `cards:write` (whoever holds the numbers can use them). The numbers of the batch's cards that are not active (never
+        activated, in a batch that is neither suspended nor removed), in
+        serial order, to print or sell again when the export made at
+        creation was lost. Activated cards are never exported. Cards made
+        before numbers were stored sealed (migration 00031) cannot be
+        exported and are counted in `unavailable`. Audited
+        (`cards.numbers_exported`). Rate limit: 30 per hour per caller. No
+        request body.
+      parameters:
+        - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardExport" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/cards:
+    get:
+      tags: [Admin]
+      operationId: adminListCards
+      summary: List cards
+      description: |
+        Permission: `cards:read`. States and last digits, never numbers.
+      parameters:
+        - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff` for batches no reseller bought." }
+        - { name: batch_id, in: query, schema: { type: string, format: uuid } }
+        - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
+        - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: A full 12-digit card number, or its last 1-4 digits. }
+        - { name: serial, in: query, schema: { type: integer, minimum: 1, maximum: 10000 }, description: "The serial printed on a card (#00042 is 42); with batch_id, one card." }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Newest first.
           content:
             application/json:
               schema:
                 type: object
                 required: [data]
                 properties:
-                  data: { $ref: "#/components/schemas/VoucherBatch" }
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Card" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/cards/reset:
+    post:
+      tags: [Admin]
+      operationId: adminResetCard
+      summary: Reset a card, by number
+      description: |
+        Permission: `cards:write`. For a customer who lost the device a card is bound to (ADR-0031):
+        the card account's devices are revoked (their peers are removed), its
+        sessions end, and the card can be activated once more on a new
+        device, keeping the account and its subscription. An unused card is
+        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        limit: 60 per hour per caller.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, reason]
+              properties:
+                code: { type: string, maxLength: 32, example: "431448376033" }
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardReset" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/cards/{cardID}/reset:
+    post:
+      tags: [Admin]
+      operationId: adminResetCardByID
+      summary: Reset a card, by ID
+      description: |
+        Permission: `cards:write`. For a customer who lost the device a card is bound to (ADR-0031):
+        the card account's devices are revoked (their peers are removed), its
+        sessions end, and the card can be activated once more on a new
+        device, keeping the account and its subscription. An unused card is
+        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        limit: 60 per hour per caller.
+      parameters:
+        - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: Done.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/CardReset" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/admin/resellers:
     get:
@@ -4505,39 +5094,124 @@ components:
         description: { type: string }
         actor_id: { type: [string, "null"], format: uuid, description: "The administrator (admin listing only; null for customers)." }
         created_at: { type: string, format: date-time }
-    VoucherBatch:
+    CardCounts:
       type: object
       additionalProperties: false
-      required: [id, plan_id, reseller_id, count, available, redeemed, revoked, expires_at, note, created_by, created_at, revoked_at]
+      required: [not_active, active, expired, suspended]
+      properties:
+        not_active: { type: integer, description: Not activated yet. }
+        active: { type: integer, description: Activated, subscription current. }
+        expired: { type: integer, description: Activated, subscription ended. }
+        suspended: { type: integer, description: Not activated, batch suspended. }
+    CardBatch:
+      type: object
+      additionalProperties: false
+      required: [id, name, plan_id, plan_name, plan_duration_days, reseller_id, reseller_name, count, status, counts, created_by, created_at, suspended_at, suspend_reason, removed_at, remove_reason]
       properties:
         id: { type: string, format: uuid }
+        name: { type: string }
         plan_id: { type: string, format: uuid }
-        reseller_id: { type: [string, "null"], format: uuid }
+        plan_name: { type: string }
+        plan_duration_days: { type: integer }
+        reseller_id: { type: [string, "null"], format: uuid, description: Null for a staff batch. }
+        reseller_name: { type: [string, "null"] }
         count: { type: integer }
-        available: { type: integer }
-        redeemed: { type: integer }
-        revoked: { type: integer }
-        expires_at: { type: string, format: date-time }
-        note: { type: [string, "null"] }
+        status: { type: string, enum: [active, suspended, removed] }
+        counts: { $ref: "#/components/schemas/CardCounts" }
         created_by: { type: [string, "null"], format: uuid }
         created_at: { type: string, format: date-time }
-        revoked_at: { type: [string, "null"], format: date-time }
-        codes:
-          type: array
-          description: Only when the batch is created. Never stored, never shown again.
-          items: { type: string }
-    Voucher:
+        suspended_at: { type: [string, "null"], format: date-time }
+        suspend_reason: { type: [string, "null"] }
+        removed_at: { type: [string, "null"], format: date-time }
+        remove_reason: { type: [string, "null"] }
+    CardBatchCreated:
       type: object
       additionalProperties: false
-      required: [id, hint, status, redeemed_at, redeemed_by, subscription_id, revoked_at]
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [batch, numbers]
+          properties:
+            batch: { $ref: "#/components/schemas/CardBatch" }
+            numbers:
+              type: array
+              description: The 12-digit card numbers; the card with numbers[i] has serial i+1. Stored only as a hash and sealed; the unused ones can be exported again (`.../card-batches/{batchID}/export`).
+              items: { type: string, pattern: "^[0-9]{12}$" }
+            balance_before_minor: { type: integer, description: Reseller batches only. The wallet balance before the purchase. }
+            transaction: { $ref: "#/components/schemas/WalletTransaction" }
+        meta: { $ref: "#/components/schemas/Meta" }
+    Card:
+      type: object
+      additionalProperties: false
+      required: [id, serial, hint, batch_id, batch_name, reseller_id, status, activated_at, account_id, subscription_id, subscription_ends_at, reset_count, rebind_pending]
       properties:
         id: { type: string, format: uuid }
-        hint: { type: string, description: The last four characters of the code. }
-        status: { type: string, enum: [available, redeemed, revoked] }
-        redeemed_at: { type: [string, "null"], format: date-time }
-        redeemed_by: { type: [string, "null"], format: uuid }
+        serial: { type: integer, minimum: 1, description: "The card's place in its batch, from 1, printed on the card (#00042)." }
+        hint: { type: string, description: The last four digits. }
+        batch_id: { type: string, format: uuid }
+        batch_name: { type: string }
+        reseller_id: { type: [string, "null"], format: uuid }
+        status: { type: string, enum: [not_active, active, expired, suspended, removed] }
+        activated_at: { type: [string, "null"], format: date-time }
+        account_id: { type: [string, "null"], format: uuid, description: The account the card was activated or redeemed on. }
         subscription_id: { type: [string, "null"], format: uuid }
-        revoked_at: { type: [string, "null"], format: date-time }
+        subscription_ends_at: { type: [string, "null"], format: date-time }
+        reset_count: { type: integer }
+        rebind_pending: { type: boolean, description: Reset, waiting to be activated on a new device. }
+    CardExport:
+      type: object
+      additionalProperties: false
+      required: [batch, cards, unavailable]
+      properties:
+        batch: { $ref: "#/components/schemas/CardBatch" }
+        cards:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [serial, number]
+            properties:
+              serial: { type: integer, minimum: 1 }
+              number: { type: string, pattern: "^[0-9]{12}$" }
+        unavailable: { type: integer, description: Unused cards made before numbers were stored sealed; they cannot be exported. }
+    CardStats:
+      type: object
+      additionalProperties: false
+      required: [batches, cards, not_active, active, expired, suspended]
+      properties:
+        batches: { type: integer }
+        cards: { type: integer }
+        not_active: { type: integer }
+        active: { type: integer }
+        expired: { type: integer }
+        suspended: { type: integer }
+    CardReset:
+      type: object
+      additionalProperties: false
+      required: [card_id, hint, user_id, reset_count, devices_revoked]
+      properties:
+        card_id: { type: string, format: uuid }
+        hint: { type: string }
+        user_id: { type: string, format: uuid, description: The card account. }
+        reset_count: { type: integer }
+        devices_revoked: { type: integer }
+    CardActivationResponse:
+      type: object
+      additionalProperties: false
+      required: [data]
+      properties:
+        data:
+          type: object
+          additionalProperties: false
+          required: [tokens, device, subscription, rebound]
+          properties:
+            tokens: { $ref: "#/components/schemas/TokenPair" }
+            device: { $ref: "#/components/schemas/Device" }
+            subscription: { $ref: "#/components/schemas/Subscription" }
+            rebound: { type: boolean, description: True when a reset card was bound to this new device. }
+        meta: { $ref: "#/components/schemas/Meta" }
     Reseller:
       type: object
       additionalProperties: false
@@ -4571,10 +5245,10 @@ components:
     WalletTransaction:
       type: object
       additionalProperties: false
-      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, voucher_batch_id, description, created_at]
+      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, created_at]
       properties:
         id: { type: integer }
-        kind: { type: string, enum: [credit, adjustment, subscription, voucher_batch] }
+        kind: { type: string, enum: [credit, adjustment, subscription, card_batch, voucher_batch], description: "`voucher_batch`: purchases made before the voucher system was removed." }
         amount_minor: { type: integer, description: Credits positive, purchases negative. }
         balance_after: { type: integer, minimum: 0 }
         currency: { type: string }
@@ -4585,7 +5259,7 @@ components:
         margin_minor: { type: [integer, "null"], description: Retail value minus the wholesale cost. }
         subscription_id: { type: [string, "null"], format: uuid }
         customer_id: { type: [string, "null"], format: uuid }
-        voucher_batch_id: { type: [string, "null"], format: uuid }
+        card_batch_id: { type: [string, "null"], format: uuid }
         description: { type: string }
         created_at: { type: string, format: date-time }
     ResellerSaleEnvelope:
@@ -4651,7 +5325,7 @@ components:
       required: [id, template, channel, data, status, created_at, sent_at, read_at]
       properties:
         id: { type: string, format: uuid }
-        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, voucher_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused] }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused] }
         channel: { type: string, enum: [email, push] }
         data:
           type: object
@@ -4739,9 +5413,11 @@ components:
         - device_limit_reached
         - no_server_available
         - payment_provider_unavailable
-        - invalid_voucher
+        - invalid_card
         - insufficient_balance
         - bandwidth_limit_reached
+        - card_in_use
+        - invalid_login_code
 
     FieldError:
       type: object
@@ -5284,7 +5960,7 @@ components:
           enum: [expired, cancelled, cancelled_at_period_end, account_deleted, null]
         created_at: { type: string, format: date-time }
         user_id: { type: string, format: uuid }
-        source: { type: string, enum: [admin], description: How it was activated (payments and vouchers in Phase 6). }
+        source: { type: string, enum: [admin, payment, card, reseller], description: How it was activated. }
         suspend_reason: { type: [string, "null"] }
         granted_by: { type: [string, "null"], format: uuid }
         updated_at: { type: string, format: date-time }
@@ -5365,7 +6041,7 @@ components:
         key_created_at: { type: [string, "null"], format: date-time }
         last_seen_at: { type: [string, "null"], format: date-time, description: Not tracked yet (null until Phase 5 session telemetry). }
         revoked_at: { type: [string, "null"], format: date-time }
-        revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, null] }
+        revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, card_reset, null] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 

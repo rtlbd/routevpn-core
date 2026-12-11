@@ -388,6 +388,27 @@ func (s *Service) startSession(ctx context.Context, tx pgx.Tx, userID uuid.UUID,
 	return &TokenPair{RefreshToken: plain, RefreshExpiresAt: exp, SessionID: sess.ID}, nil
 }
 
+// StartSessionTx signs userID in inside tx, for flows that authenticate
+// the user some other way than a password (a scratch card activation,
+// ADR-0031). method is recorded in the audit event. The access token is
+// signed before tx commits; it is useless if tx rolls back, because the
+// session it names does not exist.
+func (s *Service) StartSessionTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string) (*TokenPair, error) {
+	pair, err := s.startSession(ctx, tx, userID, method)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.issueAccess(pair, userID); err != nil {
+		return nil, err
+	}
+	return pair, nil
+}
+
+// RevokeSessionsTx ends every session of userID inside tx.
+func (s *Service) RevokeSessionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) (int64, error) {
+	return s.repo.RevokeAllSessions(ctx, tx, userID, reason)
+}
+
 func (s *Service) issueAccess(pair *TokenPair, userID uuid.UUID) error {
 	tok, exp, err := s.tokens.Issue(userID, pair.SessionID)
 	if err != nil {

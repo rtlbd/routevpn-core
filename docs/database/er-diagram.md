@@ -502,6 +502,11 @@ erDiagram
 
 ## Implemented (Phase 6: billing, payments, vouchers, resellers, usage, notifications)
 
+> Since migration 00030 (ADR-0032), `voucher_batches` and `vouchers` are
+> `card_batches` and `cards`, and `reseller_transactions.voucher_batch_id`
+> is `card_batch_id`; 00031 adds `cards.serial` and `cards.code_sealed`. The
+> diagram below shows the Phase 6 names.
+
 Migrations `00015_billing_payments`, `00016_vouchers_resellers`,
 `00017_usage` and `00018_notifications` (`00019_business_permissions` only
 seeds permissions). Ledger tables are append-only. Columns, constraints and

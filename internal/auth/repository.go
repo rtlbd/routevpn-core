@@ -541,6 +541,8 @@ func (Repository) Cleanup(ctx context.Context, db database.DBTX) (map[string]int
 			WHERE expires_at < now() - interval '1 day' OR used_at < now() - interval '1 day' LIMIT 10000)`},
 		{"mfa_challenges", `DELETE FROM mfa_challenges WHERE id IN (SELECT id FROM mfa_challenges
 			WHERE expires_at < now() - interval '1 day' LIMIT 10000)`},
+		{"email_login_codes", `DELETE FROM email_login_codes WHERE id IN (SELECT id FROM email_login_codes
+			WHERE expires_at < now() - interval '1 day' LIMIT 10000)`},
 	}
 	out := map[string]int64{}
 	for _, s := range stmts {

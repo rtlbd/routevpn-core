@@ -10,7 +10,6 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/usage"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 )
 
 // --- billing and payments --------------------------------------------------------
@@ -150,49 +149,6 @@ func newTransactionViews(list []*billing.Transaction, admin bool) []transactionV
 	return out
 }
 
-// --- vouchers ----------------------------------------------------------------------
-
-type voucherBatchView struct {
-	ID         uuid.UUID  `json:"id"`
-	PlanID     uuid.UUID  `json:"plan_id"`
-	ResellerID *uuid.UUID `json:"reseller_id"`
-	Count      int        `json:"count"`
-	Available  int        `json:"available"`
-	Redeemed   int        `json:"redeemed"`
-	Revoked    int        `json:"revoked"`
-	ExpiresAt  time.Time  `json:"expires_at"`
-	Note       *string    `json:"note"`
-	CreatedBy  *uuid.UUID `json:"created_by"`
-	CreatedAt  time.Time  `json:"created_at"`
-	RevokedAt  *time.Time `json:"revoked_at"`
-	// Codes are returned once, when the batch is created.
-	Codes []string `json:"codes,omitempty"`
-}
-
-func newBatchView(b *vouchers.Batch, codes []string) voucherBatchView {
-	return voucherBatchView{ID: b.ID, PlanID: b.PlanID, ResellerID: b.ResellerID, Count: b.Count, Available: b.Available, Redeemed: b.Redeemed,
-		Revoked: b.Revoked, ExpiresAt: b.ExpiresAt, Note: b.Note, CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, RevokedAt: b.RevokedAt,
-		Codes: codes}
-}
-
-func newBatchViews(list []*vouchers.Batch) []voucherBatchView {
-	out := make([]voucherBatchView, len(list))
-	for i, b := range list {
-		out[i] = newBatchView(b, nil)
-	}
-	return out
-}
-
-type voucherView struct {
-	ID             uuid.UUID  `json:"id"`
-	Hint           string     `json:"hint"`
-	Status         string     `json:"status"`
-	RedeemedAt     *time.Time `json:"redeemed_at"`
-	RedeemedBy     *uuid.UUID `json:"redeemed_by"`
-	SubscriptionID *uuid.UUID `json:"subscription_id"`
-	RevokedAt      *time.Time `json:"revoked_at"`
-}
-
 // --- resellers ---------------------------------------------------------------------
 
 type resellerView struct {
@@ -246,7 +202,7 @@ type walletTransactionView struct {
 	MarginMinor        *int64     `json:"margin_minor"`
 	SubscriptionID     *uuid.UUID `json:"subscription_id"`
 	CustomerID         *uuid.UUID `json:"customer_id"`
-	VoucherBatchID     *uuid.UUID `json:"voucher_batch_id"`
+	CardBatchID        *uuid.UUID `json:"card_batch_id"`
 	Description        string     `json:"description"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
@@ -254,7 +210,7 @@ type walletTransactionView struct {
 func newWalletTransactionView(t *reseller.Transaction) walletTransactionView {
 	return walletTransactionView{ID: t.ID, Kind: t.Kind, AmountMinor: t.AmountMinor, BalanceAfter: t.BalanceAfter, Currency: t.Currency,
 		PlanID: t.PlanID, Quantity: t.Quantity, UnitWholesaleMinor: t.UnitWholesaleMinor, RetailMinor: t.RetailMinor, MarginMinor: t.MarginMinor,
-		SubscriptionID: t.SubscriptionID, CustomerID: t.CustomerID, VoucherBatchID: t.VoucherBatchID, Description: t.Description, CreatedAt: t.CreatedAt}
+		SubscriptionID: t.SubscriptionID, CustomerID: t.CustomerID, CardBatchID: t.CardBatchID, Description: t.Description, CreatedAt: t.CreatedAt}
 }
 
 func newWalletTransactionViews(list []*reseller.Transaction) []walletTransactionView {

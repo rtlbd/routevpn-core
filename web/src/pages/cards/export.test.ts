@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { cardText, cardsCsv, cardsPdf, fileBase, serialText, type CardSheet } from "./export";
+
+const sheet = (n: number): CardSheet => ({
+  cards: Array.from({ length: n }, (_, i) => ({ serial: i + 1, number: String(431448376033 + i) })),
+  batchName: 'Shop "A", Dec',
+  planName: "Monthly",
+  planDays: 30,
+});
+
+describe("card exports", () => {
+  it("writes one CSV row per card, numbers as 12 plain digits", () => {
+    const lines = cardsCsv(sheet(3)).trimEnd().split("\r\n");
+    expect(lines[0]).toBe("Card Number,Batch Name,Plan,Plan Duration (Days),Status,Serial");
+    expect(lines).toHaveLength(4);
+    expect(lines[1]).toBe('431448376033,"Shop ""A"", Dec",Monthly,30,Not Active,#00001');
+    for (const l of lines.slice(1)) expect(l.split(",")[0]).toMatch(/^\d{12}$/);
+  });
+
+  it("names files safely", () => {
+    expect(fileBase("Dhanmondi shop / Dec!", "0193a1b2-c3d4")).toBe("routevpn-cards-dhanmondi-shop-dec-0193a1b2");
+    expect(fileBase("ধানমন্ডি", "0193a1b2-c3d4")).toBe("routevpn-cards-batch-0193a1b2");
+  });
+
+  it("keeps card text in the PDF fonts' character set", () => {
+    expect(cardText("ধানমন্ডি Shop  1", 40)).toBe("Shop 1");
+    expect(cardText("x".repeat(50), 10)).toBe("xxxxxxx...");
+  });
+
+  it("prints ten cards per A4 page, with every number", async () => {
+    const blob = await cardsPdf(sheet(21));
+    const text = await blob.text();
+    expect(text.startsWith("%PDF-")).toBe(true);
+    expect((text.match(/\/Type \/Page\b/g) ?? []).length).toBe(3);
+  });
+
+  it("prints a card's own serial, for re-exported cards", () => {
+    expect(serialText(42)).toBe("#00042");
+    const csv = cardsCsv({ ...sheet(0), cards: [{ serial: 7, number: "431448376033" }] });
+    expect(csv).toContain(",#00007\r\n");
+  });
+});

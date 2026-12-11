@@ -244,7 +244,7 @@ func TestEveryTemplateRenders(t *testing.T) {
 		notifications.SubscriptionExpiring:  {"plan_name": "Gold", "ends_at": at},
 		notifications.PaymentReceipt:        {"invoice_number": "17", "amount_minor": "30000", "currency": "BDT", "plan_name": "Gold", "ends_at": at},
 		notifications.PaymentRefunded:       {"invoice_number": "17", "amount_minor": "1500", "currency": "JPY"},
-		notifications.VoucherRedeemed:       {"plan_name": "Gold", "ends_at": at},
+		notifications.CardRedeemed:          {"plan_name": "Gold", "ends_at": at},
 		notifications.BandwidthLimitReached: {"plan_name": "Gold", "term_ends_at": at},
 		notifications.PasswordChanged:       {"occurred_at": at},
 		notifications.MFAEnabled:            {"occurred_at": at},

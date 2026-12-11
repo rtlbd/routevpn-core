@@ -45,11 +45,15 @@ const (
 	CodeDeviceLimitReached   ErrorCode = "device_limit_reached"
 	CodeNoServerAvailable    ErrorCode = "no_server_available"
 
-	// Phase 6 (payments, vouchers, resellers, usage).
+	// Phase 6 (payments, resellers, usage), and scratch cards (ADR-0032).
 	CodePaymentProviderUnavailable ErrorCode = "payment_provider_unavailable"
-	CodeInvalidVoucher             ErrorCode = "invalid_voucher"
+	CodeInvalidCard                ErrorCode = "invalid_card"
 	CodeInsufficientBalance        ErrorCode = "insufficient_balance"
 	CodeBandwidthLimitReached      ErrorCode = "bandwidth_limit_reached"
+
+	// Scratch cards and e-mail sign-in codes (ADR-0031).
+	CodeCardInUse        ErrorCode = "card_in_use"
+	CodeInvalidLoginCode ErrorCode = "invalid_login_code"
 )
 
 // Error is an API error with an HTTP status and a client-safe message. The

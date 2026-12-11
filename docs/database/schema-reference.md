@@ -1903,3 +1903,74 @@ A customer's own price for a plan, used by every invoice issued to them.
 own price, overriding `plan_reseller_prices`.
 
 Down: drops both tables.
+
+## 00029_scratch_cards
+
+File: `migrations/00029_scratch_cards.sql`. Design:
+[ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md).
+
+- `users.kind`: `email` (default) or `card`. A card account has a
+  placeholder address `card-<id>@card.invalid` and no password
+  (`users_card_email_placeholder`, `users_card_no_password`).
+- `vouchers.rebind_allowed_at` (a reset waiting for the new device; only on
+  redeemed cards) and `reset_count`.
+- `card_reset` is a revocation reason of `devices` and `user_sessions`.
+- `email_login_codes`: one-time sign-in codes (`email`, `code_hash` 32
+  bytes, `attempts` 0-100, `expires_at`, `consumed_at`). At most one live
+  code per address (`email_login_codes_live_uq`).
+
+## 00030_card_manager
+
+File: `migrations/00030_card_manager.sql`. Design:
+[ADR-0032](../architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md),
+[cards](../modules/cards.md).
+
+### `card_batches` (was `voucher_batches`)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | UUIDv7 from the API |
+| `name` | text | no | | 1-100 characters, trimmed |
+| `plan_id` | uuid | no | | FK `plans`, RESTRICT |
+| `reseller_id` | uuid | yes | | FK `resellers`, RESTRICT; NULL for a staff batch |
+| `count` | integer | no | | 1-10 000 |
+| `expires_at` | timestamptz | yes | | NULL for card batches (no expiry); legacy batches keep their date |
+| `created_by` | uuid | yes | | FK `users`, SET NULL |
+| `created_at` | timestamptz | no | `now()` | |
+| `suspended_at`, `suspended_by`, `suspend_reason` | | yes | | set together; unused cards cannot be used |
+| `removed_at`, `removed_by`, `remove_reason` | | yes | | soft removal, set together |
+
+Indexes: `card_batches_live_idx` (`id DESC` where not removed), and the
+renamed list, reseller, plan and creator indexes.
+
+### `cards` (was `vouchers`)
+
+As `vouchers`, renamed: `code_hash` is `HMAC-SHA-256(card key, number)`
+(unique, `cards_code_hash_uq`), `code_hint` the last four digits (indexed,
+`cards_hint_idx`), `status` `available`, `redeemed` or `revoked` (legacy).
+New cards get UUIDv7 IDs (creation order).
+
+### Other changes
+
+- `reseller_transactions.voucher_batch_id` is renamed `card_batch_id`; the
+  kind `card_batch` is added (`voucher_batch` rows remain); quantities up
+  to 10 000.
+- `subscriptions.source`: `voucher` becomes `card`.
+- `notifications.template`: `voucher_redeemed` becomes `card_redeemed`.
+- Permissions `vouchers:read` and `vouchers:write` become `cards:read` and
+  `cards:write` on every role that had them.
+- Rolling back refuses once a `card_batch` wallet purchase exists.
+
+
+## 00031_card_serials
+
+File: `migrations/00031_card_serials.sql`. Design:
+[ADR-0032](../architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md)
+(amendment), [cards.md](../modules/cards.md).
+
+### `cards` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `serial` | integer | no | | The card's place in its batch, 1…10 000, printed on the card (`#00042`). Unique per batch (`cards_batch_serial_uq`). Existing cards were numbered in creation order. |
+| `code_sealed` | bytea | yes | | The number sealed with AES-256-GCM (12-byte nonce, ciphertext, 16-byte tag: 40 bytes) under a key derived from the card key; the card's ID is the additional data. Null for cards made before 00031, which cannot be exported again. |

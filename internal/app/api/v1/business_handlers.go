@@ -15,7 +15,6 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/money"
 	"github.com/rtlbd/routevpn-core/internal/usage"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 )
 
 // beforeID parses the "before" keyset cursor of UUID-keyed listings.
@@ -196,32 +195,7 @@ func (h *handlers) paymentWebhook(w http.ResponseWriter, r *http.Request) error 
 	return writeData(w, r, http.StatusOK, map[string]int{"accepted": n})
 }
 
-// --- vouchers, usage, notifications (customer) -------------------------------------------
-
-func (h *handlers) redeemVoucher(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	var req struct {
-		Code string `json:"code"`
-	}
-	if err := decode(r, &req); err != nil {
-		return err
-	}
-	var fc fieldCheck
-	fc.required("code", req.Code, 64)
-	if err := fc.err(); err != nil {
-		return err
-	}
-	red, err := h.Vouchers.Redeem(r.Context(), p, req.Code)
-	if err != nil {
-		return err
-	}
-	return writeData(w, r, http.StatusOK, map[string]any{
-		"voucher_id": red.VoucherID, "created": red.Created, "subscription": newSubscriptionView(red.Subscription),
-	})
-}
+// --- usage, notifications (customer) -------------------------------------------
 
 // usageRange parses from/to (YYYY-MM-DD, UTC): the last 30 days by
 // default, at most usage.MaxDays days.
@@ -486,107 +460,6 @@ func (h *handlers) adminListTransactions(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 	return writeData(w, r, http.StatusOK, newTransactionViews(list, true))
-}
-
-// --- vouchers (admin) ------------------------------------------------------------------
-
-type batchRequest struct {
-	PlanID    string `json:"plan_id"`
-	Count     int    `json:"count"`
-	ExpiresAt string `json:"expires_at"`
-	Note      string `json:"note"`
-}
-
-func (b batchRequest) parse() (uuid.UUID, time.Time, error) {
-	var fc fieldCheck
-	planID := parseUUIDField(&fc, "plan_id", b.PlanID)
-	at, err := time.Parse(time.RFC3339, b.ExpiresAt)
-	if err != nil {
-		fc = append(fc, httpx.FieldError{Field: "expires_at", Reason: "must be an RFC 3339 timestamp"})
-	}
-	fc.optional("note", b.Note, 500)
-	return planID, at, fc.err()
-}
-
-func (h *handlers) adminCreateVoucherBatch(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	var req batchRequest
-	if err := decode(r, &req); err != nil {
-		return err
-	}
-	planID, at, err := req.parse()
-	if err != nil {
-		return err
-	}
-	b, codes, err := h.Vouchers.CreateBatch(r.Context(), p, vouchers.NewBatch{PlanID: planID, Count: req.Count, ExpiresAt: at, Note: req.Note})
-	if err != nil {
-		return err
-	}
-	w.Header().Set("Location", "/api/v1/admin/voucher-batches/"+b.ID.String())
-	return writeData(w, r, http.StatusCreated, newBatchView(b, codes))
-}
-
-func (h *handlers) adminListVoucherBatches(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	var fc fieldCheck
-	reseller, before, limit := optionalUUID(r, "reseller_id", &fc), beforeID(r, &fc), listLimit(r, vouchers.MaxListed, &fc)
-	if err := fc.err(); err != nil {
-		return err
-	}
-	list, err := h.Vouchers.AdminListBatches(r.Context(), p, reseller, before, limit)
-	if err != nil {
-		return err
-	}
-	return writeData(w, r, http.StatusOK, newBatchViews(list))
-}
-
-func (h *handlers) adminGetVoucherBatch(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	id, err := uuidParam(r, "batchID", "batch ID")
-	if err != nil {
-		return err
-	}
-	b, vs, err := h.Vouchers.AdminGetBatch(r.Context(), p, id)
-	if err != nil {
-		return err
-	}
-	out := make([]voucherView, len(vs))
-	for i, v := range vs {
-		out[i] = voucherView{ID: v.ID, Hint: v.Hint, Status: v.Status, RedeemedAt: v.RedeemedAt, RedeemedBy: v.RedeemedBy,
-			SubscriptionID: v.SubscriptionID, RevokedAt: v.RevokedAt}
-	}
-	return writeData(w, r, http.StatusOK, map[string]any{"batch": newBatchView(b, nil), "vouchers": out})
-}
-
-func (h *handlers) adminRevokeVoucherBatch(w http.ResponseWriter, r *http.Request) error {
-	p, err := principal(r)
-	if err != nil {
-		return err
-	}
-	id, err := uuidParam(r, "batchID", "batch ID")
-	if err != nil {
-		return err
-	}
-	var req struct {
-		Reason string `json:"reason"`
-	}
-	if err := decode(r, &req); err != nil {
-		return err
-	}
-	b, err := h.Vouchers.RevokeBatch(r.Context(), p, id, req.Reason)
-	if err != nil {
-		return err
-	}
-	return writeData(w, r, http.StatusOK, newBatchView(b, nil))
 }
 
 func (h *handlers) adminUserUsage(w http.ResponseWriter, r *http.Request) error {

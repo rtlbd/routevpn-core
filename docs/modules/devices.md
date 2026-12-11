@@ -31,7 +31,9 @@ key.
 
 - **Registration requires an active subscription** whose period has not
   ended (`403 subscription_required`) and stays within its device limit
-  (`409 device_limit_reached`). The subscription row is locked `FOR UPDATE`
+  (`409 device_limit_reached`). A card account
+  ([ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md))
+  has a limit of 1, whatever its plan allows. The subscription row is locked `FOR UPDATE`
   while devices are counted and inserted, so concurrent registrations cannot
   exceed the limit (12 concurrent requests against a limit of 3 register
   exactly 3, tested). Suspended or lapsed subscriptions do not entitle.

@@ -1,0 +1,387 @@
+package cards
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// Revocation reason written by a card reset (migration 00029).
+const reasonCardReset = "card_reset"
+
+// SignInMethod is recorded as the method of a card sign-in.
+const SignInMethod = "card"
+
+// usableSQL is true for a card that can be activated or redeemed: unused,
+// in a batch that is neither suspended nor removed. Legacy batches keep an
+// expiry date, which still applies.
+const usableSQL = `c.status = 'available' AND b.suspended_at IS NULL AND b.removed_at IS NULL
+	AND (b.expires_at IS NULL OR b.expires_at > now())`
+
+// Activation is the result of activating a card.
+type Activation struct {
+	CardID       uuid.UUID
+	UserID       uuid.UUID
+	Tokens       *auth.TokenPair
+	Device       *devices.Device
+	Subscription *subscriptions.Subscription
+	// Rebound is true when the card was activated on a new device after a
+	// reset (the account and its subscription existed already).
+	Rebound bool
+}
+
+// Activate activates a card on the calling device (ADR-0031). No account
+// is needed:
+//
+//   - an unused card creates a card account, starts one term of the
+//     card's plan from now, registers the device and signs it in;
+//   - a card that was reset is bound to the new device: the device is
+//     registered on the card's account and signed in;
+//   - a card that is bound to a device already gives ErrCardInUse.
+//
+// Every other number gives ErrInvalidCard. Activation is rate limited per
+// client address and fails closed.
+func (s *Service) Activate(ctx context.Context, input string, dev devices.Input) (*Activation, error) {
+	ip, _ := reqctx.ClientIP(ctx)
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleActivateIP, ratelimit.IPKey(ip)); err != nil {
+		return nil, err
+	}
+	// The device is checked before the card, so a bad request cannot tell
+	// whether a number is valid.
+	if err := dev.Validate(); err != nil {
+		return nil, err
+	}
+	number, ok := ParseNumber(input)
+	if !ok {
+		s.rejected.Inc()
+		return nil, ErrInvalidCard
+	}
+	var out *Activation
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var (
+			id, planID      uuid.UUID
+			status          string
+			redeemedBy      *uuid.UUID
+			rebindAllowedAt *time.Time
+			usable          bool
+		)
+		err := tx.QueryRow(ctx, `SELECT c.id, b.plan_id, c.status, c.redeemed_by, c.rebind_allowed_at, `+usableSQL+`
+			FROM cards c JOIN card_batches b ON b.id = c.batch_id WHERE c.code_hash = $1 FOR UPDATE OF c`,
+			numberHash(s.key, number)).Scan(&id, &planID, &status, &redeemedBy, &rebindAllowedAt, &usable)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidCard
+		}
+		if err != nil {
+			return err
+		}
+		switch {
+		case usable:
+			out, err = s.activateNew(ctx, tx, id, planID, dev)
+			return err
+		case status == "redeemed" && rebindAllowedAt != nil && redeemedBy != nil:
+			out, err = s.rebind(ctx, tx, id, *redeemedBy, dev)
+			return err
+		case status == "redeemed":
+			return ErrCardInUse
+		default:
+			return ErrInvalidCard // a suspended or removed batch
+		}
+	})
+	switch {
+	case errors.Is(err, ErrInvalidCard):
+		s.rejected.Inc()
+	case errors.Is(err, ErrCardInUse):
+		s.events.WithLabelValues("in_use").Inc()
+	}
+	if err != nil {
+		return nil, err
+	}
+	if out.Rebound {
+		s.events.WithLabelValues("rebound").Inc()
+	} else {
+		s.events.WithLabelValues("activated").Inc()
+		s.redeemed.Inc()
+	}
+	return out, nil
+}
+
+func (s *Service) activateNew(ctx context.Context, tx pgx.Tx, cardID, planID uuid.UUID, dev devices.Input) (*Activation, error) {
+	u, err := users.CreateCard(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.roles.GrantRole(ctx, tx, u.ID, s.customerRole, nil); err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(u.ID, "auth.registered").Target("user", u.ID.String()).
+		With("kind", string(users.KindCard))); err != nil {
+		return nil, err
+	}
+	// The term starts now, at activation: not when the card was made.
+	f, err := s.subs.Fulfil(ctx, tx, subscriptions.FulfilRequest{UserID: u.ID, PlanID: planID, Source: subscriptions.SourceCard,
+		Actor: &authctx.Principal{UserID: u.ID}, AllowArchived: true, Reason: "card " + cardID.String()})
+	if err != nil {
+		return nil, err
+	}
+	if err := markRedeemed(ctx, tx, cardID, u.ID, f.Subscription.ID); err != nil {
+		return nil, err
+	}
+	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := s.sessions.StartSessionTx(ctx, tx, u.ID, SignInMethod)
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.activated").Target("card", cardID.String()).
+		With("subscription_id", f.Subscription.ID.String()).With("device_id", d.ID.String())); err != nil {
+		return nil, err
+	}
+	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: f.Subscription}, nil
+}
+
+func markRedeemed(ctx context.Context, tx pgx.Tx, cardID, userID, subscriptionID uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `UPDATE cards SET status = 'redeemed', redeemed_at = now(), redeemed_by = $2, subscription_id = $3
+		WHERE id = $1 AND status = 'available'`, cardID, userID, subscriptionID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrInvalidCard // cannot happen under the row lock; never use a card twice
+	}
+	return nil
+}
+
+func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUID, dev devices.Input) (*Activation, error) {
+	u, err := users.GetByIDForUpdate(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u.Kind != users.KindCard || u.Status != users.StatusActive {
+		return nil, ErrInvalidCard
+	}
+	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE cards SET rebind_allowed_at = NULL WHERE id = $1`, cardID); err != nil {
+		return nil, err
+	}
+	sub, err := subscriptions.ActiveForUpdate(ctx, tx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := s.sessions.StartSessionTx(ctx, tx, u.ID, SignInMethod)
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.rebound").Target("card", cardID.String()).
+		With("device_id", d.ID.String())); err != nil {
+		return nil, err
+	}
+	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true}, nil
+}
+
+// Redemption is a card redeemed by a signed-in account.
+type Redemption struct {
+	CardID       uuid.UUID
+	Subscription *subscriptions.Subscription
+	Created      bool
+}
+
+// Redeem applies a card to the caller's account: a new subscription, or
+// one more term of the current subscription to the same plan. A card
+// account renews this way; an e-mail account can too (that card is not
+// bound to a device).
+func (s *Service) Redeem(ctx context.Context, p *authctx.Principal, input string) (*Redemption, error) {
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleRedeemUser, p.UserID.String()); err != nil {
+		return nil, err
+	}
+	ip, _ := reqctx.ClientIP(ctx)
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleRedeemIP, ratelimit.IPKey(ip)); err != nil {
+		return nil, err
+	}
+	number, ok := ParseNumber(input)
+	if !ok {
+		s.rejected.Inc()
+		return nil, ErrInvalidCard
+	}
+	var out *Redemption
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The account is checked before the card, so this answer cannot
+		// tell whether a number is valid.
+		var status string
+		if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1`, p.UserID).Scan(&status); err != nil {
+			return err
+		}
+		if status != string(users.StatusActive) {
+			return subscriptions.ErrAccountNotEligible
+		}
+		var id, planID uuid.UUID
+		var usable bool
+		// A staff batch cannot be redeemed by the administrator who
+		// created it: that would bypass the rule against granting yourself
+		// a subscription. The answer is the uniform one.
+		err := tx.QueryRow(ctx, `SELECT c.id, b.plan_id, `+usableSQL+`
+			    AND NOT (b.reseller_id IS NULL AND b.created_by IS NOT DISTINCT FROM $2)
+			FROM cards c JOIN card_batches b ON b.id = c.batch_id WHERE c.code_hash = $1 FOR UPDATE OF c`,
+			numberHash(s.key, number), p.UserID).Scan(&id, &planID, &usable)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !usable) {
+			return ErrInvalidCard
+		}
+		if err != nil {
+			return err
+		}
+		f, err := s.subs.Fulfil(ctx, tx, subscriptions.FulfilRequest{UserID: p.UserID, PlanID: planID, Source: subscriptions.SourceCard,
+			Actor: p, AllowArchived: true, Reason: "card " + id.String()})
+		if err != nil {
+			return err
+		}
+		if err := markRedeemed(ctx, tx, id, p.UserID, f.Subscription.ID); err != nil {
+			return err
+		}
+		if _, err := notifications.Notify(ctx, tx, p.UserID, notifications.CardRedeemed, id.String(), map[string]string{
+			"plan_name": f.Subscription.PlanName, "ends_at": f.Subscription.EndsAt.UTC().Format(time.RFC3339),
+		}); err != nil {
+			return err
+		}
+		out = &Redemption{CardID: id, Subscription: f.Subscription, Created: f.Created}
+		return audit.Record(ctx, tx, audit.User(p.UserID, "cards.redeemed").Target("card", id.String()).
+			With("subscription_id", f.Subscription.ID.String()).With("created", f.Created))
+	})
+	if errors.Is(err, ErrInvalidCard) {
+		s.rejected.Inc()
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.redeemed.Inc()
+	s.events.WithLabelValues("redeemed").Inc()
+	return out, nil
+}
+
+// Reset is the result of a card reset.
+type Reset struct {
+	CardID         uuid.UUID
+	Hint           string
+	UserID         uuid.UUID
+	ResetCount     int
+	DevicesRevoked int
+}
+
+// ResetByNumber resets a used card given its number; ResetByID given its
+// ID. Either lets the card be activated once more on a new device
+// (ADR-0031): the card account's devices are revoked (their peers are
+// removed from the nodes), its sessions end, and the next activation of the
+// same number binds the new device to the same account and subscription.
+//
+// resellerID scopes the reset to the cards of one reseller's batches
+// (uuid.Nil: any card, for administrators). A card outside the scope is
+// ErrCardNotFound, like an unknown one.
+func (s *Service) ResetByNumber(ctx context.Context, actorID, resellerID uuid.UUID, input, reason string) (*Reset, error) {
+	number, ok := ParseNumber(input)
+	if !ok {
+		return nil, ErrCardNotFound
+	}
+	return s.reset(ctx, actorID, resellerID, `c.code_hash = $1`, numberHash(s.key, number), reason)
+}
+
+// ResetByID resets a used card given its ID (see ResetByNumber).
+func (s *Service) ResetByID(ctx context.Context, actorID, resellerID, cardID uuid.UUID, reason string) (*Reset, error) {
+	return s.reset(ctx, actorID, resellerID, `c.id = $1`, cardID, reason)
+}
+
+func (s *Service) reset(ctx context.Context, actorID, resellerID uuid.UUID, where string, key any, reason string) (*Reset, error) {
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleResetActor, actorID.String()); err != nil {
+		return nil, err
+	}
+	reason, err := users.ValidateReason(reason)
+	if err != nil {
+		return nil, err
+	}
+	var out *Reset
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var (
+			id         uuid.UUID
+			hint       string
+			redeemedBy *uuid.UUID
+			batchRes   *uuid.UUID
+		)
+		err := tx.QueryRow(ctx, `SELECT c.id, c.code_hint, c.redeemed_by, b.reseller_id
+			FROM cards c JOIN card_batches b ON b.id = c.batch_id
+			WHERE `+where+` AND c.status = 'redeemed' FOR UPDATE OF c`, key).Scan(&id, &hint, &redeemedBy, &batchRes)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrCardNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if resellerID != uuid.Nil && (batchRes == nil || *batchRes != resellerID) {
+			return ErrCardNotFound
+		}
+		u, err := users.GetByIDForUpdate(ctx, tx, *redeemedBy)
+		if err != nil {
+			return err
+		}
+		if u.Kind != users.KindCard {
+			return ErrCardNotBound
+		}
+		if u.Status == users.StatusDeleted {
+			return ErrCardNotFound
+		}
+		n, err := s.devices.RevokeAllTx(ctx, tx, u.ID, reasonCardReset, &actorID)
+		if err != nil {
+			return err
+		}
+		if _, err := s.sessions.RevokeSessionsTx(ctx, tx, u.ID, reasonCardReset); err != nil {
+			return err
+		}
+		var count int
+		if err := tx.QueryRow(ctx, `UPDATE cards SET rebind_allowed_at = now(), reset_count = reset_count + 1
+			WHERE id = $1 RETURNING reset_count`, id).Scan(&count); err != nil {
+			return err
+		}
+		e := audit.User(actorID, "cards.reset").Target("card", id.String()).
+			With("user_id", u.ID.String()).With("devices_revoked", n).With("reset_count", count).With("reason", reason)
+		if resellerID != uuid.Nil {
+			e = e.With("reseller_id", resellerID.String())
+		}
+		out = &Reset{CardID: id, Hint: hint, UserID: u.ID, ResetCount: count, DevicesRevoked: n}
+		return audit.Record(ctx, tx, e)
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues("reset").Inc()
+	return out, nil
+}
+
+// AdminResetByNumber resets any card (cards:write).
+func (s *Service) AdminResetByNumber(ctx context.Context, actor *authctx.Principal, input, reason string) (*Reset, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	return s.ResetByNumber(ctx, actor.UserID, uuid.Nil, input, reason)
+}
+
+// AdminResetByID resets any card (cards:write).
+func (s *Service) AdminResetByID(ctx context.Context, actor *authctx.Principal, cardID uuid.UUID, reason string) (*Reset, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	return s.ResetByID(ctx, actor.UserID, uuid.Nil, cardID, reason)
+}

@@ -11,7 +11,7 @@ business state and decides what every VPN node should be doing:
 - the VPN node fleet: identity, health, capacity
 - IP address allocation
 - peer provisioning and reconciliation
-- usage accounting, payments, resellers, vouchers, notifications, audit trail
+- usage accounting, payments, resellers, scratch cards, notifications, audit trail
 
 It is **not** the data plane. VPN traffic never passes through the Core.
 Tunnels are terminated by **AmneziaWG (AWG)** on each node. The AWG engine is

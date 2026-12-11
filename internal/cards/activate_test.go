@@ -1,0 +1,471 @@
+package cards_test
+
+import (
+	"context"
+	"crypto/ecdh"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/cards"
+	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/config"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/users"
+)
+
+// memLimiter counts hits per rule and key and enforces each rule's limit.
+type memLimiter struct {
+	mu   sync.Mutex
+	hits map[string]int64
+}
+
+func (m *memLimiter) Hit(_ context.Context, r ratelimit.Rule, key string) (ratelimit.Decision, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.hits == nil {
+		m.hits = map[string]int64{}
+	}
+	m.hits[r.Name+"|"+key]++
+	n := m.hits[r.Name+"|"+key]
+	return ratelimit.Decision{Allowed: n <= r.Limit, Count: n, Limit: r.Limit, RetryAfter: time.Minute}, nil
+}
+
+func (m *memLimiter) Exceeded(_ context.Context, r ratelimit.Rule, _ string) (ratelimit.Decision, error) {
+	return ratelimit.Decision{Allowed: true, Limit: r.Limit}, nil
+}
+
+func (m *memLimiter) Reset(context.Context, ratelimit.Rule, string) error { return nil }
+
+type fixture struct {
+	t       *testing.T
+	pool    *pgxpool.Pool
+	auth    *auth.Service
+	devices *devices.Service
+	svc     *cards.Service
+	boss    *authctx.Principal
+	plan    *plans.Plan
+	ipN     int
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	pool, _ := dbtest.NewMigratedPool(t)
+	f := &fixture{t: t, pool: pool}
+	ctx := context.Background()
+	rbac := admin.Repository{}
+	usersv := users.NewService(pool, rbac, auth.Repository{}, rbac)
+	lim := &memLimiter{}
+	hasher, err := auth.NewHasher(config.Argon2Config{MemoryKiB: 19456, Iterations: 1, Parallelism: 1, Concurrency: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	tokens, err := auth.NewTokenIssuer(priv, nil, "routevpn-core", 15*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	box, _ := auth.NewSecretBox(secret)
+	if f.auth, err = auth.NewService(auth.Config{Pool: pool, Hasher: hasher, Tokens: tokens, SecretBox: box, Limiter: lim,
+		Permissions: rbac, Roles: rbac, Accounts: usersv, RefreshTTL: 24 * time.Hour, SessionMaxAge: 48 * time.Hour,
+		TOTPIssuer: "RouteVPN", Log: logger.Discard(), DefaultRole: admin.RoleCustomer}); err != nil {
+		t.Fatal(err)
+	}
+	subs := subscriptions.NewService(pool, usersv, logger.Discard(), nil)
+	f.devices = devices.NewService(pool, usersv, lim, nil)
+	key, err := cards.DeriveKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.svc, err = cards.NewService(cards.Config{Pool: pool, Subs: subs, Limiter: lim, Log: logger.Discard(), Key: key,
+		Devices: f.devices, Sessions: f.auth, Roles: rbac, CustomerRole: admin.RoleCustomer}); err != nil {
+		t.Fatal(err)
+	}
+	f.boss = f.staff(admin.RoleSuperadmin)
+	name, days, limit := "Monthly", 30, 3
+	if f.plan, err = plans.NewService(pool).Create(ctx, f.boss, "monthly", plans.Fields{Name: &name, DurationDays: &days,
+		DeviceLimit: &limit}); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fixture) emailUser() uuid.UUID {
+	f.t.Helper()
+	ctx := context.Background()
+	u, err := users.Create(ctx, f.pool, uuid.NewString()+"@example.com", users.NoPassword)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := users.MarkEmailVerified(ctx, f.pool, u.ID); err != nil {
+		f.t.Fatal(err)
+	}
+	return u.ID
+}
+
+func (f *fixture) staff(role string) *authctx.Principal {
+	f.t.Helper()
+	u := f.emailUser()
+	ctx := context.Background()
+	if err := (admin.Repository{}).GrantRole(ctx, f.pool, u, role, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	perms, _ := admin.Repository{}.UserPermissions(ctx, f.pool, u)
+	return &authctx.Principal{UserID: u, Permissions: perms}
+}
+
+// ctx is a request from a new client address, so per-address limits do
+// not add up across a test.
+func (f *fixture) ctx() context.Context {
+	f.ipN++
+	ip := netip.AddrFrom4([4]byte{198, 51, byte(f.ipN / 250), byte(1 + f.ipN%250)})
+	return reqctx.WithUserAgent(reqctx.WithClientIP(context.Background(), ip), "card-test/1.0")
+}
+
+func (f *fixture) batch(n int) (*cards.Batch, []string) {
+	f.t.Helper()
+	b, numbers, err := f.svc.CreateBatch(context.Background(), f.boss, cards.NewBatch{Name: "Test", PlanID: f.plan.ID, Count: n})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return b, numbers
+}
+
+func device(t *testing.T) devices.Input {
+	t.Helper()
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return devices.Input{Name: "Phone", Platform: devices.Platform("android"), AppVersion: "1.0.0",
+		PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())}
+}
+
+func TestBatchNumbersAndOrder(t *testing.T) {
+	f := newFixture(t)
+	b, numbers := f.batch(500)
+	if len(numbers) != 500 || b.Count != 500 || b.Counts.NotActive != 500 || b.PlanName != "Monthly" || b.PlanDays != 30 {
+		t.Fatalf("batch %+v", b)
+	}
+	seen := map[string]bool{}
+	for _, n := range numbers {
+		if _, ok := cards.ParseNumber(n); !ok || len(n) != 12 || seen[n] {
+			t.Fatalf("number %q is not a fresh 12-digit card number", n)
+		}
+		seen[n] = true
+	}
+	// The listing finds each card by its number.
+	list, err := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Query: numbers[7]})
+	if err != nil || len(list) != 1 || list[0].Hint != numbers[7][8:] || list[0].Status != cards.NotActive || list[0].Serial != 8 {
+		t.Fatalf("lookup: %+v %v", list, err)
+	}
+	// Serials follow the order of the numbers; a serial finds its card.
+	list, err = f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{BatchID: b.ID, Serial: 500})
+	if err != nil || len(list) != 1 || list[0].Hint != numbers[499][8:] {
+		t.Fatalf("serial lookup: %+v %v", list, err)
+	}
+	if _, err := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Query: "12-34"}); err == nil {
+		t.Fatal("a malformed search was accepted")
+	}
+}
+
+func TestActivateCard(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	before := time.Now()
+
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Rebound || a.Tokens == nil || a.Tokens.AccessToken == "" || a.Tokens.RefreshToken == "" || a.Device == nil {
+		t.Fatalf("activation %+v", a)
+	}
+	// The term starts at activation.
+	if a.Subscription.StartsAt.Before(before.Add(-time.Minute)) ||
+		a.Subscription.EndsAt.Sub(a.Subscription.StartsAt) != 30*24*time.Hour || a.Subscription.Source != subscriptions.SourceCard {
+		t.Fatalf("term %+v", a.Subscription)
+	}
+	p, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken)
+	if err != nil || p.UserID != a.UserID {
+		t.Fatalf("the access token does not sign the card account in: %v", err)
+	}
+	u, err := users.GetByID(context.Background(), f.pool, a.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Kind != users.KindCard || u.Status != users.StatusActive || users.Mailable(u.Email) || u.PasswordHash != users.NoPassword {
+		t.Fatalf("card account %+v", u)
+	}
+	// The card is bound: activating it again, from any device, is refused.
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, cards.ErrCardInUse) {
+		t.Fatalf("second activation: %v, want ErrCardInUse", err)
+	}
+	// A card account has one device, whatever the plan allows (3).
+	if _, err := f.devices.Register(context.Background(), p, device(t)); !errors.Is(err, devices.ErrLimitReached) {
+		t.Fatalf("second device: %v, want ErrLimitReached", err)
+	}
+	if list, _ := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Status: cards.Active}); len(list) != 1 ||
+		list[0].AccountID == nil || *list[0].AccountID != a.UserID {
+		t.Fatalf("active cards: %+v", list)
+	}
+}
+
+func TestActivateRejectsOtherNumbers(t *testing.T) {
+	f := newFixture(t)
+	b, numbers := f.batch(2)
+	n := numbers[0]
+	wrongCheck := n[:11] + string('0'+(n[11]-'0'+1)%10)
+	for _, in := range []string{wrongCheck, "000000000000", n[:4] + "-" + n[4:8] + "-" + n[8:], "0A1B2-C3D4E-F5G6H-7J8K9-MNPQR-S5", "abc"} {
+		if _, err := f.svc.Activate(f.ctx(), in, device(t)); !errors.Is(err, cards.ErrInvalidCard) {
+			t.Errorf("Activate(%q) = %v, want ErrInvalidCard", in, err)
+		}
+	}
+	// A bad device is refused before the card is looked at, and the card
+	// stays unused.
+	bad := device(t)
+	bad.PublicKey = "not a key"
+	var ve *users.ValidationError
+	if _, err := f.svc.Activate(f.ctx(), n, bad); !errors.As(err, &ve) {
+		t.Fatalf("bad device: %v, want a validation error", err)
+	}
+	// A suspended batch refuses activation until it is reactivated.
+	if _, err := f.svc.SuspendBatch(context.Background(), f.boss, b.ID, "check"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Activate(f.ctx(), n, device(t)); !errors.Is(err, cards.ErrInvalidCard) {
+		t.Fatalf("suspended batch: %v", err)
+	}
+	if _, err := f.svc.ReactivateBatch(context.Background(), f.boss, b.ID, "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Activate(f.ctx(), n, device(t)); err != nil {
+		t.Fatalf("the card was spent by a failed request: %v", err)
+	}
+	// Cards do not expire with their batch: a batch made long ago still works.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE card_batches SET created_at = now() - interval '6 years' WHERE id = $1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Activate(f.ctx(), numbers[1], device(t)); err != nil {
+		t.Fatalf("an old card: %v", err)
+	}
+}
+
+func TestActivateIsRateLimitedPerAddress(t *testing.T) {
+	f := newFixture(t)
+	ctx := f.ctx()
+	var limited bool
+	for range 11 {
+		_, err := f.svc.Activate(ctx, "000000000000", device(t))
+		var rl *ratelimit.ExceededError
+		if errors.As(err, &rl) {
+			limited = true
+		}
+	}
+	if !limited {
+		t.Fatal("11 activations from one address were not limited")
+	}
+}
+
+func TestResetAndRebind(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(2)
+	n := numbers[0]
+	first, err := f.svc.Activate(f.ctx(), n, device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	support := f.staff(admin.RoleSupport)
+	if _, err := f.svc.AdminResetByNumber(context.Background(), support, n, "lost phone"); !errors.Is(err, cards.ErrForbidden) {
+		t.Fatalf("reset without cards:write: %v", err)
+	}
+	res, err := f.svc.AdminResetByID(context.Background(), f.boss, first.CardID, "lost phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.UserID != first.UserID || res.ResetCount != 1 || res.DevicesRevoked != 1 {
+		t.Fatalf("reset %+v", res)
+	}
+	// The old device is revoked and signed out.
+	d, err := f.devices.AdminGet(context.Background(), f.boss, first.Device.ID)
+	if err != nil || d.Status != devices.StatusRevoked {
+		t.Fatalf("old device %+v %v", d, err)
+	}
+	if _, err := f.auth.Authenticate(context.Background(), first.Tokens.AccessToken); err == nil {
+		t.Fatal("the old device's session survived the reset")
+	}
+	second, err := f.svc.Activate(f.ctx(), n, device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.Rebound || second.UserID != first.UserID || second.Subscription == nil ||
+		second.Subscription.ID != first.Subscription.ID {
+		t.Fatalf("rebind %+v", second)
+	}
+	// Bound again: a third device needs another reset.
+	if _, err := f.svc.Activate(f.ctx(), n, device(t)); !errors.Is(err, cards.ErrCardInUse) {
+		t.Fatalf("after rebind: %v, want ErrCardInUse", err)
+	}
+	// Unused and unknown cards cannot be reset; a reseller's scope excludes
+	// a staff batch.
+	if _, err := f.svc.AdminResetByNumber(context.Background(), f.boss, numbers[1], "x"); !errors.Is(err, cards.ErrCardNotFound) {
+		t.Fatalf("reset of an unused card: %v", err)
+	}
+	if _, err := f.svc.ResetByNumber(context.Background(), f.boss.UserID, uuid.New(), n, "x"); !errors.Is(err, cards.ErrCardNotFound) {
+		t.Fatalf("reset outside the reseller's batches: %v", err)
+	}
+}
+
+func TestCardRenewsAndEmailRedemption(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(3)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The card account renews with another card.
+	red, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: a.UserID}, numbers[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if red.Created || !red.Subscription.EndsAt.Equal(a.Subscription.EndsAt.Add(30*24*time.Hour)) {
+		t.Fatalf("renewal %+v, first term ended %v", red.Subscription, a.Subscription.EndsAt)
+	}
+	// An e-mail account may redeem a card as time; it is not bound to a
+	// device, so it cannot be reset.
+	if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: f.emailUser()}, numbers[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminResetByNumber(context.Background(), f.boss, numbers[2], "x"); !errors.Is(err, cards.ErrCardNotBound) {
+		t.Fatalf("reset of a card on an e-mail account: %v", err)
+	}
+	// A card whose subscription has ended counts as expired.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE subscriptions SET starts_at = now() - interval '90 days',
+		ends_at = now() - interval '1 day' WHERE id = $1`, a.Subscription.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.svc.AdminStats(context.Background(), f.boss, cards.Issuer{})
+	if err != nil || st.Batches != 1 || st.Cards != 3 || st.Expired != 2 || st.Active != 1 || st.NotActive != 0 {
+		t.Fatalf("stats %+v %v", st, err)
+	}
+}
+
+func TestConcurrentActivationBindsOnce(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok, used := 0, 0
+	for range 8 {
+		ctx := f.ctx()
+		d := device(t)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := f.svc.Activate(ctx, numbers[0], d)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				ok++
+			case errors.Is(err, cards.ErrCardInUse):
+				used++
+			default:
+				t.Errorf("unexpected error: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok != 1 || used != 7 {
+		t.Fatalf("%d activations succeeded and %d were refused, want 1 and 7", ok, used)
+	}
+}
+
+func TestLargeBatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large batch")
+	}
+	f := newFixture(t)
+	start := time.Now()
+	b, numbers := f.batch(cards.MaxBatch)
+	if len(numbers) != cards.MaxBatch || b.Counts.NotActive != cards.MaxBatch {
+		t.Fatalf("batch %+v", b)
+	}
+	t.Logf("%d cards in %v", cards.MaxBatch, time.Since(start))
+}
+
+func TestExportUnused(t *testing.T) {
+	f := newFixture(t)
+	b, numbers := f.batch(5)
+	if _, err := f.svc.Activate(f.ctx(), numbers[1], device(t)); err != nil {
+		t.Fatal(err)
+	}
+	support := f.staff(admin.RoleSupport)
+	if _, err := f.svc.AdminExportUnused(context.Background(), support, b.ID); !errors.Is(err, cards.ErrForbidden) {
+		t.Fatalf("support exported numbers: %v", err)
+	}
+	e, err := f.svc.AdminExportUnused(context.Background(), f.boss, b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The activated card (serial 2) is never exported.
+	want := []cards.Numbered{{Serial: 1, Number: numbers[0]}, {Serial: 3, Number: numbers[2]},
+		{Serial: 4, Number: numbers[3]}, {Serial: 5, Number: numbers[4]}}
+	if len(e.Cards) != len(want) || e.Unavailable != 0 || e.Batch.ID != b.ID {
+		t.Fatalf("export %+v", e)
+	}
+	for i := range want {
+		if e.Cards[i] != want[i] {
+			t.Fatalf("export card %d: %+v, want %+v", i, e.Cards[i], want[i])
+		}
+	}
+	var audited int
+	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_logs
+		WHERE action = 'cards.numbers_exported' AND target_id = $1`, b.ID.String()).Scan(&audited); err != nil || audited != 1 {
+		t.Fatalf("audit events: %d, %v", audited, err)
+	}
+	// A card made before numbers were sealed counts as unavailable; a
+	// sealed number moved to another card does not open.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE cards SET code_sealed = NULL WHERE batch_id = $1 AND serial = 1`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if e, err = f.svc.AdminExportUnused(context.Background(), f.boss, b.ID); err != nil || len(e.Cards) != 3 || e.Unavailable != 1 {
+		t.Fatalf("export without a sealed number: %+v, %v", e, err)
+	}
+	if _, err := f.pool.Exec(context.Background(), `UPDATE cards SET code_sealed = (SELECT code_sealed FROM cards
+		WHERE batch_id = $1 AND serial = 3) WHERE batch_id = $1 AND serial = 4`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminExportUnused(context.Background(), f.boss, b.ID); !errors.Is(err, cards.ErrSealed) {
+		t.Fatalf("a moved sealed number: %v, want ErrSealed", err)
+	}
+	// A suspended batch has no cards to sell.
+	other, _ := f.batch(2)
+	if _, err := f.svc.SuspendBatch(context.Background(), f.boss, other.ID, "lost box"); err != nil {
+		t.Fatal(err)
+	}
+	if e, err = f.svc.AdminExportUnused(context.Background(), f.boss, other.ID); err != nil || len(e.Cards) != 0 {
+		t.Fatalf("export of a suspended batch: %+v, %v", e, err)
+	}
+	if _, err := f.svc.ExportUnused(context.Background(), f.boss.UserID, uuid.New(), other.ID); !errors.Is(err, cards.ErrNotFound) {
+		t.Fatalf("another reseller's batch: %v, want ErrNotFound", err)
+	}
+}

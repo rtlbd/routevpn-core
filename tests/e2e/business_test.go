@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"encoding/base32"
-	"strings"
 	"testing"
 	"time"
 
@@ -56,14 +55,14 @@ func TestPaymentsVouchersResellersAndNotifications(t *testing.T) {
 		t.Fatalf("invoice after refund: %v", inv)
 	}
 
-	// Vouchers: one redemption per code, and a uniform error otherwise.
-	batch := must(t, call(t, "POST", "/api/v1/admin/voucher-batches", adminToken, map[string]any{"plan_id": planID, "count": 1,
-		"expires_at": time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)}), 201, "").data()
-	voucher := batch["codes"].([]any)[0].(string)
-	vcust, _ := verifiedCustomer(t, "e2e-voucher")
-	must(t, call(t, "POST", "/api/v1/vouchers/redeem", vcust, map[string]string{"code": strings.ToLower(voucher)}), 200, "")
-	must(t, call(t, "POST", "/api/v1/vouchers/redeem", vcust, map[string]string{"code": voucher}), 422, "invalid_voucher")
-	waitForMail(t, custEmail(t, vcust), "Your RouteVPN voucher was redeemed")
+	// Scratch cards: one redemption per card, and a uniform error otherwise.
+	batch := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": "E2E counter", "plan_id": planID,
+		"count": 1}), 201, "").data()
+	card := batch["numbers"].([]any)[0].(string)
+	vcust, _ := verifiedCustomer(t, "e2e-card")
+	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 200, "")
+	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 422, "invalid_card")
+	waitForMail(t, custEmail(t, vcust), "Your RouteVPN card was redeemed")
 
 	// Resellers need 2FA; the wallet pays for sales and never overdraws.
 	partner, partnerID := verifiedCustomer(t, "e2e-partner")

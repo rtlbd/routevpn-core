@@ -42,7 +42,7 @@ side by side) and per-account overrides with "reset to default".
 - `GET /api/v1/reseller/plans` and `GET /api/v1/admin/resellers/{id}/plans`
   return the effective prices with `custom` and the plan's
   `default_wholesale_minor` / `default_retail_minor`.
-- A sale or voucher purchase locks the reseller's own row and the plan row
+- A sale or card batch purchase locks the reseller's own row and the plan row
   (`FOR SHARE`), so a price change waits for a sale in progress and the
   wallet is debited the price the sale saw.
 

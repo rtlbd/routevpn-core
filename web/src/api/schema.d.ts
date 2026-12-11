@@ -238,6 +238,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/email-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * E-mail a sign-in code
+         * @description Sign-in without a password (ADR-0031). Always `202` for a valid
+         *     address. If the address can sign in with a code, a 6-digit code
+         *     (valid 10 minutes, single use, 5 attempts) is e-mailed; a new code
+         *     replaces the previous one. An address without an account gets a
+         *     customer account when its code is verified. Accounts that hold any
+         *     permission or use two-factor authentication sign in with their
+         *     password and receive no code. Rate limits: 10 per hour per client
+         *     IP, 5 per hour per address.
+         */
+        post: operations["requestLoginCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/email-code/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sign in with an e-mail code
+         * @description Exchanges the address and its code for tokens. A new address gets a
+         *     customer account (verified by the code); an unverified account is
+         *     verified. Every code that cannot be used is `401
+         *     invalid_login_code`. Rate limits: 20 per minute per client IP, 10
+         *     failed codes per hour per address.
+         */
+        post: operations["verifyLoginCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/reset-password": {
         parameters: {
             query?: never;
@@ -2082,7 +2133,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/vouchers/redeem": {
+    "/api/v1/cards/activate": {
         parameters: {
             query?: never;
             header?: never;
@@ -2092,17 +2143,50 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Redeem a voucher
-         * @description Applies a voucher code to the caller's account: a new subscription,
-         *             or one more term of the current subscription to the same plan (a
-         *             voucher for another plan is `409`, and the voucher stays usable).
-         *             Codes are case-insensitive; hyphens and spaces are ignored. Every
-         *             code that cannot be redeemed (malformed, unknown, already used,
-         *             revoked or expired) is the same `422 invalid_voucher`. Rate limits:
-         *             10 per hour per account and 30 per hour per address. Accepts
-         *             `Idempotency-Key`.
+         * Activate a scratch card on this device
+         * @description No account is needed (ADR-0031). The app sends the card number
+         *     (exactly 12 digits, no separators) and its device, with the public
+         *     key it generated (the private key never leaves the device).
+         *
+         *     - An unused card creates a card account (no e-mail, no password),
+         *       starts one term of the card's plan **now**, registers the device
+         *       and signs it in: `201`.
+         *     - A card that was reset by an administrator or its reseller is
+         *       bound to the new device, on the same account and subscription:
+         *       `200` with `rebound: true`.
+         *     - A card already bound to a device is `409 card_in_use`.
+         *
+         *     Every other number (malformed, unknown, in a suspended or removed
+         *     batch) is `422 invalid_card`. A card account has at most one device.
+         *     Rate limit: 10 per hour per client IP. Not idempotent: the answer
+         *     holds tokens.
          */
-        post: operations["redeemVoucher"];
+        post: operations["activateCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cards/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem a card on the signed-in account (renewal)
+         * @description Adds the card's term to the caller's account: a new subscription,
+         *     or one more term of the current subscription to the same plan (a
+         *     card for another plan is `409`, and the card stays usable). Every
+         *     number that cannot be used is `422 invalid_card`. A card redeemed by
+         *     an e-mail account is not bound to a device. Rate limits: 10 per hour
+         *     per account and 30 per hour per address. Accepts `Idempotency-Key`.
+         */
+        post: operations["redeemCard"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2312,7 +2396,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/reseller/voucher-batches": {
+    "/api/v1/reseller/card-stats": {
         parameters: {
             query?: never;
             header?: never;
@@ -2320,20 +2404,153 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * The reseller's voucher batches
-         * @description Newest first, with counts by status (never codes). Requires an active reseller account and two-factor authentication.
+         * Statistics of the reseller's cards
+         * @description Batches and cards by state, over batches that were not removed. Requires an active reseller account and two-factor authentication.
          */
-        get: operations["resellerBatches"];
+        get: operations["resellerCardStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/card-batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The reseller's card batches
+         * @description With card counts by state (never numbers). Requires an active reseller account and two-factor authentication.
+         */
+        get: operations["resellerCardBatches"];
         put?: never;
         /**
-         * Buy a voucher batch
-         * @description Creates `count` vouchers for an offered plan and debits `count` x
-         *             the wholesale price. **The codes are in this response only**: they
-         *             are not stored and cannot be shown again, so this endpoint does not
-         *             accept `Idempotency-Key` (a stored response would store them).
-         *              Requires an active reseller account and two-factor authentication.
+         * Buy a batch of scratch cards
+         * @description Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account and two-factor authentication.
          */
-        post: operations["resellerBuyVouchers"];
+        post: operations["resellerBuyCards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/card-batches/{batchID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One of the reseller's card batches
+         * @description Requires an active reseller account and two-factor authentication.
+         */
+        get: operations["resellerCardBatch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/card-batches/{batchID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export the batch's unused cards again
+         * @description Requires an active reseller account and two-factor authentication. The numbers of the batch's cards that are not active (never
+         *     activated, in a batch that is neither suspended nor removed), in
+         *     serial order, to print or sell again when the export made at
+         *     creation was lost. Activated cards are never exported. Cards made
+         *     before numbers were stored sealed (migration 00031) cannot be
+         *     exported and are counted in `unavailable`. Audited
+         *     (`cards.numbers_exported`). Rate limit: 30 per hour per caller. No
+         *     request body.
+         */
+        post: operations["resellerExportCards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Cards of the reseller's batches
+         * @description States and last digits, never numbers. Requires an active reseller account and two-factor authentication.
+         */
+        get: operations["resellerCards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/cards/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a card from the reseller's batches, by number
+         * @description For a customer who lost the device a card is bound to (ADR-0031):
+         *     the card account's devices are revoked (their peers are removed), its
+         *     sessions end, and the card can be activated once more on a new
+         *     device, keeping the account and its subscription. An unused card is
+         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
+         */
+        post: operations["resellerResetCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/cards/{cardID}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a card from the reseller's batches, by ID
+         * @description For a customer who lost the device a card is bound to (ADR-0031):
+         *     the card account's devices are revoked (their peers are removed), its
+         *     sessions end, and the card can be activated once more on a new
+         *     device, keeping the account and its subscription. An unused card is
+         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
+         */
+        post: operations["resellerResetCardByID"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2513,7 +2730,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/voucher-batches": {
+    "/api/v1/admin/card-stats": {
         parameters: {
             query?: never;
             header?: never;
@@ -2521,39 +2738,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List voucher batches
-         * @description Permission: `vouchers:read`. Newest first, with counts by status.
+         * Card manager statistics
+         * @description Permission: `cards:read`. Batches and cards by state (not active, active, expired, suspended), over batches that were not removed.
          */
-        get: operations["adminListVoucherBatches"];
-        put?: never;
-        /**
-         * Create a voucher batch
-         * @description Permission: `vouchers:write`.
-         *             Creates `count` single-use vouchers for an active plan. **The codes
-         *             are in this response only** (only their hashes are stored), so this
-         *             endpoint does not accept `Idempotency-Key`.
-         */
-        post: operations["adminCreateVoucherBatch"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/admin/voucher-batches/{batchID}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                batchID: components["parameters"]["BatchID"];
-            };
-            cookie?: never;
-        };
-        /**
-         * A voucher batch with its vouchers
-         * @description Permission: `vouchers:read`. Statuses and hints only, never codes.
-         */
-        get: operations["adminGetVoucherBatch"];
+        get: operations["adminCardStats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2562,22 +2750,201 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/voucher-batches/{batchID}/revoke": {
+    "/api/v1/admin/card-batches": {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                batchID: components["parameters"]["BatchID"];
-            };
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List card batches
+         * @description Permission: `cards:read`. With card counts by state, the plan and the reseller.
+         */
+        get: operations["adminListCardBatches"];
+        put?: never;
+        /**
+         * Create a batch of scratch cards
+         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+         */
+        post: operations["adminCreateCardBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/card-batches/{batchID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A card batch
+         * @description Permission: `cards:read`. Card counts by state; list its cards with `GET /admin/cards?batch_id=`.
+         */
+        get: operations["adminGetCardBatch"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/card-batches/{batchID}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         get?: never;
         put?: never;
         /**
-         * Revoke a batch's unused vouchers
-         * @description Permission: `vouchers:write`. Redeemed vouchers keep their effect. A reseller's batch is not refunded (adjust the wallet if needed).
+         * Suspend a card batch
+         * @description Permission: `cards:write`. Its unused cards cannot be activated or redeemed until it is reactivated; activated cards keep working. `409` if it is suspended already or removed.
          */
-        post: operations["adminRevokeVoucherBatch"];
+        post: operations["adminSuspendCardBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/card-batches/{batchID}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reactivate a suspended card batch
+         * @description Permission: `cards:write`. `409` if it is not suspended or was removed.
+         */
+        post: operations["adminReactivateCardBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/card-batches/{batchID}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a card batch
+         * @description Permission: `cards:write`. Soft removal: unused cards stop working for good, the batch leaves the default listings and the statistics, and every record (cards, redemptions, subscriptions, wallet purchases) is kept. Not reversible. A reseller's batch is not refunded.
+         */
+        post: operations["adminRemoveCardBatch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/card-batches/{batchID}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Export the batch's unused cards again
+         * @description Permission: `cards:write` (whoever holds the numbers can use them). The numbers of the batch's cards that are not active (never
+         *     activated, in a batch that is neither suspended nor removed), in
+         *     serial order, to print or sell again when the export made at
+         *     creation was lost. Activated cards are never exported. Cards made
+         *     before numbers were stored sealed (migration 00031) cannot be
+         *     exported and are counted in `unavailable`. Audited
+         *     (`cards.numbers_exported`). Rate limit: 30 per hour per caller. No
+         *     request body.
+         */
+        post: operations["adminExportCards"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/cards": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List cards
+         * @description Permission: `cards:read`. States and last digits, never numbers.
+         */
+        get: operations["adminListCards"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/cards/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a card, by number
+         * @description Permission: `cards:write`. For a customer who lost the device a card is bound to (ADR-0031):
+         *     the card account's devices are revoked (their peers are removed), its
+         *     sessions end, and the card can be activated once more on a new
+         *     device, keeping the account and its subscription. An unused card is
+         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     limit: 60 per hour per caller.
+         */
+        post: operations["adminResetCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/cards/{cardID}/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset a card, by ID
+         * @description Permission: `cards:write`. For a customer who lost the device a card is bound to (ADR-0031):
+         *     the card account's devices are revoked (their peers are removed), its
+         *     sessions end, and the card can be activated once more on a new
+         *     device, keeping the account and its subscription. An unused card is
+         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     limit: 60 per hour per caller.
+         */
+        post: operations["adminResetCardByID"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2989,44 +3356,123 @@ export interface components {
             /** Format: date-time */
             created_at: string;
         };
-        VoucherBatch: {
+        CardCounts: {
+            /** @description Not activated yet. */
+            not_active: number;
+            /** @description Activated */
+            active: number;
+            /** @description Activated */
+            expired: number;
+            /** @description Not activated */
+            suspended: number;
+        };
+        CardBatch: {
             /** Format: uuid */
             id: string;
+            name: string;
             /** Format: uuid */
             plan_id: string;
-            /** Format: uuid */
+            plan_name: string;
+            plan_duration_days: number;
+            /**
+             * Format: uuid
+             * @description Null for a staff batch.
+             */
             reseller_id: string | null;
+            reseller_name: string | null;
             count: number;
-            available: number;
-            redeemed: number;
-            revoked: number;
-            /** Format: date-time */
-            expires_at: string;
-            note: string | null;
+            /** @enum {string} */
+            status: "active" | "suspended" | "removed";
+            counts: components["schemas"]["CardCounts"];
             /** Format: uuid */
             created_by: string | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
-            revoked_at: string | null;
-            /** @description Only when the batch is created. Never stored, never shown again. */
-            codes?: string[];
+            suspended_at: string | null;
+            suspend_reason: string | null;
+            /** Format: date-time */
+            removed_at: string | null;
+            remove_reason: string | null;
         };
-        Voucher: {
+        CardBatchCreated: {
+            data: {
+                batch: components["schemas"]["CardBatch"];
+                /** @description The 12-digit card numbers; the card with numbers[i] has serial i+1. Stored only as a hash and sealed; the unused ones can be exported again (`.../card-batches/{batchID}/export`). */
+                numbers: string[];
+                /** @description Reseller batches only. The wallet balance before the purchase. */
+                balance_before_minor?: number;
+                transaction?: components["schemas"]["WalletTransaction"];
+            };
+            meta?: components["schemas"]["Meta"];
+        };
+        Card: {
             /** Format: uuid */
             id: string;
-            /** @description The last four characters of the code. */
+            /** @description The card's place in its batch, from 1, printed on the card (#00042). */
+            serial: number;
+            /** @description The last four digits. */
             hint: string;
-            /** @enum {string} */
-            status: "available" | "redeemed" | "revoked";
-            /** Format: date-time */
-            redeemed_at: string | null;
             /** Format: uuid */
-            redeemed_by: string | null;
+            batch_id: string;
+            batch_name: string;
+            /** Format: uuid */
+            reseller_id: string | null;
+            /** @enum {string} */
+            status: "not_active" | "active" | "expired" | "suspended" | "removed";
+            /** Format: date-time */
+            activated_at: string | null;
+            /**
+             * Format: uuid
+             * @description The account the card was activated or redeemed on.
+             */
+            account_id: string | null;
             /** Format: uuid */
             subscription_id: string | null;
             /** Format: date-time */
-            revoked_at: string | null;
+            subscription_ends_at: string | null;
+            reset_count: number;
+            /** @description Reset */
+            rebind_pending: boolean;
+        };
+        CardExport: {
+            batch: components["schemas"]["CardBatch"];
+            cards: {
+                serial: number;
+                number: string;
+            }[];
+            /** @description Unused cards made before numbers were stored sealed; they cannot be exported. */
+            unavailable: number;
+        };
+        CardStats: {
+            batches: number;
+            cards: number;
+            not_active: number;
+            active: number;
+            expired: number;
+            suspended: number;
+        };
+        CardReset: {
+            /** Format: uuid */
+            card_id: string;
+            hint: string;
+            /**
+             * Format: uuid
+             * @description The card account.
+             */
+            user_id: string;
+            reset_count: number;
+            devices_revoked: number;
+        };
+        CardActivationResponse: {
+            data: {
+                tokens: components["schemas"]["TokenPair"];
+                device: components["schemas"]["Device"];
+                subscription: components["schemas"]["Subscription"];
+                /** @description True when a reset card was bound to this new device. */
+                rebound: boolean;
+            };
+            meta?: components["schemas"]["Meta"];
         };
         Reseller: {
             /** Format: uuid */
@@ -3065,8 +3511,11 @@ export interface components {
         };
         WalletTransaction: {
             id: number;
-            /** @enum {string} */
-            kind: "credit" | "adjustment" | "subscription" | "voucher_batch";
+            /**
+             * @description `voucher_batch`: purchases made before the voucher system was removed.
+             * @enum {string}
+             */
+            kind: "credit" | "adjustment" | "subscription" | "card_batch" | "voucher_batch";
             /** @description Credits positive */
             amount_minor: number;
             balance_after: number;
@@ -3084,7 +3533,7 @@ export interface components {
             /** Format: uuid */
             customer_id: string | null;
             /** Format: uuid */
-            voucher_batch_id: string | null;
+            card_batch_id: string | null;
             description: string;
             /** Format: date-time */
             created_at: string;
@@ -3139,7 +3588,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "voucher_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -3190,7 +3639,7 @@ export interface components {
          * @description Stable machine-readable error code. See docs/api/error-codes.md.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_voucher" | "insufficient_balance" | "bandwidth_limit_reached";
+        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code";
         FieldError: {
             /** @example email */
             field: string;
@@ -3631,10 +4080,10 @@ export interface components {
             /** Format: uuid */
             user_id: string;
             /**
-             * @description How it was activated (payments and vouchers in Phase 6).
+             * @description How it was activated.
              * @enum {string}
              */
-            source: "admin";
+            source: "admin" | "payment" | "card" | "reseller";
             suspend_reason: string | null;
             /** Format: uuid */
             granted_by: string | null;
@@ -3708,7 +4157,7 @@ export interface components {
             /** Format: date-time */
             revoked_at: string | null;
             /** @enum {string|null} */
-            revoked_reason: "user" | "admin" | "account_deleted" | null;
+            revoked_reason: "user" | "admin" | "account_deleted" | "card_reset" | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -4949,6 +5398,73 @@ export interface operations {
         responses: {
             202: components["responses"]["Accepted"];
             400: components["responses"]["BadRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    requestLoginCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    verifyLoginCode: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description `cookie` selects the web token transport (ADR-0029). The refresh token
+                 *     is then set in an HttpOnly, SameSite=Strict cookie scoped to
+                 *     `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in
+                 *     development) and `refresh_token` in the body is empty. Refresh reads
+                 *     the cookie when the body has no `refresh_token`; a failed refresh and
+                 *     logout clear it. Without this header the cookie is ignored.
+                 */
+                "X-Token-Transport"?: components["parameters"]["TokenTransport"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                    /** @example 123456 */
+                    code: string;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["Tokens"];
+            400: components["responses"]["BadRequest"];
+            /** @description `invalid_login_code`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
             429: components["responses"]["RateLimited"];
@@ -7667,7 +8183,75 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
-    redeemVoucher: {
+    activateCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example 431448376033 */
+                    code: string;
+                    device: components["schemas"]["DeviceCreate"];
+                };
+            };
+        };
+        responses: {
+            /** @description A reset card bound to this new device. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardActivationResponse"];
+                };
+            };
+            /** @description Activated. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardActivationResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description `subscription_required`: a reset card whose subscription has ended (activate a new card). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description `card_in_use`, `device_limit_reached`, or `conflict` for a public key already registered. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description `invalid_card`, or `validation_failed` for the device fields. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    redeemCard: {
         parameters: {
             query?: never;
             header?: {
@@ -7691,7 +8275,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @example 0A1B2-C3D4E-F5G6H-7J8K9-MNPQR-S5 */
+                    /** @example 431448376033 */
                     code: string;
                 };
             };
@@ -7707,7 +8291,7 @@ export interface operations {
                     "application/json": {
                         data: {
                             /** Format: uuid */
-                            voucher_id: string;
+                            card_id: string;
                             /** @description True for a new subscription. */
                             created: boolean;
                             subscription: components["schemas"]["Subscription"];
@@ -7720,7 +8304,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
-            /** @description `invalid_voucher`, or `validation_failed` for a missing code. */
+            /** @description `invalid_card`, or `validation_failed` for a missing number. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8093,9 +8677,40 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
-    resellerBatches: {
+    resellerCardStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardStats"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    resellerCardBatches: {
         parameters: {
             query?: {
+                /** @description Default: active and suspended batches. */
+                status?: "active" | "suspended" | "removed";
+                /** @description Part of the batch name. */
+                q?: string;
                 /** @description Keyset cursor, the last ID of the previous page. */
                 before?: components["parameters"]["BeforeID"];
                 /** @description Page size. */
@@ -8107,14 +8722,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Batches. */
+            /** @description Newest first. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        data: components["schemas"]["VoucherBatch"][];
+                        data: components["schemas"]["CardBatch"][];
                         meta?: components["schemas"]["Meta"];
                     };
                 };
@@ -8124,7 +8739,7 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
-    resellerBuyVouchers: {
+    resellerBuyCards: {
         parameters: {
             query?: never;
             header?: never;
@@ -8134,30 +8749,164 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    name: string;
                     /** Format: uuid */
                     plan_id: string;
                     count: number;
-                    /**
-                     * Format: date-time
-                     * @description Between 1 hour and 5 years from now.
-                     */
-                    expires_at: string;
-                    note?: string;
                 };
             };
         };
         responses: {
-            /** @description The batch with its codes. */
+            /** @description The batch with its card numbers. */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/json": components["schemas"]["CardBatchCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description `insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resellerCardBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": {
-                        data: {
-                            batch: components["schemas"]["VoucherBatch"];
-                            transaction: components["schemas"]["WalletTransaction"];
-                        };
+                        data: components["schemas"]["CardBatch"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    resellerExportCards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardExport"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resellerCards: {
+        parameters: {
+            query?: {
+                batch_id?: string;
+                /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
+                status?: "not_active" | "active" | "expired" | "suspended" | "removed";
+                /** @description A full 12-digit card number */
+                q?: string;
+                /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
+                serial?: number;
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeID"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Card"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    resellerResetCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example 431448376033 */
+                    code: string;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardReset"];
                         meta?: components["schemas"]["Meta"];
                     };
                 };
@@ -8165,9 +8914,52 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resellerResetCardByID: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cardID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardReset"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminListPayments: {
@@ -8480,10 +9272,45 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
-    adminListVoucherBatches: {
+    adminCardStats: {
         parameters: {
             query?: {
+                /** @description A reseller's UUID, or `staff`. */
                 reseller_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardStats"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminListCardBatches: {
+        parameters: {
+            query?: {
+                /** @description A reseller's UUID, or `staff` for batches no reseller bought. */
+                reseller_id?: string;
+                /** @description Default: active and suspended batches. */
+                status?: "active" | "suspended" | "removed";
+                /** @description Part of the batch name. */
+                q?: string;
                 /** @description Keyset cursor, the last ID of the previous page. */
                 before?: components["parameters"]["BeforeID"];
                 /** @description Page size. */
@@ -8495,14 +9322,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Batches. */
+            /** @description Newest first. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        data: components["schemas"]["VoucherBatch"][];
+                        data: components["schemas"]["CardBatch"][];
                         meta?: components["schemas"]["Meta"];
                     };
                 };
@@ -8512,7 +9339,7 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
-    adminCreateVoucherBatch: {
+    adminCreateCardBatch: {
         parameters: {
             query?: never;
             header?: never;
@@ -8522,29 +9349,100 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    name: string;
                     /** Format: uuid */
                     plan_id: string;
                     count: number;
                     /**
-                     * Format: date-time
-                     * @description Between 1 hour and 5 years from now.
+                     * Format: uuid
+                     * @description Issue the batch to this reseller: its wholesale price is debited from the reseller's wallet (needs resellers:write too).
                      */
-                    expires_at: string;
-                    note?: string;
+                    reseller_id?: string;
                 };
             };
         };
         responses: {
-            /** @description The batch with its codes. */
+            /** @description The batch with its card numbers. */
             201: {
                 headers: {
-                    /** @description URL of the created resource. */
-                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardBatchCreated"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description `insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminGetCardBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        data: components["schemas"]["VoucherBatch"];
+                        data: components["schemas"]["CardBatch"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminSuspendCardBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardBatch"];
                         meta?: components["schemas"]["Meta"];
                     };
                 };
@@ -8556,66 +9454,35 @@ export interface operations {
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
-    adminGetVoucherBatch: {
+    adminReactivateCardBatch: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                batchID: components["parameters"]["BatchID"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description The batch. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        data: {
-                            batch: components["schemas"]["VoucherBatch"];
-                            vouchers: components["schemas"]["Voucher"][];
-                        };
-                        meta?: components["schemas"]["Meta"];
-                    };
-                };
-            };
-            400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthenticated"];
-            403: components["responses"]["AdminForbidden"];
-            404: components["responses"]["NotFound"];
-        };
-    };
-    adminRevokeVoucherBatch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                batchID: components["parameters"]["BatchID"];
+                batchID: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description Recorded in the audit log. */
                     reason: string;
                 };
             };
         };
         responses: {
-            /** @description The batch. */
+            /** @description Done. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        data: components["schemas"]["VoucherBatch"];
+                        data: components["schemas"]["CardBatch"];
                         meta?: components["schemas"]["Meta"];
                     };
                 };
@@ -8624,8 +9491,202 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminRemoveCardBatch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardBatch"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminExportCards: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                batchID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardExport"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminListCards: {
+        parameters: {
+            query?: {
+                /** @description A reseller's UUID, or `staff` for batches no reseller bought. */
+                reseller_id?: string;
+                batch_id?: string;
+                /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
+                status?: "not_active" | "active" | "expired" | "suspended" | "removed";
+                /** @description A full 12-digit card number */
+                q?: string;
+                /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
+                serial?: number;
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeID"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newest first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Card"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminResetCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example 431448376033 */
+                    code: string;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardReset"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminResetCardByID: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cardID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Done. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CardReset"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminListResellers: {

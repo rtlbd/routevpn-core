@@ -39,7 +39,7 @@ const tones: Record<string, Tone> = {
   disabled: "neutral",
   maintenance: "warn",
   draining: "warn",
-  // vouchers
+  // cards
   redeemed: "ok",
   available: "info",
   archived: "neutral",

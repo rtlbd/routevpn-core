@@ -1,7 +1,7 @@
 # Subscriptions
 
 - **Status:** Implemented. Administrator grants came in Phase 3; Phase 6
-  added activation from payments, vouchers and reseller sales
+  added activation from payments, scratch cards and reseller sales
   (`Fulfil`). Code: `internal/subscriptions`.
 - **Purpose:** Track entitlement to VPN service over time.
 
@@ -34,8 +34,9 @@ terminal. `end_reason` says why a subscription ended: `expired`,
 
 - **Status comes only from server-side records.** No endpoint accepts a
   status or entitlement from a client. A subscription comes from one of
-  four sources: an administrator, a confirmed payment, a voucher, or a
-  reseller sale (`source`: `admin`, `payment`, `voucher`, `reseller`).
+  four sources: an administrator, a confirmed payment, a scratch card, or a
+  reseller sale (`source`: `admin`, `payment`, `card`, `reseller`; `card`
+  was `voucher` before migration 00030).
 - **At most one current subscription per user**, enforced by a partial unique
   index; a second grant returns `409 conflict` (extend instead). Ten
   concurrent grants produce exactly one subscription (tested).
@@ -66,7 +67,7 @@ terminal. `end_reason` says why a subscription ended: `expired`,
 ## Fulfilment (purchased terms)
 
 `subscriptions.Fulfil(ctx, tx, FulfilRequest)` is the single path for
-purchased terms. It is used by payments, vouchers and reseller sales, and
+purchased terms. It is used by payments, scratch cards and reseller sales, and
 runs inside the caller's transaction. The caller authorises the operation
 and writes the audit event.
 
@@ -79,11 +80,11 @@ and writes the audit event.
   - A suspended subscription stays suspended, with its period extended.
 - **Plan change.** If the current subscription is for **another plan**,
   `Fulfil` returns `ErrPlanChange`: upgrades and downgrades are not
-  supported yet. A payment is then held for review; a voucher or a sale
+  supported yet. A payment is then held for review; a card or a sale
   gets `409 conflict`.
 - **Eligibility.**
   - The account must be `active`.
-  - The plan must be active. Vouchers and provider confirmations may use
+  - The plan must be active. Cards and provider confirmations may use
     an archived plan, because the term was already sold.
 - **Bookkeeping.** History rows (`activated`, `extended`,
   `cancellation_withdrawn`) and the expiry job are written as for
@@ -141,7 +142,7 @@ the end, authorization (permission, self, hierarchy), pagination, account
 deletion. The worker processing a real `subscriptions.expire` job was
 verified on the compose stack.
 
-Phase 6 paths are tested in the payments, reseller and vouchers packages.
+Phase 6 paths are tested in the payments, reseller and cards packages.
 Those tests cover grant and extension, plan-change refusal, withdrawal of a
 scheduled cancellation, and archived plans.
 

@@ -15,7 +15,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
 
-const userColumns = `u.id, u.email, u.email_verified_at, u.password_hash, u.status, u.metadata::text,
+const userColumns = `u.id, u.kind, u.email, u.email_verified_at, u.password_hash, u.status, u.metadata::text,
 	u.last_login_at, u.suspended_at, COALESCE(u.suspended_reason, ''), u.deleted_at, u.created_at, u.updated_at,
 	p.display_name, COALESCE(p.locale, 'en'), COALESCE(p.timezone, 'UTC')`
 
@@ -24,7 +24,7 @@ const userFrom = ` FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id`
 func scanUser(row pgx.Row) (*User, error) {
 	var u User
 	var meta string
-	err := row.Scan(&u.ID, &u.Email, &u.EmailVerifiedAt, &u.PasswordHash, &u.Status, &meta,
+	err := row.Scan(&u.ID, &u.Kind, &u.Email, &u.EmailVerifiedAt, &u.PasswordHash, &u.Status, &meta,
 		&u.LastLoginAt, &u.SuspendedAt, &u.SuspendedReason, &u.DeletedAt, &u.CreatedAt, &u.UpdatedAt,
 		&u.Profile.DisplayName, &u.Profile.Locale, &u.Profile.Timezone)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -53,6 +53,24 @@ func Create(ctx context.Context, db database.DBTX, email, passwordHash string) (
 			return nil, ErrEmailTaken
 		}
 		return nil, fmt.Errorf("users: create: %w", err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO user_profiles (user_id) VALUES ($1)`, id); err != nil {
+		return nil, fmt.Errorf("users: create profile: %w", err)
+	}
+	return GetByID(ctx, db, id)
+}
+
+// CreateCard inserts a card account (ADR-0031): active, with a
+// placeholder address in the reserved .invalid domain that never receives
+// mail, no password, and its default profile.
+func CreateCard(ctx context.Context, db database.DBTX) (*User, error) {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO users (id, kind, email, email_verified_at, password_hash, status)
+		VALUES ($1, 'card', $2, now(), '!', 'active')`, id, CardEmail(id)); err != nil {
+		return nil, fmt.Errorf("users: create card account: %w", err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO user_profiles (user_id) VALUES ($1)`, id); err != nil {
 		return nil, fmt.Errorf("users: create profile: %w", err)

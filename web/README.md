@@ -91,7 +91,7 @@ it.
 ## Known limitations
 
 - Card checkout depends on a payment provider, which the Core does not have
-  yet: the plans page explains this and offers vouchers instead.
+  yet: the plans page explains this and offers scratch cards instead.
 - The admin overview is built from existing list endpoints; there is no
   aggregated statistics endpoint yet, so the figures cover the loaded data.
 - The reseller ledger's "this month" figures are computed from the loaded

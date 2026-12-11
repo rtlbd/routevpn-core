@@ -14,7 +14,7 @@ Status reflects the current implementation.
 | FR-USR-1 | User profiles, account lifecycle, admin search and filtering | 2 | **Implemented** |
 | FR-RBAC-1 | Roles, permissions, resource-level authorization, admin activity tracking | 2 | **Implemented** (reseller scoping since Phase 6) |
 | FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | **Implemented** (bandwidth enforced per term since Phase 6, given Agent usage reports) |
-| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** (activation by admins, payments, vouchers and reseller sales since Phase 6; no plan changes) |
+| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** (activation by admins, payments, scratch cards and reseller sales since Phase 6; no plan changes) |
 | FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | **Implemented** (last-seen tracking from session telemetry, Phase 5) |
 | FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | **Implemented** (states enforced by the scheduler since Phase 5) |
 | FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | **Implemented** (property-tested) |
@@ -24,7 +24,7 @@ Status reflects the current implementation.
 | FR-USE-1 | Usage ledger that tolerates counter resets and node restarts | 6 | **Implemented** in the Core (the Agent must send `PeerUsage`) |
 | FR-PAY-1 | Payment provider adapter with server-side verification | 6 | **Partly**: the provider interface, server-side confirmation, webhook verification and manual payments are implemented and tested against a test double. **No real provider adapter** (none contracted). |
 | FR-RES-1 | Reseller accounts, wallets, transactions, commissions | 6 | **Implemented**: prepaid wallets; the margin is recorded per purchase |
-| FR-VOU-1 | Voucher batches, single redemption under concurrency | 6 | **Implemented** |
+| FR-VOU-1 | Prepaid card batches, single redemption under concurrency (scratch cards replaced vouchers, ADR-0032) | 6 | **Implemented** |
 | FR-NOTI-1 | Email notifications and a push-provider interface, with history | 6 | **Implemented** (e-mail; push is an interface without a provider) |
 | FR-AUD-1 | Attributable, tamper-evident audit log | 2 | **Implemented** |
 | FR-JOB-1 | Durable background jobs: retry with exponential backoff, max attempts, dead state, idempotency, locking, recovery after restart, timeouts, history | 1 | **Implemented** |

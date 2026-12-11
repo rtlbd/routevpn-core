@@ -84,7 +84,7 @@
 | Duplicate tunnel addresses | `ipam` tests (20 concurrent allocations), `vpn_peers_live_address_uq` |
 | Admin VPN endpoints without permission | `TestAdminRoutesDeclarePermissions`, `TestVPNHTTPFlow` (support cannot set pools or reconcile), `TestAdminOperations` |
 
-## Payments, vouchers, resellers, usage (Phase 6, implemented)
+## Payments, scratch cards, resellers, usage (Phase 6 and ADR-0032, implemented)
 
 | Threat | Test |
 |---|---|
@@ -94,9 +94,9 @@
 | Invalid data from a provider adapter | `TestHeldPaymentsAreReturnedAndProviderDataValidated` (dead-lettered, nothing recorded) |
 | Ledger tampering, or a ledger out of step with payments | `migrations` `TestBusinessLedgersAreAppendOnly`; `billing.Reconcile` after every payments scenario, plus a tampering case |
 | Checkout without a provider, or a webhook to an unknown provider | `TestCheckoutWithoutProvider`; HTTP `TestBusinessHTTPFlow` and e2e (503, 404) |
-| Voucher guessing, typos, enumeration | `vouchers` `code_test.go` (every typo and swap rejected); `reseller` `TestRedemptionRateLimits`; `TestRedemptionEligibilityAndSelfGrant` (account checked before the code); HTTP (one `invalid_voucher` for used and unknown codes) |
+| Card number guessing, typos, enumeration | `cards` `number_test.go` (every typo and swap rejected, strict parsing); `cards` `TestActivateIsRateLimitedPerAddress`; `reseller` `TestRedemptionRateLimits`, `TestRedemptionEligibilityAndSelfGrant` |
 | Double redemption | `TestParallelRedemptionOneWinner` (10 parallel redemptions, one winner) |
-| Wallet overdraw | `TestConcurrentPurchasesNeverOverdraw` (12 sales and 3 voucher purchases against a 5-term balance) |
+| Wallet overdraw | `TestConcurrentPurchasesNeverOverdraw` (12 sales and 3 card batch purchases against a 5-term balance) |
 | Deadlocks between administrators and resellers, or between usage and connect | `TestAdministrationAndPurchasesDoNotDeadlock` (49 deadlocks without the fix), `vpn` `TestUsageAndConnectDoNotDeadlock` (deadlocks without the fix) |
 | A reseller reaching another reseller's or a pre-existing customer | `TestSalesScopeAndWallet`, HTTP `TestBusinessHTTPFlow` (404) |
 | Reseller endpoints without 2FA, or by a non-reseller | HTTP `TestBusinessHTTPFlow`, e2e (`mfa_enrollment_required`, `forbidden`) |
@@ -104,7 +104,7 @@
 | Admin business endpoints without permission | `TestAdminRoutesDeclarePermissions`, HTTP (support cannot record, refund or create) |
 | A node reporting another node's peer, replays, counter resets, overflow | `vpn` `TestUsageDeltas`, `TestUsageEdgeCases` (saturation, concurrent first reports, future start) |
 | Bandwidth limit bypass | `TestBandwidthLimitEnforced`; `TestUsageEdgeCases` (a report waits for Connect's subscription lock) |
-| Voucher codes stored or replayed | Batch creation excluded from Idempotency-Key storage (`routes.go`); HTTP checks that batch reads never contain codes |
+| Card numbers stored or replayed | Batch creation excluded from Idempotency-Key storage (`routes.go`); tests check that numbers appear in no table, audit entry or job, and that batch reads never contain them |
 
 ## Phase 7 hardening
 

@@ -1,5 +1,5 @@
 // Package subscriptions owns the subscription lifecycle: activation (admin
-// grant in Phase 3; payments and vouchers in Phase 6), extension, suspension,
+// grant in Phase 3; payments and scratch cards), extension, suspension,
 // reactivation, cancellation and expiry, with a full append-only history.
 // Subscription state is derived only from server-side records, never from
 // client input. Design: docs/modules/subscriptions.md.

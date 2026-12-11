@@ -219,6 +219,13 @@ func (in *Input) validate() ([]byte, error) {
 	return key, nil
 }
 
+// Validate checks a registration request without registering it (field
+// errors as *users.ValidationError). RegisterTx checks it again.
+func (in Input) Validate() error {
+	_, err := in.validate()
+	return err
+}
+
 func keyInUse(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.ConstraintName == "device_keys_public_key_uq"
@@ -247,7 +254,8 @@ func nullable(s string) *string {
 
 // Register adds a device for the caller. It requires an active subscription
 // and enforces its device limit; the subscription row is locked, so
-// concurrent registrations cannot exceed the limit.
+// concurrent registrations cannot exceed the limit. A card account
+// (ADR-0031) has at most one active device, whatever its plan allows.
 func (s *Service) Register(ctx context.Context, p *authctx.Principal, in Input) (*Device, error) {
 	key, err := in.validate()
 	if err != nil {
@@ -258,45 +266,94 @@ func (s *Service) Register(ctx context.Context, p *authctx.Principal, in Input) 
 	}
 	var out *Device
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR SHARE`, p.UserID); err != nil {
-			return err
-		}
-		sub, err := subscriptions.ActiveForUpdate(ctx, tx, p.UserID)
-		if err != nil {
-			return err
-		}
-		if sub == nil {
-			return ErrSubscriptionRequired
-		}
-		var active int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`, p.UserID).Scan(&active); err != nil {
-			return err
-		}
-		if active >= sub.DeviceLimit {
-			return &LimitError{Limit: sub.DeviceLimit}
-		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO devices (id, user_id, name, platform, app_version) VALUES ($1, $2, $3, $4, $5)`,
-			id, p.UserID, in.Name, string(in.Platform), nullable(in.AppVersion)); err != nil {
-			return fmt.Errorf("devices: insert: %w", err)
-		}
-		if _, err := insertKey(ctx, tx, id, key); err != nil {
-			return err
-		}
-		if out, err = get(ctx, tx, id); err != nil {
-			return err
-		}
-		return audit.Record(ctx, tx, audit.User(p.UserID, "devices.registered").Target("device", id.String()).
-			With("platform", string(in.Platform)).With("subscription_id", sub.ID.String()))
+		out, err = s.register(ctx, tx, p.UserID, in, key)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.events.WithLabelValues("registered").Inc()
 	return out, nil
+}
+
+// RegisterTx adds a device for userID inside tx, under the same rules as
+// Register but without its rate limit: the card activation that calls it
+// is rate limited itself. The caller counts nothing; the metric is
+// updated here, before the commit.
+func (s *Service) RegisterTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Input) (*Device, error) {
+	key, err := in.validate()
+	if err != nil {
+		return nil, err
+	}
+	d, err := s.register(ctx, tx, userID, in, key)
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues("registered").Inc()
+	return d, nil
+}
+
+func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Input, key []byte) (*Device, error) {
+	var kind string
+	if err := tx.QueryRow(ctx, `SELECT kind FROM users WHERE id = $1 FOR SHARE`, userID).Scan(&kind); err != nil {
+		return nil, err
+	}
+	sub, err := subscriptions.ActiveForUpdate(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if sub == nil {
+		return nil, ErrSubscriptionRequired
+	}
+	limit := sub.DeviceLimit
+	if kind == string(users.KindCard) {
+		limit = 1
+	}
+	var active int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`, userID).Scan(&active); err != nil {
+		return nil, err
+	}
+	if active >= limit {
+		return nil, &LimitError{Limit: limit}
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO devices (id, user_id, name, platform, app_version) VALUES ($1, $2, $3, $4, $5)`,
+		id, userID, in.Name, string(in.Platform), nullable(in.AppVersion)); err != nil {
+		return nil, fmt.Errorf("devices: insert: %w", err)
+	}
+	if _, err := insertKey(ctx, tx, id, key); err != nil {
+		return nil, err
+	}
+	out, err := get(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return out, audit.Record(ctx, tx, audit.User(userID, "devices.registered").Target("device", id.String()).
+		With("platform", string(in.Platform)).With("subscription_id", sub.ID.String()))
+}
+
+// RevokeAllTx revokes every active device of userID inside tx and queues
+// their peers for removal. reason is a devices.revoked_reason value.
+// It returns how many devices were revoked.
+func (s *Service) RevokeAllTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string, by *uuid.UUID) (int, error) {
+	rows, err := tx.Query(ctx, `SELECT id FROM devices WHERE user_id = $1 AND status = 'active' ORDER BY id FOR UPDATE`, userID)
+	if err != nil {
+		return 0, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := revokeLocked(ctx, tx, id, reason, by); err != nil {
+			return 0, err
+		}
+		s.events.WithLabelValues("revoked").Inc()
+	}
+	return len(ids), nil
 }
 
 // List returns the caller's devices, newest first (status "" = all).

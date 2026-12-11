@@ -4,7 +4,7 @@
 // An administrator creates a reseller from an existing account, assigns
 // the plans it may sell at a wholesale price (in the wallet's currency) and
 // credits the wallet. The reseller invites customers (new accounts only,
-// never existing ones), sells them plan terms and buys voucher batches;
+// never existing ones), sells them plan terms and buys scratch card batches;
 // every purchase debits the wallet at the wholesale price in the same
 // transaction as what it buys, under a row lock on the reseller, and the
 // wallet never goes negative (CHECK). Each balance change is a ledger row
@@ -30,13 +30,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
-	"github.com/rtlbd/routevpn-core/internal/vouchers"
 )
 
 // Permissions used by this module (members of the admin catalogue).
@@ -142,7 +142,7 @@ type Transaction struct {
 	MarginMinor        *int64
 	SubscriptionID     *uuid.UUID
 	CustomerID         *uuid.UUID
-	VoucherBatchID     *uuid.UUID
+	CardBatchID        *uuid.UUID
 	Description        string
 	ActorID            *uuid.UUID
 	CreatedAt          time.Time
@@ -175,6 +175,7 @@ type RoleGranter interface {
 type Service struct {
 	pool    *pgxpool.Pool
 	subs    *subscriptions.Service
+	cards   *cards.Service
 	manager Manager
 	inviter Inviter
 	roles   RoleGranter
@@ -183,9 +184,9 @@ type Service struct {
 }
 
 // NewService returns the service.
-func NewService(pool *pgxpool.Pool, subs *subscriptions.Service, manager Manager, inviter Inviter, roles RoleGranter,
+func NewService(pool *pgxpool.Pool, subs *subscriptions.Service, cardSvc *cards.Service, manager Manager, inviter Inviter, roles RoleGranter,
 	limiter ratelimit.Hitter, log *slog.Logger) *Service {
-	return &Service{pool: pool, subs: subs, manager: manager, inviter: inviter, roles: roles, limiter: limiter, log: log}
+	return &Service{pool: pool, subs: subs, cards: cardSvc, manager: manager, inviter: inviter, roles: roles, limiter: limiter, log: log}
 }
 
 const resellerColumns = `id, user_id, name, status, currency, balance_minor, suspended_at, suspend_reason, created_by, created_at, updated_at`
@@ -295,10 +296,10 @@ func apply(ctx context.Context, tx pgx.Tx, r *Reseller, t Transaction) (*Transac
 	r.BalanceMinor = after
 	t.ResellerID, t.BalanceAfter, t.Currency = r.ID, after, r.Currency
 	err := tx.QueryRow(ctx, `INSERT INTO reseller_transactions (reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity,
-		unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, voucher_batch_id, description, actor_id)
+		unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id, created_at`,
 		t.ResellerID, t.Kind, t.AmountMinor, t.BalanceAfter, t.Currency, t.PlanID, t.Quantity, t.UnitWholesaleMinor, t.RetailMinor,
-		t.MarginMinor, t.SubscriptionID, t.CustomerID, t.VoucherBatchID, t.Description, t.ActorID).Scan(&t.ID, &t.CreatedAt)
+		t.MarginMinor, t.SubscriptionID, t.CustomerID, t.CardBatchID, t.Description, t.ActorID).Scan(&t.ID, &t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -463,55 +464,155 @@ func (s *Service) SellTerm(ctx context.Context, p *authctx.Principal, customerID
 	return out, err
 }
 
-// VoucherPurchase is the result of buying a voucher batch.
-type VoucherPurchase struct {
-	Batch       *vouchers.Batch
-	Codes       []string
-	Transaction *Transaction
+// CardPurchase is the result of buying a batch of scratch cards.
+type CardPurchase struct {
+	Batch   *cards.Batch
+	Numbers []string
+	// BalanceBefore is the wallet balance before the purchase;
+	// Transaction.BalanceAfter the balance after it.
+	BalanceBefore int64
+	Transaction   *Transaction
 }
 
-// BuyVouchers creates a voucher batch for an offered plan and debits the
-// wholesale price per voucher. The codes are returned once.
-func (s *Service) BuyVouchers(ctx context.Context, p *authctx.Principal, planID uuid.UUID, count int, expiresAt time.Time, note string) (*VoucherPurchase, error) {
-	var out *VoucherPurchase
+// buyCards creates a batch of cards for an offered plan on a locked
+// reseller and debits the wholesale price per card, in tx.
+func (s *Service) buyCards(ctx context.Context, tx pgx.Tx, r *Reseller, actorID uuid.UUID, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+	if r.Status != StatusActive {
+		return nil, ErrSuspended
+	}
+	pl, err := offered(ctx, tx, r, planID)
+	if err != nil {
+		return nil, err
+	}
+	if count >= 1 && count <= cards.MaxBatch && pl.WholesaleMinor*int64(count) > r.BalanceMinor {
+		return nil, ErrInsufficientBalance
+	}
+	before := r.BalanceMinor
+	b, numbers, err := s.cards.CreateBatchTx(ctx, tx, cards.NewBatch{Name: name, PlanID: planID, Count: count, ResellerID: &r.ID}, actorID)
+	if err != nil {
+		return nil, err
+	}
+	unit, retail, margin := purchase(pl, count)
+	t, err := debit(ctx, tx, r, Transaction{Kind: "card_batch", AmountMinor: -unit * int64(count), PlanID: &planID, Quantity: &count,
+		UnitWholesaleMinor: &unit, RetailMinor: retail, MarginMinor: margin, CardBatchID: &b.ID,
+		Description: fmt.Sprintf("%d scratch cards for %s (%s)", count, pl.PlanName, b.Name), ActorID: &actorID})
+	if err != nil {
+		return nil, err
+	}
+	return &CardPurchase{Batch: b, Numbers: numbers, BalanceBefore: before, Transaction: t}, nil
+}
+
+// BuyCards creates a batch of scratch cards for an offered plan and debits
+// the wholesale price per card from the caller's wallet. The numbers are
+// returned once.
+func (s *Service) BuyCards(ctx context.Context, p *authctx.Principal, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+	var out *CardPurchase
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := active(ctx, tx, p)
 		if err != nil {
 			return err
 		}
-		pl, err := offered(ctx, tx, r, planID)
-		if err != nil {
+		if out, err = s.buyCards(ctx, tx, r, p.UserID, name, planID, count); err != nil {
 			return err
 		}
-		if count >= 1 && count <= vouchers.MaxBatch && pl.WholesaleMinor*int64(count) > r.BalanceMinor {
-			return ErrInsufficientBalance
-		}
-		b, codes, err := vouchers.CreateBatchTx(ctx, tx, vouchers.NewBatch{PlanID: planID, Count: count, ExpiresAt: expiresAt, Note: note,
-			ResellerID: &r.ID}, p.UserID)
-		if err != nil {
-			return err
-		}
-		unit, retail, margin := purchase(pl, count)
-		t, err := debit(ctx, tx, r, Transaction{Kind: "voucher_batch", AmountMinor: -unit * int64(count), PlanID: &planID, Quantity: &count,
-			UnitWholesaleMinor: &unit, RetailMinor: retail, MarginMinor: margin, VoucherBatchID: &b.ID,
-			Description: fmt.Sprintf("%d vouchers for %s", count, pl.PlanName), ActorID: &p.UserID})
-		if err != nil {
-			return err
-		}
-		out = &VoucherPurchase{Batch: b, Codes: codes, Transaction: t}
-		return audit.Record(ctx, tx, audit.User(p.UserID, "reseller.vouchers_bought").Target("voucher_batch", b.ID.String()).
-			With("reseller_id", r.ID.String()).With("plan_id", planID.String()).With("count", count).With("amount_minor", unit*int64(count)))
+		return audit.Record(ctx, tx, audit.User(p.UserID, "reseller.cards_bought").Target("card_batch", out.Batch.ID.String()).
+			With("reseller_id", r.ID.String()).With("plan_id", planID.String()).With("count", count).
+			With("amount_minor", -out.Transaction.AmountMinor))
 	})
 	return out, err
 }
 
-// Batches lists the caller's voucher batches.
-func (s *Service) Batches(ctx context.Context, p *authctx.Principal, before uuid.UUID, limit int) ([]*vouchers.Batch, error) {
-	r, err := me(ctx, s.pool, p, false)
+// IssueCards is BuyCards on a reseller's behalf, by an administrator with
+// both cards:write and resellers:write: the batch belongs to the reseller
+// and its wholesale price is debited from the reseller's wallet.
+func (s *Service) IssueCards(ctx context.Context, actor *authctx.Principal, resellerID uuid.UUID, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+	if !actor.Has(cards.PermWrite) {
+		return nil, ErrForbidden
+	}
+	var out *CardPurchase
+	err := s.manage(ctx, actor, resellerID, func(tx pgx.Tx, r *Reseller) error {
+		var err error
+		if out, err = s.buyCards(ctx, tx, r, actor.UserID, name, planID, count); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_batch_created").Target("card_batch", out.Batch.ID.String()).
+			With("reseller_id", r.ID.String()).With("name", out.Batch.Name).With("plan_id", planID.String()).With("count", count).
+			With("amount_minor", -out.Transaction.AmountMinor))
+	})
+	return out, err
+}
+
+// mine returns the caller's reseller record (any status).
+func (s *Service) mine(ctx context.Context, p *authctx.Principal) (*Reseller, error) {
+	return me(ctx, s.pool, p, false)
+}
+
+// CardBatches lists the caller's batches.
+func (s *Service) CardBatches(ctx context.Context, p *authctx.Principal, f cards.BatchFilter) ([]*cards.Batch, error) {
+	r, err := s.mine(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	return vouchers.ListBatches(ctx, s.pool, r.ID, before, limit)
+	f.Issuer = cards.Issuer{ResellerID: r.ID}
+	return cards.ListBatches(ctx, s.pool, f)
+}
+
+// CardBatch returns one of the caller's batches.
+func (s *Service) CardBatch(ctx context.Context, p *authctx.Principal, id uuid.UUID) (*cards.Batch, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return s.cards.ResellerBatch(ctx, r.ID, id)
+}
+
+// Cards lists the cards of the caller's batches.
+func (s *Service) Cards(ctx context.Context, p *authctx.Principal, f cards.CardFilter) ([]*cards.Card, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	f.Issuer = cards.Issuer{ResellerID: r.ID}
+	return s.cards.ListCards(ctx, s.pool, f)
+}
+
+// CardStats summarises the caller's batches.
+func (s *Service) CardStats(ctx context.Context, p *authctx.Principal) (*cards.Stats, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return cards.GetStats(ctx, s.pool, cards.Issuer{ResellerID: r.ID})
+}
+
+// ExportCards returns the numbers of the unused cards of one of the
+// caller's batches, to print or sell again. The reseller must be active.
+func (s *Service) ExportCards(ctx context.Context, p *authctx.Principal, batchID uuid.UUID) (*cards.Export, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status != StatusActive {
+		return nil, ErrSuspended
+	}
+	return s.cards.ExportUnused(ctx, p.UserID, r.ID, batchID)
+}
+
+// ResetCard resets a scratch card from one of the caller's batches, by
+// number or (cardID not uuid.Nil) by ID, so the customer can activate it on
+// a new device (ADR-0031). The reseller must be active.
+func (s *Service) ResetCard(ctx context.Context, p *authctx.Principal, number string, cardID uuid.UUID, reason string) (*cards.Reset, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status != StatusActive {
+		return nil, ErrSuspended
+	}
+	if cardID != uuid.Nil {
+		return s.cards.ResetByID(ctx, p.UserID, r.ID, cardID, reason)
+	}
+	return s.cards.ResetByNumber(ctx, p.UserID, r.ID, number, reason)
 }
 
 func plansOf(ctx context.Context, db database.DBTX, r *Reseller) ([]*Plan, error) {
@@ -542,7 +643,7 @@ func (s *Service) Plans(ctx context.Context, p *authctx.Principal) ([]*Plan, err
 
 func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, before int64, limit int) ([]*Transaction, error) {
 	rows, err := db.Query(ctx, `SELECT id, reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor,
-		retail_minor, margin_minor, subscription_id, customer_id, voucher_batch_id, description, actor_id, created_at
+		retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id, created_at
 		FROM reseller_transactions WHERE reseller_id = $1 AND ($2 = 0 OR id < $2) ORDER BY id DESC LIMIT $3`, resellerID, before, limitOf(limit))
 	if err != nil {
 		return nil, err
@@ -552,7 +653,7 @@ func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, b
 	for rows.Next() {
 		var t Transaction
 		if err := rows.Scan(&t.ID, &t.ResellerID, &t.Kind, &t.AmountMinor, &t.BalanceAfter, &t.Currency, &t.PlanID, &t.Quantity,
-			&t.UnitWholesaleMinor, &t.RetailMinor, &t.MarginMinor, &t.SubscriptionID, &t.CustomerID, &t.VoucherBatchID, &t.Description,
+			&t.UnitWholesaleMinor, &t.RetailMinor, &t.MarginMinor, &t.SubscriptionID, &t.CustomerID, &t.CardBatchID, &t.Description,
 			&t.ActorID, &t.CreatedAt); err != nil {
 			return nil, err
 		}

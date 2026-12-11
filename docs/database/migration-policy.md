@@ -83,3 +83,6 @@ before it:
 | 00025 | offsite_backups | after 8 | `backup_runs` kinds `offsite` and `offsite_wal`, written by `scripts/offsite-copy.sh` |
 | 00026 | signin_notices | after 8 | `notifications` templates `new_sign_in` and `refresh_token_reused` |
 | 00027 | pricing | after 8 | `plan_reseller_prices` (default reseller price per plan and currency), `customer_plan_prices` (a customer's own price); `reseller_plans` becomes the reseller's own price |
+| 00029 | scratch_cards | ADR-0031 | `users.kind` (`email`, `card`), card batches, `vouchers.rebind_allowed_at` and `reset_count`, `card_reset` revocation reasons, `email_login_codes` |
+| 00030 | card_manager | ADR-0032 | `voucher_batches` and `vouchers` become `card_batches` and `cards` (name, suspension, soft removal, no expiry, up to 10 000 cards); legacy voucher batches removed; `card` subscription source, `card_redeemed` template, `card_batch` wallet kind, `cards:*` permissions |
+| 00031 | card_serials | ADR-0032 (amended) | `cards.serial` (place in the batch, unique per batch) and `cards.code_sealed` (AES-GCM sealed number, so unused cards can be exported again) |
