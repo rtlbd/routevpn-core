@@ -256,11 +256,6 @@ func TestCustomerPriceChangeKeepsIssuedInvoices(t *testing.T) {
 // in English and Bangla). The invoice line must still be created, with a
 // valid description.
 func TestCreatePlanInvoiceLongBanglaPlanName(t *testing.T) {
-	t.Skip("BUG: billing.CreatePlanInvoice truncates the line description with desc[:200], which cuts bytes, not " +
-		"characters. A plan name of 67+ Bangla characters (3 bytes each in UTF-8; plans allow 100 characters) makes the " +
-		"description longer than 200 bytes, the cut splits a rune, and PostgreSQL rejects the invalid UTF-8 " +
-		"(SQLSTATE 22021), so no invoice can be issued for that plan. The cut is also unnecessary: the CHECK " +
-		"invoice_lines_description_length counts characters, and the longest description is 100 + len(\", 3660 days\") = 111.")
 	f := newFixture(t)
 	name := strings.Repeat("ক", 100)
 	p := f.newPlan("bangla", name, []plans.Price{{Currency: "BDT", AmountMinor: 30000}})

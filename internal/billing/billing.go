@@ -132,9 +132,12 @@ func CreatePlanInvoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *plan
 		return nil, err
 	}
 	days := p.DurationDays
+	// invoice_lines.description is at most 200 characters (PostgreSQL
+	// length() counts characters): cut on a character boundary, never inside
+	// a multi-byte one, or a long Bangla plan name would be invalid UTF-8.
 	desc := fmt.Sprintf("%s, %d days", p.Name, days)
-	if len(desc) > 200 {
-		desc = desc[:200]
+	if r := []rune(desc); len(r) > 200 {
+		desc = string(r[:200])
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO invoice_lines (invoice_id, kind, plan_id, description, quantity, unit_minor, amount_minor, duration_days)
 		VALUES ($1, 'plan', $2, $3, 1, $4, $4, $5)`, inv.ID, p.ID, desc, price, days); err != nil {
