@@ -1451,6 +1451,7 @@ its first client certificate (`RegisterNode`); the node is then
 | `POST /api/v1/admin/nodes/{nodeID}/disable` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/maintenance` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/drain` | `nodes:write` | 200 node | — |
+| `POST /api/v1/admin/nodes/{nodeID}/decommission` | `nodes:write` (and `nodes:enrol`, checked by the service) | 200 node | — (naturally idempotent) |
 | `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` | `nodes:enrol` | 201 enrolment token | **no** (response holds a secret) |
 | `GET /api/v1/admin/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list | — |
 | `POST /api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` | `nodes:enrol` | 200 certificate | — |
@@ -1471,7 +1472,10 @@ first enrolment), `latest_heartbeat` (the most recent heartbeat object, or
 serves, sorted), `engine` (the node's `default` engine as the Agent last
 reported it; `null` until reported, or when the node's engines all have
 other IDs), `engines` (Phase 8: every engine the Agent reported, withdrawn
-ones included, by `engine_id`; `[]` until reported), `created_by` (the
+ones included, by `engine_id`; `[]` until reported), `decommissioned_at`,
+`decommissioned_by` and `decommission_reason` (set once the node was
+[decommissioned](#post-apiv1adminnodesnodeiddecommission--decommission-a-node);
+`null` otherwise), `created_by` (the
 administrator's user ID, or `null`), `created_at`, `updated_at`. Every
 field is always present; unset ones are `null`.
 
@@ -1496,7 +1500,8 @@ Phase 8.
 passed, else `active`; computed at request time), `created_at`,
 `revoked_at`, `revoked_reason` (`admin`: revoked with the endpoint below;
 `superseded`: replaced by a renewal; `re_enrolled`: replaced by a new
-enrolment; or `null`), `revoked_by` (the administrator for `admin`, else
+enrolment; `decommissioned`: the node was decommissioned; or `null`),
+`revoked_by` (the administrator for `admin` and `decommissioned`, else
 `null`).
 
 #### `GET /api/v1/admin/nodes` — list nodes
@@ -1505,10 +1510,13 @@ Query parameters (all optional, combined with AND): `admin_state`
 (`enabled`, `disabled`, `maintenance`, `draining`), `health` (`unknown`,
 `healthy`, `unhealthy`), `region_code` (exact match against the stored,
 lower-case code, e.g. `sg` or `us-east`; the filter is trimmed and
-lower-cased first, like on create). Ordered by `name`, at most 1000 nodes (fleets are
+lower-cased first, like on create), `include_decommissioned` (`true` or
+`false`, default `false`: decommissioned nodes are left out unless it is
+`true`). Ordered by `name`, at most 1000 nodes (fleets are
 small; not paginated). Each node includes its live health and its latest
 heartbeat. Errors: 401, 403, 422 (unknown `admin_state` or `health`,
-malformed `region_code`).
+malformed `region_code`, `include_decommissioned` other than `true` or
+`false`).
 
 ```http
 GET /api/v1/admin/nodes?region_code=sg&health=healthy HTTP/1.1
@@ -1706,6 +1714,60 @@ HTTP/1.1 409 Conflict
 Content-Type: application/json; charset=utf-8
 
 {"error":{"code":"conflict","message":"the node must complete enrolment before it can be enabled","request_id":"7d9f1b3c5e6a8c0e2f4a6c8e0b1d3f5a"}}
+```
+
+#### `POST /api/v1/admin/nodes/{nodeID}/decommission` — decommission a node
+
+Retires a node that will not come back
+([nodes.md](../modules/nodes.md#decommissioning)). Body (required, JSON):
+`{"reason":"..."}`, 1–500 characters after trimming, without control
+characters. Needs `nodes:write` and `nodes:enrol`. The node must not be
+`enabled`: disable it, or put it into maintenance or draining, first.
+
+In one transaction the node is marked decommissioned and `disabled`, every
+live connection on it is marked `revoked` by the Core (the node's Agent
+can no longer confirm it; connections that were `provisioning` or `active`
+get `revoke_reason: node_decommissioned`), its active certificates are
+revoked (`revoked_reason: decommissioned`) and its unused enrolment token
+is invalidated, so the node gateway refuses its Agent. The change is
+audited (`admin.node_decommissioned`). Devices get a connection on another
+node on their next `POST /api/v1/vpn/connect`. The Core does not remove the
+peers from the server itself: shut it down or uninstall 3x-ui.
+
+The node stays readable (`GET /api/v1/admin/nodes/{nodeID}`, and the list
+with `include_decommissioned=true`). Afterwards `PATCH`, the state
+endpoints, `enrolment-token`, `setup-command` and `probe` answer 409
+`conflict`. Decommissioning it again changes nothing, not even the reason,
+and returns the node (200, no audit entry).
+
+Success: 200 node. Errors: 400 (not a UUID, malformed JSON), 401, 403 (no
+`nodes:write`, or no `nodes:enrol`), 404, 409 `conflict` (the node is
+`enabled`), 415, 422 (missing or invalid `reason`, unknown fields).
+
+```http
+POST /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/decommission HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"reason":"provider closed the datacentre"}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"disabled","admin_state_reason":"provider closed the datacentre","admin_state_changed_at":"2026-12-11T09:30:12.204517Z","health":"unhealthy","health_reason":"heartbeat_missed","health_changed_at":"2026-12-10T22:41:05.118734Z","consecutive_ok_heartbeats":0,"last_heartbeat_at":"2026-12-10T22:40:20.903452Z","agent_version":"1.0.0","capabilities":["amneziawg","metrics.v1"],"latest_heartbeat":null,"tiers":["standard"],"engine":null,"engines":[],"auto_enable":false,"probe":{"requested_at":null,"next_at":null,"consecutive_failures":0,"last":null},"decommissioned_at":"2026-12-11T09:30:12.204517Z","decommissioned_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","decommission_reason":"provider closed the datacentre","created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-12-11T09:30:12.204517Z"},"meta":{"request_id":"2c4e6a8b0d1f3a5c7e9b1d3f5a7c9e0b"}}
+```
+
+An enabled node:
+
+```http
+HTTP/1.1 409 Conflict
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"conflict","message":"disable the node, or put it into maintenance or draining, before decommissioning it","request_id":"3d5f7b9c1e2a4c6e8a0c2e4b6d8f0a1c"}}
 ```
 
 #### `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` — issue an enrolment token
@@ -2021,7 +2083,9 @@ the node's handshake reports, not from connect calls.
   `status`;
 - `generation` and `applied_generation`;
 - `revoke_reason`: `disconnected` (before ADR-0028), `moved`, `admin`,
-  `idle`, `bandwidth_exceeded`, or a Phase 3 revocation reason;
+  `idle`, `bandwidth_exceeded`, `node_decommissioned` (the node was
+  decommissioned while the peer was live; the Core marked it `revoked`),
+  or a Phase 3 revocation reason;
 - `last_error`;
 - `created_at`, `updated_at`, `activated_at`, `revoke_requested_at`,
   `revoked_at`.

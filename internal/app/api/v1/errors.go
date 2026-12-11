@@ -170,6 +170,10 @@ func apiError(err error) error {
 		return conflict("a node with this name already exists")
 	case errors.Is(err, nodes.ErrNotEnrolled):
 		return conflict("the node must complete enrolment before it can be enabled")
+	case errors.Is(err, nodes.ErrDecommissioned):
+		return conflict("the node is decommissioned and can no longer be changed")
+	case errors.Is(err, nodes.ErrStillEnabled):
+		return conflict("disable the node, or put it into maintenance or draining, before decommissioning it")
 	case errors.Is(err, vpn.ErrSubscriptionRequired):
 		return httpx.NewError(http.StatusForbidden, httpx.CodeSubscriptionRequired, "an active subscription is required")
 	case errors.Is(err, vpn.ErrDeviceNotFound), errors.Is(err, vpn.ErrPeerNotFound), errors.Is(err, vpn.ErrNodeNotFound),

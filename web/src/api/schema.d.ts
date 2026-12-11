@@ -1261,7 +1261,8 @@ export interface paths {
          * List VPN nodes
          * @description Permission: `nodes:read`. Ordered by name, at most 1000 (fleets are
          *     small; not paginated). Each node includes its live health and most
-         *     recent heartbeat.
+         *     recent heartbeat. Decommissioned nodes are left out unless
+         *     `include_decommissioned=true`.
          */
         get: operations["adminListNodes"];
         put?: never;
@@ -1390,6 +1391,51 @@ export interface paths {
          *     Setting the current state again changes nothing. The body is optional.
          */
         post: operations["adminDrainNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/nodes/{nodeID}/decommission": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decommission a node
+         * @description Permission: `nodes:write`; the service also requires `nodes:enrol`
+         *     (`403 forbidden` otherwise), because the node's credentials are revoked.
+         *     Retires a node that will not come back. The node is kept for history
+         *     (connections, sessions, usage and the audit log refer to it) but is
+         *     disabled for good, never scheduled, and left out of the default node
+         *     list. In one transaction:
+         *
+         *     - every live connection (peer) of the node is marked `revoked` by the
+         *       Core, because the node's Agent can no longer confirm the removal;
+         *       connections that were still `provisioning` or `active` get
+         *       `revoke_reason: node_decommissioned`. Their devices get a connection
+         *       on another node on their next connect, as after any revocation;
+         *     - the node's active certificates are revoked (`revoked_reason:
+         *       decommissioned`) and its unused enrolment token is invalidated, so
+         *       the node gateway refuses the Agent;
+         *     - the change is audited (`admin.node_decommissioned`).
+         *
+         *     The node must not be `enabled` (`409 conflict`): disable it, or put it
+         *     into maintenance or draining, first. `reason` is required. The Core
+         *     does not remove the peers from the server itself: shut the server
+         *     down or uninstall 3x-ui. Decommissioning a decommissioned node changes
+         *     nothing and returns it (200). A decommissioned node can no longer be
+         *     edited, enabled, enrolled or probed (`409 conflict`). Not idempotent
+         *     through `Idempotency-Key` (it is naturally idempotent).
+         */
+        post: operations["adminDecommissionNode"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4268,6 +4314,10 @@ export interface components {
         NodeStateChange: {
             reason?: string;
         };
+        NodeDecommission: {
+            /** @description Why the node is retired (shown to administrators and audited). */
+            reason: string;
+        };
         NodeHeartbeat: {
             /** Format: date-time */
             received_at: string;
@@ -4332,6 +4382,18 @@ export interface components {
              */
             auto_enable: boolean;
             probe: components["schemas"]["NodeProbe"];
+            /**
+             * Format: date-time
+             * @description Set when the node was decommissioned (retired for good); `null` otherwise.
+             */
+            decommissioned_at: string | null;
+            /**
+             * Format: uuid
+             * @description The administrator who decommissioned the node.
+             */
+            decommissioned_by: string | null;
+            /** @description The reason given when the node was decommissioned. */
+            decommission_reason: string | null;
             /** Format: uuid */
             created_by: string | null;
             /** Format: date-time */
@@ -4468,8 +4530,11 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             revoked_at: string | null;
-            /** @enum {string|null} */
-            revoked_reason: "admin" | "superseded" | "re_enrolled" | null;
+            /**
+             * @description `decommissioned`: revoked by `POST /admin/nodes/{nodeID}/decommission`.
+             * @enum {string|null}
+             */
+            revoked_reason: "admin" | "superseded" | "re_enrolled" | "decommissioned" | null;
             /** Format: uuid */
             revoked_by: string | null;
         };
@@ -4583,8 +4648,11 @@ export interface components {
             status: components["schemas"]["PeerStatus"];
             generation: number;
             applied_generation: number;
-            /** @enum {string|null} */
-            revoke_reason: "disconnected" | "moved" | "admin" | "device_revoked" | "key_rotated" | "subscription_suspended" | "subscription_ended" | "account_suspended" | "account_deleted" | "bandwidth_exceeded" | "idle" | null;
+            /**
+             * @description `node_decommissioned`: the node was decommissioned while the peer was live.
+             * @enum {string|null}
+             */
+            revoke_reason: "disconnected" | "moved" | "admin" | "device_revoked" | "key_rotated" | "subscription_suspended" | "subscription_ended" | "account_suspended" | "account_deleted" | "bandwidth_exceeded" | "idle" | "node_decommissioned" | null;
             last_error: string | null;
             /** Format: date-time */
             created_at: string;
@@ -7006,6 +7074,8 @@ export interface operations {
         parameters: {
             query?: {
                 admin_state?: components["schemas"]["NodeAdminState"];
+                /** @description Also list decommissioned nodes. */
+                include_decommissioned?: boolean;
                 health?: components["schemas"]["NodeHealth"];
                 /** @description Lower-cased before matching. */
                 region_code?: string;
@@ -7205,6 +7275,31 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminDecommissionNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeDecommission"];
+            };
+        };
+        responses: {
+            200: components["responses"]["Node"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
