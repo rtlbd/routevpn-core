@@ -21,7 +21,7 @@ export function UsagePanel({ userId }: { userId: string }) {
           {term.limit_reached && <Badge tone="danger">{t("admin.limitReached")}</Badge>}
         </p>
       )}
-      <UsageChart days={usage.data?.daily} loading={usage.isLoading} />
+      <UsageChart days={usage.data?.daily} loading={usage.isLoading} error={usage.error} onRetry={() => void usage.refetch()} />
     </Panel>
   );
 }
