@@ -206,6 +206,10 @@ migrate-validate: deps-up ## Apply, fully roll back and re-apply all migrations 
 openapi-sync: ## Copy the canonical OpenAPI spec into docs/api/
 	cp api/openapi/openapi.yaml docs/api/openapi.yaml
 
+.PHONY: api-docs
+api-docs: ## Regenerate the endpoint reference in docs/api/reference/ from the spec
+	ROUTEVPN_UPDATE_API_DOCS=1 $(GO) test -count=1 -run TestAPIReferenceIsInSync ./internal/app/api/
+
 .PHONY: clean
 clean: ## Remove build output
 	rm -f $(addprefix bin/,$(CMDS)) coverage.out

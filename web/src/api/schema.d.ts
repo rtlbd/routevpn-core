@@ -4458,15 +4458,22 @@ export interface components {
         };
         NodeSetup: {
             node: components["schemas"]["Node"];
-            /** @description The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet. */
+            /**
+             * @description The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet.
+             * @example 10.65.0.0/16
+             */
             ipv4_pool: string;
-            /** @description The node's enrolment token (single use, one hour). Secret; shown only here. */
+            /**
+             * @description The node's enrolment token (single use, one hour). Secret; shown only here.
+             * @example rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q
+             */
             token: string;
             /** Format: date-time */
             expires_at: string;
             /**
              * @description The command to run on the new server (root, Linux with systemd, amd64 or
              *     arm64): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
+             * @example curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q
              */
             command: string;
         };
@@ -4489,7 +4496,47 @@ export interface components {
              *     engine does not report makes the engine unusable for new peers.
              */
             ipv6_subnet: string | null;
-            /** @description Client-relevant engine parameters in configuration-file order. */
+            /**
+             * @description Client-relevant engine parameters in configuration-file order.
+             * @example [
+             *       {
+             *         "key": "Jc",
+             *         "value": "4"
+             *       },
+             *       {
+             *         "key": "Jmin",
+             *         "value": "40"
+             *       },
+             *       {
+             *         "key": "Jmax",
+             *         "value": "70"
+             *       },
+             *       {
+             *         "key": "S1",
+             *         "value": "52"
+             *       },
+             *       {
+             *         "key": "S2",
+             *         "value": "88"
+             *       },
+             *       {
+             *         "key": "H1",
+             *         "value": "1418453081"
+             *       },
+             *       {
+             *         "key": "H2",
+             *         "value": "2063118270"
+             *       },
+             *       {
+             *         "key": "H3",
+             *         "value": "947662530"
+             *       },
+             *       {
+             *         "key": "H4",
+             *         "value": "1730015821"
+             *       }
+             *     ]
+             */
             params: {
                 key: string;
                 value: string;
@@ -4509,7 +4556,10 @@ export interface components {
         NodeEnrolmentToken: {
             /** Format: uuid */
             node_id: string;
-            /** @description Secret. Give it to the node's Agent only; it is never shown again. */
+            /**
+             * @description Secret. Give it to the node's Agent only; it is never shown again.
+             * @example rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q
+             */
             token: string;
             /** Format: date-time */
             expires_at: string;
@@ -4557,9 +4607,56 @@ export interface components {
              * @example 10.8.0.2/32, fd86:ea04:1115::2/128
              */
             address: string;
+            /**
+             * @example [
+             *       "1.1.1.1",
+             *       "1.0.0.1"
+             *     ]
+             */
             dns: string[];
+            /** @example 1280 */
             mtu: number;
-            /** @description AmneziaWG obfuscation parameters of the server, in configuration-file order. */
+            /**
+             * @description AmneziaWG obfuscation parameters of the server, in configuration-file order.
+             * @example [
+             *       {
+             *         "key": "Jc",
+             *         "value": "4"
+             *       },
+             *       {
+             *         "key": "Jmin",
+             *         "value": "40"
+             *       },
+             *       {
+             *         "key": "Jmax",
+             *         "value": "70"
+             *       },
+             *       {
+             *         "key": "S1",
+             *         "value": "52"
+             *       },
+             *       {
+             *         "key": "S2",
+             *         "value": "88"
+             *       },
+             *       {
+             *         "key": "H1",
+             *         "value": "1418453081"
+             *       },
+             *       {
+             *         "key": "H2",
+             *         "value": "2063118270"
+             *       },
+             *       {
+             *         "key": "H3",
+             *         "value": "947662530"
+             *       },
+             *       {
+             *         "key": "H4",
+             *         "value": "1730015821"
+             *       }
+             *     ]
+             */
             obfuscation: {
                 key: string;
                 value: string;
@@ -4568,9 +4665,37 @@ export interface components {
             server_public_key: string;
             /** @example sg-1.vpn.example.net:51820 */
             endpoint: string;
+            /**
+             * @example [
+             *       "0.0.0.0/0",
+             *       "::/0"
+             *     ]
+             */
             allowed_ips: string[];
+            /** @example 25 */
             persistent_keepalive: number;
-            /** @description The same configuration as an AmneziaWG/wg-quick file without the PrivateKey line. */
+            /**
+             * @description The same configuration as an AmneziaWG/wg-quick file without the PrivateKey line.
+             * @example [Interface]
+             *     Address = 10.8.0.2/32, fd86:ea04:1115::2/128
+             *     DNS = 1.1.1.1, 1.0.0.1
+             *     MTU = 1280
+             *     Jc = 4
+             *     Jmin = 40
+             *     Jmax = 70
+             *     S1 = 52
+             *     S2 = 88
+             *     H1 = 1418453081
+             *     H2 = 2063118270
+             *     H3 = 947662530
+             *     H4 = 1730015821
+             *
+             *     [Peer]
+             *     PublicKey = gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=
+             *     Endpoint = sg-1.vpn.example.net:51820
+             *     AllowedIPs = 0.0.0.0/0, ::/0
+             *     PersistentKeepalive = 25
+             */
             text: string;
         };
         VPNConnection: {
@@ -4673,6 +4798,7 @@ export interface components {
             /** @enum {string} */
             event: "requested" | "activated" | "revoke_requested" | "revoked" | "failed" | "command_failed" | "reconciled";
             from_status: string | null;
+            /** @example provisioning */
             to_status: string;
             generation: number;
             detail: string | null;
@@ -6210,6 +6336,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @example support_lead */
                     name: string;
                     description?: string;
                     permissions?: components["schemas"]["PermissionName"][];

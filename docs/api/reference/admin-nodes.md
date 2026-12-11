@@ -1,0 +1,3432 @@
+<!-- Generated from api/openapi/openapi.yaml by `make api-docs`. Do not edit by hand. -->
+
+# Admin: nodes
+
+The node fleet: adding, enrolling, engines and address pools, state changes, certificates, heartbeats, probes and decommissioning.
+
+Conventions, authentication and how to run the examples: [the reference index](README.md).
+
+| Method | Path | Summary |
+|---|---|---|
+| `GET` | `/api/v1/admin/nodes` | [List VPN nodes](#list-vpn-nodes) |
+| `POST` | `/api/v1/admin/nodes` | [Add a VPN node](#add-a-vpn-node) |
+| `GET` | `/api/v1/admin/nodes/{nodeID}` | [Get a VPN node](#get-a-vpn-node) |
+| `PATCH` | `/api/v1/admin/nodes/{nodeID}` | [Edit a VPN node](#edit-a-vpn-node) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/enable` | [Enable a node](#enable-a-node) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/disable` | [Disable a node](#disable-a-node) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/maintenance` | [Put a node into maintenance](#put-a-node-into-maintenance) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/drain` | [Drain a node](#drain-a-node) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/decommission` | [Decommission a node](#decommission-a-node) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/enrolment-token` | [Issue a node enrolment token](#issue-a-node-enrolment-token) |
+| `POST` | `/api/v1/admin/nodes/setup` | [Create a node for the one-command setup](#create-a-node-for-the-one-command-setup) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/setup-command` | [Issue a new setup command for a node](#issue-a-new-setup-command-for-a-node) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/probe` | [Test a real connection through a node](#test-a-real-connection-through-a-node) |
+| `GET` | `/api/v1/admin/nodes/{nodeID}/certificates` | [List a node's certificates](#list-a-nodes-certificates) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` | [Revoke a node certificate](#revoke-a-node-certificate) |
+| `GET` | `/api/v1/admin/nodes/{nodeID}/heartbeats` | [Recent heartbeats of a node](#recent-heartbeats-of-a-node) |
+| `GET` | `/api/v1/admin/nodes/{nodeID}/ip-pool` | [A node's tunnel address pool](#a-nodes-tunnel-address-pool) |
+| `PUT` | `/api/v1/admin/nodes/{nodeID}/ip-pool` | [Set a node's tunnel address pool](#set-a-nodes-tunnel-address-pool) |
+| `GET` | `/api/v1/admin/nodes/{nodeID}/ip-pools` | [All tunnel address pools of a node](#all-tunnel-address-pools-of-a-node) |
+| `PUT` | `/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | [Set an engine's tunnel address pool](#set-an-engines-tunnel-address-pool) |
+| `DELETE` | `/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | [Remove an engine's tunnel address pool](#remove-an-engines-tunnel-address-pool) |
+| `POST` | `/api/v1/admin/nodes/{nodeID}/reconcile` | [Reconcile a node now](#reconcile-a-node-now) |
+
+## List VPN nodes
+
+`GET /api/v1/admin/nodes`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminListNodes` |
+
+Permission: `nodes:read`. Ordered by name, at most 1000 (fleets are
+small; not paginated). Each node includes its live health and most
+recent heartbeat. Decommissioned nodes are left out unless
+`include_decommissioned=true`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `admin_state` | query | enum: `enabled`, `disabled`, `maintenance`, `draining` | no |  |
+| `include_decommissioned` | query | boolean | no | Also list decommissioned nodes. |
+| `health` | query | enum: `unknown`, `healthy`, `unhealthy` | no |  |
+| `region_code` | query | string | no | Lower-cased before matching. |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The nodes.
+
+```json
+{
+  "data": [
+    {
+      "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+      "name": "sg-1",
+      "country_code": "SG",
+      "city": "Singapore",
+      "region_code": "sg",
+      "public_host": "sg1.vpn.example.net",
+      "vpn_port": 51820,
+      "max_peers": 250,
+      "bandwidth_mbps": 1000,
+      "enrolment_status": "pending",
+      "enrolled_at": "2026-12-11T09:30:00Z",
+      "admin_state": "enabled",
+      "admin_state_reason": null,
+      "admin_state_changed_at": "2026-12-11T09:30:00Z",
+      "health": "unknown",
+      "health_reason": "heartbeat_missed",
+      "health_changed_at": "2026-12-11T09:30:00Z",
+      "consecutive_ok_heartbeats": 0,
+      "last_heartbeat_at": "2026-12-11T09:28:41Z",
+      "agent_version": "0.9.3",
+      "capabilities": [
+        "engines.v1"
+      ],
+      "latest_heartbeat": {
+        "received_at": "2026-12-11T09:30:00Z",
+        "engine_status": "ok",
+        "engine_message": null,
+        "cpu_percent": 0,
+        "memory_used_bytes": 10737418240,
+        "memory_total_bytes": 10737418240,
+        "rx_bytes_per_second": 0,
+        "tx_bytes_per_second": 0,
+        "active_peers": 0,
+        "uptime_seconds": 60
+      },
+      "tiers": [
+        "standard"
+      ],
+      "engine": {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      },
+      "engines": [
+        {
+          "engine_id": "awg0",
+          "kind": "amneziawg",
+          "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+          "listen_port": 51820,
+          "ipv4_subnet": "10.64.0.0/24",
+          "ipv6_subnet": "fd00:64::/64",
+          "params": [
+            {
+              "key": "Jc",
+              "value": "4"
+            },
+            {
+              "key": "Jmin",
+              "value": "40"
+            },
+            {
+              "key": "Jmax",
+              "value": "70"
+            },
+            {
+              "key": "S1",
+              "value": "52"
+            },
+            {
+              "key": "S2",
+              "value": "88"
+            },
+            {
+              "key": "H1",
+              "value": "1418453081"
+            },
+            {
+              "key": "H2",
+              "value": "2063118270"
+            },
+            {
+              "key": "H3",
+              "value": "947662530"
+            },
+            {
+              "key": "H4",
+              "value": "1730015821"
+            }
+          ],
+          "reported_at": "2026-12-11T09:30:00Z",
+          "withdrawn_at": "2026-12-11T09:30:00Z"
+        }
+      ],
+      "auto_enable": false,
+      "probe": {
+        "requested_at": "2026-12-11T09:30:00Z",
+        "next_at": "2027-01-10T09:30:00Z",
+        "consecutive_failures": 0,
+        "last": {
+          "at": "2026-12-11T09:30:00Z",
+          "ok": false,
+          "stage": "prepare",
+          "error": null,
+          "duration_ms": 0
+        }
+      },
+      "decommissioned_at": null,
+      "decommissioned_by": null,
+      "decommission_reason": null,
+      "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+      "created_at": "2026-12-11T09:30:00Z",
+      "updated_at": "2026-12-11T09:30:00Z"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Add a VPN node
+
+`POST /api/v1/admin/nodes`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
+| Operation ID | `adminCreateNode` |
+
+Permission: `nodes:write`. Accepts `Idempotency-Key`. The node starts
+`pending` enrolment and administratively `disabled`; issue an
+enrolment token next, and enable it once it has enrolled.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes | Unique; trimmed and lower-cased before validation. |
+| `country_code` | string | yes | ISO 3166-1 alpha-2 format (only the format is checked); upper-cased. |
+| `city` | string | yes |  |
+| `region_code` | string | yes | Region code such as sg or us-east; lower-cased. |
+| `public_host` | string | yes | DNS name or IP address clients connect to. |
+| `vpn_port` | integer | yes |  |
+| `max_peers` | integer | yes | Shared by all of the node's engines. |
+| `bandwidth_mbps` | integer | yes |  |
+| `tiers` | array of string | no | Plan tiers the node serves (default `["standard"]`): a subscription is placed only on nodes that serve its tier. Lower-cased, de-duplicated and sorted. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "name": "sg-1",
+  "country_code": "SG",
+  "city": "Singapore",
+  "region_code": "sg",
+  "public_host": "sg1.vpn.example.net",
+  "vpn_port": 51820,
+  "max_peers": 250,
+  "bandwidth_mbps": 1000,
+  "tiers": [
+    "standard"
+  ]
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): Node created.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Get a VPN node
+
+`GET /api/v1/admin/nodes/{nodeID}`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminGetNode` |
+
+Permission: `nodes:read`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Edit a VPN node
+
+`PATCH /api/v1/admin/nodes/{nodeID}`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminUpdateNode` |
+
+Permission: `nodes:write`. Only the fields sent change; at least one is required.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | no | Unique; trimmed and lower-cased before validation. |
+| `country_code` | string | no | ISO 3166-1 alpha-2 format (only the format is checked); upper-cased. |
+| `city` | string | no |  |
+| `region_code` | string | no | Region code such as sg or us-east; lower-cased. |
+| `public_host` | string | no | DNS name or IP address clients connect to. |
+| `vpn_port` | integer | no |  |
+| `max_peers` | integer | no | Shared by all of the node's engines. |
+| `bandwidth_mbps` | integer | no |  |
+| `tiers` | array of string | no | Plan tiers the node serves (default `["standard"]`): a subscription is placed only on nodes that serve its tier. Lower-cased, de-duplicated and sorted. |
+
+### Example request
+
+```bash
+curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "name": "sg-1",
+  "country_code": "SG",
+  "city": "Singapore",
+  "region_code": "sg",
+  "public_host": "sg1.vpn.example.net",
+  "vpn_port": 51820,
+  "max_peers": 250,
+  "bandwidth_mbps": 1000,
+  "tiers": [
+    "standard"
+  ]
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Enable a node
+
+`POST /api/v1/admin/nodes/{nodeID}/enable`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminEnableNode` |
+
+Permission: `nodes:write`. Sets the administrative state to `enabled`. Only an enrolled node can be enabled (`409 conflict` otherwise).
+Setting the current state again changes nothing. The body is optional.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | no |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/enable" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Disable a node
+
+`POST /api/v1/admin/nodes/{nodeID}/disable`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminDisableNode` |
+
+Permission: `nodes:write`. Sets the administrative state to `disabled`.
+Setting the current state again changes nothing. The body is optional.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | no |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/disable" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Put a node into maintenance
+
+`POST /api/v1/admin/nodes/{nodeID}/maintenance`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminNodeMaintenance` |
+
+Permission: `nodes:write`. Sets the administrative state to `maintenance`.
+Setting the current state again changes nothing. The body is optional.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | no |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/maintenance" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Drain a node
+
+`POST /api/v1/admin/nodes/{nodeID}/drain`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminDrainNode` |
+
+Permission: `nodes:write`. Sets the administrative state to `draining`. Existing peers stay until they are moved (Phase 5).
+Setting the current state again changes nothing. The body is optional.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | no |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/drain" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Decommission a node
+
+`POST /api/v1/admin/nodes/{nodeID}/decommission`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminDecommissionNode` |
+
+Permission: `nodes:write`; the service also requires `nodes:enrol`
+(`403 forbidden` otherwise), because the node's credentials are revoked.
+Retires a node that will not come back. The node is kept for history
+(connections, sessions, usage and the audit log refer to it) but is
+disabled for good, never scheduled, and left out of the default node
+list. In one transaction:
+
+- every live connection (peer) of the node is marked `revoked` by the
+  Core, because the node's Agent can no longer confirm the removal;
+  connections that were still `provisioning` or `active` get
+  `revoke_reason: node_decommissioned`. Their devices get a connection
+  on another node on their next connect, as after any revocation;
+- the node's active certificates are revoked (`revoked_reason:
+  decommissioned`) and its unused enrolment token is invalidated, so
+  the node gateway refuses the Agent;
+- the change is audited (`admin.node_decommissioned`).
+
+The node must not be `enabled` (`409 conflict`): disable it, or put it
+into maintenance or draining, first. `reason` is required. The Core
+does not remove the peers from the server itself: shut the server
+down or uninstall 3x-ui. Decommissioning a decommissioned node changes
+nothing and returns it (200). A decommissioned node can no longer be
+edited, enabled, enrolled or probed (`409 conflict`). Not idempotent
+through `Idempotency-Key` (it is naturally idempotent).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes | Why the node is retired (shown to administrators and audited). |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/decommission" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Issue a node enrolment token
+
+`POST /api/v1/admin/nodes/{nodeID}/enrolment-token`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:enrol` |
+| Operation ID | `adminIssueNodeEnrolmentToken` |
+
+Permission: `nodes:enrol`. Returns a single-use token, valid for one
+hour, that the RouteVPN Agent exchanges for its first client
+certificate (`RegisterNode`). The token is shown only in this response
+and stored only as a SHA-256 hash. Issuing a new token invalidates the
+node's previous unused token. For an enrolled node this allows
+re-enrolment: the node's existing certificates are revoked when the new
+enrolment completes. Does not accept `Idempotency-Key` (the response
+holds a secret). No request body.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/enrolment-token" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`201 Created` (`application/json`): Token issued.
+
+```json
+{
+  "data": {
+    "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
+    "expires_at": "2027-01-10T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Create a node for the one-command setup
+
+`POST /api/v1/admin/nodes/setup`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:enrol` |
+| Operation ID | `adminSetupNode` |
+
+Permissions: `nodes:enrol` and `nodes:write` (ADR-0030). Creates the node
+(pending enrolment, disabled), chooses a /16 IPv4 pool for its `default`
+engine inside `NODE_SETUP_POOL_SUPERNET` (one no other node uses, while there
+is one), issues an enrolment token, and returns the command to run on the
+server. The command installs 3x-ui and the Agent, creates the AmneziaWG
+inbound with the pool's subnet, opens the port, and enrols the node. With
+`auto_enable` (the default) the worker then probes the node with a real
+connection and enables it when the probe succeeds. Answers 503 while the
+setup is not configured (`PUBLIC_URL`, `NODE_SETUP_CA_FILE`,
+`NODE_SETUP_AGENT_DIR`). Does not accept `Idempotency-Key` (the response
+holds a secret).
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes |  |
+| `country_code` | string | yes |  |
+| `city` | string | yes |  |
+| `region_code` | string | yes |  |
+| `public_host` | string | yes | The address customers' clients dial (public IP or DNS name). |
+| `vpn_port` | integer | no |  |
+| `max_peers` | integer | no |  |
+| `bandwidth_mbps` | integer | no |  |
+| `tiers` | array of string | no |  |
+| `auto_enable` | boolean | no | Enable the node after a successful connection probe. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "name": "sg-1",
+  "country_code": "SG",
+  "city": "Singapore",
+  "region_code": "sg",
+  "public_host": "sg1.vpn.example.net",
+  "vpn_port": 51820,
+  "max_peers": 1000,
+  "bandwidth_mbps": 1000,
+  "tiers": [
+    "standard"
+  ],
+  "auto_enable": true
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): Node created.
+
+```json
+{
+  "data": {
+    "node": {
+      "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+      "name": "sg-1",
+      "country_code": "SG",
+      "city": "Singapore",
+      "region_code": "sg",
+      "public_host": "sg1.vpn.example.net",
+      "vpn_port": 51820,
+      "max_peers": 250,
+      "bandwidth_mbps": 1000,
+      "enrolment_status": "pending",
+      "enrolled_at": "2026-12-11T09:30:00Z",
+      "admin_state": "enabled",
+      "admin_state_reason": null,
+      "admin_state_changed_at": "2026-12-11T09:30:00Z",
+      "health": "unknown",
+      "health_reason": "heartbeat_missed",
+      "health_changed_at": "2026-12-11T09:30:00Z",
+      "consecutive_ok_heartbeats": 0,
+      "last_heartbeat_at": "2026-12-11T09:28:41Z",
+      "agent_version": "0.9.3",
+      "capabilities": [
+        "engines.v1"
+      ],
+      "latest_heartbeat": {
+        "received_at": "2026-12-11T09:30:00Z",
+        "engine_status": "ok",
+        "engine_message": null,
+        "cpu_percent": 0,
+        "memory_used_bytes": 10737418240,
+        "memory_total_bytes": 10737418240,
+        "rx_bytes_per_second": 0,
+        "tx_bytes_per_second": 0,
+        "active_peers": 0,
+        "uptime_seconds": 60
+      },
+      "tiers": [
+        "standard"
+      ],
+      "engine": {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      },
+      "engines": [
+        {
+          "engine_id": "awg0",
+          "kind": "amneziawg",
+          "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+          "listen_port": 51820,
+          "ipv4_subnet": "10.64.0.0/24",
+          "ipv6_subnet": "fd00:64::/64",
+          "params": [
+            {
+              "key": "Jc",
+              "value": "4"
+            },
+            {
+              "key": "Jmin",
+              "value": "40"
+            },
+            {
+              "key": "Jmax",
+              "value": "70"
+            },
+            {
+              "key": "S1",
+              "value": "52"
+            },
+            {
+              "key": "S2",
+              "value": "88"
+            },
+            {
+              "key": "H1",
+              "value": "1418453081"
+            },
+            {
+              "key": "H2",
+              "value": "2063118270"
+            },
+            {
+              "key": "H3",
+              "value": "947662530"
+            },
+            {
+              "key": "H4",
+              "value": "1730015821"
+            }
+          ],
+          "reported_at": "2026-12-11T09:30:00Z",
+          "withdrawn_at": "2026-12-11T09:30:00Z"
+        }
+      ],
+      "auto_enable": false,
+      "probe": {
+        "requested_at": "2026-12-11T09:30:00Z",
+        "next_at": "2027-01-10T09:30:00Z",
+        "consecutive_failures": 0,
+        "last": {
+          "at": "2026-12-11T09:30:00Z",
+          "ok": false,
+          "stage": "prepare",
+          "error": null,
+          "duration_ms": 0
+        }
+      },
+      "decommissioned_at": null,
+      "decommissioned_by": null,
+      "decommission_reason": null,
+      "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+      "created_at": "2026-12-11T09:30:00Z",
+      "updated_at": "2026-12-11T09:30:00Z"
+    },
+    "ipv4_pool": "10.65.0.0/16",
+    "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
+    "expires_at": "2027-01-10T09:30:00Z",
+    "command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Issue a new setup command for a node
+
+`POST /api/v1/admin/nodes/{nodeID}/setup-command`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:enrol` |
+| Operation ID | `adminNodeSetupCommand` |
+
+Permission: `nodes:enrol`. A new enrolment token and setup command for a
+node whose `default` engine has an IPv4 pool, for example after the
+earlier token expired, or to set up a replacement server (re-enrolment).
+The node's earlier unused token stops working. No request body; not
+idempotent (the response holds a secret).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/setup-command" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`201 Created` (`application/json`): Command issued.
+
+```json
+{
+  "data": {
+    "node": {
+      "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+      "name": "sg-1",
+      "country_code": "SG",
+      "city": "Singapore",
+      "region_code": "sg",
+      "public_host": "sg1.vpn.example.net",
+      "vpn_port": 51820,
+      "max_peers": 250,
+      "bandwidth_mbps": 1000,
+      "enrolment_status": "pending",
+      "enrolled_at": "2026-12-11T09:30:00Z",
+      "admin_state": "enabled",
+      "admin_state_reason": null,
+      "admin_state_changed_at": "2026-12-11T09:30:00Z",
+      "health": "unknown",
+      "health_reason": "heartbeat_missed",
+      "health_changed_at": "2026-12-11T09:30:00Z",
+      "consecutive_ok_heartbeats": 0,
+      "last_heartbeat_at": "2026-12-11T09:28:41Z",
+      "agent_version": "0.9.3",
+      "capabilities": [
+        "engines.v1"
+      ],
+      "latest_heartbeat": {
+        "received_at": "2026-12-11T09:30:00Z",
+        "engine_status": "ok",
+        "engine_message": null,
+        "cpu_percent": 0,
+        "memory_used_bytes": 10737418240,
+        "memory_total_bytes": 10737418240,
+        "rx_bytes_per_second": 0,
+        "tx_bytes_per_second": 0,
+        "active_peers": 0,
+        "uptime_seconds": 60
+      },
+      "tiers": [
+        "standard"
+      ],
+      "engine": {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      },
+      "engines": [
+        {
+          "engine_id": "awg0",
+          "kind": "amneziawg",
+          "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+          "listen_port": 51820,
+          "ipv4_subnet": "10.64.0.0/24",
+          "ipv6_subnet": "fd00:64::/64",
+          "params": [
+            {
+              "key": "Jc",
+              "value": "4"
+            },
+            {
+              "key": "Jmin",
+              "value": "40"
+            },
+            {
+              "key": "Jmax",
+              "value": "70"
+            },
+            {
+              "key": "S1",
+              "value": "52"
+            },
+            {
+              "key": "S2",
+              "value": "88"
+            },
+            {
+              "key": "H1",
+              "value": "1418453081"
+            },
+            {
+              "key": "H2",
+              "value": "2063118270"
+            },
+            {
+              "key": "H3",
+              "value": "947662530"
+            },
+            {
+              "key": "H4",
+              "value": "1730015821"
+            }
+          ],
+          "reported_at": "2026-12-11T09:30:00Z",
+          "withdrawn_at": "2026-12-11T09:30:00Z"
+        }
+      ],
+      "auto_enable": false,
+      "probe": {
+        "requested_at": "2026-12-11T09:30:00Z",
+        "next_at": "2027-01-10T09:30:00Z",
+        "consecutive_failures": 0,
+        "last": {
+          "at": "2026-12-11T09:30:00Z",
+          "ok": false,
+          "stage": "prepare",
+          "error": null,
+          "duration_ms": 0
+        }
+      },
+      "decommissioned_at": null,
+      "decommissioned_by": null,
+      "decommission_reason": null,
+      "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+      "created_at": "2026-12-11T09:30:00Z",
+      "updated_at": "2026-12-11T09:30:00Z"
+    },
+    "ipv4_pool": "10.65.0.0/16",
+    "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
+    "expires_at": "2027-01-10T09:30:00Z",
+    "command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Test a real connection through a node
+
+`POST /api/v1/admin/nodes/{nodeID}/probe`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminProbeNode` |
+
+Permission: `nodes:write`. Asks the worker to run the connection probe on
+an enrolled node within seconds; the result appears in the node's `probe`.
+Adding and removing the probe's peer resets the sessions of every client on
+the node's inbound for about 15 s each time (ADR-0028), so prefer nodes
+without customers. No request body.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/probe" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Probe requested.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    },
+    "tiers": [
+      "standard"
+    ],
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      }
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## List a node's certificates
+
+`GET /api/v1/admin/nodes/{nodeID}/certificates`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminListNodeCertificates` |
+
+Permission: `nodes:read`. Newest first, at most 100.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/certificates" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node's client certificates.
+
+```json
+{
+  "data": [
+    {
+      "id": "01935034-849d-7e3b-86fb-9be9dd9c87a5",
+      "serial": "5f2c9a1e7b3d4c6f8a01",
+      "fingerprint_sha256": "3f1a9c0e6b2d4f8a7c5e1b0d9f2a6c4e8b7d1f3a5c9e0b2d4f6a8c1e3b5d7f9a",
+      "issuer": "CN=RouteVPN Node Issuing CA,O=RouteVPN",
+      "not_before": "2026-12-11T09:30:00Z",
+      "not_after": "2027-01-10T09:30:00Z",
+      "issued_via": "enrolment",
+      "status": "active",
+      "created_at": "2026-12-11T09:30:00Z",
+      "revoked_at": null,
+      "revoked_reason": "admin",
+      "revoked_by": null
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Revoke a node certificate
+
+`POST /api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:enrol` |
+| Operation ID | `adminRevokeNodeCertificate` |
+
+Permission: `nodes:enrol`. The node gateway refuses the certificate
+from the next call on, including on open connections. Revoking twice
+returns the certificate unchanged. No request body. After a key
+compromise, also disable the node and re-enrol it.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+| `certificateID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/certificates/01930359-1a86-7f4c-8eed-89c9554c120d/revoke" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The certificate.
+
+```json
+{
+  "data": {
+    "id": "01935034-849d-7e3b-86fb-9be9dd9c87a5",
+    "serial": "5f2c9a1e7b3d4c6f8a01",
+    "fingerprint_sha256": "3f1a9c0e6b2d4f8a7c5e1b0d9f2a6c4e8b7d1f3a5c9e0b2d4f6a8c1e3b5d7f9a",
+    "issuer": "CN=RouteVPN Node Issuing CA,O=RouteVPN",
+    "not_before": "2026-12-11T09:30:00Z",
+    "not_after": "2027-01-10T09:30:00Z",
+    "issued_via": "enrolment",
+    "status": "active",
+    "created_at": "2026-12-11T09:30:00Z",
+    "revoked_at": null,
+    "revoked_reason": "admin",
+    "revoked_by": null
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Recent heartbeats of a node
+
+`GET /api/v1/admin/nodes/{nodeID}/heartbeats`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminListNodeHeartbeats` |
+
+Permission: `nodes:read`. Newest first. Heartbeats are kept for 7 days.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `limit` | query | integer | no |  |
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/heartbeats" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): Heartbeat samples.
+
+```json
+{
+  "data": [
+    {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## A node's tunnel address pool
+
+`GET /api/v1/admin/nodes/{nodeID}/ip-pool`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminGetNodeIPPool` |
+
+Permission: `nodes:read`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/ip-pool" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The pool and its usage.
+
+```json
+{
+  "data": {
+    "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "engine_id": "awg0",
+    "cidr": "10.64.0.0/24",
+    "family": 4,
+    "server_address": "10.64.0.1",
+    "size": 65534,
+    "live": 1,
+    "quarantined": 1,
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Set a node's tunnel address pool
+
+`PUT /api/v1/admin/nodes/{nodeID}/ip-pool`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminSetNodeIPPool` |
+
+Permission: `nodes:write`. Creates or changes the IPv4 pool of the
+node's `default` engine (as
+`PUT /admin/nodes/{nodeID}/engines/default/ip-pools/ipv4`): only while no
+live connection uses it. The prefix must be a private range (10/8,
+172.16/12, 192.168/16, 100.64/10), /16 to /29, must not overlap the
+node's other pools, and must match the engine's tunnel subnet; its
+first host is the engine's own address.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cidr` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/ip-pool" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "cidr": "10.8.0.0/22"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The pool and its usage.
+
+```json
+{
+  "data": {
+    "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "engine_id": "awg0",
+    "cidr": "10.64.0.0/24",
+    "family": 4,
+    "server_address": "10.64.0.1",
+    "size": 65534,
+    "live": 1,
+    "quarantined": 1,
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## All tunnel address pools of a node
+
+`GET /api/v1/admin/nodes/{nodeID}/ip-pools`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminListNodeIPPools` |
+
+Permission: `nodes:read`. One pool per engine and address family, with usage.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/ip-pools" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The pools, by engine and family.
+
+```json
+{
+  "data": [
+    {
+      "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+      "engine_id": "awg0",
+      "cidr": "10.64.0.0/24",
+      "family": 4,
+      "server_address": "10.64.0.1",
+      "size": 65534,
+      "live": 1,
+      "quarantined": 1,
+      "created_at": "2026-12-11T09:30:00Z",
+      "updated_at": "2026-12-11T09:30:00Z"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Set an engine's tunnel address pool
+
+`PUT /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminSetEngineIPPool` |
+
+Permission: `nodes:write`. Creates or changes one pool of an engine,
+only while no live connection uses it. IPv4: a private range /16 to
+/29. IPv6: inside `fd00::/8` (unique local addresses), /64 to /120;
+with an IPv6 pool equal to the engine's reported IPv6 subnet, new
+connections get an IPv6 address too. The prefix must match the
+family, must not overlap the node's other pools, and should equal
+the engine's subnet (otherwise the engine gets no new peers). The
+first host is the engine's own address.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+| `engineID` | path | string | yes | The engine ID the Agent reports (`default` for a single engine). |
+| `family` | path | enum: `ipv4`, `ipv6` | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cidr` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/engines/awg0/ip-pools/ipv4" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "cidr": "fd86:ea04:1115::/64"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The pool and its usage.
+
+```json
+{
+  "data": {
+    "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "engine_id": "awg0",
+    "cidr": "10.64.0.0/24",
+    "family": 4,
+    "server_address": "10.64.0.1",
+    "size": 65534,
+    "live": 1,
+    "quarantined": 1,
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Remove an engine's tunnel address pool
+
+`DELETE /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminDeleteEngineIPPool` |
+
+Permission: `nodes:write`. Only while no live connection uses it.
+Removing the IPv6 pool turns IPv6 off for the engine's new
+connections; finished connections keep their addresses as history.
+An IPv4 pool that earlier connections used cannot be removed (`409`);
+change its prefix instead.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+| `engineID` | path | string | yes | The engine ID the Agent reports (`default` for a single engine). |
+| `family` | path | enum: `ipv4`, `ipv6` | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X DELETE "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/engines/awg0/ip-pools/ipv4" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`204 No Content`: Removed. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Reconcile a node now
+
+`POST /api/v1/admin/nodes/{nodeID}/reconcile`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminReconcileNode` |
+
+Permission: `nodes:write`. Queues a full reconciliation of the node's peers (also runs every 15 minutes). No request body.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/reconcile" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Queued.
+
+```json
+{
+  "data": {
+    "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "queued": false
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

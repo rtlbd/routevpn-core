@@ -1014,7 +1014,7 @@ paths:
               additionalProperties: false
               required: [name]
               properties:
-                name: { type: string, pattern: "^[a-z][a-z0-9_-]{1,49}$" }
+                name: { type: string, pattern: "^[a-z][a-z0-9_-]{1,49}$", examples: [support_lead] }
                 description: { type: string, maxLength: 200 }
                 permissions:
                   type: array
@@ -6348,17 +6348,19 @@ components:
       required: [node, ipv4_pool, token, expires_at, command]
       properties:
         node: { $ref: "#/components/schemas/Node" }
-        ipv4_pool: { type: string, description: "The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet." }
+        ipv4_pool: { type: string, description: "The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet.", examples: ["10.65.0.0/16"] }
         token:
           type: string
           pattern: "^rvn_enrol_[A-Za-z0-9_-]{43}$"
           description: The node's enrolment token (single use, one hour). Secret; shown only here.
+          examples: ["rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"]
         expires_at: { type: string, format: date-time }
         command:
           type: string
           description: |
             The command to run on the new server (root, Linux with systemd, amd64 or
             arm64): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
+          examples: ["curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"]
     NodeEngine:
       type: object
       additionalProperties: false
@@ -6380,6 +6382,7 @@ components:
         params:
           type: array
           description: Client-relevant engine parameters in configuration-file order.
+          examples: [[{ key: Jc, value: "4" }, { key: Jmin, value: "40" }, { key: Jmax, value: "70" }, { key: S1, value: "52" }, { key: S2, value: "88" }, { key: H1, value: "1418453081" }, { key: H2, value: "2063118270" }, { key: H3, value: "947662530" }, { key: H4, value: "1730015821" }]]
           items:
             type: object
             additionalProperties: false
@@ -6408,6 +6411,7 @@ components:
           type: string
           pattern: "^rvn_enrol_[A-Za-z0-9_-]{43}$"
           description: Secret. Give it to the node's Agent only; it is never shown again.
+          examples: ["rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"]
         expires_at: { type: string, format: date-time }
     NodeCertificate:
       type: object
@@ -6445,11 +6449,12 @@ components:
           type: string
           description: The interface addresses, comma-separated (IPv4 first, then IPv6 on a dual-stack server).
           example: "10.8.0.2/32, fd86:ea04:1115::2/128"
-        dns: { type: array, items: { type: string } }
-        mtu: { type: integer }
+        dns: { type: array, items: { type: string }, examples: [["1.1.1.1", "1.0.0.1"]] }
+        mtu: { type: integer, examples: [1280] }
         obfuscation:
           type: array
           description: AmneziaWG obfuscation parameters of the server, in configuration-file order.
+          examples: [[{ key: Jc, value: "4" }, { key: Jmin, value: "40" }, { key: Jmax, value: "70" }, { key: S1, value: "52" }, { key: S2, value: "88" }, { key: H1, value: "1418453081" }, { key: H2, value: "2063118270" }, { key: H3, value: "947662530" }, { key: H4, value: "1730015821" }]]
           items:
             type: object
             additionalProperties: false
@@ -6459,9 +6464,12 @@ components:
               value: { type: string }
         server_public_key: { type: string, description: The server's public key (standard base64). }
         endpoint: { type: string, example: "sg-1.vpn.example.net:51820" }
-        allowed_ips: { type: array, items: { type: string } }
-        persistent_keepalive: { type: integer }
-        text: { type: string, description: The same configuration as an AmneziaWG/wg-quick file without the PrivateKey line. }
+        allowed_ips: { type: array, items: { type: string }, examples: [["0.0.0.0/0", "::/0"]] }
+        persistent_keepalive: { type: integer, examples: [25] }
+        text:
+          type: string
+          description: The same configuration as an AmneziaWG/wg-quick file without the PrivateKey line.
+          examples: ["[Interface]\nAddress = 10.8.0.2/32, fd86:ea04:1115::2/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 52\nS2 = 88\nH1 = 1418453081\nH2 = 2063118270\nH3 = 947662530\nH4 = 1730015821\n\n[Peer]\nPublicKey = gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=\nEndpoint = sg-1.vpn.example.net:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"]
     VPNConnection:
       type: object
       additionalProperties: false
@@ -6558,7 +6566,7 @@ components:
       properties:
         event: { type: string, enum: [requested, activated, revoke_requested, revoked, failed, command_failed, reconciled] }
         from_status: { type: [string, "null"] }
-        to_status: { type: string }
+        to_status: { type: string, examples: [provisioning] }
         generation: { type: integer }
         detail: { type: [string, "null"] }
         created_at: { type: string, format: date-time }

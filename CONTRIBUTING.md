@@ -95,7 +95,7 @@ skipped integration tests as skipped.
 | Any Go code | `make fmt-check vet`, `make golangci-lint`, `make test-race` |
 | Database access, services, handlers | `make test-integration` (PostgreSQL + Valkey through Docker) |
 | A migration | `make migrate-validate`, and the integration tests that use the tables |
-| `api/openapi/openapi.yaml` | `make openapi-sync`, then `cd web && npm run gen:api`, then `npm run check:api` |
+| `api/openapi/openapi.yaml` | `make openapi-sync` and `make api-docs`, then `cd web && npm run gen:api`, then `npm run check:api` |
 | `api/proto` | `make proto`, then `make proto-check` |
 | The dashboard (`web/`) | `cd web && npm run lint && npm run typecheck && npm test && npm run build && npm run check:api` |
 | HTTP behaviour, auth flows, the dashboard's flows | `make up`, then `make e2e …` and `cd web && npm run e2e` |

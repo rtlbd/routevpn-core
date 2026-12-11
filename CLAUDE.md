@@ -80,7 +80,8 @@ in `web/src/styles.css`. Every string goes in `i18n/en.ts` **and**
 
 ## 7. API design (skill `api-contract`)
 
-Spec first (`api/openapi/openapi.yaml`, then `make openapi-sync`);
+Spec first (`api/openapi/openapi.yaml`, then `make openapi-sync` and
+`make api-docs`, which regenerates `docs/api/reference/`);
 `TestOpenAPICoversRoutes` keeps router and spec equal. Envelope and error
 model per ADR-0010; strict JSON (unknown fields → 422); money as
 `amount_minor` + `currency`. v1 is additive only. Admin routes are declared

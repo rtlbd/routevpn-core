@@ -10,7 +10,9 @@ paths:
   copy made by `make openapi-sync`; never edit the copy.
 - v1 is additive. Breaking changes need `/api/v2` and explicit approval.
 - After a change:
-  1. run `make openapi-sync`;
+  1. run `make openapi-sync` and `make api-docs` (regenerates
+     `docs/api/reference/`; give new fields `examples` in the spec when
+     the generated value would be meaningless);
   2. run `go test ./internal/app/api/...` (route coverage and error-code
      catalogue);
   3. run `cd web && npm run gen:api`, and commit `web/src/api/schema.d.ts`.
