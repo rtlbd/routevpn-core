@@ -1,3 +1,4 @@
+import { regionName } from "@/lib/format";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
 import { useEffect, useRef, useState } from "react";
@@ -121,14 +122,6 @@ export function ConfigFlow({
       </div>
     </div>
   );
-}
-
-export function regionName(country: string): string {
-  try {
-    return new Intl.DisplayNames([document.documentElement.lang === "bn" ? "bn" : "en"], { type: "region" }).of(country.toUpperCase()) ?? country;
-  } catch {
-    return country;
-  }
 }
 
 function ConfigReady({ conf, onDone }: { conf: { text: string; name: string }; onDone: () => void }) {

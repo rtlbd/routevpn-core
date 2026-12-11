@@ -1,10 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
-import { dateTime, relative } from "@/lib/format";
+import { dateTime, regionName, relative } from "@/lib/format";
 import { Badge, Button, Copy, DataTable, Empty, PageHeader, Panel, useToast } from "@/ui";
 import { Status } from "../status";
-import { regionName } from "./ConfigFlow";
 
 export default function Servers() {
   const { t } = useTranslation();

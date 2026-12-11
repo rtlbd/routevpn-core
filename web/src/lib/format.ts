@@ -64,3 +64,12 @@ export function daysUntil(iso: string, now = Date.now()): number {
 
 /** First 8 characters of a UUID, for display next to a copy button. */
 export const shortId = (id: string) => id.slice(0, 8);
+
+/** A country's name from its ISO 3166 code, in the page's language (Bangla or English). */
+export function regionName(country: string): string {
+  try {
+    return new Intl.DisplayNames([document.documentElement.lang === "bn" ? "bn" : "en"], { type: "region" }).of(country.toUpperCase()) ?? country;
+  } catch {
+    return country;
+  }
+}

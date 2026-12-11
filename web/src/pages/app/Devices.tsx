@@ -4,10 +4,10 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
-import { dateTime, relative } from "@/lib/format";
+import { dateTime, regionName, relative } from "@/lib/format";
 import { Button, Checkbox, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, useToast } from "@/ui";
 import { Status } from "../status";
-import { ConfigFlow, regionName } from "./ConfigFlow";
+import { ConfigFlow } from "./ConfigFlow";
 import { useCurrent } from "./Overview";
 
 type Device = Schemas["Device"];
