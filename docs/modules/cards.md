@@ -126,7 +126,11 @@ active reseller with 2FA). It revokes the card account's devices
 (`card_reset`; their peers are removed from the nodes), ends its sessions
 (`card_reset`), sets `rebind_allowed_at` and increments `reset_count`. Rate
 limit: 60 per hour per caller. An unused, unknown or foreign card is `404`; a
-card an e-mail account redeemed is `409`.
+card an e-mail account redeemed is `409`; so is a card whose subscription is
+not current (ended or suspended): the reset would sign the card account out
+of its only device, and it could neither register a new one nor sign in to
+redeem a renewal. Such a card is left as it is; the customer renews on the
+device they have, or activates a new card.
 
 ## Dashboard
 
@@ -142,7 +146,13 @@ creation response:
   has the RouteVPN mark, the plan's duration and name, the number inside a
   framed area to be covered with a scratch-off label, how to activate, the
   batch name and a serial.
-- **CSV:** `Card Number, Batch Name, Plan, Plan Duration (Days), Status`.
+- **CSV:** `Card Number, Batch Name, Plan, Plan Duration (Days), Status,
+  Serial`. The number is written as a text formula (`="012345678901"`), so
+  Excel, LibreOffice and Google Sheets keep all 12 digits and a leading
+  zero; a program reading the file takes the digits between the quotes. A
+  name cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return
+  gets a leading `'`, so a spreadsheet shows it as text instead of running
+  it as a formula.
 
 ## Audit and metrics
 

@@ -251,13 +251,32 @@ func (s *Service) VerifyLoginCode(ctx context.Context, email, code string) (*Tok
 	return pair, nil
 }
 
+// createInSavepoint creates the account for a new address inside a
+// savepoint. A concurrent sign-in can create the same address first; the
+// unique violation then aborts only the savepoint, and tx (which has
+// already used up the code) can still commit.
+func createInSavepoint(ctx context.Context, tx pgx.Tx, email string) (*users.User, error) {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u, err := users.Create(ctx, sp, email, users.NoPassword)
+	if err != nil {
+		if rerr := sp.Rollback(ctx); rerr != nil {
+			return nil, rerr
+		}
+		return nil, err
+	}
+	return u, sp.Commit(ctx)
+}
+
 // codeAccount returns the account a verified code signs in to, creating
 // it for a new address, or nil when the account may not use codes (it
 // became privileged or was suspended after the code was sent).
 func (s *Service) codeAccount(ctx context.Context, tx pgx.Tx, email string) (*users.User, error) {
 	u, err := users.GetByEmail(ctx, tx, email)
 	if errors.Is(err, users.ErrNotFound) {
-		u, err = users.Create(ctx, tx, email, users.NoPassword)
+		u, err = createInSavepoint(ctx, tx, email)
 		if errors.Is(err, users.ErrEmailTaken) {
 			return nil, nil // created concurrently; the user asks for a new code
 		}

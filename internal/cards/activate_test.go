@@ -469,3 +469,115 @@ func TestExportUnused(t *testing.T) {
 		t.Fatalf("another reseller's batch: %v, want ErrNotFound", err)
 	}
 }
+
+// lapse ends the subscription a card started, as if its term ran out.
+func (f *fixture) lapse(subID uuid.UUID) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(context.Background(), `UPDATE subscriptions
+		SET starts_at = now() - interval '40 days', ends_at = now() - interval '1 minute' WHERE id = $1`, subID); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestResetRefusedWhenTheTermEnded(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.lapse(a.Subscription.ID)
+	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); !errors.Is(err, cards.ErrCardLapsed) {
+		t.Fatalf("reset of a lapsed card: %v, want ErrCardLapsed", err)
+	}
+	// Nothing changed: the device and its session are kept, so the card
+	// account can still sign in and redeem a renewal card.
+	d, err := f.devices.AdminGet(context.Background(), f.boss, a.Device.ID)
+	if err != nil || d.Status != devices.StatusActive {
+		t.Fatalf("device after a refused reset %+v %v", d, err)
+	}
+	if _, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken); err != nil {
+		t.Fatalf("session after a refused reset: %v", err)
+	}
+	var resets int
+	var pending bool
+	if err := f.pool.QueryRow(context.Background(), `SELECT reset_count, rebind_allowed_at IS NOT NULL FROM cards WHERE id = $1`,
+		a.CardID).Scan(&resets, &pending); err != nil || resets != 0 || pending {
+		t.Fatalf("card after a refused reset: resets %d pending %v %v", resets, pending, err)
+	}
+	// A suspended subscription is not current either.
+	if _, err := f.pool.Exec(context.Background(), `UPDATE subscriptions SET status = 'suspended', suspended_at = now(),
+		suspend_reason = 'test', starts_at = now() - interval '1 day', ends_at = now() + interval '29 days' WHERE id = $1`,
+		a.Subscription.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); !errors.Is(err, cards.ErrCardLapsed) {
+		t.Fatalf("reset with a suspended subscription: %v, want ErrCardLapsed", err)
+	}
+}
+
+func TestRebindAfterTheTermEnded(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(1)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); err != nil {
+		t.Fatal(err)
+	}
+	// The term ends before the card is activated on the new phone.
+	f.lapse(a.Subscription.ID)
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, devices.ErrSubscriptionRequired) {
+		t.Fatalf("rebind of a lapsed card: %v, want ErrSubscriptionRequired", err)
+	}
+	var active int
+	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`,
+		a.UserID).Scan(&active); err != nil || active != 0 {
+		t.Fatalf("active devices %d %v", active, err)
+	}
+}
+
+func TestActivatedCardsOfARemovedBatchStayListed(t *testing.T) {
+	f := newFixture(t)
+	b, numbers := f.batch(2)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RemoveBatch(context.Background(), f.boss, b.ID, "batch withdrawn"); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(cs []*cards.Card) map[uuid.UUID]cards.Status {
+		m := map[uuid.UUID]cards.Status{}
+		for _, c := range cs {
+			m[c.ID] = c.Status
+		}
+		return m
+	}
+	// Every state, no batch: the activated card is found, the unused one is not.
+	all, err := f.svc.ListCards(context.Background(), f.pool, cards.CardFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ids(all)
+	if got[a.CardID] != cards.Active || len(got) != 1 {
+		t.Fatalf("list of every state: %v", got)
+	}
+	// By the last four digits, as support searches.
+	byHint, err := f.svc.ListCards(context.Background(), f.pool, cards.CardFilter{Query: numbers[0][8:]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids(byHint)[a.CardID] != cards.Active {
+		t.Fatalf("search by last digits: %v", ids(byHint))
+	}
+	// The unused card is listed as removed when asked for.
+	removed, err := f.svc.ListCards(context.Background(), f.pool, cards.CardFilter{Status: cards.Removed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := ids(removed); len(r) != 1 || r[a.CardID] != "" {
+		t.Fatalf("removed cards: %v", r)
+	}
+}

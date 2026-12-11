@@ -263,6 +263,8 @@ func apiError(err error) error {
 		return httpx.ErrNotFound()
 	case errors.Is(err, cards.ErrCardNotBound):
 		return conflict("the card was redeemed by an e-mail account as a renewal; no device is bound to it")
+	case errors.Is(err, cards.ErrCardLapsed):
+		return conflict("the card's subscription has ended or is suspended, so it cannot be moved to a new device")
 
 	case errors.Is(err, reseller.ErrNotReseller):
 		return forbidden("this account is not a reseller")

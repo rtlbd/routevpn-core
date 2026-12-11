@@ -1,9 +1,12 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/platform/mail"
@@ -178,5 +181,34 @@ func TestLoginCodeInputChecks(t *testing.T) {
 	}
 	if !limited {
 		t.Fatal("6 code requests for one address in an hour were not limited")
+	}
+}
+
+// Two first sign-ins for the same new address can both find no account;
+// the second one's insert then fails. The failure must not abort the
+// transaction that used up its code: it is answered "ask for a new code"
+// and the code stays used.
+func TestLoginCodeAccountCreatedConcurrently(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	const email = "race@example.com"
+	if _, err := users.Create(ctx, e.pool, email, users.NoPassword); err != nil {
+		t.Fatal(err)
+	}
+	err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+		if _, err := createInSavepoint(ctx, tx, email); !errors.Is(err, users.ErrEmailTaken) {
+			t.Fatalf("second create: %v, want ErrEmailTaken", err)
+		}
+		// The transaction is still usable after the unique violation
+		// (without the savepoint: "current transaction is aborted").
+		var n int
+		return tx.QueryRow(ctx, `SELECT count(*) FROM users WHERE email = $1`, email).Scan(&n)
+	})
+	if err != nil {
+		t.Fatalf("transaction after a concurrent create: %v", err)
+	}
+	var count int
+	if err := e.pool.QueryRow(ctx, `SELECT count(*) FROM users WHERE email = $1`, email).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("accounts for %s: %d %v", email, count, err)
 	}
 }

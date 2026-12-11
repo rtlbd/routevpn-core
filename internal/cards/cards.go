@@ -70,6 +70,11 @@ var (
 	// ErrCardNotBound is returned by a reset for a card an e-mail account
 	// redeemed as a renewal: no device is bound to it.
 	ErrCardNotBound = errors.New("cards: the card was redeemed by an e-mail account and is not bound to a device")
+	// ErrCardLapsed is returned by a reset when the card's subscription is
+	// not current (ended or suspended): the new device could not be
+	// registered, and the card account, which has no other way to sign in,
+	// would be locked out of renewing.
+	ErrCardLapsed   = errors.New("cards: the card's subscription is not current")
 	ErrNotFound     = errors.New("cards: batch not found")
 	ErrForbidden    = errors.New("cards: forbidden")
 	ErrPlanArchived = errors.New("cards: the plan is archived")
@@ -194,6 +199,8 @@ type Stats struct {
 type DeviceBinder interface {
 	RegisterTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in devices.Input) (*devices.Device, error)
 	RevokeAllTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string, by *uuid.UUID) (int, error)
+	// Counted updates the device metric after the transaction commits.
+	Counted(event string, n int)
 }
 
 // Sessions signs card accounts in and out inside a transaction
@@ -601,8 +608,10 @@ func scanCard(row pgx.Row) (*Card, error) {
 	return &c, err
 }
 
-// ListCards returns cards. Cards of removed batches are listed only when
-// asked for by status or batch.
+// ListCards returns cards. Cards of removed batches that were never
+// activated are listed only when asked for by status or batch; activated
+// ones (active or expired) stay listed, so support can still find a
+// customer's card.
 func (s *Service) ListCards(ctx context.Context, db database.DBTX, f CardFilter) ([]*Card, error) {
 	if f.Status != "" && !ValidStatus(f.Status) {
 		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be not_active, active, expired, suspended or removed"}}}
@@ -614,7 +623,7 @@ func (s *Service) ListCards(ctx context.Context, db database.DBTX, f CardFilter)
 		args = append(args, f.BatchID)
 		q += fmt.Sprintf(` AND c.batch_id = $%d`, len(args))
 	} else if f.Status != Removed {
-		q += ` AND b.removed_at IS NULL`
+		q += ` AND (b.removed_at IS NULL OR c.status = 'redeemed')`
 	}
 	if f.Status != "" {
 		args = append(args, string(f.Status))

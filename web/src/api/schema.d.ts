@@ -2522,7 +2522,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerResetCard"];
@@ -2547,7 +2547,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerResetCardByID"];
@@ -2916,7 +2916,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller.
          */
         post: operations["adminResetCard"];
@@ -2941,7 +2941,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller.
          */
         post: operations["adminResetCardByID"];

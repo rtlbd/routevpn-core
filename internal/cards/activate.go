@@ -109,6 +109,7 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	if err != nil {
 		return nil, err
 	}
+	s.devices.Counted("registered", 1)
 	if out.Rebound {
 		s.events.WithLabelValues("rebound").Inc()
 	} else {
@@ -174,6 +175,8 @@ func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUI
 	if u.Kind != users.KindCard || u.Status != users.StatusActive {
 		return nil, ErrInvalidCard
 	}
+	// A term that ended after the reset gives ErrSubscriptionRequired here
+	// (documented: the customer activates a new card).
 	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
 	if err != nil {
 		return nil, err
@@ -343,6 +346,16 @@ func (s *Service) reset(ctx context.Context, actorID, resellerID uuid.UUID, wher
 		if u.Status == users.StatusDeleted {
 			return ErrCardNotFound
 		}
+		// Only a card whose term is current can be moved to a new device:
+		// the reset ends every session, and a lapsed card account could
+		// neither register the new device nor sign in to renew.
+		sub, err := subscriptions.ActiveForUpdate(ctx, tx, u.ID)
+		if err != nil {
+			return err
+		}
+		if sub == nil {
+			return ErrCardLapsed
+		}
 		n, err := s.devices.RevokeAllTx(ctx, tx, u.ID, reasonCardReset, &actorID)
 		if err != nil {
 			return err
@@ -366,6 +379,7 @@ func (s *Service) reset(ctx context.Context, actorID, resellerID uuid.UUID, wher
 	if err != nil {
 		return nil, err
 	}
+	s.devices.Counted("revoked", out.DevicesRevoked)
 	s.events.WithLabelValues("reset").Inc()
 	return out, nil
 }

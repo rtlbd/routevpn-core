@@ -2329,7 +2329,9 @@ of the name.
 Errors: `422 invalid_card` (any unusable number), `409 card_in_use` (bound
 to another device), `409 insufficient_balance`, `404` (unknown batch or a
 card outside the caller's batches), `409 conflict` (batch state, a card an
-e-mail account redeemed).
+e-mail account redeemed, a reset of a card whose subscription is not
+current). The CSV export writes each number as `="012345678901"` so that
+spreadsheets keep it as 12-digit text.
 
 ## Phase 8 — engines, IPv6 and tiers
 

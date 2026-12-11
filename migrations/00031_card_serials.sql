@@ -5,8 +5,10 @@
 --
 -- * cards.serial: the card's place in its batch, from 1, printed on the
 --   card ("#00042") and shown in the card manager. Existing cards are
---   numbered in the order they were created (UUIDv7), which is the order of
---   the export they were shown in.
+--   numbered in ID order. Cards made by the card manager have UUIDv7 IDs,
+--   so for them that is the order they were created and exported in;
+--   older rows from the vouchers table (UUIDv4, migration 00016) are
+--   numbered in no particular order.
 -- * cards.code_sealed: the number sealed with AES-256-GCM under a key
 --   derived from the server secret (the card's ID is the additional data),
 --   so the unused cards of a batch can be exported again. Cards made before

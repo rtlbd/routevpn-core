@@ -3556,7 +3556,7 @@ paths:
         the card account's devices are revoked (their peers are removed), its
         sessions end, and the card can be activated once more on a new
         device, keeping the account and its subscription. An unused card is
-        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
         limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
       requestBody:
         required: true
@@ -3601,7 +3601,7 @@ paths:
         the card account's devices are revoked (their peers are removed), its
         sessions end, and the card can be activated once more on a new
         device, keeping the account and its subscription. An unused card is
-        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
         limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
       parameters:
         - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
@@ -4238,7 +4238,7 @@ paths:
         the card account's devices are revoked (their peers are removed), its
         sessions end, and the card can be activated once more on a new
         device, keeping the account and its subscription. An unused card is
-        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
         limit: 60 per hour per caller.
       requestBody:
         required: true
@@ -4283,7 +4283,7 @@ paths:
         the card account's devices are revoked (their peers are removed), its
         sessions end, and the card can be activated once more on a new
         device, keeping the account and its subscription. An unused card is
-        `404`; a card an e-mail account redeemed as a renewal is `409`. Rate
+        `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
         limit: 60 per hour per caller.
       parameters:
         - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
