@@ -170,6 +170,11 @@ test("staff generate, approve, export, export again, suspend and remove a batch 
   await row.getByRole("button", { name: "Remove" }).click();
   await page.getByLabel("Reason").fill("e2e cleanup");
   await page.getByRole("dialog").getByRole("button", { name: "Remove batch" }).click();
+  // The dialog stays open until the removal succeeds, and while it is open the
+  // table is aria-hidden: a row check would pass at once, and a filter change
+  // could fetch the removed list before the removal is committed. Wait for the
+  // dialog to close first.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("row").filter({ hasText: name })).toHaveCount(0);
   await page.getByLabel("Status", { exact: true }).selectOption("removed");
   await expect(page.getByRole("row").filter({ hasText: name })).toContainText("Removed");
