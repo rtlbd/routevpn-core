@@ -128,6 +128,10 @@ var (
 	ErrForbidden           = errors.New("nodes: forbidden")
 	ErrNotEnrolled         = errors.New("nodes: the node has not completed enrolment")
 	ErrCertificateNotFound = errors.New("nodes: certificate not found")
+	// ErrDecommissioned refuses changes to a decommissioned node.
+	ErrDecommissioned = errors.New("nodes: the node is decommissioned")
+	// ErrStillEnabled refuses to decommission an enabled node.
+	ErrStillEnabled = errors.New("nodes: an enabled node cannot be decommissioned")
 )
 
 // Node is a VPN server in the fleet with its live status.
@@ -154,6 +158,11 @@ type Node struct {
 	// Changing the node's administrative state by hand clears it.
 	AutoEnable bool
 	Status     Status
+	// DecommissionedAt is set once the node was retired for good
+	// (Decommission); DecommissionedBy and DecommissionReason with it.
+	DecommissionedAt   *time.Time
+	DecommissionedBy   *uuid.UUID
+	DecommissionReason *string
 	// Latest is the most recent heartbeat sample (nil before the first).
 	Latest *HeartbeatSample
 	// Tiers are the plan tiers the node serves (subscriptions of other
@@ -282,7 +291,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",
@@ -482,7 +491,8 @@ const nodeColumns = `
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds,
 	n.tiers,
-	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at`
+	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
+	n.decommissioned_at, n.decommissioned_by, n.decommission_reason`
 
 const nodeFrom = `
 	FROM vpn_nodes n
@@ -520,7 +530,8 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Status.Probe.Failures,
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime,
 		&n.Tiers,
-		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn)
+		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
+		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason)
 	if err != nil {
 		return nil, err
 	}
@@ -613,11 +624,14 @@ type prefixRow struct {
 
 func (r prefixRow) Scan(dest ...any) error { return r.rows.Scan(append([]any{r.nodeID}, dest...)...) }
 
-// Filter narrows AdminList. Zero values match everything.
+// Filter narrows AdminList. Zero values match every node that is not
+// decommissioned.
 type Filter struct {
 	AdminState AdminState
 	Health     Health
 	RegionCode string
+	// IncludeDecommissioned also lists decommissioned nodes.
+	IncludeDecommissioned bool
 }
 
 // AdminList returns nodes ordered by name (at most 1000; fleets are small).
@@ -641,8 +655,8 @@ func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, f Fil
 		return nil, err
 	}
 	q := `SELECT ` + nodeColumns + nodeFrom + ` WHERE ($1 = '' OR n.admin_state = $1) AND ($2 = '' OR s.health = $2)
-		AND ($3 = '' OR n.region_code = $3) ORDER BY n.name LIMIT ` + fmt.Sprint(maxListed)
-	rows, err := s.pool.Query(ctx, q, string(f.AdminState), string(f.Health), f.RegionCode)
+		AND ($3 = '' OR n.region_code = $3) AND ($4 OR n.decommissioned_at IS NULL) ORDER BY n.name LIMIT ` + fmt.Sprint(maxListed)
+	rows, err := s.pool.Query(ctx, q, string(f.AdminState), string(f.Health), f.RegionCode, f.IncludeDecommissioned)
 	if err != nil {
 		return nil, err
 	}
@@ -801,8 +815,12 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 	}
 	var out *Node
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := get(ctx, tx, id, true); err != nil {
+		cur, err := get(ctx, tx, id, true)
+		if err != nil {
 			return err
+		}
+		if cur.DecommissionedAt != nil {
+			return ErrDecommissioned
 		}
 		if len(sets) > 0 {
 			q := "UPDATE vpn_nodes SET " + strings.Join(sets, ", ") + " WHERE id = $1"
@@ -810,7 +828,6 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 				return mapNameTaken(err)
 			}
 		}
-		var err error
 		if out, err = get(ctx, tx, id, false); err != nil {
 			return err
 		}
@@ -842,6 +859,9 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 		cur, err := get(ctx, tx, id, true)
 		if err != nil {
 			return err
+		}
+		if cur.DecommissionedAt != nil {
+			return ErrDecommissioned
 		}
 		if cur.AdminState == state && !cur.AutoEnable {
 			out = cur

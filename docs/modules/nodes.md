@@ -25,7 +25,10 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 | `vpn_node_certificates` | Every issued client certificate: serial, SHA-256 fingerprint (identity lookup), SPKI fingerprint (unique: a key is used once), validity, revocation |
 | `vpn_node_heartbeats` | Heartbeat samples (engine status, CPU, memory, throughput, active peers, uptime), kept 7 days |
 
-Nodes are never deleted (no endpoint); disable them instead.
+Nodes are never deleted: peers, sessions, the usage ledger and the audit
+log refer to them. A node that will not come back is
+[decommissioned](#decommissioning) instead (migration 00033:
+`decommissioned_at`, `decommissioned_by`, `decommission_reason`).
 
 **Engine info (Phase 5).** The Agent reports its VPN engine in heartbeats.
 This is stored in `vpn_node_engines`:
@@ -104,7 +107,9 @@ stateDiagram-v2
 | `draining` | No new peers; existing peers stay until they are moved. |
 
 All four may be reached from any other; setting the current state again
-changes nothing. A reason (≤ 500 characters) can be recorded.
+changes nothing. A reason (≤ 500 characters) can be recorded. A
+decommissioned node is `disabled` for good: no state change is accepted
+(`409 conflict`), and a database CHECK keeps it disabled.
 
 **Health** (derived from heartbeats only):
 
@@ -167,14 +172,76 @@ stateDiagram-v2
   in-flight heartbeat. A concurrency test runs heartbeats against
   re-enrolments and edits of the same node.
 
+## Decommissioning
+
+`POST /api/v1/admin/nodes/{id}/decommission` (`Service.Decommission`)
+retires a node that will not come back: the server was destroyed, its
+provider is gone, or it is replaced for good. It needs `nodes:write`
+(route) and `nodes:enrol` (service; it revokes the node's credentials), a
+`reason` (1–500 characters), and a node that is not `enabled`: an operator
+disables it, or puts it into maintenance or draining, first (`409
+conflict` otherwise). In one transaction it:
+
+1. marks the node decommissioned (`decommissioned_at`, `_by`,
+   `decommission_reason`) and `disabled` (the reason also becomes
+   `admin_state_reason`), and clears `auto_enable` and any probe request;
+2. revokes the node's unused enrolment tokens and its active certificates
+   (`revoked_reason: decommissioned`, `revoked_by` the administrator);
+3. marks every live peer of the node `revoked` (`provisioning.RetireNodePeers`).
+   Only the Agent can confirm a removal, and it never will again, so the
+   Core confirms it. Peers that were `provisioning` or `active` go through
+   `revoking` with a new generation and `revoke_reason:
+   node_decommissioned`; peers already `revoking` keep their reason and
+   generation. Each step is a peer event; `applied_generation` is left as
+   the Agent last confirmed it. Open sessions are closed (`peer_revoked`).
+   The addresses are released by the status change, as always (IPAM
+   quarantine; the node gets no peers again anyway);
+4. expires the node's undelivered Agent commands and clears its stream
+   marker, so no worker waits on the node;
+5. records `admin.node_decommissioned` with the reason, the previous
+   state and the counts of peers, certificates, tokens and commands.
+
+Decommissioning a decommissioned node changes nothing and returns it
+(200, no audit entry). Afterwards:
+
+- the node gateway refuses the Agent (`Unauthenticated`, reason
+  `node_decommissioned` in `Authenticate`, besides the revoked
+  certificates); an open `Connect` stream is closed by the 20-second
+  re-check. A known token never enrols it again;
+- the scheduler, the probe, the reconciliation schedule, the health sweep
+  and the `routevpn_nodes` gauge leave it out; `GET /admin/nodes` lists it
+  only with `include_decommissioned=true`; `GET /admin/nodes/{id}` shows
+  it;
+- editing, state changes, enrolment tokens, setup commands and probes are
+  refused (`409 conflict`);
+- the devices whose peers were revoked get a new peer on another eligible
+  node on their next connect, as after any revocation (the client then
+  fetches its new configuration). Nothing moves them before that.
+
+The Core never connects to nodes, so it cannot remove the peers from a
+server that is still running: an operator shuts the server down or
+uninstalls 3x-ui. Until then, clients with their old configuration could
+still connect through it (see
+[known-limitations.md](../roadmap/known-limitations.md)).
+
+Lock order: the node's live peers (ID order), the node row, its token and
+certificate rows, peers created meanwhile, its status row, the audit log.
+Peers come first because `vpn.Connect` locks a device's live peer before
+the node row; a concurrency test runs both at once.
+
+No periodic cleanup is needed for peers left `revoking` on a decommissioned
+node: decommissioning revokes them in the same transaction, and no peer can
+be placed on a node that is not enabled.
+
 ## Admin API
 
 | Endpoint | Permission |
 |---|---|
-| `GET /api/v1/admin/nodes` (`admin_state`, `health`, `region_code`) | `nodes:read` |
+| `GET /api/v1/admin/nodes` (`admin_state`, `health`, `region_code`, `include_decommissioned`) | `nodes:read` |
 | `POST /api/v1/admin/nodes` (Idempotency-Key) | `nodes:write` |
 | `GET`, `PATCH /api/v1/admin/nodes/{id}` | `nodes:read` / `nodes:write` |
 | `POST /api/v1/admin/nodes/{id}/enable` \| `disable` \| `maintenance` \| `drain` (optional `reason`) | `nodes:write` |
+| `POST /api/v1/admin/nodes/{id}/decommission` (`reason` required) | `nodes:write` and `nodes:enrol` |
 | `POST /api/v1/admin/nodes/{id}/enrolment-token` | `nodes:enrol` |
 | `GET /api/v1/admin/nodes/{id}/certificates` | `nodes:read` |
 | `POST /api/v1/admin/nodes/{id}/certificates/{certificateID}/revoke` | `nodes:enrol` |
@@ -277,14 +344,14 @@ Audit: `admin.node_created`, `admin.node_updated`, `admin.node_state_changed`,
 `admin.node_enrolment_token_issued`, `admin.node_certificate_revoked`,
 `nodes.enrolled`, `nodes.enrolment_rejected`, `nodes.certificate_renewed`,
 `nodes.identity_mismatch`, `admin.node_probe_requested`,
-`system.node_auto_enabled`. A setup's `admin.node_created` carries `setup`,
+`system.node_auto_enabled`, `admin.node_decommissioned`. A setup's `admin.node_created` carries `setup`,
 `ipv4_pool` and `auto_enable`; a manual state change that cancels
 auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions are not audited
 (logs and metrics instead).
 
-Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes),
-`routevpn_node_events_total{event}` (including `probe_succeeded`,
-`probe_failed` and `auto_enabled`), `routevpn_node_health_transitions_total{health,reason}`,
+Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes that are not
+decommissioned), `routevpn_node_events_total{event}` (including
+`probe_succeeded`, `probe_failed`, `auto_enabled` and `decommissioned`), `routevpn_node_health_transitions_total{health,reason}`,
 gateway metrics in [monitoring.md](monitoring.md).
 
 ## Tests
@@ -306,6 +373,18 @@ gateway metrics in [monitoring.md](monitoring.md).
   certificates, rate limiting, server certificate reload, process start and
   stop.
 - `internal/app/api/node_integration_test.go`: the admin API end to end.
+- `internal/nodes/decommission_test.go`: decommissioning — authorisation
+  (`nodes:write` without `nodes:enrol` is refused), validation, the
+  enabled-node conflict, peers in every live status revoked with their
+  events and sessions, finished and other nodes' peers untouched,
+  certificates, tokens, commands and the stream marker, authentication and
+  heartbeats refused, pending provisioning jobs doing nothing, the
+  scheduler, list, gauge and sweep exclusions, idempotency, the audit
+  entry, every later change refused (and the database CHECK), and a
+  concurrency test against Connect's peer-then-node locking.
+  `internal/app/api/node_decommission_integration_test.go` covers the
+  endpoint over HTTP (401, 403, 404, 409, 422, idempotency, the list
+  filter, the device placed on another node on its next connect).
 - `internal/nodes/setup_test.go`: setup (defaults, authorization, the
   automatic /16 skipping pools set by hand, concurrent setups), setup tokens
   and install targets, probe targets, retries, auto-enable, requested

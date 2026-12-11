@@ -19,6 +19,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/health"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
@@ -108,6 +110,26 @@ func TestUnknownRoutesReturnErrorEnvelope(t *testing.T) {
 		if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Cache-Control") != "no-store" {
 			t.Errorf("security headers missing on error responses")
 		}
+	}
+}
+
+// TestDecommissionNodeNeedsAuthentication: the decommission endpoint is an
+// admin route (mounted behind authentication, MFA and nodes:write).
+func TestDecommissionNodeNeedsAuthentication(t *testing.T) {
+	h, _ := newTestRouter(t, nil)
+	rec := do(h, http.MethodPost, "/api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/decommission")
+	var env httpx.ErrorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || rec.Code != http.StatusUnauthorized || env.Error.Code != httpx.CodeUnauthenticated {
+		t.Fatalf("unauthenticated decommission: %d %s", rec.Code, rec.Body.String())
+	}
+	var declared bool
+	for _, ar := range v1.AdminRoutes() {
+		if ar.Method == http.MethodPost && ar.Pattern == "/nodes/{nodeID}/decommission" {
+			declared = ar.Permission == admin.PermNodesWrite
+		}
+	}
+	if !declared {
+		t.Fatal("POST /admin/nodes/{nodeID}/decommission must be declared with nodes:write")
 	}
 }
 

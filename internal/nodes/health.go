@@ -21,6 +21,8 @@ func (s *Service) Sweep(ctx context.Context) (int, error) {
 			SELECT node_id, health FROM vpn_node_status
 			WHERE last_heartbeat_at < now() - make_interval(secs => $1)
 			  AND (health <> 'unhealthy' OR consecutive_ok > 0)
+			  -- A decommissioned node is silent for good; its health stays as it was.
+			  AND node_id NOT IN (SELECT id FROM vpn_nodes WHERE decommissioned_at IS NOT NULL)
 			FOR UPDATE SKIP LOCKED
 		)
 		UPDATE vpn_node_status s
@@ -60,7 +62,7 @@ func (s *Service) refreshFleet(ctx context.Context) error {
 	rows, err := s.pool.Query(ctx, `
 		SELECT s.health, n.admin_state, count(*)
 		FROM vpn_nodes n JOIN vpn_node_status s ON s.node_id = n.id
-		WHERE n.enrolment_status = 'enrolled'
+		WHERE n.enrolment_status = 'enrolled' AND n.decommissioned_at IS NULL
 		GROUP BY 1, 2`)
 	if err != nil {
 		return err

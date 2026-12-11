@@ -671,6 +671,16 @@ const en = {
     revokeCert: "Revoke this certificate?",
     revokeCertBody: "The agent loses access to the API at once and must be re-enrolled.",
   },
+  decommission: {
+    action: "Decommission",
+    title: "Decommission {{name}}?",
+    body: "Use this only for a server that is gone for good. Its connections are marked revoked now, without waiting for the server, and its certificates and enrolment token stop working, so its agent can no longer connect. Customers get a connection on another node the next time they connect. The Core does not remove the peers from the server itself: shut it down or uninstall 3x-ui. This cannot be undone.",
+    confirm: "Decommission for good",
+    done: "Node decommissioned",
+    badge: "Decommissioned",
+    since: "Decommissioned {{when}}",
+    enabledHint: "To decommission this node, disable it, or put it into maintenance or draining, first.",
+  },
   nodeSetup: {
     title: "Add node",
     lead: "Fill in where the server is. The Core picks its address range and gives you one command to paste on the server: it installs everything, and the node goes live once a real VPN connection through it works.",

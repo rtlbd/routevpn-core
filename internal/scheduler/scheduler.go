@@ -7,8 +7,8 @@
 // reported (not withdrawn), its IPv4 pool matches its subnet, its IPv6
 // pool (if any) matches its IPv6 subnet, its pools have room, and an engine
 // other than "default" is only used with an Agent that advertises
-// engines.v1. Unhealthy, disabled, maintenance and draining nodes are never
-// selected. Among eligible pairs the device's previous engine is preferred
+// engines.v1. Unhealthy, disabled, maintenance, draining and decommissioned
+// nodes are never selected. Among eligible pairs the device's previous engine is preferred
 // (sticky), then its previous node; otherwise one of the least-loaded
 // pairs is picked at random so that simultaneous connects do not all land
 // on one node. Capacity is re-checked under the node's row lock by Lock,
@@ -58,14 +58,17 @@ var (
 
 // Candidate is what the scheduler knows about one engine of a node.
 type Candidate struct {
-	NodeID          uuid.UUID
-	EngineID        string
-	RegionCode      string
-	CountryCode     string
-	City            string
-	Tiers           []string
-	Enrolled        bool
-	AdminState      string
+	NodeID      uuid.UUID
+	EngineID    string
+	RegionCode  string
+	CountryCode string
+	City        string
+	Tiers       []string
+	Enrolled    bool
+	AdminState  string
+	// Decommissioned nodes are retired for good (they are also disabled; a
+	// database CHECK guarantees it).
+	Decommissioned  bool
 	Health          string
 	StreamFresh     bool
 	HasPeerCommands bool
@@ -128,7 +131,7 @@ type Request struct {
 // is required; this is the single place that decides it.
 func Eligible(c Candidate, r Request) bool {
 	switch {
-	case !c.Enrolled, c.AdminState != "enabled", c.Health != "healthy", !c.StreamFresh, !c.HasPeerCommands:
+	case !c.Enrolled, c.AdminState != "enabled", c.Decommissioned, c.Health != "healthy", !c.StreamFresh, !c.HasPeerCommands:
 		return false
 	case !c.EngineAllowed, !c.HasEngine, !c.SubnetMatches, c.IPv6Mismatch:
 		return false
@@ -219,7 +222,8 @@ func Pick(cands []Candidate, r Request, rnd *rand.Rand) (Placement, error) {
 }
 
 const candidateQuery = `
-	SELECT n.id, e.engine_id, n.region_code, n.country_code, n.city, n.tiers, n.enrolment_status = 'enrolled', n.admin_state, s.health,
+	SELECT n.id, e.engine_id, n.region_code, n.country_code, n.city, n.tiers, n.enrolment_status = 'enrolled', n.admin_state,
+	       n.decommissioned_at IS NOT NULL, s.health,
 	       COALESCE(s.stream_seen_at > now() - make_interval(secs => $1), false),
 	       $2 = ANY(s.capabilities),
 	       e.engine_id = 'default' OR $3 = ANY(s.capabilities),
@@ -244,7 +248,7 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 	for rows.Next() {
 		var c Candidate
 		var p4, p6 *netip.Prefix
-		if err := rows.Scan(&c.NodeID, &c.EngineID, &c.RegionCode, &c.CountryCode, &c.City, &c.Tiers, &c.Enrolled, &c.AdminState, &c.Health,
+		if err := rows.Scan(&c.NodeID, &c.EngineID, &c.RegionCode, &c.CountryCode, &c.City, &c.Tiers, &c.Enrolled, &c.AdminState, &c.Decommissioned, &c.Health,
 			&c.StreamFresh, &c.HasPeerCommands, &c.EngineAllowed, &c.HasEngine, &c.SubnetMatches, &c.DualStack, &c.IPv6Mismatch,
 			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers); err != nil {
 			return nil, err
@@ -265,7 +269,8 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 func Candidates(ctx context.Context, db database.DBTX) ([]Candidate, error) {
 	// Withdrawn engines are never eligible; leaving them out keeps the query
 	// proportional to the engines nodes actually report.
-	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled' AND e.withdrawn_at IS NULL`,
+	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled'
+		AND n.decommissioned_at IS NULL AND e.withdrawn_at IS NULL`,
 		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines)
 	if err != nil {
 		return nil, err

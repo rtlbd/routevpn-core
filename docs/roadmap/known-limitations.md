@@ -220,8 +220,16 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   `revoking`, with their addresses held. Their revoke jobs dead-letter after
   100 attempts (about 50 minutes), which raises the dead-job alert. The
   reconciliation queued when the Agent reconnects completes them. A node
-  that never returns must be cleaned up by hand: there is no node-deletion
-  endpoint yet.
+  that never returns is retired with `POST /admin/nodes/{id}/decommission`
+  ([nodes.md](../modules/nodes.md#decommissioning)), which marks its live
+  peers `revoked` without the Agent's confirmation.
+- **Decommissioning does not touch the server.** The Core never connects
+  to nodes, and decommissioning revokes the node's certificates, so a
+  server that is still running keeps the peers 3x-ui had configured:
+  clients with an old configuration could still connect through it until
+  an operator shuts it down or uninstalls 3x-ui. Its traffic is no longer
+  counted (the Agent cannot report usage). Devices are moved only on
+  their next connect, and need their new configuration then.
 - **Sessions come from the Agent's handshake reports only**, so their
   accuracy depends on the Agent. Byte counters are not stored (usage is a
   later phase).

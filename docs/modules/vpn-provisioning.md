@@ -35,9 +35,15 @@ Peers created before Phase 8 are on engine `default` and IPv4 only.
 | `provisioning` | Created by connect; `EnsurePeer` not yet confirmed by the Agent | `active`, `failed`, `revoking` |
 | `active` | The Agent applied the peer; the client configuration is available | `revoking` |
 | `revoking` | Removal requested; `RevokePeer` not yet confirmed | `revoked` |
-| `revoked` | Removed from the node (final) | — |
+| `revoked` | Removed from the node (final), or the node was decommissioned and the Core confirmed the removal itself | — |
 | `failed` | The Agent rejected the peer, or retries ran out (final) | — |
 
+- **Decommissioned nodes.** `provisioning.RetireNodePeers` (called by
+  `nodes.Service.Decommission`) moves every live peer of a retired node to
+  `revoked` in one transaction, through `revoking` with a new generation
+  and reason `node_decommissioned` for peers that were live, with the same
+  events as an Agent-confirmed removal ([nodes.md](nodes.md#decommissioning)).
+  Their pending jobs then find them final and do nothing.
 - **Generations.** `generation` starts at 1 and increases when revocation is
   requested. Every command carries it, and jobs are keyed
   `peer:<id>:gen:<n>`. A job whose peer has moved on to another status or

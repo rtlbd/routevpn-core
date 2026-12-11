@@ -26,6 +26,7 @@ func TestEligibleRequiresEveryCondition(t *testing.T) {
 		"disabled":            func(c *Candidate) { c.AdminState = "disabled" },
 		"maintenance":         func(c *Candidate) { c.AdminState = "maintenance" },
 		"draining":            func(c *Candidate) { c.AdminState = "draining" },
+		"decommissioned":      func(c *Candidate) { c.Decommissioned = true },
 		"unhealthy":           func(c *Candidate) { c.Health = "unhealthy" },
 		"unknown health":      func(c *Candidate) { c.Health = "unknown" },
 		"no stream":           func(c *Candidate) { c.StreamFresh = false },
