@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(make help)",
+      "Bash(make fmt-check)",
+      "Bash(make vet)",
+      "Bash(make lint)",
+      "Bash(make test)",
+      "Bash(make test-race)",
+      "Bash(make build)",
+      "Bash(go build *)",
+      "Bash(go vet *)",
+      "Bash(go test *)",
+      "Bash(go list *)",
+      "Bash(npm run lint)",
+      "Bash(npm run typecheck)",
+      "Bash(npm test)",
+      "Bash(npm run build)",
+      "Bash(npm run check:api)",
+      "Bash(git status)",
+      "Bash(git diff *)",
+      "Bash(git log *)"
+    ],
+    "ask": [
+      "Bash(./scripts/restore.sh *)",
+      "Bash(./scripts/pitr-restore.sh *)",
+      "Bash(./scripts/ha-failover.sh *)",
+      "Bash(./scripts/ha-rebuild-standby.sh *)",
+      "Bash(scripts/restore.sh *)",
+      "Bash(scripts/pitr-restore.sh *)",
+      "Bash(scripts/ha-failover.sh *)",
+      "Bash(scripts/ha-rebuild-standby.sh *)",
+      "Bash(docker compose down -v*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./secrets/**)"
+    ]
+  }
+}

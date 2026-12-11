@@ -27,7 +27,8 @@ flowchart LR
   API --- PG[(PostgreSQL)]
   API --- VK[(Valkey)]
   W[Worker] --- PG
-  W -- gRPC + mTLS --> AG[RouteVPN Agent]
+  NGW[Node gateway] --- PG
+  AG[RouteVPN Agent] -- "gRPC + mTLS (dials out)" --> NGW
   AG -- localhost HTTP --> X[3x-ui]
   X --> AWG[AmneziaWG]
   A -. AWG tunnel .-> AWG

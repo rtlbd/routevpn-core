@@ -3,8 +3,9 @@
 This directory holds all of the project's documentation. The repository root
 `README.md` is only a pointer to this page.
 
-**Current phase:** Phase 1 (Project Foundation) is implemented.
-See [roadmap/implementation-plan.md](roadmap/implementation-plan.md).
+**Current phase:** Phases 1–8 are implemented; production readiness is not
+claimed. See [roadmap/implementation-plan.md](roadmap/implementation-plan.md)
+and [roadmap/known-limitations.md](roadmap/known-limitations.md).
 
 Status legend used throughout: **Implemented** (code and tests exist),
 **Planned (Phase N)** (design only, no code yet).
@@ -27,6 +28,12 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [architecture/security-architecture.md](architecture/security-architecture.md): trust zones and controls
 - [architecture/deployment-architecture.md](architecture/deployment-architecture.md): containers, networks, topology
 - [architecture/architecture-decisions/](architecture/architecture-decisions/README.md): ADR log
+- [architecture/repository-assessment.md](architecture/repository-assessment.md): point-in-time review (Dec 2026): documentation drift, technical debt, gaps
+
+## Dashboard
+
+- [dashboard/design-system.md](dashboard/design-system.md): tokens, components and patterns of `web/` as implemented
+- [dashboard/ux-assessment.md](dashboard/ux-assessment.md): module coverage, UX findings and the ordered redesign proposals
 
 ## Modules
 
@@ -101,6 +108,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [development/testing-strategy.md](development/testing-strategy.md)
 - [development/git-workflow.md](development/git-workflow.md)
 - [development/contribution-guide.md](development/contribution-guide.md)
+- [development/claude-code-workflow.md](development/claude-code-workflow.md): Claude Code skills, agents, multi-agent feature workflow, optional official plugins
 - [testing/unit-testing.md](testing/unit-testing.md)
 - [testing/integration-testing.md](testing/integration-testing.md)
 - [testing/load-testing.md](testing/load-testing.md)

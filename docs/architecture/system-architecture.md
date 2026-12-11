@@ -38,11 +38,11 @@ flowchart TB
 | Component | Binary | Responsibility | Status |
 |---|---|---|---|
 | API | `cmd/api` | Public REST API, request validation, authN/authZ, synchronous domain operations, enqueueing jobs | Foundation implemented |
-| Worker | `cmd/worker` | Runs durable jobs (provisioning, reconciliation, usage collection, expiry, notifications), lease recovery, retention | Queue engine implemented. No domain handlers yet. |
+| Worker | `cmd/worker` | Runs durable jobs (provisioning, reconciliation, usage collection, expiry, notifications), lease recovery, retention | Implemented: handlers for authentication e-mail, subscription expiry, provisioning, payments and notifications, plus the periodic tasks listed in [known-limitations.md](../roadmap/known-limitations.md) |
 | Node gateway | `cmd/nodegw` | gRPC endpoint RouteVPN Agents dial out to: enrolment with a one-time token, node certificate renewal, heartbeats, and the `Connect` stream that carries peer commands and telemetry. Terminates mutual TLS itself (not behind Nginx) and is the only process holding the issuing CA key ([ADR-0017](architecture-decisions/0017-node-gateway-and-node-pki.md)). | Implemented (Phase 4); the `Connect` command stream since Phase 5 |
 | Migrate | `cmd/migrate` | Applies versioned SQL migrations before API/worker start | Implemented |
 | Admin CLI | `cmd/admin` | Operator commands: first superadmin, audit chain verification, `admin pki` (root CA, issuing CA, gateway certificate; no database) | Implemented |
-| Agent | separate repository | Node-side executor that adapts Core commands to 3x-ui. Dials the node gateway; the Core never connects to a node. | Phase 4/5 |
+| Agent | separate repository | Node-side executor that adapts Core commands to 3x-ui. Dials the node gateway; the Core never connects to a node. | Implemented in `routevpn-agent` (not in this repository) |
 | Nginx | config in `configs/nginx` | TLS termination, edge rate limiting, request IDs, hides internal endpoints | Implemented |
 | PostgreSQL | — | All business-critical state, plus the job queue | Implemented |
 | Valkey | — | Rate-limit counters, short-lived caches and locks. Every value must be safe to lose. | Client and readiness implemented |
