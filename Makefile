@@ -45,11 +45,11 @@ help: ## Show this help
 
 .PHONY: fmt
 fmt: ## Format all Go code
-	gofmt -w $$(find . -name '*.go' -not -path './vendor/*')
+	gofmt -w $$(find . -name '*.go' -not -path './vendor/*' -not -path './web/node_modules/*')
 
 .PHONY: fmt-check
 fmt-check: ## Fail if any Go file is not gofmt-formatted
-	@out=$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*')); \
+	@out=$$(gofmt -l $$(find . -name '*.go' -not -path './vendor/*' -not -path './web/node_modules/*')); \
 	if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
 .PHONY: vet

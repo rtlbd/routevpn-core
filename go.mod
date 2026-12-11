@@ -4,6 +4,10 @@ go 1.27.0
 
 toolchain go1.27.5
 
+// The dashboard's npm dependencies can ship Go files (e.g. flatted); keep
+// them out of ./... so vet, test and lint see only this module's code.
+ignore ./web/node_modules
+
 require (
 	github.com/amnezia-vpn/amneziawg-go/v3 v3.1.20261116
 	github.com/go-chi/chi/v5 v5.5.0
