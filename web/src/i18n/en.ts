@@ -739,6 +739,14 @@ const en = {
       peer_revoked: "Connection removed",
     },
   },
+  filters: {
+    roleType: "Type",
+    roleCustom: "Custom",
+    permissions: "Permissions",
+    updated: "Updated",
+    highLoad: "High load",
+    highLoadHint: "More than {{pct}} % of the node's peer limit is in use.",
+  },
   peers: {
     lead: "WireGuard peers placed on nodes. One per connected device.",
     address: "Address",

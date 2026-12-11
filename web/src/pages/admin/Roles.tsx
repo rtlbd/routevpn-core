@@ -3,11 +3,14 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { Badge, Button, Checkbox, Dialog, DialogActions, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, useToast } from "@/ui";
+import { date } from "@/lib/format";
+import { Badge, Button, Checkbox, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, useToast } from "@/ui";
 
 export default function Roles() {
   const { t } = useTranslation();
   const { can } = useAuth();
+  // The API returns every role in one response (no pagination), so sorting
+  // on the client is honest. Unsorted, the API's order is kept: system first.
   const roles = useQuery({ queryKey: ["admin", "roles"], queryFn: () => unwrap(api.GET("/api/v1/admin/roles")).then((r) => r.data) });
   const [edit, setEdit] = useState<Schemas["Role"] | "new" | null>(null);
   return (
@@ -17,31 +20,57 @@ export default function Roles() {
         description={t("roles.lead")}
         actions={can("roles:write") && <Button variant="primary" onClick={() => setEdit("new")}>{t("roles.new")}</Button>}
       />
-      <div className="grid gap-3">
-        {roles.data?.map((r) => (
-          <Panel
-            key={r.id}
-            title={
-              <span className="flex items-center gap-2 normal-case tracking-normal">
-                <span className="text-[15px] text-ink">{r.name}</span>
-                {r.is_system && <Badge dot={false}>{t("roles.system")}</Badge>}
-              </span>
-            }
-            actions={!r.is_system && can("roles:write") && <Button size="sm" variant="ghost" onClick={() => setEdit(r)}>{t("admin.change")}</Button>}
-          >
-            {r.description && <p className="mb-2 text-sm text-ink-2">{r.description}</p>}
-            {r.permissions.length ? (
-              <div className="flex flex-wrap gap-1.5">
-                {r.permissions.map((p) => (
-                  <code key={p} className="rounded-[var(--radius-sm)] bg-surface-2 px-1.5 py-0.5 text-[12px]">{p}</code>
-                ))}
-              </div>
-            ) : (
-              <p className="text-sm text-muted">{t("roles.noPermissions")}</p>
-            )}
-          </Panel>
-        ))}
-      </div>
+      <Panel flush>
+        <DataTable<Schemas["Role"]>
+          rows={roles.data}
+          loading={roles.isLoading}
+          error={roles.error}
+          onRetry={() => void roles.refetch()}
+          rowKey={(r) => r.id}
+          columns={[
+            {
+              key: "name",
+              header: t("roles.name"),
+              primary: true,
+              sort: (r) => r.name,
+              cell: (r) => (
+                <span className="flex flex-col">
+                  <span className="font-medium">{r.name}</span>
+                  {r.description && <span className="text-[12.5px] text-muted">{r.description}</span>}
+                </span>
+              ),
+            },
+            {
+              key: "type",
+              header: t("filters.roleType"),
+              sort: (r) => (r.is_system ? 0 : 1),
+              cell: (r) => (r.is_system ? <Badge dot={false}>{t("roles.system")}</Badge> : t("filters.roleCustom")),
+            },
+            {
+              key: "perms",
+              header: t("filters.permissions"),
+              sort: (r) => r.permissions.length,
+              cell: (r) =>
+                r.permissions.length ? (
+                  <span className="flex flex-wrap justify-end gap-1.5 md:justify-start">
+                    {r.permissions.map((p) => (
+                      <code key={p} className="rounded-[var(--radius-sm)] bg-surface-2 px-1.5 py-0.5 text-[12px]">{p}</code>
+                    ))}
+                  </span>
+                ) : (
+                  <span className="text-muted">{t("roles.noPermissions")}</span>
+                ),
+            },
+            { key: "updated", header: t("filters.updated"), desktopOnly: true, sort: (r) => Date.parse(r.updated_at), cell: (r) => <span className="whitespace-nowrap">{date(r.updated_at)}</span> },
+            {
+              key: "x",
+              header: <span className="sr-only">{t("common.actions")}</span>,
+              cell: (r) => !r.is_system && can("roles:write") && <Button size="sm" variant="ghost" onClick={() => setEdit(r)}>{t("admin.change")}</Button>,
+            },
+          ]}
+          empty={<Empty title={t("common.none")} />}
+        />
+      </Panel>
       {edit && <RoleEditor role={edit === "new" ? null : edit} onClose={() => setEdit(null)} />}
     </>
   );
