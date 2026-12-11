@@ -209,6 +209,10 @@ func TestRegistrationRules(t *testing.T) {
 	if _, err := f.register(&authctx.Principal{UserID: f.account()}, "Phone"); !errors.Is(err, devices.ErrSubscriptionRequired) {
 		t.Fatalf("no subscription: %v", err)
 	}
+	// An account that no longer exists has no subscription either.
+	if _, err := f.register(&authctx.Principal{UserID: uuid.New()}, "Phone"); !errors.Is(err, devices.ErrSubscriptionRequired) {
+		t.Fatalf("no account: %v", err)
+	}
 	p, sub := f.subscriber()
 	key := newKey(t)
 	d, err := f.devs.Register(ctx, p, devices.Input{Name: "  Pixel 9  ", Platform: devices.PlatformAndroid, AppVersion: "2.0.1+45", PublicKey: key})

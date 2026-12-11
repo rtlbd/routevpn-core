@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/base32"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +21,48 @@ func withMFA(t *testing.T, access string) {
 		t.Fatal(err)
 	}
 	must(t, call(t, "POST", "/api/v1/profile/2fa/enable", access, map[string]string{"password": e2ePassword, "code": auth.TOTPCode(secret, time.Now())}), 200, "")
+}
+
+// checkerSession is a second administrator (2FA enrolled, role "admin"),
+// made once per run, who approves the superadmin's card batches. It is
+// invited rather than self-registered, so it does not spend the per-address
+// registration limit the other tests rely on.
+var checkerSession struct {
+	once   sync.Once
+	access string
+}
+
+func checker(t *testing.T) string {
+	t.Helper()
+	adminToken, _ := adminSession(t)
+	checkerSession.once.Do(func() {
+		email := uniqueEmail("e2e-checker")
+		id := must(t, call(t, "POST", "/api/v1/admin/users", adminToken, map[string]string{"email": email}), 201, "").data()["id"].(string)
+		must(t, call(t, "POST", "/api/v1/auth/reset-password", "", map[string]string{"token": waitForMail(t, email, "invited"), "new_password": e2ePassword}), 204, "")
+		login := must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": e2ePassword}), 200, "").data()
+		access := login["tokens"].(map[string]any)["access_token"].(string)
+		withMFA(t, access)
+		must(t, call(t, "PUT", "/api/v1/admin/users/"+id+"/roles", adminToken, map[string]any{"roles": []string{"admin"}}), 200, "")
+		checkerSession.access = access
+	})
+	if checkerSession.access == "" {
+		t.Fatal("making the second administrator failed in an earlier test")
+	}
+	return checkerSession.access
+}
+
+// approvedBatch makes a staff card batch and has the second administrator
+// approve it. It returns the batch and its numbers.
+func approvedBatch(t *testing.T, name, planID string, count int) (map[string]any, []any) {
+	t.Helper()
+	adminToken, _ := adminSession(t)
+	created := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": name, "plan_id": planID,
+		"count": count}), 201, "").data()
+	id := created["batch"].(map[string]any)["id"].(string)
+	// The creator cannot approve their own batch.
+	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+id+"/approve", adminToken, map[string]string{"reason": "mine"}), 403, "forbidden")
+	batch := must(t, call(t, "POST", "/api/v1/admin/card-batches/"+id+"/approve", checker(t), map[string]string{"reason": "e2e check"}), 200, "").data()
+	return batch, created["numbers"].([]any)
 }
 
 func TestPaymentsVouchersResellersAndNotifications(t *testing.T) {
@@ -56,10 +99,12 @@ func TestPaymentsVouchersResellersAndNotifications(t *testing.T) {
 	}
 
 	// Scratch cards: one redemption per card, and a uniform error otherwise.
-	batch := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": "E2E counter", "plan_id": planID,
-		"count": 1}), 201, "").data()
-	card := batch["numbers"].([]any)[0].(string)
-	vcust, _ := verifiedCustomer(t, "e2e-card")
+	_, numbers := approvedBatch(t, "E2E counter", planID, 1)
+	card := numbers[0].(string)
+	// Any signed-in account may redeem a card. The second administrator's
+	// account does here: each new account spends a verification token, and
+	// the run stays within the per-address token limit (10 a minute).
+	vcust := checker(t)
 	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 200, "")
 	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 422, "invalid_card")
 	waitForMail(t, custEmail(t, vcust), "Your RouteVPN card was redeemed")

@@ -86,3 +86,4 @@ before it:
 | 00029 | scratch_cards | ADR-0031 | `users.kind` (`email`, `card`), card batches, `vouchers.rebind_allowed_at` and `reset_count`, `card_reset` revocation reasons, `email_login_codes` |
 | 00030 | card_manager | ADR-0032 | `voucher_batches` and `vouchers` become `card_batches` and `cards` (name, suspension, soft removal, no expiry, up to 10 000 cards); legacy voucher batches removed; `card` subscription source, `card_redeemed` template, `card_batch` wallet kind, `cards:*` permissions |
 | 00031 | card_serials | ADR-0032 (amended) | `cards.serial` (place in the batch, unique per batch) and `cards.code_sealed` (AES-GCM sealed number, so unused cards can be exported again) |
+| 00032 | card_batch_approval | ADR-0032 (amended) | `card_batches.approved_at` / `approved_by`: a staff batch is pending until a second administrator approves it (not its creator, also a constraint); existing and reseller batches approved; rolling back removes pending batches |

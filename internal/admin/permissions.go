@@ -82,7 +82,7 @@ var catalogue = []Definition{
 	{PermPaymentsWrite, "Record manual payments and approve payments held for review"},
 	{PermPaymentsRefund, "Refund payments"},
 	{PermCardsRead, "View scratch card batches, cards and their statistics"},
-	{PermCardsWrite, "Create, suspend, reactivate and remove card batches, and reset cards"},
+	{PermCardsWrite, "Create, approve, suspend, reactivate and remove card batches, and reset cards"},
 	{PermResellersRead, "View resellers, their wallets, plans and customers"},
 	{PermResellersWrite, "Create, suspend and edit resellers, credit or adjust their wallets and set their plans"},
 	{PermUsageRead, "View users' traffic usage"},

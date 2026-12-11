@@ -15,6 +15,7 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	s := newStack(t)
 	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
 	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	checker, _ := s.staffWithMFA("checker", admin.RoleAdmin)
 	_, cust, _ := s.signUp("cust")
 	custID := s.do("GET", "/api/v1/profile", cust, nil).data()["id"].(string)
 
@@ -85,9 +86,26 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	numbers := r.data()["numbers"].([]any)
 	batch := r.data()["batch"].(map[string]any)
 	batchID := batch["id"].(string)
-	if len(numbers) != 2 || len(numbers[0].(string)) != 12 || batch["status"] != "active" || r.data()["transaction"] != nil {
+	if len(numbers) != 2 || len(numbers[0].(string)) != 12 || batch["status"] != "pending" || batch["approved_at"] != nil ||
+		r.data()["transaction"] != nil {
 		t.Fatalf("batch: %v", r.data())
 	}
+	// A staff batch's cards work once another administrator approves it.
+	s.expect(s.do("POST", "/api/v1/cards/redeem", other, map[string]string{"code": numbers[0].(string)}), 422, "invalid_card")
+	if st := s.do("GET", "/api/v1/admin/card-stats", support, nil); st.code != 200 || st.data()["pending"].(float64) != 2 {
+		t.Fatalf("stats while pending: %s", st.raw)
+	}
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/suspend", boss, map[string]string{"reason": "x"}), 409, "conflict")
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", support, map[string]string{"reason": "x"}), 403, "forbidden")
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", boss, map[string]string{"reason": "mine"}), 403, "forbidden")
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", checker, map[string]string{}), 422, "validation_failed")
+	r = s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", checker, map[string]string{"reason": "counted"})
+	s.expect(r, 200, "")
+	if r.data()["status"] != "active" || r.data()["approved_at"] == nil || r.data()["approved_by"] == nil ||
+		r.data()["counts"].(map[string]any)["not_active"].(float64) != 2 {
+		t.Fatalf("approved batch: %v", r.data())
+	}
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", checker, map[string]string{"reason": "again"}), 409, "conflict")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches", support, map[string]any{"name": "x", "plan_id": planID, "count": 1}), 403, "forbidden")
 	if b := s.do("GET", "/api/v1/admin/card-batches/"+batchID, support, nil); b.code != 200 || strings.Contains(b.raw, numbers[0].(string)) {
 		t.Fatalf("batch view shows numbers: %s", b.raw)

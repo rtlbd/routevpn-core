@@ -69,6 +69,26 @@ enough, and the product asked (2026-12-11) for:
   it allowed only guessing numbers against the hashes); that key already
   protects TOTP secrets and must be kept apart from database backups.
 
+- **Amendment (migration 00032): a second administrator approves staff
+  batches.** A card number is a bearer token and activation is anonymous,
+  so an administrator with `cards:write` could make a staff batch (free)
+  and activate its cards for themselves; the server cannot tell their
+  activation from a customer's. A staff batch is now created `pending`:
+  its cards are unusable (`invalid_card`) until another administrator with
+  `cards:write` approves it (`POST …/card-batches/{batchID}/approve`,
+  audited). The creator cannot approve it, which the API (`403`) and a
+  database constraint both enforce. A reseller's batch is paid from its
+  wallet and is approved when made; batches made before 00032 count as
+  approved. Rolling back 00032 removes batches still pending, so none
+  becomes usable unapproved. Limits: the creator still receives the
+  numbers once (to print them), and two administrators together can still
+  mint usable cards; approval removes the one-person path and records both
+  people. Alternatives rejected: forbidding activation by staff accounts
+  (activation needs no account, so it proves nothing) and withholding the
+  numbers until approval (the printing flow, which works from the creation
+  response, would need the server to hand out numbers later, which ADR-0031
+  avoids except for the audited re-export).
+
 ## Consequences
 
 - One prepaid flow to explain, support and secure.

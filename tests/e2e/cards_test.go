@@ -25,13 +25,18 @@ func TestScratchCardsAndEmailCodes(t *testing.T) {
 	adminToken, _ := adminSession(t)
 	plan := must(t, call(t, "POST", "/api/v1/admin/plans", adminToken, map[string]any{"code": "e2e-card-" + randomSuffix(),
 		"name": "E2E cards", "duration_days": 30, "device_limit": 3}), 201, "").data()
-	created := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": "E2E cards",
-		"plan_id": plan["id"], "count": 2}), 201, "").data()
-	batch := created["batch"].(map[string]any)
+	// A staff batch stays pending, its cards unusable, until a second
+	// administrator approves it.
+	pending := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": "E2E pending",
+		"plan_id": plan["id"], "count": 1}), 201, "").data()
+	if pending["batch"].(map[string]any)["status"] != "pending" {
+		t.Fatalf("new batch %v", pending["batch"])
+	}
+	must(t, activate(t, pending["numbers"].([]any)[0].(string)), 422, "invalid_card")
+	batch, codes := approvedBatch(t, "E2E cards", plan["id"].(string), 2)
 	if batch["status"] != "active" || batch["plan_duration_days"].(float64) != 30 {
 		t.Fatalf("batch %v", batch)
 	}
-	codes := created["numbers"].([]any)
 	card, renewal := codes[0].(string), codes[1].(string)
 	if !cardNumber.MatchString(card) {
 		t.Fatalf("card number %q", card)
