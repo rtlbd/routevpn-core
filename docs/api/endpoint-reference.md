@@ -1846,7 +1846,7 @@ account's connection is `404`.
 | Endpoint | Success | Idempotency-Key | Rate limit |
 |---|---|---|---|
 | `GET /api/v1/vpn/servers` | 200 region list | — | — |
-| `POST /api/v1/vpn/connect` | 201 new connection, 200 existing one; `Location` header | yes | 60/hour/account (fails closed: 503) |
+| `POST /api/v1/vpn/connect` | 201 new connection, 200 existing one; `Location` header | yes | 60/hour per device, at most 240/hour per account (fails closed: 503) |
 | `POST /api/v1/vpn/disconnect` | 204 | — | — |
 | `GET /api/v1/vpn/connections?status=live\|all` | 200 connection list (without configuration) | — | — |
 | `GET /api/v1/vpn/connections/{connectionID}` | 200 connection with configuration once `active` | — | — |

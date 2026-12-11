@@ -106,10 +106,15 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 
 - **Unused cards can be guessed, slowly.** 12-digit cards leave 10^11
   numbers; with N unused cards, one guess in 10^11/N finds one. Activation
-  is limited per client address (10 an hour), not globally, so a large
-  botnet could find some. `RouteVPNCardGuessing` fires on bursts of
-  rejections. Not built: a global limit on failed activations, or cards
-  usable only once a reseller marks them sold.
+  is limited per client address (10 an hour) and by a fleet-wide budget
+  of failed attempts (250 per 15 minutes for activation, 1000 for signed-in
+  redemption), which caps guessing at about 24k numbers a day.
+  `RouteVPNCardGuessing` fires on bursts of rejections and
+  `RouteVPNCardGlobalLimitReached` when the budget refuses requests. The
+  trade-off: an attacker with many addresses can keep anonymous activation
+  refused for everyone while they guess (threat model A16); signed-in
+  redemption keeps working. Not built: cards usable only once a reseller
+  marks them sold.
 - **The card key comes from `AUTH_TOTP_ENCRYPTION_KEY`.** Losing that key
   makes every unused card unusable; rotating it would need the old key kept
   for card numbers (not built, like TOTP key rotation itself).
@@ -217,8 +222,6 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Sessions come from the Agent's handshake reports only**, so their
   accuracy depends on the Agent. Byte counters are not stored (usage is a
   later phase).
-- **The connect rate limit** (60 per account per hour) is per account, not
-  per device.
 - **Plan tiers select nodes since Phase 8** (`vpn_nodes.tiers`); allowed
   regions are enforced as before.
 - **An invalid `EngineInfo` rejects the whole heartbeat.** This is
