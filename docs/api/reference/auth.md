@@ -16,9 +16,13 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `POST` | `/api/v1/auth/verify-email` | [Confirm an e-mail address](#confirm-an-e-mail-address) |
 | `POST` | `/api/v1/auth/resend-verification` | [Send a new verification e-mail](#send-a-new-verification-e-mail) |
 | `POST` | `/api/v1/auth/forgot-password` | [Request a password reset e-mail](#request-a-password-reset-e-mail) |
+| `POST` | `/api/v1/auth/identify` | [Tell whether an e-mail address has an account](#tell-whether-an-e-mail-address-has-an-account) |
 | `POST` | `/api/v1/auth/email-code` | [E-mail a sign-in code](#e-mail-a-sign-in-code) |
 | `POST` | `/api/v1/auth/email-code/verify` | [Sign in with an e-mail code](#sign-in-with-an-e-mail-code) |
 | `POST` | `/api/v1/auth/reset-password` | [Set a new password with a reset or invitation token](#set-a-new-password-with-a-reset-or-invitation-token) |
+| `POST` | `/api/v1/auth/verify-email/code` | [Confirm an e-mail address with a code](#confirm-an-e-mail-address-with-a-code) |
+| `POST` | `/api/v1/auth/reset-password/code` | [Set a new password with a code](#set-a-new-password-with-a-code) |
+| `POST` | `/api/v1/auth/resend-code` | [E-mail a new verification or reset code](#e-mail-a-new-verification-or-reset-code) |
 
 ## Register an account
 
@@ -516,6 +520,75 @@ curl -sS -X POST "$API/api/v1/auth/forgot-password" \
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
+## Tell whether an e-mail address has an account
+
+`POST /api/v1/auth/identify`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `identify` |
+
+For the mobile app's two-step sign-in (ADR-0031, amendment of
+2026-12-12): `exists: true` leads to the password step,
+`exists: false` to registration, and `email_verified: false` to
+the e-mail code step. Only e-mail accounts that can sign in or
+verify count (active, pending verification or suspended); card
+accounts and deleted accounts do not exist here.
+
+Unlike registration and the reset flow, this tells whether an
+address is registered: an accepted trade-off, bounded by the rate
+limits of 10 per minute per client IP and 5 per minute per
+address.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/identify" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "rahim@example.com"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): Whether the address has an account.
+
+```json
+{
+  "data": {
+    "exists": false,
+    "email_verified": false
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
 ## E-mail a sign-in code
 
 `POST /api/v1/auth/email-code`
@@ -698,6 +771,209 @@ curl -sS -X POST "$API/api/v1/auth/reset-password" \
 | Status | When |
 |---|---|
 | `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Confirm an e-mail address with a code
+
+`POST /api/v1/auth/verify-email/code`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `verifyEmailCode` |
+
+For the mobile app: confirms the address with the six-digit code
+from the verification e-mail (the same e-mail carries the link).
+A code is valid for 10 minutes, allows 5 attempts and works once;
+a new e-mail replaces it. When the account may sign in with an
+e-mail code (no role permissions, no two-factor authentication) the
+answer is `200` with tokens; otherwise `204`, and the account signs
+in with its password. Every code that cannot be used, and every
+address without an e-mail account, is `401 invalid_login_code`.
+Rate limits: 20 per minute per client IP, 10 failed codes per hour
+per address (shared with the reset code).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+| `code` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/verify-email/code" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "customer@example.com",
+  "code": "123456"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): New access and refresh tokens.
+
+```json
+{
+  "data": {
+    "token_type": "Bearer",
+    "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9.c2lnbmF0dXJl",
+    "expires_in": 900,
+    "access_token_expires_at": "2027-01-10T09:30:00Z",
+    "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+    "refresh_token_expires_at": "2027-01-10T09:30:00Z",
+    "session_id": "0193e0ca-fb70-7cc2-8895-56cbcbde871c"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+`204 No Content`: Address confirmed; sign in with the password. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | `invalid_login_code`. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Set a new password with a code
+
+`POST /api/v1/auth/reset-password/code`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `resetPasswordCode` |
+
+For the mobile app: sets the password with the six-digit code from
+the reset e-mail (requested with `forgot-password` or
+`resend-code`). Like the link, it confirms the address and signs out
+every session. A code is valid for 10 minutes, allows 5 attempts
+and works once. A password rejected by the policy (`422`) does not
+use an attempt. Rate limits as for `verify-email/code`.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+| `code` | string | yes |  |
+| `new_password` | string | yes | 12–128 characters (at most 1024 bytes), not blank, no control characters, not one repeated character, not the e-mail address or its local part. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/reset-password/code" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "customer@example.com",
+  "code": "123456",
+  "new_password": "correct horse battery staple"
+}'
+```
+
+### Example response
+
+`204 No Content`: Password set. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | `invalid_login_code`. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## E-mail a new verification or reset code
+
+`POST /api/v1/auth/resend-code`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `resendCode` |
+
+Always `202` for a valid address. `verify_email` sends a new
+verification e-mail (link and code) to an account that is not
+verified yet; `reset_password` behaves exactly like
+`forgot-password`. The previous code and link stop working.
+Rate limits for `verify_email`: 10 per hour per client IP, 3 per 10
+minutes per address; `reset_password` uses the `forgot-password`
+limits.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `email` | string | yes |  |
+| `purpose` | enum: `verify_email`, `reset_password` | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/resend-code" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "email": "customer@example.com",
+  "purpose": "verify_email"
+}'
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): Accepted; any e-mail is sent asynchronously.
+
+```json
+{
+  "data": {
+    "message": "resource not found"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `429 Too Many Requests` | Too many requests. |

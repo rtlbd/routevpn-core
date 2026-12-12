@@ -676,3 +676,78 @@ func (h *handlers) verifyLoginCode(w http.ResponseWriter, r *http.Request) error
 	}
 	return h.writeTokens(w, r, newTokenView(pair, h.Now()))
 }
+
+// --- account codes (mobile app) --------------------------------------------------------------
+
+// verifyEmailCode is POST /api/v1/auth/verify-email/code: confirms the
+// address with the code from the verification e-mail. 200 with tokens when
+// the account may sign in with a code, otherwise 204 (sign in with the
+// password).
+func (h *handlers) verifyEmailCode(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Email string `json:"email"`
+		Code  string `json:"code"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("email", req.Email, maxEmailLength)
+	fc.required("code", req.Code, maxCodeLength)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	pair, err := h.Auth.VerifyEmailCode(r.Context(), req.Email, req.Code)
+	if err != nil {
+		return err
+	}
+	if pair == nil {
+		return noContent(w)
+	}
+	return h.writeTokens(w, r, newTokenView(pair, h.Now()))
+}
+
+// resetPasswordCode is POST /api/v1/auth/reset-password/code.
+func (h *handlers) resetPasswordCode(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Email       string `json:"email"`
+		Code        string `json:"code"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("email", req.Email, maxEmailLength)
+	fc.required("code", req.Code, maxCodeLength)
+	fc.required("new_password", req.NewPassword, maxPasswordBytes)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	if err := h.Auth.ResetPasswordCode(r.Context(), req.Email, req.Code, req.NewPassword); err != nil {
+		return err
+	}
+	return noContent(w)
+}
+
+// resendCode is POST /api/v1/auth/resend-code: 202 for every valid
+// address.
+func (h *handlers) resendCode(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Email   string `json:"email"`
+		Purpose string `json:"purpose"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("email", req.Email, maxEmailLength)
+	fc.required("purpose", req.Purpose, 32)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	if err := h.Auth.ResendCode(r.Context(), req.Email, req.Purpose); err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusAccepted, acceptedView{Message: acceptedMessage})
+}

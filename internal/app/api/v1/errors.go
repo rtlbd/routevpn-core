@@ -96,6 +96,8 @@ func apiError(err error) error {
 		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidMFACode, "invalid authentication code")
 	case errors.Is(err, auth.ErrInvalidLoginCode):
 		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLoginCode, "the sign-in code is invalid or expired; ask for a new one")
+	case errors.Is(err, auth.ErrInvalidEmailCode):
+		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLoginCode, "the code is invalid or expired; ask for a new one")
 	case errors.Is(err, auth.ErrMFAAlreadyEnabled):
 		return conflict("two-factor authentication is already enabled")
 	case errors.Is(err, auth.ErrMFANotEnabled):

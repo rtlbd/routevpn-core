@@ -45,8 +45,10 @@ curl -sS -X GET "$API/api/v1/profile" \
 {
   "data": {
     "id": "019372be-492e-72cd-8149-9e6fff80e945",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified": false,
+    "card_last4": "3456",
     "status": "pending_verification",
     "display_name": "Rahim Uddin",
     "locale": "en",
@@ -119,8 +121,10 @@ curl -sS -X PATCH "$API/api/v1/profile" \
 {
   "data": {
     "id": "019372be-492e-72cd-8149-9e6fff80e945",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified": false,
+    "card_last4": "3456",
     "status": "pending_verification",
     "display_name": "Rahim Uddin",
     "locale": "en",

@@ -527,6 +527,121 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/auth/verify-email/code:
+    post:
+      tags: [Auth]
+      operationId: verifyEmailCode
+      summary: Confirm an e-mail address with a code
+      description: |
+        For the mobile app: confirms the address with the six-digit code
+        from the verification e-mail (the same e-mail carries the link).
+        A code is valid for 10 minutes, allows 5 attempts and works once;
+        a new e-mail replaces it. When the account may sign in with an
+        e-mail code (no role permissions, no two-factor authentication) the
+        answer is `200` with tokens; otherwise `204`, and the account signs
+        in with its password. Every code that cannot be used, and every
+        address without an e-mail account, is `401 invalid_login_code`.
+        Rate limits: 20 per minute per client IP, 10 failed codes per hour
+        per address (shared with the reset code).
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code]
+              properties:
+                email: { type: string, maxLength: 320 }
+                code: { type: string, maxLength: 32, examples: ["123456"] }
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "204": { description: Address confirmed; sign in with the password. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`invalid_login_code`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/reset-password/code:
+    post:
+      tags: [Auth]
+      operationId: resetPasswordCode
+      summary: Set a new password with a code
+      description: |
+        For the mobile app: sets the password with the six-digit code from
+        the reset e-mail (requested with `forgot-password` or
+        `resend-code`). Like the link, it confirms the address and signs out
+        every session. A code is valid for 10 minutes, allows 5 attempts
+        and works once. A password rejected by the policy (`422`) does not
+        use an attempt. Rate limits as for `verify-email/code`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code, new_password]
+              properties:
+                email: { type: string, maxLength: 320 }
+                code: { type: string, maxLength: 32, examples: ["123456"] }
+                new_password: { $ref: "#/components/schemas/Password" }
+      responses:
+        "204": { description: Password set. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: "`invalid_login_code`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/resend-code:
+    post:
+      tags: [Auth]
+      operationId: resendCode
+      summary: E-mail a new verification or reset code
+      description: |
+        Always `202` for a valid address. `verify_email` sends a new
+        verification e-mail (link and code) to an account that is not
+        verified yet; `reset_password` behaves exactly like
+        `forgot-password`. The previous code and link stop working.
+        Rate limits for `verify_email`: 10 per hour per client IP, 3 per 10
+        minutes per address; `reset_password` uses the `forgot-password`
+        limits.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, purpose]
+              properties:
+                email: { type: string, maxLength: 320 }
+                purpose: { type: string, enum: [verify_email, reset_password] }
+      responses:
+        "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/profile:
     get:
       tags: [Profile]

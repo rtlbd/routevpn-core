@@ -813,33 +813,7 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 			outcome = ErrInvalidToken
 			return nil
 		}
-		if err := users.SetPasswordHash(ctx, tx, uid, newHash); err != nil {
-			return err
-		}
-		// Whoever set up a never-verified account did not prove control of
-		// the inbox: drop any second factor they enrolled, so a
-		// pre-registered account cannot lock out the address's owner.
-		unverified := locked.Status == users.StatusPendingVerification
-		if unverified {
-			if err := s.repo.deleteTOTP(ctx, tx, uid); err != nil {
-				return err
-			}
-		}
-		if err := users.MarkEmailVerified(ctx, tx, uid); err != nil {
-			return err
-		}
-		n, err := s.repo.RevokeAllSessions(ctx, tx, uid, ReasonPasswordReset)
-		if err != nil {
-			return err
-		}
-		// An invitation sets the first password; a reset replaces one.
-		if purpose == PurposeReset {
-			if err := securityNotice(ctx, tx, uid, notifications.PasswordChanged); err != nil {
-				return err
-			}
-		}
-		return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
-			With("purpose", purpose).With("sessions_revoked", n).With("was_unverified", unverified))
+		return s.applyPasswordReset(ctx, tx, locked, newHash, purpose, "link")
 	})
 	if err != nil {
 		return err
@@ -851,6 +825,41 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 		s.log.WarnContext(ctx, "could not reset login failure counter", slog.String("error", err.Error()))
 	}
 	return nil
+}
+
+// applyPasswordReset sets a reset (or invited) account's new password,
+// confirms its address and signs out every session. locked is the account,
+// locked by tx, active or pending verification; method is "link" or
+// "code".
+func (s *Service) applyPasswordReset(ctx context.Context, tx pgx.Tx, locked *users.User, newHash, purpose, method string) error {
+	uid := locked.ID
+	if err := users.SetPasswordHash(ctx, tx, uid, newHash); err != nil {
+		return err
+	}
+	// Whoever set up a never-verified account did not prove control of
+	// the inbox: drop any second factor they enrolled, so a
+	// pre-registered account cannot lock out the address's owner.
+	unverified := locked.Status == users.StatusPendingVerification
+	if unverified {
+		if err := s.repo.deleteTOTP(ctx, tx, uid); err != nil {
+			return err
+		}
+	}
+	if err := users.MarkEmailVerified(ctx, tx, uid); err != nil {
+		return err
+	}
+	n, err := s.repo.RevokeAllSessions(ctx, tx, uid, ReasonPasswordReset)
+	if err != nil {
+		return err
+	}
+	// An invitation sets the first password; a reset replaces one.
+	if purpose == PurposeReset {
+		if err := securityNotice(ctx, tx, uid, notifications.PasswordChanged); err != nil {
+			return err
+		}
+	}
+	return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
+		With("purpose", purpose).With("method", method).With("sessions_revoked", n).With("was_unverified", unverified))
 }
 
 // ChangePassword replaces the caller's password and signs out every other

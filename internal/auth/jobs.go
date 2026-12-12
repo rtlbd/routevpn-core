@@ -121,8 +121,13 @@ func (m *Mailer) sendVerification(ctx context.Context, job *queue.Job) error {
 	if err != nil {
 		return err
 	}
+	var code string
 	if err := pgx.BeginFunc(ctx, m.pool, func(tx pgx.Tx) error {
-		return m.repo.replaceVerificationToken(ctx, tx, u.ID, hash, verificationTTL)
+		if err := m.repo.replaceVerificationToken(ctx, tx, u.ID, hash, verificationTTL); err != nil {
+			return err
+		}
+		code, err = newAccountCode(ctx, tx, u.ID, CodePurposeVerifyEmail)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -132,6 +137,8 @@ func (m *Mailer) sendVerification(ctx context.Context, job *queue.Job) error {
 		Text: "Confirm your e-mail address by opening this link:\n\n" +
 			m.link("/verify-email", plain) + "\n\n" +
 			fmt.Sprintf("The link expires in %s and can be used once.\n\n", humanDuration(verificationTTL)) +
+			"In the RouteVPN app, enter this code instead:\n\n    " + code + "\n\n" +
+			fmt.Sprintf("The code expires in %s and works once.\n\n", humanDuration(accountCodeTTL)) +
 			"If you did not create a RouteVPN account, ignore this message.\n",
 	})
 }
@@ -162,8 +169,18 @@ func (m *Mailer) sendReset(ctx context.Context, job *queue.Job) error {
 	if err != nil {
 		return err
 	}
+	var code string
 	if err := pgx.BeginFunc(ctx, m.pool, func(tx pgx.Tx) error {
-		return m.repo.replaceResetToken(ctx, tx, u.ID, p.Purpose, hash, ttl)
+		if err := m.repo.replaceResetToken(ctx, tx, u.ID, p.Purpose, hash, ttl); err != nil {
+			return err
+		}
+		// A reset of an e-mail account also gets a code for the app; an
+		// invitation does not (staff set their first password in the
+		// dashboard).
+		if p.Purpose == PurposeReset && u.Kind == users.KindEmail {
+			code, err = newAccountCode(ctx, tx, u.ID, CodePurposeResetPassword)
+		}
+		return err
 	}); err != nil {
 		return err
 	}
@@ -177,8 +194,12 @@ func (m *Mailer) sendReset(ctx context.Context, job *queue.Job) error {
 		msg.Subject = "Reset your RouteVPN password"
 		msg.Text = "A password reset was requested for your account. Choose a new password here:\n\n" + link + "\n\n" +
 			fmt.Sprintf("The link expires in %s and can be used once. ", humanDuration(ttl)) +
-			"Resetting your password signs you out on every device.\n\n" +
-			"If you did not ask for this, ignore this message: your password has not changed.\n"
+			"Resetting your password signs you out on every device.\n\n"
+		if code != "" {
+			msg.Text += "In the RouteVPN app, enter this code instead:\n\n    " + code + "\n\n" +
+				fmt.Sprintf("The code expires in %s and works once.\n\n", humanDuration(accountCodeTTL))
+		}
+		msg.Text += "If you did not ask for this, ignore this message: your password has not changed.\n"
 	}
 	return m.send(ctx, msg)
 }
