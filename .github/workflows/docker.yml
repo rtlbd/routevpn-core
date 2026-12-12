@@ -52,9 +52,16 @@ jobs:
           docker run --rm routevpn-core:ci-${{ github.run_id }} /app/api version
       - name: Build the edge image (nginx + dashboard)
         run: docker build -t routevpn-web:ci-${{ github.run_id }} web
+      # The runner is a container using the host's Docker: bind mounts
+      # resolve on the host, which shares only the runner's work directory
+      # (as in backups.yml), so the tests keep their files under runner.temp.
       - name: The edge serves only Cloudflare (ADR-0036)
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: make test-edge EDGE_IMAGE=routevpn-web:ci-${{ github.run_id }}
       - name: The CI deploy works and rolls back (ADR-0037)
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: make test-deploy DEPLOY_TEST_CORE=routevpn-core:ci-${{ github.run_id }} DEPLOY_TEST_WEB=routevpn-web:ci-${{ github.run_id }}
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
         run: |

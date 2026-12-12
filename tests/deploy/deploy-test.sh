@@ -109,10 +109,16 @@ if [ -z "$server_image" ]; then
 fi
 compose_plugin=$(docker info --format '{{range .ClientInfo.Plugins}}{{if eq .Name "compose"}}{{.Path}}{{end}}{{end}}')
 [ -n "$compose_plugin" ] || { echo "deploy-test: no docker compose plugin" >&2; exit 1; }
+# Copies under $work, not this machine's paths: when this script runs in a
+# container that uses the host's Docker (CI), bind mounts resolve on the host,
+# which shares only $work (TMPDIR) and the checkout.
+mkdir -p "$work/bin"
+cp "$(command -v docker)" "$work/bin/docker"
+cp "$compose_plugin" "$work/bin/docker-compose"
 docker run -d --name "$srv" \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v "$(command -v docker):/usr/bin/docker:ro" \
-  -v "$compose_plugin:/usr/libexec/docker/cli-plugins/docker-compose:ro" \
+  -v "$work/bin/docker:/usr/bin/docker:ro" \
+  -v "$work/bin/docker-compose:/usr/libexec/docker/cli-plugins/docker-compose:ro" \
   -v "$work:$work" -v "$repo:/src:ro" "$server_image" >/dev/null
 on_srv groupadd -g "$(stat -c %g /var/run/docker.sock)" docker 2>/dev/null ||
   on_srv groupmod -g "$(stat -c %g /var/run/docker.sock)" docker
