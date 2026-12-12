@@ -69,10 +69,11 @@ environment exists, must:
 ## Single-host production procedure
 
 1. Prepare the host: Docker plus the Compose plugin, a firewall allowing only
-   80 and 443 (plus SSH from admin networks, and the node gateway port from
-   the VPN nodes only, see [Node gateway](#node-gateway)), NTP.
+   80 and 443 (from Cloudflare's ranges: Nginx refuses everyone else anyway,
+   ADR-0036), SSH from admin networks, and the node gateway port from the
+   VPN nodes only (see [Node gateway](#node-gateway)), NTP.
 2. Create `/etc/routevpn/` with `.env` (production values, `APP_ENV` is set
-   by the override), `PUBLIC_BIND=0.0.0.0`, `TLS_CERT_DIR=/etc/routevpn/tls`,
+   by the override), `PUBLIC_BIND=0.0.0.0`,
    `ROUTEVPN_IMAGE=<digest>`, `ROUTEVPN_WEB_IMAGE=<edge image digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
    because PostgreSQL is co-located on the internal Docker network).
    Set `POSTGRES_APP_PASSWORD` (`openssl rand -hex 24`): the services
@@ -87,7 +88,21 @@ environment exists, must:
    `SMTP_FROM`, `SMTP_TLS_MODE` (`starttls` or `tls`; `none` is refused) and
    `AUTH_EMAIL_LINK_BASE_URL` (https URL of the client app). The production
    override refuses to start without them, and it disables Mailpit.
-3. Install the TLS certificate ([certificate-management.md](../security/certificate-management.md)).
+3. The site and the API are served only through Cloudflare
+   ([ADR-0036](../architecture/architecture-decisions/0036-cloudflare-edge.md),
+   [certificate-management.md](../security/certificate-management.md#edge-tls-cloudflare)):
+   - put the Cloudflare Origin Certificate in the checkout's `certs/`
+     (`fullchain.pem`, `privkey.pem` mode `0640` group 101; they replace the
+     placeholders, never commit them; or set `TLS_CERT_DIR`);
+     `certs/origin-pull-ca.pem` is already there;
+   - write Cloudflare's ranges: `scripts/cloudflare-ips.sh` (without it
+     Nginx refuses every connection);
+   - in Cloudflare: proxied record for the site and API hostname, SSL mode
+     Full (strict), Authenticated Origin Pulls on, and the other settings in
+     the table there;
+   - a **DNS-only** record for the node gateway, set as
+     `NODE_SETUP_GATEWAY` in `.env`.
+
    Create the node PKI under `${SECRETS_DIR}/pki` and restrict the gateway
    port ([Node gateway](#node-gateway)).
 4. Deploy:
@@ -218,6 +233,18 @@ startup: after replacing them, restart `nodegw`. Rotating the issuing CA or
 the root is described in [pki.md](pki.md).
 
 ## Upgrades
+
+### Upgrading to the Cloudflare edge (ADR-0036)
+
+From this release the production edge accepts only Cloudflare. Before
+rolling it out: do step 3 of the procedure above (Origin Certificate in
+`certs/`, `scripts/cloudflare-ips.sh`, the Cloudflare settings, a DNS-only
+`NODE_SETUP_GATEWAY`). `TLS_CERT_DIR` is optional now (default `certs/`);
+an existing value keeps working if that directory also holds
+`origin-pull-ca.pem`. Two faults of earlier production files are fixed with
+it: their `../configs/...` mounts pointed outside the checkout, and the
+Nginx healthcheck could never pass. Agents are not affected: they dial the
+gateway, not the site.
 
 1. Check the release notes for migrations. They must follow expand/contract
    ([migration-policy.md](../database/migration-policy.md)).

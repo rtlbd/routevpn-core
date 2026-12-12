@@ -238,6 +238,18 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     and desktop apps. The run found that settings saved with `S3`/`S4` = 0
     never matched what the engine reports; fixed (the canonical form drops
     them).
+- **Cloudflare edge (ADR-0036).** The site and the API are served only
+  through Cloudflare, and Cloudflare sees their traffic in plaintext,
+  device configurations with private keys included (threat model A17).
+  - The origin trusts Cloudflare's shared origin-pull CA, which every
+    Cloudflare zone presents; a per-hostname origin-pull certificate of our
+    own is not set up yet.
+  - Cloudflare's ranges are refreshed only when someone runs
+    `scripts/cloudflare-ips.sh` (the planned deploy job will do it on each
+    deployment); nothing alerts when they go stale.
+  - The Origin Certificate's expiry is not monitored.
+  - Tested with the real Nginx image and a stand-in CA and ranges
+    (`make test-edge`), not through Cloudflare itself.
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in

@@ -1,19 +1,62 @@
 # Certificate Management
 
-## Edge TLS (implemented configuration)
+## Edge TLS (Cloudflare)
 
-- Nginx terminates TLS with `configs/nginx/site-https.conf` (Mozilla
-  intermediate: TLS 1.2/1.3, ECDHE AEAD ciphers, no session tickets, HSTS
-  for 2 years with `includeSubDomains`).
-- Certificates are mounted read-only from `TLS_CERT_DIR` (`fullchain.pem`,
-  `privkey.pem`, key mode `0640` readable by the container user's group or
-  `0644` on a root-only directory).
-- Renewal: ACME (for example certbot or lego on the host, DNS-01 or
-  HTTP-01) every 60 days for 90-day certificates. Reload with
-  `docker compose exec nginx nginx -s reload`. Alert when expiry is under
-  14 days. That needs an external probe (for example a blackbox exporter):
-  it is **not included** in the compose stack. The node gateway's own
-  certificates are alerted on (`RouteVPNNodeGatewayCertificateExpiring`).
+The site and the API are served only through Cloudflare
+([ADR-0036](../architecture/architecture-decisions/0036-cloudflare-edge.md)).
+Cloudflare terminates the visitor's TLS; Nginx terminates Cloudflare's
+connection to the origin.
+
+**Origin (Nginx, `configs/nginx/site-https.conf`):**
+- TLS 1.2/1.3 (Mozilla intermediate: ECDHE AEAD ciphers, no session
+  tickets), HSTS for 2 years with `includeSubDomains`.
+- Certificate: the **Cloudflare Origin Certificate** in the repository's
+  `certs/` (`fullchain.pem`, `privkey.pem`), mounted read-only at
+  `/etc/nginx/certs` (`TLS_CERT_DIR` overrides the directory). In git both
+  are placeholders that Nginx refuses; the real files exist on the server
+  only (`certs/README.md`). Key mode `0640`, group 101 (the container's
+  Nginx group). An Origin Certificate is valid for up to 15 years and is
+  trusted only by Cloudflare: no ACME renewal.
+- **Authenticated Origin Pulls:** `ssl_verify_client on` with
+  `certs/origin-pull-ca.pem`, Cloudflare's public origin-pull CA (SHA-256
+  `9A:1A:C2:B4:BE:15:F9:F2:7E:EE:20:A7:34:CB:A4:E9:89:8F:61:00:1B:3B:D7:C8:4B:69:B5:6A:3E:25:A2:B9`,
+  valid until 2029-11-01). Without Cloudflare's client certificate a
+  request gets 400.
+- **Cloudflare's ranges only:** a TCP peer outside them is closed (444) on
+  ports 80 and 443. The ranges come from `scripts/cloudflare-ips.sh`
+  (Cloudflare's published lists, written to
+  `configs/nginx/cloudflare-realip.conf` and `cloudflare-geo.conf`); as
+  committed the files hold none, so the edge refuses everything until the
+  script has run. Rerun it when Cloudflare changes its ranges, then
+  `docker compose exec nginx nginx -s reload`.
+- The client's address is `CF-Connecting-IP`, from Cloudflare's ranges only.
+- `make test-edge` checks all of this with the real image (CI: docker
+  workflow); `make certs-check` keeps real keys out of git (CI: lint).
+
+**Cloudflare zone settings:**
+
+| Setting | Value | Why |
+|---|---|---|
+| DNS record of the site and API hostname | Proxied (orange cloud) | the only way in |
+| DNS record of the node gateway (`NODE_SETUP_GATEWAY`) | **DNS only** (grey cloud) | Agents' mTLS on 9443 must reach the origin directly |
+| SSL/TLS encryption mode | **Full (strict)** | Cloudflare checks the Origin Certificate |
+| Authenticated Origin Pulls | On (zone-level) | the origin asks for Cloudflare's client certificate |
+| Minimum TLS version | 1.2 | as the origin |
+| Always Use HTTPS | On | |
+| Rocket Loader, Email Address Obfuscation, Web Analytics (automatic setup), Mirage, Zaraz | **Off** | they inject scripts the dashboard's CSP (`script-src 'self'`) blocks |
+| Bot Fight Mode, challenges | Not on `/api/v1/node-setup/*` | the setup script is fetched with `curl` from new nodes |
+| Caching | Default (static assets only); never cache `/api/*` | API responses are per user |
+
+Cloudflare's shared origin-pull CA is used by every Cloudflare zone, so
+another Cloudflare customer could point a zone at this origin and pass both
+checks. A per-hostname origin-pull certificate of our own removes that:
+upload it in Cloudflare and replace `certs/origin-pull-ca.pem` with its CA
+(and `ORIGIN_PULL_CA_SHA256` in `scripts/check-certs.sh`).
+
+The node gateway's own certificates are separate (below) and alerted on
+(`RouteVPNNodeGatewayCertificateExpiring`). The Origin Certificate's expiry
+is not monitored by the stack; with up to 15 years' validity, put the date
+in the operator calendar.
 
 ## Internal PKI for Core ↔ Agent mTLS (implemented, Phase 4)
 

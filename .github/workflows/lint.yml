@@ -52,3 +52,5 @@ jobs:
         run: make proto-check
       - name: GitHub Actions workflows (actionlint)
         run: make actionlint
+      - name: certs/ holds only placeholders and the public origin-pull CA
+        run: make certs-check

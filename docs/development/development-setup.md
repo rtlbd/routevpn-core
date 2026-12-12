@@ -52,7 +52,9 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make proto` | `buf lint`, then `buf generate`: regenerates `api/gen/go` from `api/proto` |
 | `make proto-check` | as `make proto`, then fails if `api/gen` differs from the committed code (CI, `lint.yml`) |
 | `make docker-build` | image `routevpn-core:dev` |
-| `make compose-config` | validates base, observability and production compose files |
+| `make compose-config` | validates base, observability and production compose files, and that every production bind mount is in the checkout |
+| `make test-edge` | the production edge serves only Cloudflare: the real Nginx image with the production site config in Docker (ADR-0036; `EDGE_IMAGE`, default `routevpn-web:dev`) |
+| `make certs-check` | `certs/` holds only the placeholders and Cloudflare's public origin-pull CA |
 | `make logs` | follow api and worker logs (`docker compose logs -f nodegw` for the gateway) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
 

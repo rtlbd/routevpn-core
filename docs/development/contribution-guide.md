@@ -15,7 +15,7 @@ short version for a change to the Core.
 
    ```bash
    make fmt-check vet staticcheck test-integration
-   make compose-config          # if compose or nginx files changed
+   make compose-config test-edge   # if compose or nginx files changed
    make e2e                     # if HTTP behaviour changed (stack running)
    ```
 

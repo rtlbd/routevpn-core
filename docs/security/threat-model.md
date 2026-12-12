@@ -72,6 +72,8 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T46 | Node → Core | A node grows the engine table without bound by reporting new engine ids in every heartbeat, slowing placement for every node (D) | At most 16 engines per report; withdrawn engines that no peer or pool refers to are deleted; placement reads only engines that are not withdrawn. Heartbeats themselves are not rate limited per node. | **M** (tested) |
 | T47 | Data, Core ↔ Agent | Exposure of VPN engine server private keys (I/S) | The Core holds them for managed engines (ADR-0035). At rest: AES-256-GCM under HKDF(`AUTH_TOTP_ENCRYPTION_KEY`), bound to the row; re-sealed by `admin rotate-totp-key`. In transit through `agent_commands` (kept 24 h, in WAL and backups): HPKE-sealed to the Agent's sealing key, or to the Core's export key derived from the secret; `info` binds node, engine and direction, so a ciphertext cannot be replayed to another node or reflected (tested). The gateway never holds the secret. An exported key is accepted only if it matches the engine's reported public key. Never logged; no API returns it. **Residual:** a database copy plus that secret exposes every managed node's identity; the worker now holds the secret. | **M** (tested against a fake Agent); residual risk accepted (ADR-0035) |
 | T48 | Node → Core | A node reports a forged sealing key or refuses to apply the settings (T/D) | The sealing key arrives over the node's own mTLS identity, so a node can only receive its own engines' keys. An engine whose reported key or settings differ from the Core's gets no new peers and is alerted on (`RouteVPNEngineOutOfSync`); the scan backs off to 15 minutes per engine. | **M** (tested) |
+| T49 | Internet → origin | Bypassing Cloudflare: reaching the origin's address directly, around its DDoS protection and limits (S/D) | ADR-0036: Nginx closes (444) every connection whose TCP peer is outside Cloudflare's ranges, on 80 and 443, and on 443 requires Cloudflare's origin-pull client certificate; the range lists fail closed when empty. Recommended in addition: a host firewall with the same ranges. **Residual:** Cloudflare's shared origin-pull CA also signs other customers' zones (see A17). | **M** (tested: `make test-edge`) |
+| T50 | Internet → origin | Forging the client address with `CF-Connecting-IP` to evade per-IP limits or poison audit and sign-in alerts (S/R) | The header is trusted only from Cloudflare's ranges (`set_real_ip_from`); any other peer is closed before it is read; Nginx then overwrites `X-Forwarded-For` for the API (T3). | **M** (tested: `make test-edge`) |
 
 ## Residual and accepted risks
 
@@ -150,6 +152,17 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
   keeps working until 1000 failures, which anonymous attempts alone cannot
   reach. `RouteVPNCardGlobalLimitReached` alerts; block the sources at the
   edge.
+
+- **A17:** Cloudflare terminates TLS for the site and the API
+  (ADR-0036), so it sees everything they carry in plaintext: passwords,
+  tokens, TOTP codes, payment webhooks, and device configurations with
+  their private keys (`GET /api/v1/devices/{id}/config`, ADR-0034).
+  Cloudflare is inside the trust boundary, and its availability is the
+  Core's (the node gateway is not behind it, so tunnels keep working).
+  Its shared origin-pull CA is presented by every Cloudflare zone: another
+  Cloudflare customer could point a zone at this origin and pass the
+  origin's checks; a per-hostname origin-pull certificate of our own closes
+  that ([certificate-management.md](certificate-management.md#edge-tls-cloudflare)).
 
 Review this model at the start of each phase and whenever a new trust
 boundary appears.

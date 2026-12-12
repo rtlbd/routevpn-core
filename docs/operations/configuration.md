@@ -106,7 +106,7 @@ place.
 | Variable | Default | Range | Description |
 |---|---|---|---|
 | `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. |
-| `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. |
+| `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. **Behind Cloudflare (ADR-0036) set it**: `PUBLIC_URL`'s host is proxied, and the gateway's mTLS on 9443 cannot pass Cloudflare; use a DNS-only (grey cloud) name. |
 | `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
 | `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |
 | `NODE_SETUP_CA_FILE` | *(empty)* | file | The RouteVPN root CA certificate (public). Only its `CERTIFICATE` blocks reach the script. Compose: the `node_ca_bundle` secret. |
@@ -331,7 +331,9 @@ URL-safe, ≥ 16 characters; `scripts/gen-dev-env.sh` adds both to an existing
 `.env`), `POSTGRES_DB`,
 `POSTGRES_HOST_PORT`, `DATABASE_SSLMODE`, `VALKEY_HOST_PORT`,
 `VALKEY_MAXMEMORY`, `HTTP_BIND`, `HTTP_PORT`, `PUBLIC_BIND` (production
-override), `TLS_CERT_DIR` (production), `ROUTEVPN_IMAGE`, `VERSION`,
+override), `TLS_CERT_DIR` (production: the directory holding the edge's
+`fullchain.pem`, `privkey.pem` and `origin-pull-ca.pem`, default the
+repository's `certs/`, ADR-0036), `ROUTEVPN_IMAGE`, `VERSION`,
 `COMMIT`, `BUILD_TIME`, `PROMETHEUS_PORT`, `PROMETHEUS_RETENTION`,
 `GRAFANA_PORT`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` 🔑,
 `SECRETS_DIR` (directory holding `jwt_private_key.pem` and
@@ -450,14 +452,19 @@ Files in `configs/nginx/`:
 |---|---|---|
 | `nginx.conf` | `/etc/nginx/nginx.conf` | Main config: JSON access log (no query strings), rate-limit zones (20 r/s per IP, 5 r/s per IP for `/api/v1/auth/`, 50 conns per IP), body limit 1 MiB, timeouts, upstream `api:8080`. Since Phase 8 the upstream has a shared `zone` and `server api:8080 resolve`: Nginx re-resolves `api` through Docker's DNS (`resolver 127.0.0.11`, answers cached 5 s), so every replica is used and replicas that restart with a new address or are added are found without a reload. A replica that fails is skipped for 10 s (`max_fails=1 fail_timeout=10s`). |
 | `site-http.conf` | `/etc/nginx/conf.d/default.conf` (dev) | HTTP server on 8080 |
-| `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | 8080 → HTTPS redirect, TLS server on 8443, HSTS |
+| `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | Cloudflare only (ADR-0036): a TCP peer outside Cloudflare's ranges is closed (444); 8080 → HTTPS redirect (and the container's own `/healthz`, from 127.0.0.1 only); TLS server on 8443 with the Origin Certificate from `/etc/nginx/certs`, Authenticated Origin Pulls (`ssl_verify_client on`, `origin-pull-ca.pem`), HSTS; the client's address from `CF-Connecting-IP` |
+| `cloudflare-realip.conf` | `/etc/nginx/snippets/cloudflare-realip.conf` (prod) | `set_real_ip_from` Cloudflare's ranges. Written by `scripts/cloudflare-ips.sh`; as committed, none |
+| `cloudflare-geo.conf` | `/etc/nginx/snippets/cloudflare-geo.conf` (prod) | The same ranges as `geo` entries: the peers allowed to connect. Written by `scripts/cloudflare-ips.sh`; as committed none, so the production edge refuses everything (fails closed) |
 | `locations.conf` | `/etc/nginx/snippets/routevpn-locations.conf` | Hides `/readyz` and `/metrics`. Rate limits. JSON 429/413/503 errors. `/api/` is proxied to the API; every other path serves the dashboard (a file, or `index.html` for client routes; ADR-0029). |
 | `web-headers.conf` | `/etc/nginx/snippets/routevpn-web-headers.conf` | Dashboard response headers: Content-Security-Policy, `Referrer-Policy: no-referrer`, `X-Frame-Options`, `Permissions-Policy`, and HSTS from `$routevpn_hsts`, which only `site-https.conf` sets. |
 | `proxy.conf` | `/etc/nginx/snippets/routevpn-proxy.conf` | Proxy headers (overwrites `X-Forwarded-For`, sets `X-Request-ID`), timeouts (connect 2 s, send and read 35 s), retries on another replica (below) |
 | `nodegw-lb.conf` | `/etc/nginx/nginx.conf` of `nodegw-lb` (HA overlay only) | Phase 8. Layer-4 (`stream`) balancer in front of the gateway replicas on port 9443. TLS is not terminated: mutual TLS stays end to end between Agent and gateway. Each connection starts with a PROXY protocol v1 header (`NODEGW_PROXY_PROTOCOL_FROM`). Resolves `nodegw:9443` like the API upstream; connect timeout 2 s, idle timeout 10 m, a failed connect goes to the next replica (2 tries within 10 s). Health check on `127.0.0.1:9444`, never forwarded. JSON access log per connection. |
 
-If a CDN or load balancer sits in front of Nginx, switch to the `realip`
-module with that LB's address ranges. Otherwise every client appears as the LB.
+In production Cloudflare sits in front of Nginx (ADR-0036): the `realip`
+module takes the client's address from `CF-Connecting-IP`, from Cloudflare's
+ranges only, so the per-IP limits, the access log and the API see the
+client. Refresh the ranges with `scripts/cloudflare-ips.sh` when Cloudflare
+changes them, then `docker compose exec nginx nginx -s reload`.
 
 ### Retries across API replicas (Phase 8)
 

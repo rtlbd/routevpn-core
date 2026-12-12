@@ -51,6 +51,8 @@ jobs:
           docker run --rm routevpn-core:ci-${{ github.run_id }} /app/api version
       - name: Build the edge image (nginx + dashboard)
         run: docker build -t routevpn-web:ci-${{ github.run_id }} web
+      - name: The edge serves only Cloudflare (ADR-0036)
+        run: make test-edge EDGE_IMAGE=routevpn-web:ci-${{ github.run_id }}
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
         run: |
           for img in routevpn-core:ci-${{ github.run_id }} routevpn-web:ci-${{ github.run_id }}; do
