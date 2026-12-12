@@ -12,8 +12,11 @@
   The Agent side is implemented in `routevpn-agent` (branch
   `claude/routevpn-core-setup-y7u893`, not yet released): an Agent built
   from it advertises `engine_settings.v1`. Engines of older Agents stay
-  `unmanaged`. Not yet run together on a real node (Core and Agent with a
-  customer tunnel through a changed engine).
+  `unmanaged`. Run together in the Agent's end-to-end test (2026-12-12,
+  this Core's stack, a real 3x-ui v3.12.0 node and the official Linux
+  client, 65/65 checks): key adoption, a generated key pushed to a new
+  node, a settings change, the old configuration stopping, the e-mail, and
+  the configuration issued again working through the tunnel.
 - **Code:** `internal/engines`: `Syncer` (worker) and `Service` (API).
   - Wired in `internal/app/worker` and `internal/app/api`.
   - The gate is in `internal/scheduler`.

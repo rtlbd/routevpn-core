@@ -220,10 +220,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - a way to generate fresh random values. An administrator types them,
     or copies a running engine's;
   - a release of the Agent side. It is implemented in `routevpn-agent`
-    (branch `claude/routevpn-core-setup-y7u893`) and tested against a fake
-    Core and a real 3x-ui v3.12.0 panel, not yet with this Core and a
-    customer tunnel. Until nodes run it, every engine is `unmanaged` and
-    behaves as before.
+    (branch `claude/routevpn-core-setup-y7u893`), and its end-to-end test
+    ran it with this Core (see below). Until nodes run a release of it,
+    every engine is `unmanaged` and behaves as before.
 
   Further limits:
   - The server keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`, which the
@@ -231,8 +230,14 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     exposes every managed node's VPN identity.
   - Listen port, tunnel subnet, DNS and MTU stay Agent-reported or fixed;
     they are not part of the settings.
-  - The Core's flow has been tested against a fake Agent, and the Agent's
-    against a fake Core; the two have not run together on a node yet.
+  - Core and Agent ran together once, in the Agent's end-to-end test
+    (2026-12-12, Docker, one node with a real 3x-ui v3.12.0 and the
+    official Linux client; 65/65 checks, both the adopted and the
+    generated key). Not covered: several nodes, a node offline during a
+    change, Agent and Core of different versions, and the official mobile
+    and desktop apps. The run found that settings saved with `S3`/`S4` = 0
+    never matched what the engine reports; fixed (the canonical form drops
+    them).
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in
