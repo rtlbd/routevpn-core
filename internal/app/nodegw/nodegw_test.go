@@ -298,6 +298,21 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 		e.IPv4Subnet.String() != "10.8.1.0/24" || len(e.Params) != 5 {
 		t.Fatalf("stored engine: %+v %v", e, err)
 	}
+	// The sealing key travels with the heartbeat (ADR-0035).
+	sealed := beat()
+	sealed.Capabilities = append(sealed.Capabilities, nodes.CapabilityEngineSettings)
+	_, err = agent.Heartbeat(ctx, sealed)
+	wantCode(t, err, codes.InvalidArgument) // capability without a key
+	sealed.SealingPublicKey = make([]byte, 32)
+	sealed.SealingPublicKey[31] = 5
+	if _, err := agent.Heartbeat(ctx, sealed); err != nil {
+		t.Fatal(err)
+	}
+	var stored []byte
+	if err := h.pool.QueryRow(ctx, `SELECT sealing_public_key FROM vpn_node_status WHERE node_id = $1`, nodeID).Scan(&stored); err != nil ||
+		len(stored) != 32 || stored[31] != 5 {
+		t.Fatalf("stored sealing key: %x %v", stored, err)
+	}
 	down := beat()
 	down.EngineStatus = agentv1.EngineStatus_ENGINE_STATUS_DOWN
 	if r, err := agent.Heartbeat(ctx, down); err != nil || r.GetHealth() != agentv1.HealthState_HEALTH_STATE_UNHEALTHY {
@@ -317,7 +332,7 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	_, err = agent.Heartbeat(ctx, beat())
 	wantCode(t, err, codes.Unauthenticated)
 
-	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 3 {
+	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 4 {
 		t.Fatalf("heartbeat OK count: %v", v)
 	}
 }

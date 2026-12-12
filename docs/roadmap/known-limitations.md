@@ -204,6 +204,24 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   official client yet. Changing them on an inbound invalidates every
   existing configuration of that inbound, and the Core does not warn about
   it. A Core older than this change refuses heartbeats with them.
+- **Core-managed engine settings and server keys (ADR-0035) are only half
+  done.** The worker side is in place: it adopts and seals server keys, the
+  HPKE transport, the `vpn.sync_engine` job, the scheduling gate, and the
+  sealing key in heartbeats. Still missing:
+  - the admin API and the dashboard page to save the settings, and the
+    customer email when they change. Until then no settings exist and
+    nothing is pushed;
+  - the Agent side, in `routevpn-agent`. No Agent advertises
+    `engine_settings.v1` yet, so every engine is `unmanaged` and behaves as
+    before.
+
+  Further limits:
+  - The server keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`, which the
+    worker now also holds. A database copy together with that secret
+    exposes every managed node's VPN identity.
+  - Listen port, tunnel subnet, DNS and MTU stay Agent-reported or fixed;
+    they are not part of the settings.
+  - The whole flow has been tested against a fake Agent, not a real node.
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in

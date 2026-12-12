@@ -134,6 +134,12 @@ func loadAuth(l *loader, c *Config) {
 			c.Auth.PreviousPublicKeys = pubs
 		}
 	}
+	loadTOTPKey(l, c)
+}
+
+// loadTOTPKey reads AUTH_TOTP_ENCRYPTION_KEY. The worker needs it too: it
+// opens and seals the engine server keys the Core holds (ADR-0035).
+func loadTOTPKey(l *loader, c *Config) {
 	if raw := l.secret("AUTH_TOTP_ENCRYPTION_KEY", true); raw.IsSet() {
 		key, err := base64.StdEncoding.DecodeString(raw.Reveal())
 		if err != nil || len(key) != 32 {

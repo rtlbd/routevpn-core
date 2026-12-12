@@ -10,6 +10,11 @@
     `EngineInfo.ipv6_subnet = 7`, `Peer.engine_id = 5`), with the
     capability `engines.v1`. Also additive
     ([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
+  - Core-managed engine settings and server keys
+    ([ADR-0035](../architecture/architecture-decisions/0035-core-managed-engine-settings.md)):
+    `HeartbeatRequest.sealing_public_key = 8`, the commands
+    `ensure_engine = 13` and `export_engine_key = 14` and their results,
+    with the capability `engine_settings.v1`. Additive.
 - **Contract (canonical):** [`api/proto/routevpn/agent/v1/agent.proto`](../../api/proto/routevpn/agent/v1/agent.proto),
   linted with `buf` (`STANDARD` rules). Generated Go code is committed under
   `api/gen/go/routevpn/agent/v1` (package `agentv1`) and checked for drift in
@@ -121,6 +126,29 @@ all of them in `engines`. When `engines` is non-empty it replaces
   dual-stack engine, inside that engine's subnets. The Agent applies them
   exactly and in this order ([command-reference.md](command-reference.md)).
 
+### Core-managed engines (`engine_settings.v1`, ADR-0035)
+
+An Agent that advertises `engine_settings.v1` lets the Core decide each
+engine's AmneziaWG parameters and server key
+([engine-settings.md](../modules/engine-settings.md)).
+
+- **Sealing key.** The Agent sends its X25519 sealing public key (32 bytes)
+  in every heartbeat (`sealing_public_key`). A heartbeat with the
+  capability and without a valid key is refused with `INVALID_ARGUMENT`.
+  The Agent generates the key once and keeps the private half on the node.
+- **Keys are HPKE-sealed both ways.** No server private key is ever in
+  clear in a command or a result.
+  - The suite is RFC 9180 DHKEM(X25519, HKDF-SHA256), HKDF-SHA256,
+    AES-256-GCM, single-shot, with an empty AAD.
+  - `info` is `routevpn engine key v1 ` + `core-to-agent` or
+    `agent-to-core` + `\x00` + node ID (UUID, lower case) + `\x00` +
+    engine ID.
+  - The payload is the raw 32-byte X25519 private key. The ciphertext is
+    the encapsulated key (32 bytes) followed by the sealed key (48 bytes).
+- **After `EnsureEngine`** the Agent reports, in `EngineInfo`, the applied
+  public key and exactly the parameters it was given. The Core compares
+  them with its own to decide whether the engine is in sync.
+
 With 3x-ui, the Agent must read back each client's addresses per inbound
 and compare them exactly. On add, one address outside the inbound's
 subnets makes 3x-ui silently replace the whole list; on update it is
@@ -197,6 +225,10 @@ its administrative state, so a node in `maintenance` or `draining` knows it
   whose Agent advertises `peers.v1` (and reports `EngineInfo`). It sends
   peer commands only to those nodes' peers.
 - **Engines other than `default` need `engines.v1`** (Phase 8, above).
+- **Engine settings and keys need `engine_settings.v1`** (ADR-0035,
+  above). The Core sends `EnsureEngine` and `ExportEngineKey` only to
+  Agents that advertise it; other engines are `unmanaged` and keep the
+  values they report.
 
 ## Observability
 

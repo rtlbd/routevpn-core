@@ -41,5 +41,6 @@ ADR-NNNN*.
 | [0032](0032-card-manager-replaces-vouchers.md) | Scratch cards replace vouchers; the card manager | Accepted |
 | [0033](0033-openapi-3-2.md) | The API contract is written in OpenAPI 3.2.1 | Accepted |
 | [0034](0034-core-held-device-keys.md) | The Core can generate and keep device keys | Accepted |
+| [0035](0035-core-managed-engine-settings.md) | The Core manages VPN engine settings and server keys | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

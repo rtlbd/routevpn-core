@@ -40,6 +40,10 @@ const CapabilityPeers = "peers.v1"
 // "default" (it honours Peer.engine_id).
 const CapabilityEngines = "engines.v1"
 
+// CapabilityEngineSettings marks an Agent whose engines the Core manages
+// (ADR-0035; nodes.CapabilityEngineSettings).
+const CapabilityEngineSettings = "engine_settings.v1"
+
 // DefaultEngineID is the engine of an Agent with one engine.
 const DefaultEngineID = "default"
 
@@ -86,9 +90,13 @@ type Candidate struct {
 	// no) IPv6 subnet. 3x-ui would replace every address of a peer whose
 	// IPv6 address lies outside its subnet, so the engine is not used.
 	IPv6Mismatch bool
-	PoolSize     int64 // IPv4; 0 when the engine has no pool
-	PoolSizeV6   int64 // 0 unless DualStack
-	MaxPeers     int
+	// OutOfSync: the Core manages the engine (ADR-0035) and it does not
+	// run the Core's server key and settings yet. Clients would get a
+	// configuration the engine is about to drop.
+	OutOfSync  bool
+	PoolSize   int64 // IPv4; 0 when the engine has no pool
+	PoolSizeV6 int64 // 0 unless DualStack
+	MaxPeers   int
 	// LivePeers counts the node's live peers over all its engines.
 	LivePeers int
 	// EngineLivePeers counts those on this engine (they hold its pools).
@@ -133,7 +141,7 @@ func Eligible(c Candidate, r Request) bool {
 	switch {
 	case !c.Enrolled, c.AdminState != "enabled", c.Decommissioned, c.Health != "healthy", !c.StreamFresh, !c.HasPeerCommands:
 		return false
-	case !c.EngineAllowed, !c.HasEngine, !c.SubnetMatches, c.IPv6Mismatch:
+	case !c.EngineAllowed, !c.HasEngine, !c.SubnetMatches, c.IPv6Mismatch, c.OutOfSync:
 		return false
 	case c.PoolSize <= 0, c.DualStack && c.PoolSizeV6 <= 0, c.MaxPeers <= 0:
 		return false
@@ -235,7 +243,13 @@ const candidateQuery = `
 	       n.max_peers,
 	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking')),
 	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.engine_id = e.engine_id
-	                                          AND v.status IN ('provisioning', 'active', 'revoking'))
+	                                          AND v.status IN ('provisioning', 'active', 'revoking')),
+	       -- Mirrors engines.EngineStatus.inSync (ADR-0035).
+	       COALESCE($4 = ANY(s.capabilities) AND EXISTS (
+	           SELECT 1 FROM vpn_managed_engines m LEFT JOIN vpn_engine_settings st ON st.name = 'default'
+	           WHERE m.node_id = n.id AND m.engine_id = e.engine_id AND m.public_key IS NOT NULL
+	             AND (m.public_key <> e.server_public_key
+	                  OR (st.name IS NOT NULL AND (st.params <> e.params OR m.applied_generation <> st.generation)))), false)
 	FROM vpn_nodes n
 	JOIN vpn_node_status s ON s.node_id = n.id
 	JOIN vpn_node_engines e ON e.node_id = n.id
@@ -250,7 +264,7 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 		var p4, p6 *netip.Prefix
 		if err := rows.Scan(&c.NodeID, &c.EngineID, &c.RegionCode, &c.CountryCode, &c.City, &c.Tiers, &c.Enrolled, &c.AdminState, &c.Decommissioned, &c.Health,
 			&c.StreamFresh, &c.HasPeerCommands, &c.EngineAllowed, &c.HasEngine, &c.SubnetMatches, &c.DualStack, &c.IPv6Mismatch,
-			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers); err != nil {
+			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers, &c.OutOfSync); err != nil {
 			return nil, err
 		}
 		if p4 != nil {
@@ -271,7 +285,7 @@ func Candidates(ctx context.Context, db database.DBTX) ([]Candidate, error) {
 	// proportional to the engines nodes actually report.
 	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled'
 		AND n.decommissioned_at IS NULL AND e.withdrawn_at IS NULL`,
-		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines)
+		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, CapabilityEngineSettings)
 	if err != nil {
 		return nil, err
 	}
@@ -330,8 +344,8 @@ func Lock(ctx context.Context, tx pgx.Tx, pl Placement, r Request) (Candidate, e
 		}
 		return Candidate{}, err
 	}
-	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $4 AND e.engine_id = $5`,
-		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, nodeID, pl.EngineID)
+	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $5 AND e.engine_id = $6`,
+		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, CapabilityEngineSettings, nodeID, pl.EngineID)
 	if err != nil {
 		return Candidate{}, err
 	}

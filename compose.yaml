@@ -226,6 +226,9 @@ services:
       # PUBLIC_URL/healthz) through a real tunnel to each new node.
       PUBLIC_URL: ${PUBLIC_URL:-}
       NODE_PROBE_URL: ${NODE_PROBE_URL:-}
+      # Opens and seals the engine server keys the Core holds (ADR-0035).
+      AUTH_TOTP_ENCRYPTION_KEY_FILE: /run/secrets/totp_encryption_key
+    secrets: [totp_encryption_key]
     # "egress" reaches the SMTP relay (Mailpit in development) and the
     # nodes' VPN ports (the connection probe).
     networks: [backend, egress]

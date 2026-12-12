@@ -14,6 +14,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/backups"
+	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/nodeprobe"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
@@ -52,14 +53,16 @@ type Handlers struct {
 	Payments *payments.Service
 	// Notifications delivers notifications.
 	Notifications *notifications.Sender
+	// Engines converges the engines the Core manages (ADR-0035).
+	Engines *engines.Syncer
 }
 
 // RegisterHandlers registers every job handler.
 func RegisterHandlers(reg *queue.Registry, h Handlers) error {
-	if h.Mailer == nil || h.Subscriptions == nil || h.Provisioner == nil || h.Payments == nil || h.Notifications == nil {
-		return errors.New("worker: auth mailer, subscriptions, provisioner, payments and notifications are required")
+	if h.Mailer == nil || h.Subscriptions == nil || h.Provisioner == nil || h.Payments == nil || h.Notifications == nil || h.Engines == nil {
+		return errors.New("worker: auth mailer, subscriptions, provisioner, payments, notifications and engines are required")
 	}
-	for _, r := range []interface{ Register(*queue.Registry) error }{h.Mailer, h.Subscriptions, h.Provisioner, h.Payments, h.Notifications} {
+	for _, r := range []interface{ Register(*queue.Registry) error }{h.Mailer, h.Subscriptions, h.Provisioner, h.Payments, h.Notifications, h.Engines} {
 		if err := r.Register(reg); err != nil {
 			return err
 		}
@@ -170,8 +173,16 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	engineKeys, err := engines.NewKeys(cfg.Auth.TOTPEncryptionKey)
+	if err != nil {
+		return err
+	}
+	syncer, err := engines.NewSyncer(pool, provisioning.NewMailbox(pool), engineKeys, log, reg)
+	if err != nil {
+		return err
+	}
 	if err := RegisterHandlers(registry, Handlers{Mailer: mailer, Subscriptions: subsSvc, Provisioner: prov, Payments: paySvc,
-		Notifications: notifier}); err != nil {
+		Notifications: notifier, Engines: syncer}); err != nil {
 		return err
 	}
 	nodesSvc, err := nodes.NewService(pool, nodes.Options{Log: log, Registerer: reg})
@@ -194,7 +205,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	observers := []periodic.Task{auditVerify, backupStatus}
+	observers := append([]periodic.Task{auditVerify, backupStatus}, syncer.Tasks()...)
 	// The connection probe (ADR-0030) commands Agents through the same
 	// mailbox as provisioning.
 	prober := &nodeprobe.Prober{Commands: provisioning.NewMailbox(pool), URL: cfg.NodeProbe.URL,

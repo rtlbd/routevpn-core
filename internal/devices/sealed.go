@@ -45,10 +45,20 @@ type KeySealer struct {
 // NewKeySealer derives the sealing key from the server secret
 // (AUTH_TOTP_ENCRYPTION_KEY, at least 32 bytes).
 func NewKeySealer(secret []byte) (*KeySealer, error) {
+	return NewLabelledKeySealer(secret, sealedKeyLabel)
+}
+
+// NewLabelledKeySealer derives a sealing key for another kind of private
+// key from the same secret, under its own HKDF label (engine server keys,
+// ADR-0035). Keys sealed under one label never open under another.
+func NewLabelledKeySealer(secret []byte, label string) (*KeySealer, error) {
 	if len(secret) < 32 {
 		return nil, errors.New("devices: the key sealing secret must be at least 32 bytes")
 	}
-	k, err := hkdf.Key(sha256.New, secret, nil, sealedKeyLabel, 32)
+	if label == "" {
+		return nil, errors.New("devices: a key sealing label is required")
+	}
+	k, err := hkdf.Key(sha256.New, secret, nil, label, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -105,9 +115,9 @@ func (s *KeySealer) Rekey(to *KeySealer, keyID uuid.UUID, sealed []byte) (out []
 	return out, err == nil, err
 }
 
-// generateKeyPair returns a new X25519 key pair, the private key clamped as
+// GenerateKeyPair returns a new X25519 key pair, the private key clamped as
 // `wg genkey` does (RFC 7748). The caller clears the private key.
-func generateKeyPair() (private, public []byte, err error) {
+func GenerateKeyPair() (private, public []byte, err error) {
 	private = make([]byte, 32)
 	if _, err := rand.Read(private); err != nil {
 		return nil, nil, err

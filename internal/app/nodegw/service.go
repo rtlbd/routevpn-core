@@ -322,6 +322,7 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 		TxBytesPerSec:    m.GetTxBytesPerSecond(),
 		ActivePeers:      m.GetActivePeers(),
 		UptimeSeconds:    m.GetUptimeSeconds(),
+		SealingPublicKey: req.GetSealingPublicKey(),
 	})
 	if err != nil {
 		return nil, s.toStatus(ctx, err)

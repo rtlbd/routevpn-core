@@ -302,3 +302,13 @@ func validate31Params(in map[string]string, ints map[string]uint64, canon map[st
 	}
 	return nil
 }
+
+// ValidateEngineParams checks an AmneziaWG parameter set with the rules
+// that apply to reported engines and returns it in canonical order and
+// form (the Core's own settings use them too, ADR-0035).
+func ValidateEngineParams(in map[string]string) ([]EngineParam, error) {
+	if len(in) > maxEngineParams {
+		return nil, errors.New("too many parameters")
+	}
+	return validateAmneziaWGParams(in)
+}

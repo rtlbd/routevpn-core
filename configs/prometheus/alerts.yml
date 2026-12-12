@@ -149,6 +149,15 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: "No Agent has an open Connect stream although nodes are enabled"
+      - alert: RouteVPNEngineOutOfSync
+        # A Core-managed engine (ADR-0035) does not run the Core's server key
+        # and settings: it gets no new peers until it does. max by state:
+        # every worker replica reports the same counts.
+        expr: sum(max by (state) (routevpn_vpn_engines{state=~"key_mismatch|pending|failed"})) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} managed VPN engines are out of sync with the Core (see the engine status and vpn_managed_engines.last_error)"
 
   - name: routevpn-business
     rules:

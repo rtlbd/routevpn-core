@@ -15,10 +15,15 @@ package main
 //   - device_keys.private_key_sealed: AES-256-GCM under HKDF(key, "routevpn
 //     device private keys v1"), additional data the key row's ID
 //     (internal/devices.KeySealer, ADR-0034).
+//   - vpn_managed_engines.private_key_sealed: AES-256-GCM under HKDF(key,
+//     "routevpn engine private keys v1"), additional data the row's ID
+//     (internal/engines, ADR-0035). The engine key export key pair is also
+//     derived from the key; it is used per command and stores nothing.
 //
 // Everything is verified, then rewritten, in one transaction that holds
-// EXCLUSIVE locks on user_totp, cards and device_keys: either every row is
-// under the new key or none is.
+// EXCLUSIVE locks on user_totp, cards, device_keys and vpn_managed_engines:
+// either every row is under the new key or none is. The API and the worker
+// both hold the key, so both must be stopped.
 
 import (
 	"bytes"
@@ -41,6 +46,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 )
 
@@ -49,6 +55,9 @@ const (
 	// apiServiceName is the application_name of the API's database
 	// sessions (internal/app/api.ServiceName; a test keeps them equal).
 	apiServiceName = "routevpn-api"
+	// workerServiceName is the worker's (internal/app/worker.ServiceName);
+	// the worker holds the key too (ADR-0035).
+	workerServiceName = "routevpn-worker"
 	// rotationLockTimeout bounds the wait for the table locks: a running
 	// API holding them means it was not stopped.
 	rotationLockTimeout = 10 * time.Second
@@ -155,12 +164,15 @@ type rotationResult struct {
 	totp    auth.TOTPRotation
 	cards   cards.KeyRotation
 	devices devices.KeyRotation
+	engines devices.KeyRotation
 }
 
-func (r rotationResult) pending() int { return r.totp.Current + r.cards.Current + r.devices.Current }
+func (r rotationResult) pending() int {
+	return r.totp.Current + r.cards.Current + r.devices.Current + r.engines.Current
+}
 
 func (r rotationResult) unreadable() int {
-	return r.totp.Unreadable + r.cards.Unreadable + r.devices.Unreadable
+	return r.totp.Unreadable + r.cards.Unreadable + r.devices.Unreadable + r.engines.Unreadable
 }
 
 // auditEvent is recorded with an applied rotation. Metadata keys avoid
@@ -175,7 +187,9 @@ func (r rotationResult) auditEvent() audit.Event {
 		With("cards_unsealed", r.cards.Unsealed).
 		With("cards_unsealed_abandoned", r.cards.UnsealedLive).
 		With("device_keys_resealed", r.devices.Current).
-		With("device_keys_already_rotated", r.devices.New)
+		With("device_keys_already_rotated", r.devices.New).
+		With("engine_keys_resealed", r.engines.Current).
+		With("engine_keys_already_rotated", r.engines.New)
 }
 
 func (r rotationResult) print(out io.Writer, header string) {
@@ -189,13 +203,16 @@ func (r rotationResult) print(out io.Writer, header string) {
 	d := r.devices
 	_, _ = fmt.Fprintf(out, "  device_keys.private_key_sealed     %d rows: %d under the configured key, %d already under the new key, %d unreadable\n",
 		d.Keys, d.Current, d.New, d.Unreadable)
+	e := r.engines
+	_, _ = fmt.Fprintf(out, "  vpn_managed_engines.private_key_sealed %d rows: %d under the configured key, %d already under the new key, %d unreadable\n",
+		e.Keys, e.Current, e.New, e.Unreadable)
 }
 
 const nextSteps = `next steps:
   1. Replace the AUTH_TOTP_ENCRYPTION_KEY secret with the new key file
-     (compose: secrets/totp_encryption_key) on every API host.
-  2. Start the API (every instance) and check that staff can sign in with
-     their authenticator.
+     (compose: secrets/totp_encryption_key) on every API and worker host.
+  2. Start the API and the worker (every instance) and check that staff
+     can sign in with their authenticator.
   3. Keep the old key, offline, for as long as backups taken before this
      rotation are kept: restoring one needs the old key.
   4. Destroy the new key file you passed to this command once it is installed.
@@ -224,6 +241,14 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 	if err != nil {
 		return err
 	}
+	enginesFrom, err := engines.SealerFor(current)
+	if err != nil {
+		return err
+	}
+	enginesTo, err := engines.SealerFor(next)
+	if err != nil {
+		return err
+	}
 	same := subtle.ConstantTimeCompare(current, next) == 1
 
 	if o.dryRun || same {
@@ -237,7 +262,10 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			if r.cards, err = cards.PlanKeyRotation(ctx, tx, rekey); err != nil {
 				return err
 			}
-			r.devices, err = devices.PlanKeyRotation(ctx, tx, keysFrom, keysTo)
+			if r.devices, err = devices.PlanKeyRotation(ctx, tx, keysFrom, keysTo); err != nil {
+				return err
+			}
+			r.engines, err = devices.PlanTableKeyRotation(ctx, tx, devices.EngineKeys, enginesFrom, enginesTo)
 			return err
 		})
 		if err != nil {
@@ -256,10 +284,12 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 		return refusal(r, o)
 	}
 
-	if n, err := apiSessions(ctx, pool); err != nil {
-		return err
-	} else if n > 0 {
-		return fmt.Errorf("%d database sessions of the API (%s) are open: stop every API instance first; nothing was written", n, apiServiceName)
+	for _, svc := range []string{apiServiceName, workerServiceName} {
+		if n, err := serviceSessions(ctx, pool, svc); err != nil {
+			return err
+		} else if n > 0 {
+			return fmt.Errorf("%d database sessions of %s are open: stop every API and worker instance first; nothing was written", n, svc)
+		}
 	}
 
 	var r rotationResult
@@ -268,7 +298,7 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", rotationLockTimeout.Milliseconds())); err != nil {
 			return fmt.Errorf("set lock timeout: %w", err)
 		}
-		// Lock order: user_totp, then cards, then device_keys.
+		// Lock order: user_totp, cards, device_keys, vpn_managed_engines.
 		if err := auth.LockTOTPForRotation(ctx, tx); err != nil {
 			return lockError(err)
 		}
@@ -276,6 +306,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return lockError(err)
 		}
 		if err := devices.LockForKeyRotation(ctx, tx); err != nil {
+			return lockError(err)
+		}
+		if err := devices.LockTableForKeyRotation(ctx, tx, devices.EngineKeys); err != nil {
 			return lockError(err)
 		}
 		// Verify everything before writing anything.
@@ -287,6 +320,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return err
 		}
 		if r.devices, err = devices.PlanKeyRotation(ctx, tx, keysFrom, keysTo); err != nil {
+			return err
+		}
+		if r.engines, err = devices.PlanTableKeyRotation(ctx, tx, devices.EngineKeys, enginesFrom, enginesTo); err != nil {
 			return err
 		}
 		if err := refusal(r, o); err != nil {
@@ -302,6 +338,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return err
 		}
 		if r.devices, err = devices.RotateKeys(ctx, tx, keysFrom, keysTo); err != nil {
+			return err
+		}
+		if r.engines, err = devices.RotateTableKeys(ctx, tx, devices.EngineKeys, enginesFrom, enginesTo); err != nil {
 			return err
 		}
 		rewritten = true
@@ -324,9 +363,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 // refusal reports why the rotation must not be written, or nil.
 func refusal(r rotationResult, o rotateOptions) error {
 	if n := r.unreadable(); n > 0 {
-		return fmt.Errorf("refusing to rotate: %d user_totp rows, %d cards and %d device keys open under neither the configured "+
-			"nor the new key (is AUTH_TOTP_ENCRYPTION_KEY the key the data was written with?)",
-			r.totp.Unreadable, r.cards.Unreadable, r.devices.Unreadable)
+		return fmt.Errorf("refusing to rotate: %d user_totp rows, %d cards, %d device keys and %d engine keys open under neither the "+
+			"configured nor the new key (is AUTH_TOTP_ENCRYPTION_KEY the key the data was written with?)",
+			r.totp.Unreadable, r.cards.Unreadable, r.devices.Unreadable, r.engines.Unreadable)
 	}
 	if r.cards.UnsealedLive > 0 && !o.abandonUnsealedCards {
 		return fmt.Errorf("refusing to rotate: %d cards in batches that are not removed have no sealed number (made before "+
@@ -336,13 +375,13 @@ func refusal(r rotationResult, o rotateOptions) error {
 	return nil
 }
 
-// apiSessions counts the API's open database sessions.
-func apiSessions(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+// serviceSessions counts a service's open database sessions.
+func serviceSessions(ctx context.Context, pool *pgxpool.Pool, service string) (int, error) {
 	var n int
 	err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-		WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()`, apiServiceName).Scan(&n)
+		WHERE datname = current_database() AND application_name = $1 AND pid <> pg_backend_pid()`, service).Scan(&n)
 	if err != nil {
-		return 0, fmt.Errorf("check for running API instances: %w", err)
+		return 0, fmt.Errorf("check for running %s instances: %w", service, err)
 	}
 	return n, nil
 }
@@ -350,7 +389,8 @@ func apiSessions(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 func lockError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
-		return fmt.Errorf("could not lock user_totp, cards and device_keys within %s: stop every API instance and retry: %w", rotationLockTimeout, err)
+		return fmt.Errorf("could not lock user_totp, cards, device_keys and vpn_managed_engines within %s: stop every API and worker instance and retry: %w",
+			rotationLockTimeout, err)
 	}
 	return err
 }

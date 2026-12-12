@@ -118,6 +118,10 @@ Phase 5 metrics:
 - node gateway: `routevpn_nodegw_streams` and
   `routevpn_nodegw_stream_messages_total{type}`.
 
+Engine settings (ADR-0035, worker): `routevpn_vpn_engines{state}` and
+`routevpn_vpn_engine_syncs_total{action,outcome}`
+([engine-settings.md](engine-settings.md#states)).
+
 Details are in [vpn-provisioning.md](vpn-provisioning.md#metrics) and
 [sessions.md](sessions.md#metrics).
 

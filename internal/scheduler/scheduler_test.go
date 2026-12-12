@@ -36,6 +36,7 @@ func TestEligibleRequiresEveryCondition(t *testing.T) {
 		"no pool":             func(c *Candidate) { c.PoolSize = 0 },
 		"subnet mismatch":     func(c *Candidate) { c.SubnetMatches = false },
 		"ipv6 mismatch":       func(c *Candidate) { c.IPv6Mismatch = true },
+		"engine out of sync":  func(c *Candidate) { c.OutOfSync = true },
 		"dual without v6":     func(c *Candidate) { c.DualStack = true; c.PoolSizeV6 = 0 },
 		"node full":           func(c *Candidate) { c.LivePeers = 10 },
 		"pool full":           func(c *Candidate) { c.PoolSize = 3; c.LivePeers = 3; c.EngineLivePeers = 3 },

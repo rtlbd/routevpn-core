@@ -265,7 +265,7 @@ func (s *Service) insertKey(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, 
 		if s.sealer == nil {
 			return uuid.Nil, ErrKeyGeneration
 		}
-		private, public, err := generateKeyPair()
+		private, public, err := GenerateKeyPair()
 		if err != nil {
 			return uuid.Nil, fmt.Errorf("devices: generate key: %w", err)
 		}

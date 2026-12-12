@@ -2075,3 +2075,86 @@ No new table: the column inherits `routevpn_app`'s row privileges on
 dropping the column would destroy keys whose configurations customers can
 still show. Otherwise it drops the trigger, its function, the constraints
 and the column.
+
+## 00035_engine_settings
+
+File: `migrations/00035_engine_settings.sql`. Design:
+[engine-settings.md](../modules/engine-settings.md),
+[ADR-0035](../architecture/architecture-decisions/0035-core-managed-engine-settings.md).
+
+### `vpn_engine_settings`
+
+The AmneziaWG client parameters the Core pushes to every managed engine.
+Only the set `default` is used. No row exists until an administrator saves
+the first set; until then nothing is pushed.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `name` | text | no | | PK; the set's name (`default`) |
+| `params` | jsonb | no | | Configuration-file key → canonical value, validated by `nodes.ValidateEngineParams` (full `Jc`…`H4` set; `I1`–`I5` and the 3.1 fields optional). `HeaderProtectionKey` is in clear: it is in every customer configuration. |
+| `generation` | bigint | no | | Grows by one with every change; Agents confirm the generation they applied |
+| `updated_at` | timestamptz | no | `now()` | |
+| `updated_by` | uuid | yes | | FK `users` `ON DELETE SET NULL` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_engine_settings_name_valid` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `vpn_engine_settings_params_object` | `params` is a JSON object |
+| `vpn_engine_settings_generation_positive` | `generation >= 1` |
+
+### `vpn_managed_engines`
+
+One row per node and engine whose server key and settings the Core
+manages. A row without a key is being adopted. Rows outlive the engine's
+report, so a reinstalled node gets its key back; they go with the node
+(`ON DELETE CASCADE`).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK; additional data of the sealed key |
+| `node_id` | uuid | no | | FK `vpn_nodes` `ON DELETE CASCADE` |
+| `engine_id` | text | no | | |
+| `private_key_sealed` | bytea | yes | | The server's X25519 private key: nonce (12) ‖ AES-256-GCM ciphertext (32) ‖ tag (16), under HKDF-SHA-256(`AUTH_TOTP_ENCRYPTION_KEY`, `routevpn engine private keys v1`). Never stored in clear or logged; re-sealed by `admin rotate-totp-key`. |
+| `public_key` | bytea | yes | | Its public key (32 bytes) |
+| `key_source` | text | yes | | `adopted` (exported from the engine) or `generated` (by the Core) |
+| `applied_generation` | bigint | no | `0` | The settings generation the Agent last confirmed |
+| `applied_at` | timestamptz | yes | | |
+| `sync_attempts` | integer | no | `0` | Attempts since the last success; reset when in sync |
+| `last_attempt_at` | timestamptz | yes | | Drives the per-engine backoff of the scan |
+| `last_error` | text | yes | | At most 500 characters; never holds key material |
+| `created_at`, `updated_at` | timestamptz | no | `now()` | |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_managed_engines_node_engine_uq` | UNIQUE (`node_id`, `engine_id`) |
+| `vpn_managed_engines_engine_id_valid` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `vpn_managed_engines_key_complete` | sealed key, public key and source are all NULL or all set |
+| `vpn_managed_engines_sealed_length` | NULL or exactly 60 bytes |
+| `vpn_managed_engines_public_key_length` | NULL or exactly 32 bytes |
+| `vpn_managed_engines_key_source_valid` | NULL, `adopted` or `generated` |
+| `vpn_managed_engines_applied_generation_valid` | `>= 0` |
+| `vpn_managed_engines_sync_attempts_valid` | `>= 0` |
+| `vpn_managed_engines_last_error_length` | NULL or at most 500 characters |
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `sealing_public_key` | bytea | yes | | The Agent's X25519 sealing key from its last heartbeat; the Core encrypts server keys to it (HPKE). NULL if not reported. |
+
+Constraint `vpn_node_status_sealing_key_length`: NULL or exactly 32 bytes
+(`NOT VALID`: existing rows have none).
+
+### `agent_commands` (changed)
+
+`agent_commands_kind_valid` now also allows `ensure_engine` and
+`export_engine_key` (`NOT VALID`: existing rows use the older kinds). Their
+payloads and results carry server keys only HPKE-sealed.
+
+Both new tables get `routevpn_app`'s default row privileges (00020); neither
+is append-only.
+
+**Down** refuses (raises an exception) while any sealed server key exists:
+dropping the table would destroy keys a reinstalled node needs. Otherwise it
+drops the tables and the column, deletes commands of the new kinds (they
+live for a day) and restores the original CHECK.

@@ -115,14 +115,15 @@ place.
 
 ## Authentication (API)
 
-Loaded by `cmd/api` only. There are no production-only rules in this section;
-the two keys are required in every environment.
+Loaded by `cmd/api`; `cmd/worker` also loads `AUTH_TOTP_ENCRYPTION_KEY`
+(ADR-0035). There are no production-only rules in this section; the two keys
+are required in every environment.
 
 | Variable | Default | Range / format | Description |
 |---|---|---|---|
 | `AUTH_JWT_PRIVATE_KEY` 🔑 | — (**required**) | One PEM `PRIVATE KEY` block (PKCS#8), Ed25519, nothing after it | Signs access tokens (JWT, EdDSA). Its `kid` is derived from the public key. Compose sets `AUTH_JWT_PRIVATE_KEY_FILE=/run/secrets/jwt_private_key`. |
 | `AUTH_JWT_PREVIOUS_PUBLIC_KEYS` | *(empty)* | One or more concatenated PEM `PUBLIC KEY` blocks (PKIX / SubjectPublicKeyInfo), each Ed25519. Any other block type or trailing data is rejected. | Public keys that still **verify** (never sign) access tokens after a key rotation. Also accepts `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` (not secret, but read like one). Not set by `compose.yaml`. |
-| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | Standard base64 (with padding) of exactly 32 bytes | AES-256-GCM key for TOTP secrets at rest. Since ADR-0031 it also keys the stored hashes of scratch card numbers (through HKDF): losing it makes every unused card unusable. Since ADR-0034 it also seals the private keys the Core generates for devices: losing it means those devices need a new configuration. Compose sets `AUTH_TOTP_ENCRYPTION_KEY_FILE=/run/secrets/totp_encryption_key`. Rotate it with `admin rotate-totp-key` ([key-rotation.md](key-rotation.md)). |
+| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | Standard base64 (with padding) of exactly 32 bytes | AES-256-GCM key for TOTP secrets at rest. Since ADR-0031 it also keys the stored hashes of scratch card numbers (through HKDF): losing it makes every unused card unusable. Since ADR-0034 it also seals the private keys the Core generates for devices: losing it means those devices need a new configuration. Since ADR-0035 it also seals the server private keys of Core-managed VPN engines, so the **worker** needs it too (same value): losing it means a reinstalled node can no longer get its old key back. Compose sets `AUTH_TOTP_ENCRYPTION_KEY_FILE=/run/secrets/totp_encryption_key` for the API and the worker. Rotate it with `admin rotate-totp-key` ([key-rotation.md](key-rotation.md)). |
 | `AUTH_JWT_ISSUER` | `routevpn-core` | ≤ 100 bytes | `iss` of access tokens |
 | `AUTH_ACCESS_TOKEN_TTL` | `15m` | 1m–1h | Access-token lifetime |
 | `AUTH_REFRESH_TOKEN_TTL` | `720h` (30 days) | 1h–2160h (90 days) | Refresh-token lifetime (each rotation issues a new one) |
@@ -190,6 +191,7 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_JOB_RETENTION` | `720h` (30 days) | 1h–87600h | Prune succeeded/cancelled jobs older than this. Dead jobs are kept. |
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
+| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | as for the API | The same key as the API's: seals the server keys of Core-managed engines and derives the engine-key export key (ADR-0035, [engine-settings.md](../modules/engine-settings.md)). |
 | `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | A peer with neither a connect nor a handshake for this long is revoked (reason `idle`) by `vpn_idle_peer_sweep`. A disconnect does not remove peers (ADR-0028). |
 
 ### Connection probe (worker, ADR-0030)

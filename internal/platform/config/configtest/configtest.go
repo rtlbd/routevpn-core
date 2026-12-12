@@ -65,5 +65,6 @@ func WorkerEnv(t testing.TB, databaseURL string) map[string]string {
 		"SMTP_FROM":                "RouteVPN <no-reply@routevpn.test>",
 		"SMTP_TLS_MODE":            "none",
 		"AUTH_EMAIL_LINK_BASE_URL": "http://localhost:3000",
+		"AUTH_TOTP_ENCRYPTION_KEY": TOTPKey(t),
 	}
 }

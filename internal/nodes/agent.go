@@ -515,6 +515,26 @@ type HeartbeatInput struct {
 	// Engines are all engines of a node with several (they replace Engine
 	// when non-empty; capability CapabilityEngines).
 	Engines []EngineReport
+	// SealingPublicKey is the Agent's X25519 sealing key (ADR-0035):
+	// required with CapabilityEngineSettings, 32 bytes when present.
+	SealingPublicKey []byte
+}
+
+// CapabilityEngineSettings is the capability of an Agent that applies the
+// Core's engine settings and server keys (EnsureEngine, ExportEngineKey;
+// ADR-0035).
+const CapabilityEngineSettings = "engine_settings.v1"
+
+// checkSealingKey validates the reported sealing key against the
+// capabilities.
+func checkSealingKey(key []byte, caps []string) error {
+	switch {
+	case len(key) != 0 && len(key) != 32:
+		return fmt.Errorf("%w: sealing_public_key must be 32 bytes", ErrInvalidHeartbeat)
+	case len(key) == 0 && slices.Contains(caps, CapabilityEngineSettings):
+		return fmt.Errorf("%w: sealing_public_key is required with %s", ErrInvalidHeartbeat, CapabilityEngineSettings)
+	}
+	return nil
 }
 
 // reportedEngines validates the heartbeat's engine set; ok is false when
@@ -649,6 +669,13 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 	if err != nil {
 		return nil, err
 	}
+	if err := checkSealingKey(in.SealingPublicKey, caps); err != nil {
+		return nil, err
+	}
+	var sealingKey []byte
+	if len(in.SealingPublicKey) > 0 {
+		sealingKey = in.SealingPublicKey
+	}
 	var res HeartbeatResult
 	var changed, recovered bool
 	var newHealth Health
@@ -696,9 +723,10 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 		if _, err := tx.Exec(ctx, `
 			UPDATE vpn_node_status SET health = $2, health_reason = $3, consecutive_ok = $4, last_heartbeat_at = $5,
 			       agent_version = $6, capabilities = $7,
-			       health_changed_at = CASE WHEN $8 THEN $5 ELSE health_changed_at END
+			       health_changed_at = CASE WHEN $8 THEN $5 ELSE health_changed_at END,
+			       sealing_public_key = $9
 			WHERE node_id = $1`,
-			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed); err != nil {
+			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed, sealingKey); err != nil {
 			return err
 		}
 		if reported {

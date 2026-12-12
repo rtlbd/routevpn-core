@@ -70,7 +70,7 @@ func TestKeySealer(t *testing.T) {
 func TestGenerateKeyPair(t *testing.T) {
 	seen := map[string]bool{}
 	for range 20 {
-		private, public, err := generateKeyPair()
+		private, public, err := GenerateKeyPair()
 		if err != nil {
 			t.Fatal(err)
 		}

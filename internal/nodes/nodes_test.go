@@ -881,6 +881,33 @@ func TestHeartbeatStoresEngine(t *testing.T) {
 		"RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts RandomTrailers" {
 		t.Fatalf("stored 3.1 params: %v", stored.Params)
 	}
+
+	// The Agent's sealing key (ADR-0035): required with engine_settings.v1,
+	// 32 bytes, stored with the status.
+	sealing := okBeat()
+	sealing.Capabilities = append(sealing.Capabilities, nodes.CapabilityEngineSettings)
+	if _, err := f.svc.Heartbeat(f.ctx, id, sealing); !errors.Is(err, nodes.ErrInvalidHeartbeat) {
+		t.Fatalf("capability without a sealing key: %v", err)
+	}
+	sealing.SealingPublicKey = make([]byte, 31)
+	if _, err := f.svc.Heartbeat(f.ctx, id, sealing); !errors.Is(err, nodes.ErrInvalidHeartbeat) {
+		t.Fatalf("short sealing key: %v", err)
+	}
+	sealing.SealingPublicKey = make([]byte, 32)
+	sealing.SealingPublicKey[0] = 9
+	if _, err := f.svc.Heartbeat(f.ctx, id, sealing); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(`SELECT get_byte(sealing_public_key, 0) FROM vpn_node_status WHERE node_id = $1`, n.ID) != 9 {
+		t.Fatal("sealing key not stored")
+	}
+	// A heartbeat without it (an older Agent again) clears it.
+	if _, err := f.svc.Heartbeat(f.ctx, id, okBeat()); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND sealing_public_key IS NULL`, n.ID) != 1 {
+		t.Fatal("sealing key kept without the capability")
+	}
 }
 
 // The provisioning package cannot import nodes (nodes imports it), so it
