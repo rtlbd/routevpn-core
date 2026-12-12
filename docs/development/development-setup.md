@@ -55,7 +55,7 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make compose-config` | validates base, observability and production compose files, and that every production bind mount is in the checkout |
 | `make test-edge` | the production edge serves only Cloudflare: the real Nginx image with the production site config in Docker (ADR-0036; `EDGE_IMAGE`, default `routevpn-web:dev`) |
 | `make test-deploy` | the CI deploy end to end in Docker: bootstrap, SSH forced command, first deploy, upgrade with backup, lock, rollback, pruning (ADR-0037; `DEPLOY_TEST_CORE`, `DEPLOY_TEST_WEB`, default the `:dev` images) |
-| `make certs-check` | `certs/` holds only the placeholders and Cloudflare's public origin-pull CA |
+| `make certs-check` | `certs/` holds no private key: `privkey.pem` is the placeholder, `fullchain.pem` the placeholder or certificates only, and Cloudflare's origin-pull CA |
 | `make logs` | follow api and worker logs (`docker compose logs -f nodegw` for the gateway) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
 

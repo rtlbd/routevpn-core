@@ -174,7 +174,7 @@ test-deploy: ## The CI deploy end to end: bootstrap, SSH forced command, deploy,
 	DEPLOY_TEST_CORE="$(DEPLOY_TEST_CORE)" DEPLOY_TEST_WEB="$(DEPLOY_TEST_WEB)" tests/deploy/deploy-test.sh
 
 .PHONY: certs-check
-certs-check: ## Fail unless certs/ holds only the placeholders and Cloudflare's public origin-pull CA
+certs-check: ## Fail if certs/ holds a private key or anything but the key placeholder, certificates and Cloudflare's origin-pull CA
 	scripts/check-certs.sh
 
 .PHONY: compose-config

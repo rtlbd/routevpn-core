@@ -101,10 +101,10 @@ deploy automates; it stays valid for hosts without CI access.
 3. The site and the API are served only through Cloudflare
    ([ADR-0036](../architecture/architecture-decisions/0036-cloudflare-edge.md),
    [certificate-management.md](../security/certificate-management.md#edge-tls-cloudflare)):
-   - put the Cloudflare Origin Certificate in the checkout's `certs/`
-     (`fullchain.pem`, `privkey.pem` mode `0640` group 101; they replace the
-     placeholders, never commit them; or set `TLS_CERT_DIR`);
-     `certs/origin-pull-ca.pem` is already there;
+   - the Cloudflare Origin Certificate is committed in `certs/fullchain.pem`;
+     put its key in the checkout's `certs/privkey.pem` (mode `0640`, group
+     101; it replaces the placeholder, never commit it), or both files in
+     `TLS_CERT_DIR`; `certs/origin-pull-ca.pem` is already there;
    - write Cloudflare's ranges: `scripts/cloudflare-ips.sh` (without it
      Nginx refuses every connection);
    - in Cloudflare: proxied record for the site and API hostname, SSL mode

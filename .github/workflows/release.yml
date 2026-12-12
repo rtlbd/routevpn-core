@@ -248,8 +248,9 @@ jobs:
           [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "set PUBLIC_URL to https://<site>"; exit 1; }
       - name: Bundle the deployment files
         # Only what the host needs: Compose files, configuration, scripts and
-        # certs/ (the committed origin-pull CA; the placeholders are never
-        # used there, TLS_CERT_DIR points at the host's certificate).
+        # certs/ (the origin-pull CA, which the host keeps in step; the key is
+        # a placeholder and never used there: TLS_CERT_DIR points at the
+        # host's certificate and key).
         run: |
           git archive --format=tar.gz -o "$RUNNER_TEMP/bundle.tgz" "$GITHUB_SHA" \
             compose.yaml deployments configs scripts certs

@@ -12,9 +12,10 @@ connection to the origin.
   tickets), HSTS for 2 years with `includeSubDomains`.
 - Certificate: the **Cloudflare Origin Certificate** in the repository's
   `certs/` (`fullchain.pem`, `privkey.pem`), mounted read-only at
-  `/etc/nginx/certs` (`TLS_CERT_DIR` overrides the directory). In git both
-  are placeholders that Nginx refuses; the real files exist on the server
-  only (`certs/README.md`). Key mode `0640`, group 101 (the container's
+  `/etc/nginx/certs` (`TLS_CERT_DIR` overrides the directory). The
+  certificate is committed (it is public); the key is a placeholder in git
+  that Nginx refuses, and the real key exists on the server only
+  (`certs/README.md`). Key mode `0640`, group 101 (the container's
   Nginx group). An Origin Certificate is valid for up to 15 years and is
   trusted only by Cloudflare: no ACME renewal.
 - **Authenticated Origin Pulls:** `ssl_verify_client on` with

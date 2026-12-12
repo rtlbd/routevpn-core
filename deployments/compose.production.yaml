@@ -5,7 +5,7 @@
 #
 # The site and the API are served only through Cloudflare (ADR-0036). Requires
 # the Cloudflare Origin Certificate in the repository's certs/ (fullchain.pem,
-# privkey.pem; committed as placeholders, replaced on the server) next to
+# committed; privkey.pem, a placeholder replaced on the server) next to
 # Cloudflare's origin-pull CA (certs/origin-pull-ca.pem), or in TLS_CERT_DIR;
 # Cloudflare's IP ranges in configs/nginx/cloudflare-*.conf
 # (scripts/cloudflare-ips.sh); and a production .env (see

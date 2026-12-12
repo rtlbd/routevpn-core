@@ -50,6 +50,13 @@ that has three consequences:
    break the dashboard's CSP): see
    [certificate-management.md](../../security/certificate-management.md#edge-tls-cloudflare).
 
+**Amendment (2026-12-12).** The Origin Certificate itself is public, so
+`certs/fullchain.pem` now holds the real one (`rtlbd.com`, `*.rtlbd.com`,
+valid until 2041-12-05). Only `privkey.pem` stays a placeholder.
+`scripts/check-certs.sh` accepts certificates only in `fullchain.pem`, and
+fails on a key or anything else there and on anything but the placeholder in
+`privkey.pem`. Without the key, Nginx still does not start.
+
 ## Consequences
 
 - Better: the origin cannot be reached around Cloudflare (two independent

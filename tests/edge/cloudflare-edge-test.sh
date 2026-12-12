@@ -144,14 +144,14 @@ check "the client's address is CF-Connecting-IP (access log)" grep -q '"remote_a
 check "every request of the outsider ($out_ip) was closed (444)" bash -c \
   'grep "\"remote_addr\":\"$1\"" <<< "$2" | grep -q . && ! grep "\"remote_addr\":\"$1\"" <<< "$2" | grep -vq "\"status\":444,"' _ "$out_ip" "$logs"
 
-echo "== with the committed placeholders in certs/"
+echo "== with the committed certs/ (the key is a placeholder)"
 mkdir -p "$work/placeholder"
 cp "$root/certs/fullchain.pem" "$root/certs/privkey.pem" "$root/certs/origin-pull-ca.pem" "$work/placeholder/"
 chmod 0755 "$work/placeholder" && chmod 0644 "$work/placeholder/"*
 if start_edge "$work/placeholder" 2>/dev/null; then
-  echo "  FAIL Nginx started with the placeholder certificate"; fail=1
+  echo "  FAIL Nginx started without the real key"; fail=1
 else
-  echo "  ok   Nginx does not start with the placeholder certificate"
+  echo "  ok   Nginx does not start without the real key"
 fi
 results=$((results + 1))
 

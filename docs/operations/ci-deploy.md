@@ -47,7 +47,7 @@ sudo scripts/bootstrap-server.sh \
   --domain vpn.example.com --gateway nodegw.example.com \
   --smtp-host smtp.example.com --smtp-user routevpn \
   --smtp-from 'RouteVPN <no-reply@example.com>' \
-  --origin-cert origin.pem --origin-key origin.key \
+  --origin-key origin.key \
   --pki-dir ./offline-pki \
   --ci-pubkey routevpn-deploy.pub --ci-from 198.51.100.0/24
 ```
@@ -59,10 +59,12 @@ file it wrote before.
 
 - **Passwords and keys** are random (`openssl rand`; Ed25519 JWT key; 32-byte
   TOTP key). They never leave the host.
-- **Origin Certificate**: create it in Cloudflare (SSL/TLS → Origin Server)
-  and pass both files, or paste them when asked (the key is not shown). The
-  script refuses the repository's placeholders, a key that does not match
-  the certificate and an expired certificate.
+- **Origin Certificate**: the certificate is committed in
+  `certs/fullchain.pem` (`rtlbd.com`, `*.rtlbd.com`), so only its private
+  key is needed: pass `--origin-key`, or paste it when asked (it is not
+  shown). `--origin-cert` overrides the committed certificate. The script
+  refuses the repository's placeholders, a key that does not match the
+  certificate, and an expired certificate.
 - **Node PKI**:
   - Recommended: make it on an offline machine
     ([pki.md](pki.md#production-setup)) and pass `--pki-dir`. Only

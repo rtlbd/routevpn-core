@@ -6,7 +6,7 @@
 #   sudo scripts/bootstrap-server.sh --domain vpn.example.com \
 #     --gateway nodegw.example.com --smtp-host smtp.example.com \
 #     --smtp-from 'RouteVPN <no-reply@example.com>' \
-#     --origin-cert origin.pem --origin-key origin.key \
+#     --origin-key origin.key \
 #     --pki-dir ./offline-pki --ci-pubkey routevpn-deploy.pub
 #
 # Missing values are asked for when a terminal is attached. Running it again
@@ -41,6 +41,8 @@
 #   --email-link-base URL    client app for e-mail links (https://HOST)
 #   --origin-cert F --origin-key F
 #                            the Cloudflare Origin Certificate and its key
+#                            (the certificate defaults to certs/fullchain.pem
+#                            when that holds one, not the placeholder)
 #   --pki-dir DIR            the node PKI made on an offline machine
 #                            (docs/operations/pki.md#production-setup):
 #                            DIR/root/root.crt, DIR/issuing/issuing.{crt,key},
@@ -341,6 +343,12 @@ if [ -e "$etc/certs/fullchain.pem" ] && [ -e "$etc/certs/privkey.pem" ]; then
 else
   work=$(mktemp -d /dev/shm/routevpn-origin.XXXXXX 2>/dev/null || mktemp -d)
   trap 'rm -rf "$work"' EXIT
+  # The certificate is public and may be committed in certs/fullchain.pem;
+  # then only the key is needed here.
+  if [ -z "$origin_cert" ] && grep -q -- '-----BEGIN CERTIFICATE-----' "$checkout/certs/fullchain.pem"; then
+    origin_cert=$checkout/certs/fullchain.pem
+    say "using the Origin Certificate committed in certs/fullchain.pem ($(openssl x509 -in "$origin_cert" -noout -ext subjectAltName 2>/dev/null | tail -n 1 | tr -d ' '))"
+  fi
   if [ -z "$origin_cert" ] && [ -n "$interactive" ]; then
     read_pem "Cloudflare Origin Certificate" >"$work/cert.pem"
     origin_cert=$work/cert.pem
@@ -352,7 +360,7 @@ else
     origin_key=$work/key.pem
   fi
   if [ -z "$origin_cert" ] || [ -z "$origin_key" ]; then
-    warn "no Origin Certificate given: Nginx will not start until $etc/certs/fullchain.pem and privkey.pem exist (rerun with --origin-cert/--origin-key)"
+    warn "no Origin Certificate given: Nginx will not start until $etc/certs/fullchain.pem and privkey.pem exist (rerun with --origin-key, and --origin-cert unless certs/fullchain.pem holds it)"
   else
     grep -q '^# PLACEHOLDER - ' "$origin_cert" "$origin_key" && die "that is the repository's placeholder, not the Origin Certificate"
     pc=$(pubkey_of_cert "$origin_cert") || true
