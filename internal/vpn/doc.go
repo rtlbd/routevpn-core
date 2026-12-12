@@ -3,7 +3,9 @@
 // peer, which the worker then provisions on the node; Disconnect, connection
 // lookups and the server list complete it. Client configuration is rendered
 // here from deployment-wide ClientSettings and the node's engine (config.go).
-// Client private keys never reach the Core (ADR-0007).
+// The connection's configuration never carries a private key; DeviceConfig
+// returns the complete file for a device whose key the Core generated and
+// holds (ADR-0034).
 //
 // Design: docs/modules/vpn-provisioning.md
 package vpn

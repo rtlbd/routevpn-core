@@ -54,6 +54,11 @@ const (
 	// Scratch cards and e-mail sign-in codes (ADR-0031).
 	CodeCardInUse        ErrorCode = "card_in_use"
 	CodeInvalidLoginCode ErrorCode = "invalid_login_code"
+
+	// Core-held device keys (ADR-0034): a device's complete configuration
+	// cannot be shown (no active connection, or the device holds its own
+	// key).
+	CodeConfigUnavailable ErrorCode = "config_unavailable"
 )
 
 // Error is an API error with an HTTP status and a client-safe message. The

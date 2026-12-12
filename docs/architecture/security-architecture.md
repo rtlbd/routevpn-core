@@ -44,7 +44,9 @@ flowchart LR
   Enforced by key-based redaction in `internal/platform/logger` and by the
   `config.Secret` type. Access logs record the path only, never query
   strings, in both the API and Nginx (verified by e2e).
-- **Never stored:** client private keys (the Core accepts public keys only).
+- **Never stored in clear:** client private keys. A device either keeps
+  its own (the Core accepts its public key only) or the Core generates it
+  and stores it sealed with AES-256-GCM (ADR-0034).
   Passwords are stored as Argon2id, refresh/e-mail/MFA tokens and recovery
   codes as SHA-256, TOTP secrets encrypted with AES-256-GCM.
 - **Never trusted from clients:** payment status, subscription status, client

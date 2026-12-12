@@ -186,6 +186,17 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   still cost one reset of its inbound (shared with whatever arrives in the
   same window). More inbounds per node spread the effect: a change resets
   only its own inbound's sessions.
+- **The Core holds device private keys (ADR-0034).** Devices added from the
+  dashboard get a Core-generated key so their QR code and `.conf` file can be
+  shown again. The keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`: a
+  database copy together with that secret exposes the tunnels of active
+  devices, and a stolen customer session can read its devices'
+  configurations (each view is audited). There is no separate secret for
+  device keys yet, no rate limit on configuration views, and no way for an
+  administrator to see a customer's configuration. Devices registered
+  before the change keep device-held keys until their next "New
+  configuration". The dashboard flow (QR code shown again) was checked by
+  unit and API tests, not against a real node.
 - **Only the AmneziaWG 1.x/2.x obfuscation parameters are accepted.** The
   3x-ui 3.1 fields are rejected until the official clients are verified
   with them.

@@ -176,6 +176,12 @@ func apiError(err error) error {
 		return conflict("disable the node, or put it into maintenance or draining, before decommissioning it")
 	case errors.Is(err, vpn.ErrSubscriptionRequired):
 		return httpx.NewError(http.StatusForbidden, httpx.CodeSubscriptionRequired, "an active subscription is required")
+	case errors.Is(err, vpn.ErrNotConnected):
+		return httpx.NewError(http.StatusConflict, httpx.CodeConfigUnavailable,
+			"the device has no active connection yet; connect it, then retry once the connection is active")
+	case errors.Is(err, vpn.ErrKeyNotStored):
+		return httpx.NewError(http.StatusConflict, httpx.CodeConfigUnavailable,
+			"the device holds its own private key; create a new configuration for it")
 	case errors.Is(err, vpn.ErrDeviceNotFound), errors.Is(err, vpn.ErrPeerNotFound), errors.Is(err, vpn.ErrNodeNotFound),
 		errors.Is(err, ipam.ErrNoPool):
 		return httpx.ErrNotFound()

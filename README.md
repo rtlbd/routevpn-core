@@ -14,7 +14,7 @@ not claimed ([known limitations](docs/roadmap/known-limitations.md)).
 | 2 | Identity: authentication, users, RBAC, audit log |
 | 3 | Plans, subscriptions, devices with client-generated public keys, Idempotency-Key |
 | 4 | Node inventory, enrolment and mutual-TLS node identity through a separate gRPC node gateway, heartbeats and health |
-| 5 | VPN connections: IP address management, scheduling, asynchronous peer provisioning over the Agent's command stream, reconciliation, client configurations without private keys, sessions from handshakes |
+| 5 | VPN connections: IP address management, scheduling, asynchronous peer provisioning over the Agent's command stream, reconciliation, client configurations (complete files for Core-held device keys, ADR-0034), sessions from handshakes |
 | 6 | Business: invoices and an append-only money ledger, a payment provider interface with manual payments (**no real payment provider yet**), scratch cards with a card manager (ADR-0031, ADR-0032), prepaid reseller wallets, reset-safe usage accounting with bandwidth limits, e-mail notifications |
 | 7 | Hardening: least-privilege database roles, data retention, audit chain verification, dashboards, load tests, backup and restore, a release workflow |
 | 8 | Several engines per node, dual-stack IPv4/IPv6 tunnel addresses, node tiers, point-in-time recovery, an optional high-availability compose overlay drilled on one host |

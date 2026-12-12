@@ -72,6 +72,7 @@
 | Threat | Test |
 |---|---|
 | A private key in a client configuration | `vpn` `TestConnectProvisionDisconnect`, HTTP `TestVPNHTTPFlow`, e2e `TestVPNConnectThroughAgent` (no `PrivateKey` line) |
+| Core-held device keys (ADR-0034) | `devices` `TestKeySealer` (wrong row, wrong secret, tampering), `TestCoreGeneratedKeys` (sealed, not in clear, wiped on rotation and revocation, wrong size refused), HTTP `TestVPNHTTPFlow` (`/devices/{id}/config`: 401, another user's device 404, device-held key 409, the key matches the public key, each view audited), `admin` `TestRotateTOTPKeyCommand` (re-sealed, never printed) |
 | Another account's connection | `TestVPNHTTPFlow` (404), `vpn` `TestConnectRules` (foreign device) |
 | Connecting without a subscription, with a suspended account, a revoked device or a region outside the plan | `TestConnectRules`, `TestVPNHTTPFlow` |
 | A key rotated while connect waits for the device lock | `TestConnectUsesKeyRotatedWhileWaiting` (fails without the fix) |

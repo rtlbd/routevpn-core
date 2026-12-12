@@ -22,7 +22,8 @@ Conventions, authentication and how to run the examples: [the reference index](R
 
 No account is needed (ADR-0031). The app sends the card number
 (exactly 12 digits, no separators) and its device, with the public
-key it generated (the private key never leaves the device).
+key it generated (the private key never leaves the device), or
+without one to have the Core generate the key pair (ADR-0034).
 
 - An unused card creates a card account (no e-mail, no password),
   starts one term of the card's plan **now**, registers the device
@@ -44,7 +45,7 @@ idempotent: the answer holds tokens.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `code` | string | yes |  |
-| `device` | DeviceCreate | yes |  |
+| `device` | DeviceCreate | yes | Without `public_key` the Core generates the device's key pair and keeps the private key (ADR-0034). |
 
 ### Example request
 
@@ -87,6 +88,7 @@ curl -sS -X POST "$API/api/v1/cards/activate" \
       "public_key": "gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=",
       "key_id": "01937cab-6fa3-76ff-86e1-0ccc3e8e8551",
       "key_created_at": "2026-12-11T09:30:00Z",
+      "private_key_stored": true,
       "last_seen_at": "2026-12-11T09:28:41Z",
       "revoked_at": null,
       "revoked_reason": "user",
@@ -151,6 +153,7 @@ curl -sS -X POST "$API/api/v1/cards/activate" \
       "public_key": "gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=",
       "key_id": "01937cab-6fa3-76ff-86e1-0ccc3e8e8551",
       "key_created_at": "2026-12-11T09:30:00Z",
+      "private_key_stored": true,
       "last_seen_at": "2026-12-11T09:28:41Z",
       "revoked_at": null,
       "revoked_reason": "user",

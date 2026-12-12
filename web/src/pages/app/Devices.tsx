@@ -7,7 +7,7 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { dateTime, regionName, relative } from "@/lib/format";
 import { Button, Checkbox, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, useToast } from "@/ui";
 import { Status } from "../status";
-import { ConfigFlow } from "./ConfigFlow";
+import { ConfigFlow, ShowConfig } from "./ConfigFlow";
 import { useCurrent } from "./Overview";
 
 type Device = Schemas["Device"];
@@ -20,6 +20,7 @@ export default function Devices() {
   const [showRevoked, setShowRevoked] = useState(false);
   const [adding, setAdding] = useState(false);
   const [config, setConfig] = useState<Device | null>(null);
+  const [showing, setShowing] = useState<Device | null>(null);
   const [renaming, setRenaming] = useState<Device | null>(null);
   const [removing, setRemoving] = useState<Device | null>(null);
   const sub = useCurrent();
@@ -34,6 +35,18 @@ export default function Devices() {
   });
   const connOf = (d: Device) => conns.data?.find((c) => c.device_id === d.id && c.status !== "revoked");
   const full = sub.data ? sub.data.devices_used >= sub.data.device_limit : false;
+  // The configuration can be shown again while the server holds the key and
+  // the device has an active connection.
+  const canShow = (d: Device) => d.private_key_stored && connOf(d)?.status === "active";
+  const menu = (d: Device, mobile?: boolean) => (
+    <RowMenu
+      onShow={canShow(d) ? () => setShowing(d) : undefined}
+      onConfig={() => setConfig(d)}
+      onRename={() => setRenaming(d)}
+      onRemove={() => setRemoving(d)}
+      mobile={mobile}
+    />
+  );
 
   const remove = useMutation({
     mutationFn: (d: Device) => unwrap(api.DELETE("/api/v1/devices/{deviceID}", { params: { path: { deviceID: d.id } } })),
@@ -71,7 +84,7 @@ export default function Devices() {
               cell: (d) => (
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">{d.name}</span>
-                  {d.status === "active" && <RowMenu onConfig={() => setConfig(d)} onRename={() => setRenaming(d)} onRemove={() => setRemoving(d)} mobile />}
+                  {d.status === "active" && menu(d, true)}
                 </div>
               ),
             },
@@ -92,7 +105,7 @@ export default function Devices() {
               header: <span className="sr-only">{t("common.actions")}</span>,
               desktopOnly: true,
               className: "w-12",
-              cell: (d) => d.status === "active" && <RowMenu onConfig={() => setConfig(d)} onRename={() => setRenaming(d)} onRemove={() => setRemoving(d)} />,
+              cell: (d) => d.status === "active" && menu(d),
             },
           ]}
           empty={
@@ -107,6 +120,10 @@ export default function Devices() {
 
       <Dialog open={!!config} onOpenChange={(o) => !o && setConfig(null)} title={t("devices.newConfigTitle", { name: config?.name })} description={t("devices.newConfigLead")}>
         {config && <ConfigFlow device={config} onDone={() => setConfig(null)} />}
+      </Dialog>
+
+      <Dialog open={!!showing} onOpenChange={(o) => !o && setShowing(null)} title={t("devices.showConfigTitle", { name: showing?.name })}>
+        {showing && <ShowConfig device={showing} onDone={() => setShowing(null)} />}
       </Dialog>
 
       <Rename key={renaming?.id ?? "none"} device={renaming} onClose={() => setRenaming(null)} />
@@ -125,7 +142,19 @@ export default function Devices() {
   );
 }
 
-function RowMenu({ onConfig, onRename, onRemove, mobile }: { onConfig: () => void; onRename: () => void; onRemove: () => void; mobile?: boolean }) {
+function RowMenu({
+  onShow,
+  onConfig,
+  onRename,
+  onRemove,
+  mobile,
+}: {
+  onShow?: () => void;
+  onConfig: () => void;
+  onRename: () => void;
+  onRemove: () => void;
+  mobile?: boolean;
+}) {
   const { t } = useTranslation();
   const item = "flex h-9 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-sm outline-none data-[highlighted]:bg-surface-2";
   return (
@@ -139,6 +168,11 @@ function RowMenu({ onConfig, onRename, onRemove, mobile }: { onConfig: () => voi
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Content align="end" sideOffset={4} className="z-50 min-w-44 rounded-[var(--radius-md)] border border-line bg-surface p-1 shadow-[0_8px_24px_rgba(0,0,0,0.14)]">
+          {onShow && (
+            <Menu.Item className={item} onSelect={onShow}>
+              {t("devices.showConfig")}
+            </Menu.Item>
+          )}
           <Menu.Item className={item} onSelect={onConfig}>
             {t("devices.newConfig")}
           </Menu.Item>

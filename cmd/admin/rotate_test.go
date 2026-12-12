@@ -18,6 +18,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
+	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
@@ -199,6 +200,46 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Two Core-held device private keys (ADR-0034) under the old key.
+	oldSealer, _ := devices.NewKeySealer(oldKey)
+	newSealer, _ := devices.NewKeySealer(newKey)
+	var owner, deviceA, deviceB uuid.UUID
+	if err := pool.QueryRow(ctx, `INSERT INTO users (email, password_hash) VALUES ('devices@example.com', '!') RETURNING id`).Scan(&owner); err != nil {
+		t.Fatal(err)
+	}
+	deviceKeys := map[uuid.UUID][]byte{}
+	for _, dev := range []*uuid.UUID{&deviceA, &deviceB} {
+		if err := pool.QueryRow(ctx, `INSERT INTO devices (user_id, name, platform) VALUES ($1, 'Phone', 'android') RETURNING id`, owner).
+			Scan(dev); err != nil {
+			t.Fatal(err)
+		}
+		private := bytes.Repeat([]byte{byte(len(deviceKeys) + 40)}, 32)
+		public := bytes.Repeat([]byte{byte(len(deviceKeys) + 60)}, 32)
+		keyID := uuid.New()
+		sealed, err := oldSealer.Seal(keyID, private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO device_keys (id, device_id, public_key, private_key_sealed) VALUES ($1, $2, $3, $4)`,
+			keyID, *dev, public, sealed); err != nil {
+			t.Fatal(err)
+		}
+		deviceKeys[keyID] = private
+	}
+	deviceKeysOpen := func(s *devices.KeySealer) bool {
+		t.Helper()
+		for id, private := range deviceKeys {
+			var sealed []byte
+			if err := pool.QueryRow(ctx, `SELECT private_key_sealed FROM device_keys WHERE id = $1`, id).Scan(&sealed); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.Open(id, sealed)
+			if err != nil || !bytes.Equal(got, private) {
+				return false
+			}
+		}
+		return true
+	}
 	totpOpens := func(box *auth.SecretBox) bool {
 		t.Helper()
 		for id, secret := range secrets {
@@ -236,6 +277,9 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 			leaks = append(leaks, auth.EncodeTOTPSecret(s))
 		}
 		leaks = append(leaks, numbers...)
+		for _, k := range deviceKeys {
+			leaks = append(leaks, devices.EncodePrivateKey(k))
+		}
 		for _, l := range leaks {
 			if strings.Contains(text, l) {
 				t.Fatalf("secret material in the output: %q", text)
@@ -247,17 +291,17 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	out, err := cmd(oldKey, "--new-key-file", newFile, "--dry-run")
 	noLeak(out, err)
 	if err != nil || !strings.Contains(out, "dry run") || !strings.Contains(out, "3 rows: 3 under the configured key") ||
-		!strings.Contains(out, "5 cards: 5 under the configured key") {
+		!strings.Contains(out, "5 cards: 5 under the configured key") || !strings.Contains(out, "2 rows: 2 under the configured key") {
 		t.Fatalf("dry run: %q %v", out, err)
 	}
-	if !totpOpens(oldBox) || cardsFound(oldCards) != 5 || audited() != 0 {
+	if !totpOpens(oldBox) || cardsFound(oldCards) != 5 || !deviceKeysOpen(oldSealer) || audited() != 0 {
 		t.Fatal("the dry run wrote something")
 	}
 
 	// The configured key is not the one the data is under: refused.
 	out, err = cmd(wrongKey, "--new-key-file", newFile)
 	noLeak(out, err)
-	if err == nil || !strings.Contains(err.Error(), "3 user_totp rows and 5 cards open under neither") {
+	if err == nil || !strings.Contains(err.Error(), "3 user_totp rows, 5 cards and 2 device keys open under neither") {
 		t.Fatalf("wrong configured key: %q %v", out, err)
 	}
 	if !totpOpens(oldBox) || audited() != 0 {
@@ -294,6 +338,9 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	if !totpOpens(newBox) || totpOpens(oldBox) {
 		t.Fatal("TOTP secrets are not under the new key only")
 	}
+	if !deviceKeysOpen(newSealer) || deviceKeysOpen(oldSealer) {
+		t.Fatal("device private keys are not under the new key only")
+	}
 	newCards := cardService(t, pool, newKey)
 	if cardsFound(newCards) != 5 || cardsFound(oldCards) != 0 {
 		t.Fatal("card numbers are not looked up under the new key only")
@@ -302,7 +349,8 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT metadata FROM audit_logs WHERE action = 'auth.totp_key_rotated'`).Scan(&meta); err != nil {
 		t.Fatal(err)
 	}
-	if meta["authenticators_resealed"] != float64(3) || meta["cards_rekeyed"] != float64(5) || meta["via"] != "cli" {
+	if meta["authenticators_resealed"] != float64(3) || meta["cards_rekeyed"] != float64(5) || meta["device_keys_resealed"] != float64(2) ||
+		meta["via"] != "cli" {
 		t.Fatalf("audit metadata %v", meta)
 	}
 	if res, err := audit.Verify(ctx, pool); err != nil || !res.OK() {
@@ -319,7 +367,7 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	if err != nil || !strings.Contains(out, "nothing to rotate") || !strings.Contains(out, "all stored values open") || audited() != 1 {
 		t.Fatalf("run after the switch: %q %v", out, err)
 	}
-	if !totpOpens(newBox) || cardsFound(newCards) != 5 {
+	if !totpOpens(newBox) || cardsFound(newCards) != 5 || !deviceKeysOpen(newSealer) {
 		t.Fatal("repeated runs changed the data")
 	}
 

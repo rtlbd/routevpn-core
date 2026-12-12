@@ -12,10 +12,13 @@ package main
 //     numbers v1") (internal/cards.DeriveKey).
 //   - cards.code_sealed: AES-256-GCM under HKDF(card key, "routevpn card
 //     numbers sealed v1"), additional data the card ID.
+//   - device_keys.private_key_sealed: AES-256-GCM under HKDF(key, "routevpn
+//     device private keys v1"), additional data the key row's ID
+//     (internal/devices.KeySealer, ADR-0034).
 //
 // Everything is verified, then rewritten, in one transaction that holds
-// EXCLUSIVE locks on user_totp and cards: either every row is under the new
-// key or none is.
+// EXCLUSIVE locks on user_totp, cards and device_keys: either every row is
+// under the new key or none is.
 
 import (
 	"bytes"
@@ -37,6 +40,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
+	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/platform/config"
 )
 
@@ -148,13 +152,16 @@ func loadCurrentTOTPKey(src config.Source) ([]byte, error) {
 
 // rotationResult is what one run found (and did).
 type rotationResult struct {
-	totp  auth.TOTPRotation
-	cards cards.KeyRotation
+	totp    auth.TOTPRotation
+	cards   cards.KeyRotation
+	devices devices.KeyRotation
 }
 
-func (r rotationResult) pending() int { return r.totp.Current + r.cards.Current }
+func (r rotationResult) pending() int { return r.totp.Current + r.cards.Current + r.devices.Current }
 
-func (r rotationResult) unreadable() int { return r.totp.Unreadable + r.cards.Unreadable }
+func (r rotationResult) unreadable() int {
+	return r.totp.Unreadable + r.cards.Unreadable + r.devices.Unreadable
+}
 
 // auditEvent is recorded with an applied rotation. Metadata keys avoid
 // words the audit log redacts ("totp", "secret", ...).
@@ -166,7 +173,9 @@ func (r rotationResult) auditEvent() audit.Event {
 		With("cards_rekeyed", r.cards.Current).
 		With("cards_already_rotated", r.cards.New).
 		With("cards_unsealed", r.cards.Unsealed).
-		With("cards_unsealed_abandoned", r.cards.UnsealedLive)
+		With("cards_unsealed_abandoned", r.cards.UnsealedLive).
+		With("device_keys_resealed", r.devices.Current).
+		With("device_keys_already_rotated", r.devices.New)
 }
 
 func (r rotationResult) print(out io.Writer, header string) {
@@ -177,6 +186,9 @@ func (r rotationResult) print(out io.Writer, header string) {
 	_, _ = fmt.Fprintf(out, "  cards.code_hash, cards.code_sealed %d cards: %d under the configured key, %d already under the new key, %d unreadable, "+
 		"%d without a sealed number (%d of them in batches that are not removed)\n",
 		c.Cards, c.Current, c.New, c.Unreadable, c.Unsealed, c.UnsealedLive)
+	d := r.devices
+	_, _ = fmt.Fprintf(out, "  device_keys.private_key_sealed     %d rows: %d under the configured key, %d already under the new key, %d unreadable\n",
+		d.Keys, d.Current, d.New, d.Unreadable)
 }
 
 const nextSteps = `next steps:
@@ -204,6 +216,14 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 	if err != nil {
 		return err
 	}
+	keysFrom, err := devices.NewKeySealer(current)
+	if err != nil {
+		return err
+	}
+	keysTo, err := devices.NewKeySealer(next)
+	if err != nil {
+		return err
+	}
 	same := subtle.ConstantTimeCompare(current, next) == 1
 
 	if o.dryRun || same {
@@ -214,7 +234,10 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			if r.totp, err = auth.PlanTOTPRotation(ctx, tx, from, to); err != nil {
 				return err
 			}
-			r.cards, err = cards.PlanKeyRotation(ctx, tx, rekey)
+			if r.cards, err = cards.PlanKeyRotation(ctx, tx, rekey); err != nil {
+				return err
+			}
+			r.devices, err = devices.PlanKeyRotation(ctx, tx, keysFrom, keysTo)
 			return err
 		})
 		if err != nil {
@@ -245,11 +268,14 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", rotationLockTimeout.Milliseconds())); err != nil {
 			return fmt.Errorf("set lock timeout: %w", err)
 		}
-		// Lock order: user_totp, then cards.
+		// Lock order: user_totp, then cards, then device_keys.
 		if err := auth.LockTOTPForRotation(ctx, tx); err != nil {
 			return lockError(err)
 		}
 		if err := cards.LockForKeyRotation(ctx, tx); err != nil {
+			return lockError(err)
+		}
+		if err := devices.LockForKeyRotation(ctx, tx); err != nil {
 			return lockError(err)
 		}
 		// Verify everything before writing anything.
@@ -258,6 +284,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return err
 		}
 		if r.cards, err = cards.PlanKeyRotation(ctx, tx, rekey); err != nil {
+			return err
+		}
+		if r.devices, err = devices.PlanKeyRotation(ctx, tx, keysFrom, keysTo); err != nil {
 			return err
 		}
 		if err := refusal(r, o); err != nil {
@@ -270,6 +299,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return err
 		}
 		if r.cards, err = cards.RotateKey(ctx, tx, rekey); err != nil {
+			return err
+		}
+		if r.devices, err = devices.RotateKeys(ctx, tx, keysFrom, keysTo); err != nil {
 			return err
 		}
 		rewritten = true
@@ -292,8 +324,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 // refusal reports why the rotation must not be written, or nil.
 func refusal(r rotationResult, o rotateOptions) error {
 	if n := r.unreadable(); n > 0 {
-		return fmt.Errorf("refusing to rotate: %d user_totp rows and %d cards open under neither the configured nor the new key "+
-			"(is AUTH_TOTP_ENCRYPTION_KEY the key the data was written with?)", r.totp.Unreadable, r.cards.Unreadable)
+		return fmt.Errorf("refusing to rotate: %d user_totp rows, %d cards and %d device keys open under neither the configured "+
+			"nor the new key (is AUTH_TOTP_ENCRYPTION_KEY the key the data was written with?)",
+			r.totp.Unreadable, r.cards.Unreadable, r.devices.Unreadable)
 	}
 	if r.cards.UnsealedLive > 0 && !o.abandonUnsealedCards {
 		return fmt.Errorf("refusing to rotate: %d cards in batches that are not removed have no sealed number (made before "+
@@ -317,7 +350,7 @@ func apiSessions(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 func lockError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
-		return fmt.Errorf("could not lock user_totp and cards within %s: stop every API instance and retry: %w", rotationLockTimeout, err)
+		return fmt.Errorf("could not lock user_totp, cards and device_keys within %s: stop every API instance and retry: %w", rotationLockTimeout, err)
 	}
 	return err
 }

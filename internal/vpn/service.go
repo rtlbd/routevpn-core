@@ -73,7 +73,20 @@ var (
 	ErrForbidden            = errors.New("vpn: forbidden")
 	ErrAccountInactive      = errors.New("vpn: the account is not active")
 	ErrBandwidthExceeded    = errors.New("vpn: the data limit of the current subscription period is reached")
+	// ErrNotConnected: the device has no active connection, so it has no
+	// configuration yet (connect first, or wait until it is active).
+	ErrNotConnected = errors.New("vpn: the device has no active connection")
+	// ErrKeyNotStored: the device generated its own key, so the Core cannot
+	// include the private key; a new Core-generated key is needed.
+	ErrKeyNotStored = errors.New("vpn: the device holds its own private key; create a new configuration")
 )
+
+// KeyStore returns the private key the Core holds for an active device key
+// (implemented by *devices.Service). stored is false for a key the device
+// generated itself.
+type KeyStore interface {
+	PrivateKey(ctx context.Context, db database.DBTX, deviceKeyID uuid.UUID) (private string, stored bool, err error)
+}
 
 // Manager authorises administrative actions on a user's resources
 // (implemented by *users.Service).
@@ -88,11 +101,13 @@ type Service struct {
 	limiter ratelimit.Hitter
 	manager Manager
 	client  ClientSettings
+	keys    KeyStore
 }
 
-// NewService returns a Service.
-func NewService(pool *pgxpool.Pool, sched *scheduler.Scheduler, limiter ratelimit.Hitter, manager Manager, client ClientSettings) *Service {
-	return &Service{pool: pool, sched: sched, limiter: limiter, manager: manager, client: client}
+// NewService returns a Service. keys may be nil: DeviceConfig then reports
+// every key as not stored.
+func NewService(pool *pgxpool.Pool, sched *scheduler.Scheduler, limiter ratelimit.Hitter, manager Manager, client ClientSettings, keys KeyStore) *Service {
+	return &Service{pool: pool, sched: sched, limiter: limiter, manager: manager, client: client, keys: keys}
 }
 
 var regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]{1,16})?$`)
@@ -405,6 +420,60 @@ func (s *Service) connection(ctx context.Context, peer *provisioning.Peer) (*Con
 	}
 	c.Config = cfg
 	return c, nil
+}
+
+// DeviceConfig is a device's complete configuration file, private key
+// included (ADR-0034).
+type DeviceConfig struct {
+	Connection *Connection
+	// Text is the AmneziaWG / wg-quick file with the PrivateKey line.
+	Text string
+}
+
+// DeviceConfig returns the complete configuration of one of the caller's
+// devices: its active connection's configuration with the private key the
+// Core holds for the device's key. Another user's device is reported as
+// not found. Each disclosure is audited.
+func (s *Service) DeviceConfig(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID) (*DeviceConfig, error) {
+	var owner uuid.UUID
+	err := s.pool.QueryRow(ctx, `SELECT user_id FROM devices WHERE id = $1`, deviceID).Scan(&owner)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && owner != p.UserID) {
+		return nil, ErrDeviceNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	peer, err := provisioning.LivePeerForDevice(ctx, s.pool, deviceID, false)
+	if errors.Is(err, provisioning.ErrPeerNotFound) || (err == nil && peer.Status != provisioning.PeerActive) {
+		return nil, ErrNotConnected
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s.keys == nil {
+		return nil, ErrKeyNotStored
+	}
+	private, stored, err := s.keys.PrivateKey(ctx, s.pool, peer.DeviceKeyID)
+	if err != nil {
+		return nil, err
+	}
+	if !stored {
+		return nil, ErrKeyNotStored
+	}
+	c, err := s.connection(ctx, peer)
+	if err != nil {
+		return nil, err
+	}
+	if c.Config == nil {
+		return nil, ErrNotConnected
+	}
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		return audit.Record(ctx, tx, audit.User(p.UserID, "devices.config_viewed").Target("device", deviceID.String()).
+			With("connection_id", peer.ID.String()).With("key_id", peer.DeviceKeyID.String()))
+	}); err != nil {
+		return nil, err
+	}
+	return &DeviceConfig{Connection: c, Text: WithPrivateKey(c.Config.Text, private)}, nil
 }
 
 // ListConnections returns the caller's peers (live ones unless all).

@@ -296,6 +296,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Patch("/devices/{deviceID}", h.wrap(h.updateDevice))
 			r.Delete("/devices/{deviceID}", h.wrap(h.revokeDevice))
 			r.Method(http.MethodPost, "/devices/{deviceID}/keys", idem(http.MethodPost, "/api/v1/devices/{deviceID}/keys", h.wrap(h.rotateDeviceKey)))
+			r.Get("/devices/{deviceID}/config", h.wrap(h.getDeviceConfig))
 
 			r.Get("/vpn/servers", h.wrap(h.vpnServers))
 			r.Method(http.MethodPost, "/vpn/connect", idem(http.MethodPost, "/api/v1/vpn/connect", h.wrap(h.vpnConnect)))

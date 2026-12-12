@@ -111,7 +111,7 @@ func newFixture(t *testing.T) *fixture {
 	f.subs = subscriptions.NewService(pool, usersv, logger.Discard(), nil)
 	var err error
 	if f.cards, err = cards.NewService(cards.Config{Pool: pool, Subs: f.subs, Limiter: f.lim, Log: logger.Discard(),
-		Key: make([]byte, cards.KeySize), Devices: devices.NewService(pool, usersv, f.lim, nil), Sessions: noSessions{},
+		Key: make([]byte, cards.KeySize), Devices: devices.NewService(pool, usersv, f.lim, nil, nil), Sessions: noSessions{},
 		Roles: rbac, CustomerRole: admin.RoleCustomer}); err != nil {
 		t.Fatal(err)
 	}

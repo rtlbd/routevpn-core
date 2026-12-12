@@ -1,6 +1,7 @@
 package vpn_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -178,6 +179,16 @@ type fixture struct {
 	attempt int
 }
 
+// testSealer seals Core-generated device keys (ADR-0034).
+func testSealer(t *testing.T) *devices.KeySealer {
+	t.Helper()
+	k, err := devices.NewKeySealer(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool, _ := dbtest.NewMigratedPool(t)
@@ -185,11 +196,11 @@ func newFixture(t *testing.T) *fixture {
 	rbac := admin.Repository{}
 	f.usersv = users.NewService(pool, rbac, auth.Repository{}, rbac)
 	f.subs = subscriptions.NewService(pool, f.usersv, logger.Discard(), nil)
-	f.devs = devices.NewService(pool, f.usersv, allow{}, nil)
+	f.devs = devices.NewService(pool, f.usersv, allow{}, nil, testSealer(t))
 	f.plans = plans.NewService(pool)
 	f.usersv.AddLifecycleHook(f.subs)
 	f.usersv.AddLifecycleHook(f.devs)
-	f.svc = vpn.NewService(pool, scheduler.NewSeeded(7), allow{}, f.usersv, vpn.DefaultClientSettings())
+	f.svc = vpn.NewService(pool, scheduler.NewSeeded(7), allow{}, f.usersv, vpn.DefaultClientSettings(), f.devs)
 	var err error
 	if f.prov, err = provisioning.NewProvisioner(pool, f.agent, logger.Discard(), nil); err != nil {
 		t.Fatal(err)
@@ -572,7 +583,7 @@ func TestConnectRules(t *testing.T) {
 func TestConnectRateLimitPerDevice(t *testing.T) {
 	f := newFixture(t)
 	f.node("sg-1", nodeOpts{})
-	svc := vpn.NewService(f.pool, scheduler.NewSeeded(7), &limiting{}, f.usersv, vpn.DefaultClientSettings())
+	svc := vpn.NewService(f.pool, scheduler.NewSeeded(7), &limiting{}, f.usersv, vpn.DefaultClientSettings(), f.devs)
 	cust, phone := f.customer(true)
 	laptop := f.device(cust)
 	var first uuid.UUID

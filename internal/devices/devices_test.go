@@ -1,6 +1,7 @@
 package devices_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
@@ -122,20 +123,25 @@ type fixture struct {
 	lim   *memLimiter
 	boss  *authctx.Principal
 	plan  *plans.Plan
+	// sealer seals Core-generated keys (ADR-0034).
+	sealer *devices.KeySealer
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool, _ := dbtest.NewMigratedPool(t)
 	f := &fixture{t: t, pool: pool, lim: &memLimiter{counts: map[string]int64{}}}
+	var err error
+	if f.sealer, err = devices.NewKeySealer(bytes.Repeat([]byte{7}, 32)); err != nil {
+		t.Fatal(err)
+	}
 	rbac := admin.Repository{}
 	f.users = users.NewService(pool, rbac, auth.Repository{}, rbac)
 	f.subs = subscriptions.NewService(pool, f.users, logger.Discard(), nil)
-	f.devs = devices.NewService(pool, f.users, f.lim, nil)
+	f.devs = devices.NewService(pool, f.users, f.lim, nil, f.sealer)
 	f.users.AddLifecycleHook(f.subs)
 	f.users.AddLifecycleHook(f.devs)
 	f.boss = f.staff(admin.RoleSuperadmin)
-	var err error
 	f.plan, err = plans.NewService(pool).Create(context.Background(), f.boss, "trio", plans.Fields{
 		Name: ptr("Trio"), DurationDays: ptr(30), DeviceLimit: ptr(3)})
 	if err != nil {
@@ -488,4 +494,92 @@ func TestRateLimitsFailClosed(t *testing.T) {
 		t.Fatalf("limit: %v", err)
 	}
 	_ = ctx
+}
+
+// TestCoreGeneratedKeys covers ADR-0034: a device registered or rotated
+// without a public key gets a key pair from the Core, whose private key is
+// stored sealed until the key is revoked.
+func TestCoreGeneratedKeys(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p, _ := f.subscriber()
+	sealedOf := func(keyID uuid.UUID) []byte {
+		t.Helper()
+		var sealed []byte
+		if err := f.pool.QueryRow(ctx, `SELECT private_key_sealed FROM device_keys WHERE id = $1`, keyID).Scan(&sealed); err != nil {
+			t.Fatal(err)
+		}
+		return sealed
+	}
+	matches := func(d *devices.Device) {
+		t.Helper()
+		private, stored, err := f.devs.PrivateKey(ctx, f.pool, *d.KeyID)
+		if err != nil || !stored {
+			t.Fatalf("private key: %v %v", stored, err)
+		}
+		raw, _ := base64.StdEncoding.DecodeString(private)
+		k, err := ecdh.X25519().NewPrivateKey(raw)
+		if err != nil || !bytes.Equal(k.PublicKey().Bytes(), d.PublicKey) {
+			t.Fatalf("the stored private key does not match the public key: %v", err)
+		}
+		if bytes.Contains(sealedOf(*d.KeyID), raw) {
+			t.Fatal("the private key is stored in clear")
+		}
+	}
+
+	d, err := f.devs.Register(ctx, p, devices.Input{Name: "Phone", Platform: devices.PlatformAndroid})
+	if err != nil || !d.PrivateKeyStored || len(d.PublicKey) != 32 {
+		t.Fatalf("register: %+v %v", d, err)
+	}
+	matches(d)
+	var custody string
+	if err := f.pool.QueryRow(ctx, `SELECT metadata->>'key_custody' FROM audit_logs WHERE action = 'devices.registered' AND target_id = $1`,
+		d.ID.String()).Scan(&custody); err != nil || custody != "core" {
+		t.Fatalf("audit custody %q %v", custody, err)
+	}
+
+	// A device that brings its own key: nothing stored.
+	own, err := f.register(p, "Laptop")
+	if err != nil || own.PrivateKeyStored {
+		t.Fatalf("device key: %+v %v", own, err)
+	}
+	if _, stored, err := f.devs.PrivateKey(ctx, f.pool, *own.KeyID); stored || err != nil {
+		t.Fatalf("device-held key reported stored: %v", err)
+	}
+
+	// Rotating to a Core key stores the new private key; rotating back to a
+	// device key wipes it.
+	rot, err := f.devs.RotateKey(ctx, p, own.ID, "")
+	if err != nil || !rot.PrivateKeyStored || *rot.KeyID == *own.KeyID {
+		t.Fatalf("rotate to a Core key: %+v %v", rot, err)
+	}
+	matches(rot)
+	back, err := f.devs.RotateKey(ctx, p, own.ID, newKey(t))
+	if err != nil || back.PrivateKeyStored {
+		t.Fatalf("rotate to a device key: %+v %v", back, err)
+	}
+	if sealedOf(*rot.KeyID) != nil {
+		t.Fatal("a rotated key's private key was not wiped")
+	}
+	if _, stored, _ := f.devs.PrivateKey(ctx, f.pool, *rot.KeyID); stored {
+		t.Fatal("a revoked key's private key is still served")
+	}
+
+	// Revocation wipes it too, whoever revokes (the database does it).
+	if err := f.devs.Revoke(ctx, p, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if sealedOf(*d.KeyID) != nil {
+		t.Fatal("a revoked device's private key was not wiped")
+	}
+	// The database refuses a stored private key of the wrong size.
+	if _, err := f.pool.Exec(ctx, `UPDATE device_keys SET private_key_sealed = '\x00' WHERE id = $1`, *back.KeyID); err == nil {
+		t.Fatal("a malformed sealed key was stored")
+	}
+
+	// Without a sealer the Core cannot generate keys; client keys still work.
+	plain := devices.NewService(f.pool, f.users, f.lim, nil, nil)
+	if _, err := plain.Register(ctx, p, devices.Input{Name: "Watch", Platform: devices.PlatformAndroid}); !errors.Is(err, devices.ErrKeyGeneration) {
+		t.Fatalf("no sealer: %v", err)
+	}
 }

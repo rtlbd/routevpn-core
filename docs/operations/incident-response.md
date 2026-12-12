@@ -37,9 +37,11 @@ loss: [disaster-recovery.md](disaster-recovery.md).
      - the JWT signing key;
      - `AUTH_TOTP_ENCRYPTION_KEY`, with `admin rotate-totp-key` (the API is
        stopped meanwhile; [key-rotation.md](key-rotation.md)). With the key
-       *and* a copy of the database, an attacker can read TOTP secrets and
-       unused card numbers: also have staff re-enrol 2FA and suspend the
-       batches of unused cards;
+       *and* a copy of the database, an attacker can read TOTP secrets,
+       unused card numbers and Core-held device private keys (ADR-0034):
+       also have staff re-enrol 2FA, suspend the batches of unused cards,
+       and have customers create a new configuration for their devices
+       (rotation of the key alone does not change the device keys);
      - SMTP credentials;
    - revoke sessions (`DELETE /api/v1/admin/users/{userID}/sessions` per
      account);

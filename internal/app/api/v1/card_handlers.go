@@ -208,7 +208,8 @@ type cardActivationView struct {
 
 // activateCard is POST /api/v1/cards/activate: no account is needed. The
 // app sends the card number and its device (with the public key it
-// generated); the answer signs the device in.
+// generated, or none to have the Core generate the key pair, ADR-0034);
+// the answer signs the device in.
 func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Code   string `json:"code"`
@@ -226,7 +227,8 @@ func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
 	fc.required("code", req.Code, maxCardInput)
 	fc.required("device.name", req.Device.Name, 256)
 	fc.required("device.platform", req.Device.Platform, 16)
-	fc.required("device.public_key", req.Device.PublicKey, 64)
+	// No public key: the Core generates the key pair (ADR-0034).
+	fc.optional("device.public_key", req.Device.PublicKey, 64)
 	fc.optional("device.app_version", req.Device.AppVersion, 64)
 	if err := fc.err(); err != nil {
 		return err

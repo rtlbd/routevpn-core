@@ -60,8 +60,10 @@ and `api-contract` when the API changes.
   tokens or PII (only the `routevpn.signedIn` hint, theme and language).
 - CSP: `script-src 'self'` — no inline scripts, `eval`, remote fonts/CDNs, or
   third-party analytics; `connect-src 'self'`.
-- WireGuard private keys are generated in the browser (`lib/wg.ts`), shown
-  once, never sent or stored.
+- Device private keys are generated and kept (sealed) by the Core
+  (ADR-0034). The full configuration comes from
+  `GET /api/v1/devices/{id}/config`; never keep it in the query cache
+  (`gcTime: 0`), storage or logs.
 - Never render untrusted HTML (`dangerouslySetInnerHTML` is not used; keep it so).
 - Recovery/invite tokens arrive in query strings; do not log or forward URLs.
 

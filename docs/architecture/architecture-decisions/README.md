@@ -13,7 +13,7 @@ ADR-NNNN*.
 | [0004](0004-migrations-with-goose-and-separate-migrate-binary.md) | Migrations with goose and a separate migrate binary | Accepted |
 | [0005](0005-configuration-via-environment-and-secret-files.md) | Configuration via environment variables and secret files | Accepted |
 | [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (3x-ui v3.10.0 verified 2026-11-27, with listed gaps; amended for v3.12.0 2026-12-06) |
-| [0007](0007-client-generated-keys.md) | Client-generated WireGuard/AWG keys | Accepted |
+| [0007](0007-client-generated-keys.md) | Client-generated WireGuard/AWG keys | Superseded in part by 0034 |
 | [0008](0008-health-readiness-and-ops-listener.md) | Health, readiness and a separate ops listener | Accepted |
 | [0009](0009-repository-structure.md) | Repository structure deviations | Accepted |
 | [0010](0010-api-envelope-and-error-model.md) | REST response envelope and error model | Accepted |
@@ -40,5 +40,6 @@ ADR-NNNN*.
 | [0031](0031-scratch-cards-and-email-sign-in-codes.md) | Scratch cards bound to one device, and e-mail sign-in codes | Accepted (amended by 0032) |
 | [0032](0032-card-manager-replaces-vouchers.md) | Scratch cards replace vouchers; the card manager | Accepted |
 | [0033](0033-openapi-3-2.md) | The API contract is written in OpenAPI 3.2.1 | Accepted |
+| [0034](0034-core-held-device-keys.md) | The Core can generate and keep device keys | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

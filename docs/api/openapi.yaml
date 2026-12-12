@@ -1265,9 +1265,16 @@ paths:
       operationId: registerDevice
       summary: Register a device
       description: |
-        Registers a device with its **client-generated public key** (the
-        private key never leaves the device; a request containing a
-        `private_key` field is rejected). Requires an active subscription
+        Registers a device in one of two ways (ADR-0034):
+
+        - **Without `public_key`:** the Core generates the key pair and keeps
+          the private key encrypted, so the complete configuration (QR code,
+          `.conf` file) can be shown again at any time with
+          `GET /api/v1/devices/{deviceID}/config` (`private_key_stored: true`).
+        - **With `public_key`:** a key the device generated itself; its
+          private key never reaches the Core.
+
+        A request containing a `private_key` field is rejected. Requires an active subscription
         (`403 subscription_required`) and enforces its device limit
         (`409 device_limit_reached`), also under concurrent requests. A public
         key can be registered only once, ever (`409 conflict`). Accepts
@@ -1346,11 +1353,15 @@ paths:
     post:
       tags: [Devices]
       operationId: rotateDeviceKey
-      summary: Replace the device's public key
+      summary: Replace the device's key
       description: |
-        The previous key is revoked and its peers are queued for removal. No
-        active subscription is required. Keys are never reused (`409`).
-        Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+        Replaces the device's key with `public_key`, or, without it, with a
+        key pair the Core generates and keeps (ADR-0034). The previous key is
+        revoked (a private key the Core held for it is erased) and its peers
+        are queued for removal, so the old configuration stops working; call
+        `POST /api/v1/vpn/connect` again for a new connection. No active
+        subscription is required. Keys are never reused (`409`). Accepts
+        `Idempotency-Key`. Rate limit: 10 per hour per account.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -1360,7 +1371,6 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [public_key]
               properties:
                 public_key: { $ref: "#/components/schemas/PublicKey" }
       responses:
@@ -1373,6 +1383,44 @@ paths:
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/devices/{deviceID}/config:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    get:
+      tags: [Devices]
+      operationId: getDeviceConfig
+      summary: Get the device's complete configuration
+      description: |
+        The device's AmneziaWG / wg-quick configuration file **with its
+        private key**, ready to import into the official AmneziaWG app or
+        render as a QR code. Available at any time while the device has an
+        active connection and the Core holds its key (`private_key_stored`,
+        ADR-0034): `409 config_unavailable` when the device is not connected
+        (or its connection is still provisioning) or holds its own key
+        (create a new configuration with `POST /api/v1/devices/{deviceID}/keys`
+        without `public_key`). Another user's device is `404`. Every
+        response is audited (`devices.config_viewed`) and is never cached
+        (`Cache-Control: no-store`).
+      responses:
+        "200":
+          description: The complete configuration.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/DeviceConfig" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: "`config_unavailable`: the device has no active connection, or holds its own private key."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
 
   /api/v1/admin/plans:
     get:
@@ -2977,7 +3025,8 @@ paths:
       description: |
         No account is needed (ADR-0031). The app sends the card number
         (exactly 12 digits, no separators) and its device, with the public
-        key it generated (the private key never leaves the device).
+        key it generated (the private key never leaves the device), or
+        without one to have the Core generate the key pair (ADR-0034).
 
         - An unused card creates a card account (no e-mail, no password),
           starts one term of the card's plan **now**, registers the device
@@ -5516,6 +5565,7 @@ components:
         - bandwidth_limit_reached
         - card_in_use
         - invalid_login_code
+        - config_unavailable
 
     FieldError:
       type: object
@@ -6097,7 +6147,8 @@ components:
         The device's X25519 (WireGuard/AmneziaWG) **public** key: 32 bytes in
         standard base64 with padding, generated on the device. Low-order and
         non-canonical points are rejected, and a key can be registered only
-        once. Never send the private key.
+        once. Never send the private key. Leave it out to have the Core
+        generate the key pair (ADR-0034).
       minLength: 44
       maxLength: 44
       examples: [t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=]
@@ -6109,7 +6160,8 @@ components:
     DeviceCreate:
       type: object
       additionalProperties: false
-      required: [name, platform, public_key]
+      required: [name, platform]
+      description: Without `public_key` the Core generates the device's key pair and keeps the private key (ADR-0034).
       properties:
         name: { type: string, minLength: 1, maxLength: 64 }
         platform: { $ref: "#/components/schemas/DevicePlatform" }
@@ -6127,7 +6179,7 @@ components:
     Device:
       type: object
       additionalProperties: false
-      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, last_seen_at, revoked_at, revoked_reason, created_at, updated_at]
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, revoked_at, revoked_reason, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -6137,6 +6189,10 @@ components:
         public_key: { type: [string, "null"], description: The current key; null once revoked. }
         key_id: { type: [string, "null"], format: uuid }
         key_created_at: { type: [string, "null"], format: date-time }
+        private_key_stored:
+          type: boolean
+          description: "The Core generated the current key and holds its private key, so `GET /api/v1/devices/{deviceID}/config` can show the complete configuration (ADR-0034). False for a key the device generated, and once revoked."
+          examples: [true]
         last_seen_at: { type: [string, "null"], format: date-time, description: Not tracked yet (null until Phase 5 session telemetry). }
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, card_reset, null] }
@@ -6146,7 +6202,7 @@ components:
     AdminDevice:
       type: object
       additionalProperties: false
-      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, last_seen_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -6156,6 +6212,7 @@ components:
         public_key: { type: [string, "null"] }
         key_id: { type: [string, "null"], format: uuid }
         key_created_at: { type: [string, "null"], format: date-time }
+        private_key_stored: { type: boolean, description: The Core holds the current key's private key (ADR-0034). Staff cannot read it. }
         last_seen_at: { type: [string, "null"], format: date-time }
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"] }
@@ -6163,6 +6220,19 @@ components:
         updated_at: { type: string, format: date-time }
         user_id: { type: string, format: uuid }
         revoked_by: { type: [string, "null"], format: uuid }
+
+    DeviceConfig:
+      type: object
+      additionalProperties: false
+      required: [device_id, connection_id, text]
+      description: A device's complete configuration. It contains the device's private key; treat it like a password.
+      properties:
+        device_id: { type: string, format: uuid }
+        connection_id: { type: string, format: uuid, description: The active connection the configuration belongs to. }
+        text:
+          type: string
+          description: The AmneziaWG / wg-quick configuration file, with the PrivateKey line. Render it as a QR code or save it as a `.conf` file.
+          examples: ["[Interface]\nPrivateKey = <the device private key, base64>\nAddress = 10.8.0.2/32, fd86:ea04:1115::2/128\nDNS = 1.1.1.1, 1.0.0.1\nMTU = 1280\nJc = 4\nJmin = 40\nJmax = 70\nS1 = 52\nS2 = 88\nH1 = 1418453081\nH2 = 2063118270\nH3 = 947662530\nH4 = 1730015821\n\n[Peer]\nPublicKey = gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=\nEndpoint = sg-1.vpn.example.net:51820\nAllowedIPs = 0.0.0.0/0, ::/0\nPersistentKeepalive = 25\n"]
 
     DeviceEnvelope:
       type: object
@@ -6443,7 +6513,7 @@ components:
       type: object
       additionalProperties: false
       required: [address, dns, mtu, obfuscation, server_public_key, endpoint, allowed_ips, persistent_keepalive, text]
-      description: The tunnel configuration without the private key (the app adds the device's own key).
+      description: "The tunnel configuration without the private key (the app adds the device's own key). For a key the Core holds, `GET /api/v1/devices/{deviceID}/config` returns the complete file (ADR-0034)."
       properties:
         address:
           type: string

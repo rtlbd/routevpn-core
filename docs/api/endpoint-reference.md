@@ -785,11 +785,13 @@ Everything in the Phase 2 [common rules](#common-rules) applies (auth
 column, bearer checks, JSON bodies, `204` for actions without a result,
 `Cache-Control: no-store`). In addition:
 
-- **The API never accepts a private key.** A device is registered with its
-  **public** key only; the key pair is generated on the device and the
-  private key never leaves it. There is no field for a private key, so a
-  body that contains `private_key` (or any other unknown field) is rejected
-  with 422 `validation_failed` (`details[].field` is `private_key`, reason
+- **The API never accepts a private key.** A device either sends its
+  **public** key (the key pair was generated on the device and the private
+  key never leaves it), or sends no key and the Core generates the pair and
+  keeps the private key encrypted ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md)).
+  There is no request field for a private key, so a body that contains
+  `private_key` (or any other unknown field) is rejected with 422
+  `validation_failed` (`details[].field` is `private_key`, reason
   `is not a recognised field`) and nothing is stored.
 - **Public key format.** `public_key` is a 32-byte X25519
   (WireGuard/AmneziaWG) key in standard base64 with padding: exactly 44
@@ -958,12 +960,15 @@ devices. Another account's device returns 404 `not_found`.
 | `PATCH /api/v1/devices/{deviceID}` | 200 device | — | — |
 | `DELETE /api/v1/devices/{deviceID}` | 204 | — | — |
 | `POST /api/v1/devices/{deviceID}/keys` | 200 device | yes | 10/hour/account |
+| `GET /api/v1/devices/{deviceID}/config` | 200 complete configuration | — | — |
 
 **Device object**: `id`, `name`, `platform` (`android`, `ios`, `windows`,
 `macos`, `linux`), `app_version` (string or `null`), `status` (`active`,
 `revoked`), `public_key` (the current key in base64; `null` once the device
 is revoked), `key_id` and `key_created_at` (the current key; `null` once
-revoked), `last_seen_at` (always `null` until Phase 5 session telemetry),
+revoked), `private_key_stored` (`true` when the Core generated the current
+key and holds its private key, so the configuration can be shown again),
+`last_seen_at` (always `null` until Phase 5 session telemetry),
 `revoked_at`, `revoked_reason` (`user`, `admin`, `account_deleted`, or
 `null`), `created_at`, `updated_at`.
 
@@ -978,8 +983,10 @@ most 500, not paginated. Works without a subscription. Errors: 401, 422
 Body: `name` (required, 1–64 characters after trimming, no control
 characters), `platform` (required, one of the platforms above),
 `app_version` (optional, 1–32 characters: letters, digits, `.`, `+`, `_`,
-`-`), `public_key` (required, see [public key
-format](#common-rules-phase-3)). No other field is accepted; in particular
+`-`), `public_key` (optional, see [public key
+format](#common-rules-phase-3)). Without `public_key` the Core generates the
+key pair and keeps the private key (`private_key_stored: true`); the
+dashboard always does this. No other field is accepted; in particular
 **never send the private key** (422).
 
 Requires an **active** subscription whose period has not ended: no
@@ -1104,11 +1111,14 @@ device limit. The revoked key can never be registered again. Revoking an
 already revoked device also returns 204. No subscription is required.
 Success: 204. Errors: 400, 401, 404.
 
-#### `POST /api/v1/devices/{deviceID}/keys` — rotate the public key
+#### `POST /api/v1/devices/{deviceID}/keys` — rotate the key
 
-Body: `public_key` (required, a **new** client-generated public key; never
-the private key). The previous key is revoked and its VPN peers are queued
-for removal; the device keeps its ID, name and slot. No subscription is
+Body: `public_key` (optional, a **new** client-generated public key; never
+the private key). An empty body (`{}`) makes the Core generate the new key
+pair and keep its private key. The previous key is revoked (a private key
+the Core held for it is erased) and its VPN peers are queued for removal,
+so the old configuration stops working; the device keeps its ID, name and
+slot. Connect again (`POST /api/v1/vpn/connect`) for a new configuration. No subscription is
 required, so a client can always replace a compromised key. Accepts
 `Idempotency-Key`. Rate limit: 10 per hour per account.
 
@@ -1162,6 +1172,27 @@ need only the permission. Of these endpoints, `POST /plans`, `POST
 
 **Admin device object**: the device object plus `user_id` and `revoked_by`.
 
+
+#### `GET /api/v1/devices/{deviceID}/config` — the complete configuration
+
+The device's AmneziaWG / wg-quick file **with its private key**, for a
+device whose key the Core generated and holds ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md)).
+It can be fetched any number of times while the device has an active
+connection: the dashboard's "Show configuration" turns it into a QR code
+and a `.conf` file. Each response is audited (`devices.config_viewed`).
+
+Success: 200 `{device_id, connection_id, text}`. Errors: 400 (not a
+UUID), 401, 404 (not the caller's device), 409 `config_unavailable` (the
+device has no active connection yet, or holds its own key: create a new
+configuration with an empty `POST /api/v1/devices/{deviceID}/keys`).
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"device_id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","connection_id":"0193b8c9-5d1e-7f20-8a4b-1c2d3e4f5a6b","text":"[Interface]\nPrivateKey = <the device's private key>\nAddress = 10.8.0.2/32\n..."},"meta":{"request_id":"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"}}
+```
 #### Plans
 
 - `GET /plans`: every plan, including archived and non-public ones, in
@@ -1934,7 +1965,8 @@ account's connection is `404`.
     `server_public_key`, `endpoint` (`host:port`), `allowed_ips`,
     `persistent_keepalive`, and `text`, the rendered configuration file.
     **The configuration has no `PrivateKey` line:** the app adds the
-    device's own key.
+    device's own key. For a key the Core holds, the complete file is
+    `GET /api/v1/devices/{deviceID}/config`.
 
 **Session object**:
 - `id`, `connection_id`, `device_id`;

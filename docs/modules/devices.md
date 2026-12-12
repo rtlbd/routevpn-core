@@ -2,15 +2,23 @@
 
 - **Status:** Implemented (Phase 3). Code: `internal/devices`; revocation
   outbox: `internal/provisioning/outbox.go`.
-- **Purpose:** Register client devices and their **public** keys, and enforce
-  device limits.
+- **Purpose:** Register client devices and their keys, and enforce device
+  limits.
 
 ## Keys
 
-The client generates its X25519 key pair; **the private key never leaves the
-device** and the API never accepts one ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)).
-A request with a `private_key` field is rejected like any unknown field
-(422), and the logger redacts such keys.
+A device gets its X25519 key pair in one of two ways:
+
+- **Core-held** ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md)):
+  the request has no `public_key`; the Core generates the pair and keeps the
+  private key sealed, so the configuration can be shown again at any time
+  (see [Core-held keys](#core-held-keys)). The dashboard always does this.
+- **Device-held** ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)):
+  the client generates the pair and sends only the public key; the private
+  key never leaves the device.
+
+The API never accepts a private key: a request with a `private_key` field is
+rejected like any unknown field (422), and the logger redacts such keys.
 
 A public key must be (`devices.ParsePublicKey`):
 
@@ -116,3 +124,36 @@ jobs, ownership isolation, admin hierarchy, account suspension and deletion
 hooks, fail-closed rate limits. HTTP and e2e flows in
 `internal/app/api/entitlement_integration_test.go` and
 `tests/e2e/entitlement_test.go`.
+
+## Core-held keys
+
+[ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md).
+Code: `internal/devices/sealed.go`, `internal/devices/rotate.go`,
+`internal/vpn` (`DeviceConfig`); migration `00034_device_private_keys`.
+
+- **Generation.** `Register`, `RegisterTx` (card activation) and `RotateKey`
+  with an empty public key generate a key pair with `crypto/rand`, clamped
+  as `wg genkey` does. The public key passes the same checks as a client's.
+- **Sealing.** `device_keys.private_key_sealed` = nonce ‖ AES-256-GCM
+  ciphertext ‖ tag (60 bytes), under HKDF-SHA-256(`AUTH_TOTP_ENCRYPTION_KEY`,
+  `routevpn device private keys v1`), with the key row's ID as additional
+  data. The private key is cleared from memory after sealing and after each
+  use. The device's `private_key_stored` field says whether the Core holds
+  the current key's private key.
+- **Disclosure.** `GET /api/v1/devices/{deviceID}/config` returns the
+  active connection's configuration with a `PrivateKey` line, for the
+  caller's own device only (another user's device is 404). It is `409
+  config_unavailable` while the device has no active connection, or when the
+  key is device-held. Each response is audited as `devices.config_viewed`
+  (device, connection and key IDs; never the key). No staff or reseller
+  endpoint returns a private key.
+- **Wiping.** The trigger `device_keys_wipe_revoked_private_key` clears the
+  sealed key whenever a key row is revoked (rotation, device revocation,
+  account deletion, any binary), and the CHECK
+  `device_keys_revoked_private_key_wiped` keeps it so.
+- **Secret rotation.** `admin rotate-totp-key` re-seals every stored key
+  in the same transaction as TOTP secrets and card numbers
+  ([key-rotation.md](../operations/key-rotation.md)).
+- **Audit.** `devices.registered` and `devices.key_rotated` record
+  `key_custody` (`core` or `device`).
+

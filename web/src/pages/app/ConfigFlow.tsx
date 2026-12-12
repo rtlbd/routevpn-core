@@ -4,16 +4,16 @@ import QRCode from "qrcode";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, idem, unwrap, type Schemas } from "@/api/client";
-import { confFileName, download, generateKeyPair, withPrivateKey } from "@/lib/wg";
+import { confFileName, download } from "@/lib/wg";
 import { Button, ErrorNote, Field, Select } from "@/ui";
 
 type Device = Schemas["Device"];
 
 /**
- * Generates a key pair in the browser, registers or rotates the device's
- * public key, connects it, waits for the server to provision the peer and
- * then shows the complete configuration once. The private key exists only
- * in this component's state.
+ * Registers a device, or gives it a new key, with a key pair the server
+ * generates and keeps (ADR-0034); connects it, waits for the server to
+ * provision the peer and then shows the complete configuration. It can be
+ * shown again later from the device list (ShowConfig).
  */
 export function ConfigFlow({
   device,
@@ -44,17 +44,16 @@ export function ConfigFlow({
   async function run() {
     setPhase("working");
     setError(null);
-    const keys = generateKeyPair();
     try {
       let dev: Device;
       if (newDevice) {
-        dev = (await unwrap(api.POST("/api/v1/devices", { params: { header: idem() }, body: { ...newDevice, public_key: keys.publicKey } }))).data;
+        dev = (await unwrap(api.POST("/api/v1/devices", { params: { header: idem() }, body: newDevice }))).data;
       } else {
         dev = (
           await unwrap(
             api.POST("/api/v1/devices/{deviceID}/keys", {
               params: { path: { deviceID: device!.id }, header: idem() },
-              body: { public_key: keys.publicKey },
+              body: {},
             }),
           )
         ).data;
@@ -75,16 +74,15 @@ export function ConfigFlow({
         await new Promise((r) => setTimeout(r, 1500));
         c = (await unwrap(api.GET("/api/v1/vpn/connections/{connectionID}", { params: { path: { connectionID: c.id } } }))).data;
       }
-      if (c.status !== "active" || !c.config) throw new Error(c.status);
-      setConf({ text: withPrivateKey(c.config.text, keys.privateKey), name: confFileName(dev.name) });
+      if (c.status !== "active") throw new Error(c.status);
+      const full = (await unwrap(api.GET("/api/v1/devices/{deviceID}/config", { params: { path: { deviceID: dev.id } } }))).data;
+      setConf({ text: full.text, name: confFileName(dev.name) });
       setPhase("ready");
       void qc.invalidateQueries({ queryKey: ["connections"] });
     } catch (e) {
       setError(e);
       setPhase("error");
       void qc.invalidateQueries({ queryKey: ["devices"] });
-    } finally {
-      keys.privateKey = "";
     }
   }
 
@@ -124,6 +122,32 @@ export function ConfigFlow({
   );
 }
 
+/**
+ * The device's configuration (with its private key) for one device, shown
+ * again on request. The answer is never kept in the query cache.
+ */
+export function ShowConfig({ device, onDone }: { device: Device; onDone: () => void }) {
+  const { t } = useTranslation();
+  const q = useQuery({
+    queryKey: ["device-config", device.id],
+    queryFn: () => unwrap(api.GET("/api/v1/devices/{deviceID}/config", { params: { path: { deviceID: device.id } } })).then((r) => r.data),
+    gcTime: 0,
+    staleTime: 0,
+    retry: false,
+  });
+  if (q.isPending) return <p className="text-sm text-muted">{t("common.loading")}</p>;
+  if (q.isError)
+    return (
+      <div className="flex flex-col gap-4">
+        <ErrorNote error={q.error} />
+        <div className="flex justify-end">
+          <Button onClick={onDone}>{t("common.close")}</Button>
+        </div>
+      </div>
+    );
+  return <ConfigReady conf={{ text: q.data.text, name: confFileName(device.name) }} onDone={onDone} />;
+}
+
 function ConfigReady({ conf, onDone }: { conf: { text: string; name: string }; onDone: () => void }) {
   const { t } = useTranslation();
   const [qr, setQr] = useState<string>("");
@@ -133,7 +157,7 @@ function ConfigReady({ conf, onDone }: { conf: { text: string; name: string }; o
   }, [conf.text]);
   return (
     <div className="flex flex-col gap-4">
-      <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("connect.onlyOnce")}</p>
+      <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("connect.keepPrivate")}</p>
       <div className="grid gap-4 sm:grid-cols-[200px_1fr] sm:items-start">
         <div className="mx-auto w-52 rounded-[var(--radius)] border border-line bg-white p-2 sm:w-full">
           {qr && <img src={qr} alt={t("connect.qrAlt")} className="block w-full [image-rendering:pixelated]" />}

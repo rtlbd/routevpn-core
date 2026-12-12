@@ -119,7 +119,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	subs := subscriptions.NewService(pool, usersv, logger.Discard(), nil)
-	f.devices = devices.NewService(pool, usersv, lim, nil)
+	f.devices = devices.NewService(pool, usersv, lim, nil, nil)
 	key, err := cards.DeriveKey(secret)
 	if err != nil {
 		t.Fatal(err)

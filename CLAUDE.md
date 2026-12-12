@@ -99,8 +99,11 @@ audit tables append-only, document in `docs/database/schema-reference.md`.
 
 Desired-state system: `vpn_peers` is the truth; the worker converges nodes
 with idempotent `EnsurePeer` / `RevokePeer` / `Reconcile`
-(`docs/architecture/control-plane.md`). Client private keys never reach the
-Core (ADR-0007). The 3x-ui/AWG verification-gate findings bind (ADR-0006).
+(`docs/architecture/control-plane.md`). The Core can generate a device's
+key and keep the private key sealed so the customer can show the
+configuration again (ADR-0034, superseding ADR-0007 in part); keys a device
+brings itself never reach the Core. The 3x-ui/AWG verification-gate
+findings bind (ADR-0006).
 
 ## 10. Core–Agent communication (skill `agent-protocol`)
 

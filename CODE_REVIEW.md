@@ -112,7 +112,8 @@ Blocking if any of these fail. Use the full
   - a node acts only on its own peers;
   - commands go through the mailbox (ADR-0019);
   - the issuing CA key stays in `nodegw` (ADR-0017);
-  - client private keys never reach the Core (ADR-0007).
+  - a client private key reaches the Core only when the Core generated it,
+    sealed at rest and shown only to its owner (ADR-0034).
 - **Dashboard:**
   - no tokens in `localStorage` or `sessionStorage`;
   - no inline scripts, remote assets or `dangerouslySetInnerHTML`, so the

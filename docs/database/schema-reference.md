@@ -757,9 +757,10 @@ Down: drops `subscription_history` (with its triggers), the function
 File: `migrations/00009_devices.sql`. Design: [devices](../modules/devices.md),
 [ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md).
 
-The Core stores only client-generated public keys: 32-byte canonical X25519
-u-coordinates, validated in `internal/devices` (the database checks only the
-length). A public key is never reused, not even after revocation. A device has
+The Core stores public keys: 32-byte canonical X25519 u-coordinates,
+validated in `internal/devices` (the database checks only the length). Since
+00034 it can also hold a Core-generated key's private key, sealed (see
+[00034](#00034_device_private_keys)). A public key is never reused, not even after revocation. A device has
 at most one active key.
 
 ### `devices`
@@ -2041,3 +2042,36 @@ revoked as `node_decommissioned` or a certificate revoked as
 `decommissioned` exists; the earlier schema could not keep such a node out
 of service. Otherwise it restores the earlier CHECKs and drops the columns,
 constraints and index.
+
+---
+
+## 00034_device_private_keys
+
+File: `migrations/00034_device_private_keys.sql`. Design:
+[devices.md](../modules/devices.md#core-held-keys),
+[ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md).
+
+### `device_keys` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `private_key_sealed` | bytea | yes | | The private key of a Core-generated key: nonce (12) ‖ AES-256-GCM ciphertext (32) ‖ tag (16), under HKDF-SHA-256(`AUTH_TOTP_ENCRYPTION_KEY`, `routevpn device private keys v1`), the row's `id` as additional data. NULL for a device-held key, and once the key is revoked. Never stored in clear or logged. |
+
+| Constraint | Rule |
+|---|---|
+| `device_keys_private_key_sealed_length` | NULL or exactly 60 bytes (`NOT VALID`: existing rows have none) |
+| `device_keys_revoked_private_key_wiped` | a revoked key has no sealed private key (`NOT VALID`, as above) |
+
+Trigger: `device_keys_wipe_revoked_private_key` (`BEFORE INSERT OR UPDATE
+… FOR EACH ROW EXECUTE FUNCTION device_keys_wipe_revoked_private_key()`)
+clears `private_key_sealed` whenever `revoked_at` is set, so every path
+that revokes a key wipes it, an older binary during a rolling deploy
+included.
+
+No new table: the column inherits `routevpn_app`'s row privileges on
+`device_keys` (00020).
+
+**Down** refuses (raises an exception) while any stored private key exists:
+dropping the column would destroy keys whose configurations customers can
+still show. Otherwise it drops the trigger, its function, the constraints
+and the column.

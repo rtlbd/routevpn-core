@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (167)
+## All endpoints (168)
 
 ### [Operations](operations.md)
 
@@ -110,7 +110,8 @@ item.
 | `GET` | `/api/v1/devices/{deviceID}` | [Get one of the caller's devices](devices.md#get-one-of-the-callers-devices) | signed in |
 | `PATCH` | `/api/v1/devices/{deviceID}` | [Rename a device or update its reported app version](devices.md#rename-a-device-or-update-its-reported-app-version) | signed in |
 | `DELETE` | `/api/v1/devices/{deviceID}` | [Revoke a device](devices.md#revoke-a-device) | signed in |
-| `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's public key](devices.md#replace-the-devices-public-key) | signed in |
+| `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's key](devices.md#replace-the-devices-key) | signed in |
+| `GET` | `/api/v1/devices/{deviceID}/config` | [Get the device's complete configuration](devices.md#get-the-devices-complete-configuration) | signed in |
 
 ### [VPN](vpn.md)
 
