@@ -707,6 +707,12 @@ paths:
         anonymises personal data; the address can be registered again. When
         two-factor authentication is enabled, `code` (authenticator or
         recovery code) is required. Rate limit: 5 per 15 minutes per account.
+
+        A card account has no password: it sends `card_code`, the number
+        of any card the account activated or redeemed, and neither
+        `password` nor `code`. Another number is `422 invalid_card`;
+        `card_code` from an e-mail account is `422 validation_failed`.
+        Rate limit: 5 per hour per account.
       requestBody:
         required: true
         content:
@@ -714,10 +720,11 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [password]
+              description: "`password` (and `code` with two-factor authentication) for an e-mail account; `card_code` for a card account."
               properties:
                 password: { type: string, maxLength: 1024 }
                 code: { type: string, maxLength: 32 }
+                card_code: { type: string, maxLength: 32, examples: ["482915036274"] }
       responses:
         "204": { description: Account deleted. }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -3345,7 +3352,15 @@ paths:
         - A card that was reset by an administrator or its reseller is
           bound to the new device, on the same account and subscription:
           `200` with `rebound: true`.
-        - A card already bound to a device is `409 card_in_use`.
+        - Any other card the card account activated or redeemed signs that
+          account in on this device (the mobile app's sign-in after a
+          reinstall or on a new phone): the account's previous device is
+          revoked and its sessions end, so it keeps one device. `200` with
+          `rebound: true`. Limited to 5 per day per card (`429`). If the
+          account's term has ended this is `403 subscription_required`
+          and nothing changes.
+        - A card redeemed by an e-mail account is `409 card_in_use`: sign
+          in to that account.
 
         Every other number (malformed, unknown, in a suspended or removed
         batch) is `422 invalid_card`. A card account has at most one device.
@@ -3367,7 +3382,7 @@ paths:
                 device: { $ref: "#/components/schemas/DeviceCreate" }
       responses:
         "200":
-          description: A reset card bound to this new device.
+          description: A card of an existing card account signed in on this device (after a reset, or replacing the account's device).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CardActivationResponse" }
@@ -3378,7 +3393,7 @@ paths:
               schema: { $ref: "#/components/schemas/CardActivationResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403":
-          description: "`subscription_required`: a reset card whose subscription has ended (activate a new card)."
+          description: "`subscription_required`: a used card whose subscription has ended (activate a new card)."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -5668,7 +5683,7 @@ components:
             tokens: { $ref: "#/components/schemas/TokenPair" }
             device: { $ref: "#/components/schemas/Device" }
             subscription: { $ref: "#/components/schemas/Subscription" }
-            rebound: { type: boolean, description: True when a reset card was bound to this new device. }
+            rebound: { type: boolean, description: True when the card signed in an existing card account on this device (after a reset, or replacing its previous device). }
         meta: { $ref: "#/components/schemas/Meta" }
     Reseller:
       type: object

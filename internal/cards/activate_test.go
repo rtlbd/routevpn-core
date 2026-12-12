@@ -303,7 +303,7 @@ func TestBatchNumbersAndOrder(t *testing.T) {
 
 func TestActivateCard(t *testing.T) {
 	f := newFixture(t)
-	_, numbers := f.batch(1)
+	_, numbers := f.batch(2)
 	before := time.Now()
 
 	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
@@ -329,9 +329,24 @@ func TestActivateCard(t *testing.T) {
 	if u.Kind != users.KindCard || u.Status != users.StatusActive || users.Mailable(u.Email) || u.PasswordHash != users.NoPassword {
 		t.Fatalf("card account %+v", u)
 	}
-	// The card is bound: activating it again, from any device, is refused.
-	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, cards.ErrCardInUse) {
-		t.Fatalf("second activation: %v, want ErrCardInUse", err)
+	// Activating it again on another device signs the same account in
+	// there and replaces the first device (amendment of 2026-12-12).
+	again, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !again.Rebound || again.Replaced != 1 || again.UserID != a.UserID || again.Subscription == nil ||
+		again.Subscription.ID != a.Subscription.ID || again.Device.ID == a.Device.ID {
+		t.Fatalf("sign-in again %+v", again)
+	}
+	if d, err := f.devices.AdminGet(context.Background(), f.boss, a.Device.ID); err != nil || d.Status != devices.StatusRevoked {
+		t.Fatalf("replaced device %+v %v", d, err)
+	}
+	if _, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken); err == nil {
+		t.Fatal("the replaced device's session survived")
+	}
+	if _, err := f.auth.Authenticate(context.Background(), again.Tokens.AccessToken); err != nil {
+		t.Fatalf("the new device is not signed in: %v", err)
 	}
 	// A card account has one device, whatever the plan allows (3).
 	if _, err := f.devices.Register(context.Background(), p, device(t)); !errors.Is(err, devices.ErrLimitReached) {
@@ -340,6 +355,13 @@ func TestActivateCard(t *testing.T) {
 	if list, _ := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Status: cards.Active}); len(list) != 1 ||
 		list[0].AccountID == nil || *list[0].AccountID != a.UserID {
 		t.Fatalf("active cards: %+v", list)
+	}
+	// A card redeemed by an e-mail account is not a sign-in.
+	if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: f.emailUser()}, numbers[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Activate(f.ctx(), numbers[1], device(t)); !errors.Is(err, cards.ErrCardInUse) {
+		t.Fatalf("card of an e-mail account: %v, want ErrCardInUse", err)
 	}
 }
 
@@ -408,15 +430,15 @@ func TestFailedAttemptsHaveAFleetWideBudget(t *testing.T) {
 	_, numbers := f.batch(4)
 	budget := func() int64 { return f.lim.count(cards.FailedRuleName, "all") }
 
-	// A success does not count, nor does a card in use.
+	// A success does not count, nor does a sign-in again.
 	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, cards.ErrCardInUse) {
-		t.Fatalf("card in use: %v", err)
+	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); err != nil {
+		t.Fatalf("sign-in again: %v", err)
 	}
 	if n := budget(); n != 0 {
-		t.Fatalf("success or card in use counted: %d", n)
+		t.Fatalf("success or sign-in again counted: %d", n)
 	}
 	// Unknown well-formed numbers (looked up in the database) and
 	// malformed ones count, each from its own address.
@@ -510,9 +532,10 @@ func TestResetAndRebind(t *testing.T) {
 		second.Subscription.ID != first.Subscription.ID {
 		t.Fatalf("rebind %+v", second)
 	}
-	// Bound again: a third device needs another reset.
-	if _, err := f.svc.Activate(f.ctx(), n, device(t)); !errors.Is(err, cards.ErrCardInUse) {
-		t.Fatalf("after rebind: %v, want ErrCardInUse", err)
+	// Bound again: a third device replaces the second one.
+	third, err := f.svc.Activate(f.ctx(), n, device(t))
+	if err != nil || !third.Rebound || third.Replaced != 1 || third.UserID != first.UserID {
+		t.Fatalf("after rebind: %+v %v", third, err)
 	}
 	// Unused and unknown cards cannot be reset; a reseller's scope excludes
 	// a staff batch.
@@ -558,34 +581,53 @@ func TestCardRenewsAndEmailRedemption(t *testing.T) {
 	}
 }
 
-func TestConcurrentActivationBindsOnce(t *testing.T) {
+// TestConcurrentActivationCreatesOneAccount: concurrent activations of one
+// card create one account; the others sign it in again (at most five a
+// day per card) and the account ends with one device.
+func TestConcurrentActivationCreatesOneAccount(t *testing.T) {
 	f := newFixture(t)
 	_, numbers := f.batch(1)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	ok, used := 0, 0
+	created, again, limited := 0, 0, 0
+	accounts := map[uuid.UUID]bool{}
 	for range 8 {
 		ctx := f.ctx()
 		d := device(t)
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := f.svc.Activate(ctx, numbers[0], d)
+			a, err := f.svc.Activate(ctx, numbers[0], d)
 			mu.Lock()
 			defer mu.Unlock()
+			var rl *ratelimit.ExceededError
 			switch {
+			case err == nil && a.Rebound:
+				again++
+				accounts[a.UserID] = true
 			case err == nil:
-				ok++
-			case errors.Is(err, cards.ErrCardInUse):
-				used++
+				created++
+				accounts[a.UserID] = true
+			case errors.As(err, &rl):
+				limited++
 			default:
 				t.Errorf("unexpected error: %v", err)
 			}
 		}()
 	}
 	wg.Wait()
-	if ok != 1 || used != 7 {
-		t.Fatalf("%d activations succeeded and %d were refused, want 1 and 7", ok, used)
+	if created != 1 || again != 5 || limited != 2 || len(accounts) != 1 {
+		t.Fatalf("created %d, signed in again %d, limited %d, accounts %d; want 1, 5, 2, 1", created, again, limited, len(accounts))
+	}
+	var active int
+	for id := range accounts {
+		if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`, id).
+			Scan(&active); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if active != 1 {
+		t.Fatalf("%d active devices, want 1", active)
 	}
 }
 

@@ -21,8 +21,12 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
-// Revocation reason written by a card reset (migration 00029).
-const reasonCardReset = "card_reset"
+// Revocation reasons written by a card reset (migration 00029) and by a
+// sign-in with the card on another device (migration 00036).
+const (
+	reasonCardReset  = "card_reset"
+	reasonCardSignIn = "card_signin"
+)
 
 // SignInMethod is recorded as the method of a card sign-in.
 const SignInMethod = "card"
@@ -40,9 +44,12 @@ type Activation struct {
 	Tokens       *auth.TokenPair
 	Device       *devices.Device
 	Subscription *subscriptions.Subscription
-	// Rebound is true when the card was activated on a new device after a
-	// reset (the account and its subscription existed already).
+	// Rebound is true when the card signed in an account that existed
+	// already (after a reset, or by replacing the account's device).
 	Rebound bool
+	// Replaced is the number of devices of the account that were revoked
+	// because the card signed in on this one.
+	Replaced int
 }
 
 // Activate activates a card on the calling device (ADR-0031). No account
@@ -52,7 +59,11 @@ type Activation struct {
 //     card's plan from now, registers the device and signs it in;
 //   - a card that was reset is bound to the new device: the device is
 //     registered on the card's account and signed in;
-//   - a card that is bound to a device already gives ErrCardInUse.
+//   - any other card redeemed by an active card account signs that
+//     account in on the new device (amendment of 2026-12-12): the
+//     account's devices are revoked and its sessions end, so the account
+//     keeps one device. This is limited per card (ruleSignInCard);
+//   - a card redeemed by an e-mail account gives ErrCardInUse.
 //
 // Every other number gives ErrInvalidCard. Activation is rate limited per
 // client address and by the fleet-wide budget of failed attempts
@@ -102,6 +113,9 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 		case status == "redeemed" && rebindAllowedAt != nil && redeemedBy != nil:
 			out, err = s.rebind(ctx, tx, id, *redeemedBy, dev)
 			return err
+		case status == "redeemed" && redeemedBy != nil:
+			out, err = s.signInAgain(ctx, tx, id, *redeemedBy, dev)
+			return err
 		case status == "redeemed":
 			return ErrCardInUse
 		default:
@@ -118,9 +132,13 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 		return nil, err
 	}
 	s.devices.Counted("registered", 1)
-	if out.Rebound {
+	s.devices.Counted("revoked", out.Replaced)
+	switch {
+	case out.Replaced > 0:
+		s.events.WithLabelValues("signed_in_again").Inc()
+	case out.Rebound:
 		s.events.WithLabelValues("rebound").Inc()
-	} else {
+	default:
 		s.events.WithLabelValues("activated").Inc()
 		s.redeemed.Inc()
 	}
@@ -205,6 +223,55 @@ func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUI
 		return nil, err
 	}
 	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true}, nil
+}
+
+// signInAgain signs a card account in on a new device with one of its
+// cards: the account's devices are revoked (their peers are removed from
+// the nodes) and its sessions end first. A card redeemed by an e-mail
+// account gives ErrCardInUse, as before; one of a deleted or suspended card
+// account gives ErrInvalidCard.
+func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUID, dev devices.Input) (*Activation, error) {
+	u, err := users.GetByIDForUpdate(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if u.Kind != users.KindCard {
+		return nil, ErrCardInUse
+	}
+	if u.Status != users.StatusActive {
+		return nil, ErrInvalidCard // a deleted or suspended card account
+	}
+	// Whoever holds the number can take the account over; the limit keeps
+	// two holders from moving it back and forth.
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleSignInCard, cardID.String()); err != nil {
+		return nil, err
+	}
+	n, err := s.devices.RevokeAllTx(ctx, tx, u.ID, reasonCardSignIn, &u.ID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.sessions.RevokeSessionsTx(ctx, tx, u.ID, reasonCardSignIn); err != nil {
+		return nil, err
+	}
+	// A lapsed term gives ErrSubscriptionRequired here and nothing changes
+	// (the customer activates a new card, as after a reset).
+	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
+	if err != nil {
+		return nil, err
+	}
+	sub, err := subscriptions.ActiveForUpdate(ctx, tx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := s.sessions.StartSessionTx(ctx, tx, u.ID, SignInMethod)
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.signed_in_again").Target("card", cardID.String()).
+		With("device_id", d.ID.String()).With("devices_revoked", n)); err != nil {
+		return nil, err
+	}
+	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true, Replaced: n}, nil
 }
 
 // AccountCardHint returns the last four digits of the card that created a
@@ -459,4 +526,47 @@ func (s *Service) AdminResetByID(ctx context.Context, actor *authctx.Principal, 
 		return nil, ErrForbidden
 	}
 	return s.ResetByID(ctx, actor.UserID, uuid.Nil, cardID, reason)
+}
+
+// ErrNotCardAccount is returned when an account that is not a card account
+// tries to delete itself with a card number.
+var ErrNotCardAccount = errors.New("cards: not a card account")
+
+// DeleteOwnAccount deletes the caller's card account (amendment of
+// 2026-12-12 to ADR-0031). A card account has no password; it confirms
+// with the number of any card it redeemed, which only its holder knows.
+// Another number is ErrInvalidCard; an e-mail account gets
+// ErrNotCardAccount (it confirms with its password instead). Attempts are
+// limited per account (ruleDeleteUser).
+func (s *Service) DeleteOwnAccount(ctx context.Context, p *authctx.Principal, input string) error {
+	if s.accounts == nil {
+		return errors.New("cards: account deletion is not configured")
+	}
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleDeleteUser, p.UserID.String()); err != nil {
+		return err
+	}
+	number, ok := ParseNumber(input)
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
+		if err != nil {
+			return err
+		}
+		if u.Kind != users.KindCard {
+			return ErrNotCardAccount
+		}
+		if !ok {
+			return ErrInvalidCard
+		}
+		var cardID uuid.UUID
+		err = tx.QueryRow(ctx, `SELECT id FROM cards WHERE code_hash = $1 AND redeemed_by = $2`,
+			numberHash(s.key, number), u.ID).Scan(&cardID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrInvalidCard
+		}
+		if err != nil {
+			return fmt.Errorf("cards: account card: %w", err)
+		}
+		return s.accounts.DeleteAccount(ctx, tx, u.ID, audit.User(u.ID, "users.self_deleted").Target("user", u.ID.String()).
+			With("method", "card").With("card_id", cardID.String()))
+	})
 }

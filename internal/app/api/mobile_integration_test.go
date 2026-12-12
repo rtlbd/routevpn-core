@@ -293,3 +293,129 @@ func TestResendCodeIsLimitedPerAddress(t *testing.T) {
 	}
 	s.expect(s.do("POST", "/api/v1/auth/resend-code", "", map[string]string{"email": email, "purpose": "verify_email"}), 429, "rate_limited")
 }
+
+// cardNumbers makes an approved batch of n cards and returns their numbers.
+func (s *stack) cardNumbers(n int) []string {
+	s.t.Helper()
+	boss, _ := s.staffWithMFA("cboss", admin.RoleSuperadmin)
+	checker, _ := s.staffWithMFA("cchecker", admin.RoleAdmin)
+	plan := s.do("POST", "/api/v1/admin/plans", boss, map[string]any{"code": "app", "name": "App", "duration_days": 30, "device_limit": 3,
+		"prices": []map[string]any{{"currency": "BDT", "amount_minor": 30000}}})
+	s.expect(plan, 201, "")
+	r := s.do("POST", "/api/v1/admin/card-batches", boss, map[string]any{"name": "App", "plan_id": plan.data()["id"], "count": n})
+	s.expect(r, 201, "")
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+r.data()["batch"].(map[string]any)["id"].(string)+"/approve", checker,
+		map[string]string{"reason": "counted"}), 200, "")
+	var out []string
+	for _, v := range r.data()["numbers"].([]any) {
+		out = append(out, v.(string))
+	}
+	return out
+}
+
+func (s *stack) activate(number string) response {
+	s.t.Helper()
+	return s.do("POST", "/api/v1/cards/activate", "", map[string]any{"code": number,
+		"device": map[string]string{"name": "Phone", "platform": "android", "public_key": wgKey(s.t)}})
+}
+
+func accessOf(r response) string {
+	return r.data()["tokens"].(map[string]any)["access_token"].(string)
+}
+
+func TestCardSignInAgainAndProfile(t *testing.T) {
+	s := newStack(t)
+	numbers := s.cardNumbers(3)
+
+	first := s.activate(numbers[0])
+	s.expect(first, 201, "")
+	access := accessOf(first)
+	p := s.do("GET", "/api/v1/profile", access, nil)
+	s.expect(p, 200, "")
+	if p.data()["kind"] != "card" || p.data()["card_last4"] != numbers[0][8:] {
+		t.Fatalf("card profile: %s", p.raw)
+	}
+	// A renewal card does not change the card shown.
+	s.expect(s.do("POST", "/api/v1/cards/redeem", access, map[string]string{"code": numbers[1]}), 200, "")
+
+	// The same card on a new phone: the same account, the old phone out.
+	again := s.activate(numbers[0])
+	s.expect(again, 200, "")
+	if again.data()["rebound"] != true || again.data()["subscription"].(map[string]any)["id"] != first.data()["subscription"].(map[string]any)["id"] {
+		t.Fatalf("sign-in again: %s", again.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+	access = accessOf(again)
+	// The renewal card signs in too.
+	byRenewal := s.activate(numbers[1])
+	s.expect(byRenewal, 200, "")
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+	access = accessOf(byRenewal)
+	if p := s.do("GET", "/api/v1/profile", access, nil); p.data()["card_last4"] != numbers[0][8:] {
+		t.Fatalf("card shown after renewal: %s", p.raw)
+	}
+	devs := s.do("GET", "/api/v1/devices", access, nil)
+	s.expect(devs, 200, "")
+	active := 0
+	for _, d := range devs.body["data"].([]any) {
+		if d.(map[string]any)["status"] == "active" {
+			active++
+		}
+	}
+	if active != 1 {
+		t.Fatalf("active devices: %s", devs.raw)
+	}
+
+	// A card on an e-mail account is still in use.
+	_, emailAccess, _ := s.signUp("cmail")
+	s.expect(s.do("POST", "/api/v1/cards/redeem", emailAccess, map[string]string{"code": numbers[2]}), 200, "")
+	s.expect(s.activate(numbers[2]), 409, "card_in_use")
+}
+
+func TestCardSignInAgainIsLimitedPerCard(t *testing.T) {
+	s := newStack(t)
+	number := s.cardNumbers(1)[0]
+	s.expect(s.activate(number), 201, "")
+	for i := 0; i < 5; i++ {
+		s.ip = s.ip[:len(s.ip)-1] + string(rune('0'+i)) // the per-address limit is 10 an hour
+		s.expect(s.activate(number), 200, "")
+	}
+	s.expect(s.activate(number), 429, "rate_limited")
+}
+
+func TestDeleteCardAccount(t *testing.T) {
+	s := newStack(t)
+	numbers := s.cardNumbers(2)
+	r := s.activate(numbers[0])
+	s.expect(r, 201, "")
+	access := accessOf(r)
+
+	// No password to confirm with.
+	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"password": pw}), 401, "")
+	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": numbers[0], "password": pw}), 422, "validation_failed")
+	// A card the account did not use, or a malformed number.
+	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": numbers[1]}), 422, "invalid_card")
+	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": "12"}), 422, "invalid_card")
+	s.expect(s.do("POST", "/api/v1/profile/delete", "", map[string]string{"card_code": numbers[0]}), 401, "unauthenticated")
+
+	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": numbers[0]}), 204, "")
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+	// The card belongs to a deleted account: it cannot sign in any more.
+	s.expect(s.activate(numbers[0]), 422, "invalid_card")
+
+	// An e-mail account confirms with its password, not a card.
+	_, emailAccess, _ := s.signUp("dmail")
+	s.expect(s.do("POST", "/api/v1/profile/delete", emailAccess, map[string]string{"card_code": numbers[1]}), 422, "validation_failed")
+}
+
+func TestDeleteCardAccountIsLimited(t *testing.T) {
+	s := newStack(t)
+	numbers := s.cardNumbers(2)
+	r := s.activate(numbers[0])
+	s.expect(r, 201, "")
+	access := accessOf(r)
+	for i := 0; i < 5; i++ {
+		s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": numbers[1]}), 422, "invalid_card")
+	}
+	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": numbers[0]}), 429, "rate_limited")
+}

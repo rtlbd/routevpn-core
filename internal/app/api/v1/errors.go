@@ -279,7 +279,9 @@ func apiError(err error) error {
 		return conflict("the plan is archived")
 	case errors.Is(err, cards.ErrCardInUse):
 		return httpx.NewError(http.StatusConflict, httpx.CodeCardInUse,
-			"this card is already in use on another device; ask the seller or support to reset it")
+			"this card was added to an e-mail account; sign in to that account instead")
+	case errors.Is(err, cards.ErrNotCardAccount):
+		return validation("card_code", "only a card account confirms with a card number; send the password")
 	case errors.Is(err, cards.ErrCardNotFound):
 		return httpx.ErrNotFound()
 	case errors.Is(err, cards.ErrCardNotBound):

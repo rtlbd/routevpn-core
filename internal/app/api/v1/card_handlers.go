@@ -202,7 +202,7 @@ type cardActivationView struct {
 	Tokens       tokenView        `json:"tokens"`
 	Device       deviceView       `json:"device"`
 	Subscription subscriptionView `json:"subscription"`
-	// Rebound is true when a reset card was bound to this new device.
+	// Rebound is true when the card signed in an existing card account.
 	Rebound bool `json:"rebound"`
 }
 

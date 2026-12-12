@@ -228,7 +228,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		return v1.Deps{}, err
 	}
 	cardsSvc, err := cards.NewService(cards.Config{Pool: pool, Subs: subsSvc, Limiter: limiter, Log: log, Registerer: reg,
-		Key: cardKey, Devices: devicesSvc, Sessions: authSvc, Roles: rbac, CustomerRole: admin.RoleCustomer})
+		Key: cardKey, Devices: devicesSvc, Sessions: authSvc, Roles: rbac, CustomerRole: admin.RoleCustomer, Accounts: usersSvc})
 	if err != nil {
 		return v1.Deps{}, err
 	}
