@@ -93,6 +93,27 @@ func TestValidateAmneziaWGParamsCanonicalises(t *testing.T) {
 	if out[5].Key != "H1" || out[5].Value != "7" {
 		t.Fatalf("%v", out)
 	}
+	// S3/S4 = 0 is the same as absent, as Agents report it.
+	zero, err := validateAmneziaWGParams(with("S3", "0", "S4", "00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent, _ := validateAmneziaWGParams(with())
+	if !slices.Equal(zero, absent) {
+		t.Fatalf("S3/S4 = 0: %v, absent: %v", zero, absent)
+	}
+	kept, _ := validateAmneziaWGParams(with("S3", "1", "S4", "2"))
+	if got := paramValues(kept); got["S3"] != "1" || got["S4"] != "2" {
+		t.Fatalf("%v", kept)
+	}
+}
+
+func paramValues(ps []EngineParam) map[string]string {
+	m := map[string]string{}
+	for _, p := range ps {
+		m[p.Key] = p.Value
+	}
+	return m
 }
 
 func TestValidateAmneziaWGParamsRejects(t *testing.T) {

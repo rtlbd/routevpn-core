@@ -58,6 +58,13 @@ scheduled exactly as before.
 | `failed` | As `pending`, after 3 or more attempts that ended in an error | no |
 | `in_sync` | Reported key = the Core's; without settings, nothing else; with settings, reported params = settings and the applied generation = the current one | yes |
 
+Parameters are compared in canonical form (`nodes.ValidateEngineParams`,
+the same for saved settings and reported values): integers without leading
+zeros, a single-value H range as the value, switches only when `on`, and
+`S3`/`S4` only when not 0. Agents report `S3 = 0`, `S4 = 0` and switches
+that are off as absent, so settings saved with them must drop them too, or
+the engine could never be `in_sync` (found by the Agent's end-to-end test).
+
 The gauge `routevpn_vpn_engines{state}` counts them; the alert
 `RouteVPNEngineOutOfSync` fires when an engine is `key_mismatch`, `pending`
 or `failed` for 15 minutes.

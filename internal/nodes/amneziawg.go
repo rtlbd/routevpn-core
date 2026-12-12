@@ -182,6 +182,13 @@ func validateAmneziaWGParams(in map[string]string) ([]EngineParam, error) {
 			return nil, fmt.Errorf("%s must be between 0 and %d", k, jMax)
 		}
 		ints[k] = n
+		// S3/S4 = 0 is the same as absent, and the Agent reports it absent
+		// (it keeps configurations readable by AmneziaWG 1.x clients): the
+		// canonical form leaves it out, or saved settings with S3 = 0 could
+		// never match what an engine reports (ADR-0035 in_sync).
+		if (k == "S3" || k == "S4") && n == 0 {
+			continue
+		}
 		canon[k] = strconv.FormatUint(n, 10)
 	}
 	if ints["Jmin"] > ints["Jmax"] {

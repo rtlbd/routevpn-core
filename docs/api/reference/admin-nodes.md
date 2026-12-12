@@ -3632,7 +3632,7 @@ nothing (no new generation, no e-mail). Audited as
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `params` | EngineParamList | yes | AmneziaWG parameters as configuration-file keys and values (each key once). Responses list them in configuration-file order and canonical form. |
+| `params` | EngineParamList | yes | AmneziaWG parameters as configuration-file keys and values (each key once). Responses list them in configuration-file order and canonical form: `S3`/`S4` of 0 and switches that are `off` are left out, as engines report them. |
 | `base_generation` | integer (int64) | yes |  |
 | `confirm_affected_peers` | integer | yes |  |
 
@@ -3858,7 +3858,7 @@ would change. Writes nothing. Pass `affected_peers` as
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `params` | EngineParamList | yes | AmneziaWG parameters as configuration-file keys and values (each key once). Responses list them in configuration-file order and canonical form. |
+| `params` | EngineParamList | yes | AmneziaWG parameters as configuration-file keys and values (each key once). Responses list them in configuration-file order and canonical form: `S3`/`S4` of 0 and switches that are `off` are left out, as engines report them. |
 
 ### Example request
 
