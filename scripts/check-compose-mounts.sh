@@ -14,8 +14,14 @@ missing=0
 # the development one, on a single name).
 config=$(env -u TLS_CERT_DIR APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml config) ||
   { echo "check-compose-mounts: compose refused the production files (without TLS_CERT_DIR)" >&2; exit 1; }
+# The Agent release (AGENT_RELEASE_DIR, default ./agent-release) is not part
+# of the checkout: it is gitignored and filled at deploy time by
+# scripts/fetch-agent-release.sh (in production under
+# /opt/routevpn/shared/agent-release, set by bootstrap-server.sh).
+agent_release="$root/agent-release"
 while read -r src; do
   case "$src" in
+    "$agent_release") ;;
     "$root"/*) [ -e "$src" ] || { echo "check-compose-mounts: production mounts missing ${src#"$root"/}" >&2; missing=1; } ;;
     *) echo "check-compose-mounts: production mounts $src, outside this checkout" >&2; missing=1 ;;
   esac
