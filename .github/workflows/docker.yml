@@ -2,7 +2,8 @@
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
 # defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
-# No secrets are used. Deployment is a separate workflow (docs/operations/deployment.md).
+# No secrets are used. Deployment is the deploy job of release.yml
+# (docs/operations/ci-deploy.md); its scripts are tested here (make test-deploy).
 
 name: docker
 
@@ -27,7 +28,7 @@ jobs:
   docker:
     name: Image build, scan and compose validation
     runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -53,6 +54,8 @@ jobs:
         run: docker build -t routevpn-web:ci-${{ github.run_id }} web
       - name: The edge serves only Cloudflare (ADR-0036)
         run: make test-edge EDGE_IMAGE=routevpn-web:ci-${{ github.run_id }}
+      - name: The CI deploy works and rolls back (ADR-0037)
+        run: make test-deploy DEPLOY_TEST_CORE=routevpn-core:ci-${{ github.run_id }} DEPLOY_TEST_WEB=routevpn-web:ci-${{ github.run_id }}
       - name: Trivy vulnerability scan (fails on fixable HIGH/CRITICAL)
         run: |
           for img in routevpn-core:ci-${{ github.run_id }} routevpn-web:ci-${{ github.run_id }}; do

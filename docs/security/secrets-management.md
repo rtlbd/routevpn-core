@@ -14,6 +14,7 @@
 | Payment provider keys and webhook secrets (Phase 6) | api, worker | `_FILE` | Per provider policy |
 | SMTP credentials | worker | `SMTP_PASSWORD` or `SMTP_PASSWORD_FILE` | Annually or on compromise |
 | TLS edge certificate (Cloudflare Origin Certificate) | nginx | `certs/fullchain.pem`, `certs/privkey.pem` on the server (placeholders in git; `TLS_CERT_DIR` overrides the directory), ADR-0036 | Up to 15 years; reissue in Cloudflare on compromise |
+| CI deploy SSH key | the release workflow's deploy job | GitHub Environment `production` secret `DEPLOY_SSH_KEY`; public half in the deploy user's `authorized_keys`, limited to the deploy command (ADR-0037, [ci-deploy.md](../operations/ci-deploy.md)) | On staff change or suspicion: new key with `bootstrap-server.sh --ci-pubkey`, remove the old line, update the secret |
 | 3x-ui credentials | Agent (node-local only) | node config | Per node, never sent to Core |
 
 ## Detection

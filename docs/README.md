@@ -100,6 +100,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 - [operations/pki.md](operations/pki.md): Core ↔ Agent PKI runbook (root, issuing CA, gateway certificate, rotation)
 - [operations/key-rotation.md](operations/key-rotation.md): rotating `AUTH_TOTP_ENCRYPTION_KEY` (TOTP secrets and scratch cards)
 - [operations/deployment.md](operations/deployment.md)
+- [operations/ci-deploy.md](operations/ci-deploy.md): a release tag deploys the Core over SSH; one-time host bootstrap (ADR-0037)
 - [operations/node-setup.md](operations/node-setup.md): adding a node with one command (ADR-0030)
 - [operations/backup-restore.md](operations/backup-restore.md)
 - [operations/disaster-recovery.md](operations/disaster-recovery.md)

@@ -244,12 +244,24 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - The origin trusts Cloudflare's shared origin-pull CA, which every
     Cloudflare zone presents; a per-hostname origin-pull certificate of our
     own is not set up yet.
-  - Cloudflare's ranges are refreshed only when someone runs
-    `scripts/cloudflare-ips.sh` (the planned deploy job will do it on each
-    deployment); nothing alerts when they go stale.
+  - Cloudflare's ranges are refreshed on each deploy (ADR-0037) or when
+    someone runs `scripts/cloudflare-ips.sh`; nothing alerts when they go
+    stale between deploys.
   - The Origin Certificate's expiry is not monitored.
   - Tested with the real Nginx image and a stand-in CA and ranges
     (`make test-edge`), not through Cloudflare itself.
+- **CI deploy (ADR-0037).** A release tag deploys the Core over SSH.
+  - Tested in Docker (`make test-deploy`: bootstrap, forced command, first
+    deploy, upgrade with backup, lock, rollback, pruning). Not yet run from
+    GitHub against a real host, and the GitHub Environment, its secret and
+    the tag ruleset must be set up by hand (`ci-deploy.md`).
+  - One host only; the HA overlay is not deployed by it.
+  - A rollback restarts the previous images but does not undo migrations.
+  - The deploy user is in the `docker` group (root-equivalent); whoever can
+    push a `v*` tag can deploy (threat model T51).
+  - The first administrator, the Agent release for node setup and the
+    Cloudflare settings stay manual. Old images are not removed from the
+    host.
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in

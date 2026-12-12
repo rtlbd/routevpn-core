@@ -166,6 +166,13 @@ EDGE_IMAGE ?= routevpn-web:dev
 test-edge: ## The production edge serves only Cloudflare: real Nginx with the production site configuration in Docker (EDGE_IMAGE, default routevpn-web:dev)
 	EDGE_IMAGE="$(EDGE_IMAGE)" tests/edge/cloudflare-edge-test.sh
 
+DEPLOY_TEST_CORE ?= routevpn-core:dev
+DEPLOY_TEST_WEB ?= routevpn-web:dev
+
+.PHONY: test-deploy
+test-deploy: ## The CI deploy end to end: bootstrap, SSH forced command, deploy, upgrade, rollback, in Docker (DEPLOY_TEST_CORE, DEPLOY_TEST_WEB)
+	DEPLOY_TEST_CORE="$(DEPLOY_TEST_CORE)" DEPLOY_TEST_WEB="$(DEPLOY_TEST_WEB)" tests/deploy/deploy-test.sh
+
 .PHONY: certs-check
 certs-check: ## Fail unless certs/ holds only the placeholders and Cloudflare's public origin-pull CA
 	scripts/check-certs.sh

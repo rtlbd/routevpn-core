@@ -17,6 +17,11 @@ without the real files fails closed instead of serving a wrong certificate.
 
 ## On the server
 
+With the CI deploy ([ci-deploy.md](../docs/operations/ci-deploy.md)),
+`scripts/bootstrap-server.sh` installs the certificate and key in
+`/etc/routevpn/certs` (`TLS_CERT_DIR`) and does steps 1 and 2 for you; each
+deploy copies `origin-pull-ca.pem` from the release there. By hand:
+
 1. In Cloudflare: SSL/TLS → Origin Server → Create Certificate (the site and
    API hostnames). Save the certificate as `fullchain.pem` and the key as
    `privkey.pem` here, on the server only.
@@ -33,7 +38,9 @@ SHA-256 fingerprint
 valid until 2029-11-01. Every Cloudflare customer's zone can present a
 certificate it signed; the Cloudflare IP check and Full (strict) narrow
 that, and a per-hostname origin-pull certificate of your own removes it
-(replace this file with that certificate's CA).
+(replace this file with that certificate's CA, in the repository, together
+with the fingerprint in `scripts/check-certs.sh`: the CI deploy copies it
+from each release).
 
 ## Never commit the real files
 
