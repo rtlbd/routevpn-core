@@ -197,9 +197,13 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   before the change keep device-held keys until their next "New
   configuration". The dashboard flow (QR code shown again) was checked by
   unit and API tests, not against a real node.
-- **Only the AmneziaWG 1.x/2.x obfuscation parameters are accepted.** The
-  3x-ui 3.1 fields are rejected until the official clients are verified
-  with them.
+- **AmneziaWG 3.1 fields are accepted on the operator's report.** The Core
+  accepts and hands out `HeaderProtectionKey` and the other 3.1 fields
+  (ADR-0006 amendment, 2026-12-12). They work in the official apps by the
+  operator's report; no test here or in the Agent has run them with an
+  official client yet. Changing them on an inbound invalidates every
+  existing configuration of that inbound, and the Core does not warn about
+  it. A Core older than this change refuses heartbeats with them.
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in

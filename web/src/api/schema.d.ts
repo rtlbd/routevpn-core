@@ -4583,7 +4583,8 @@ export interface components {
              */
             ipv6_subnet: string | null;
             /**
-             * @description Client-relevant engine parameters in configuration-file order.
+             * @description Client-relevant engine parameters in configuration-file order,
+             *     including the AmneziaWG 3.1 fields when the engine uses them.
              * @example [
              *       {
              *         "key": "Jc",
@@ -4703,7 +4704,12 @@ export interface components {
             /** @example 1280 */
             mtu: number;
             /**
-             * @description AmneziaWG obfuscation parameters of the server, in configuration-file order.
+             * @description AmneziaWG obfuscation parameters of the server, in configuration-file
+             *     order: Jc, Jmin, Jmax, S1-S4, H1-H4, I1-I5, then the AmneziaWG 3.1
+             *     fields the server uses (HeaderProtectionKey, ContentPaddingAddition,
+             *     RekeyAfterTime, RekeyTimeout, RejectAfterTime, KeepaliveTimeout,
+             *     MaxHandshakeAttempts, RandomTrailers and DisableCookies, the last two
+             *     only as "on"). Clients must use exactly these values.
              * @example [
              *       {
              *         "key": "Jc",

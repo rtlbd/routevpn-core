@@ -43,7 +43,9 @@ values clients receive always match the engine. Their validation follows
 what 3x-ui enforces: v3.10.0, verified in
 [ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md),
 and v3.12.0 (the version the Agent requires), which also limits `Jc` to 128
-and `Jmin`/`Jmax` to 65535;
+and `Jmin`/`Jmax` to 65535 and defines the optional AmneziaWG 3.1 fields
+(`HeaderProtectionKey`, padding and timing ranges, `RandomTrailers`,
+`DisableCookies`; [ADR-0006 amendment](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#amendment-amneziawg-31-fields-2026-12-12));
 the protocol side is in [agent-protocol.md](../grpc/agent-protocol.md#engine-info-heartbeatrequestengine).
 The address pools are set separately, per engine ([ipam.md](ipam.md)).
 

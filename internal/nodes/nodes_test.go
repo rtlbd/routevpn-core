@@ -8,8 +8,10 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"sync"
@@ -851,6 +853,33 @@ func TestHeartbeatStoresEngine(t *testing.T) {
 	}
 	if got, _ := f.svc.AdminGet(f.ctx, f.boss, n.ID); got.Engine == nil || got.Engine.ListenPort != 443 || got.Engine.IPv4Subnet.String() != "10.9.0.0/16" {
 		t.Fatalf("engine after update: %+v", got.Engine)
+	}
+
+	// The AmneziaWG 3.1 fields are stored and read back in configuration
+	// order (the key is random so that none is checked in).
+	hpk := make([]byte, 32)
+	if _, err := rand.Read(hpk); err != nil {
+		t.Fatal(err)
+	}
+	in.Engine = report()
+	maps.Copy(in.Engine.Params, map[string]string{"S1": "40", "S2": "77", "S3": "30", "S4": "16",
+		"HeaderProtectionKey": base64.StdEncoding.EncodeToString(hpk), "ContentPaddingAddition": "12-40",
+		"RekeyAfterTime": "110-130", "RekeyTimeout": "4-6", "RejectAfterTime": "170-220",
+		"KeepaliveTimeout": "9-14", "MaxHandshakeAttempts": "18-30", "RandomTrailers": "on", "DisableCookies": "off"})
+	if _, err := f.svc.Heartbeat(f.ctx, id, in); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := nodes.GetEngine(f.ctx, f.pool, n.ID, nodes.DefaultEngineID)
+	if err != nil || stored == nil {
+		t.Fatalf("GetEngine: %v", err)
+	}
+	var keys []string
+	for _, p := range stored.Params {
+		keys = append(keys, p.Key)
+	}
+	if got := strings.Join(keys, " "); got != "Jc Jmin Jmax S1 S2 S3 S4 I1 HeaderProtectionKey ContentPaddingAddition "+
+		"RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts RandomTrailers" {
+		t.Fatalf("stored 3.1 params: %v", stored.Params)
 	}
 }
 

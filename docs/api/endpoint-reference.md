@@ -1961,7 +1961,9 @@ account's connection is `404`.
   - `config`: `null` unless `active`. Otherwise `address` (the interface
     addresses, comma-separated: IPv4 first, then IPv6 on a dual-stack
     server, e.g. `10.8.1.2/32, fd86:ea04:1115::2/128`), `dns`, `mtu`,
-    `obfuscation` (`key`/`value` pairs in configuration-file order),
+    `obfuscation` (`key`/`value` pairs in configuration-file order:
+    `Jc` … `I5`, then any AmneziaWG 3.1 fields the server uses, such as
+    `HeaderProtectionKey` or `RandomTrailers`),
     `server_public_key`, `endpoint` (`host:port`), `allowed_ips`,
     `persistent_keepalive`, and `text`, the rendered configuration file.
     **The configuration has no `PrivateKey` line:** the app adds the

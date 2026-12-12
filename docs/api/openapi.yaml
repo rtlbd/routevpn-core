@@ -6451,7 +6451,9 @@ components:
             engine does not report makes the engine unusable for new peers.
         params:
           type: array
-          description: Client-relevant engine parameters in configuration-file order.
+          description: |
+            Client-relevant engine parameters in configuration-file order,
+            including the AmneziaWG 3.1 fields when the engine uses them.
           examples: [[{ key: Jc, value: "4" }, { key: Jmin, value: "40" }, { key: Jmax, value: "70" }, { key: S1, value: "52" }, { key: S2, value: "88" }, { key: H1, value: "1418453081" }, { key: H2, value: "2063118270" }, { key: H3, value: "947662530" }, { key: H4, value: "1730015821" }]]
           items:
             type: object
@@ -6523,7 +6525,13 @@ components:
         mtu: { type: integer, examples: [1280] }
         obfuscation:
           type: array
-          description: AmneziaWG obfuscation parameters of the server, in configuration-file order.
+          description: |
+            AmneziaWG obfuscation parameters of the server, in configuration-file
+            order: Jc, Jmin, Jmax, S1-S4, H1-H4, I1-I5, then the AmneziaWG 3.1
+            fields the server uses (HeaderProtectionKey, ContentPaddingAddition,
+            RekeyAfterTime, RekeyTimeout, RejectAfterTime, KeepaliveTimeout,
+            MaxHandshakeAttempts, RandomTrailers and DisableCookies, the last two
+            only as "on"). Clients must use exactly these values.
           examples: [[{ key: Jc, value: "4" }, { key: Jmin, value: "40" }, { key: Jmax, value: "70" }, { key: S1, value: "52" }, { key: S2, value: "88" }, { key: H1, value: "1418453081" }, { key: H2, value: "2063118270" }, { key: H3, value: "947662530" }, { key: H4, value: "1730015821" }]]
           items:
             type: object

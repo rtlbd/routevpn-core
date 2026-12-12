@@ -12,7 +12,7 @@ ADR-NNNN*.
 | [0003](0003-postgresql-job-queue.md) | PostgreSQL-backed durable job queue | Accepted |
 | [0004](0004-migrations-with-goose-and-separate-migrate-binary.md) | Migrations with goose and a separate migrate binary | Accepted |
 | [0005](0005-configuration-via-environment-and-secret-files.md) | Configuration via environment variables and secret files | Accepted |
-| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (3x-ui v3.10.0 verified 2026-11-27, with listed gaps; amended for v3.12.0 2026-12-06) |
+| [0006](0006-vpn-engine-abstraction-and-3x-ui.md) | VPN engine abstraction; 3x-ui behind the Agent | Accepted (3x-ui v3.10.0 verified 2026-11-27, with listed gaps; amended for v3.12.0 2026-12-06 and for the AmneziaWG 3.1 fields 2026-12-12) |
 | [0007](0007-client-generated-keys.md) | Client-generated WireGuard/AWG keys | Superseded in part by 0034 |
 | [0008](0008-health-readiness-and-ops-listener.md) | Health, readiness and a separate ops listener | Accepted |
 | [0009](0009-repository-structure.md) | Repository structure deviations | Accepted |
