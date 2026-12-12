@@ -7,7 +7,8 @@ The site and the API are served only through Cloudflare
 Cloudflare terminates the visitor's TLS; Nginx terminates Cloudflare's
 connection to the origin.
 
-**Origin (Nginx, `configs/nginx/site-https.conf`):**
+**Origin (Nginx, `configs/nginx/site-https.conf.template`, rendered with
+`APP_HOST` and `API_HOST`):**
 - TLS 1.2/1.3 (Mozilla intermediate: ECDHE AEAD ciphers, no session
   tickets), HSTS for 2 years with `includeSubDomains`.
 - Certificate: the **Cloudflare Origin Certificate** in the repository's
@@ -38,14 +39,14 @@ connection to the origin.
 
 | Setting | Value | Why |
 |---|---|---|
-| DNS record of the site and API hostname | Proxied (orange cloud) | the only way in |
+| DNS records of `APP_HOST` (dashboard) and `API_HOST` (external API) | Proxied (orange cloud) | the only way in; the Origin Certificate must cover both |
 | DNS record of the node gateway (`NODE_SETUP_GATEWAY`) | **DNS only** (grey cloud) | Agents' mTLS on 9443 must reach the origin directly |
 | SSL/TLS encryption mode | **Full (strict)** | Cloudflare checks the Origin Certificate |
 | Authenticated Origin Pulls | On (zone-level) | the origin asks for Cloudflare's client certificate |
 | Minimum TLS version | 1.2 | as the origin |
 | Always Use HTTPS | On | |
 | Rocket Loader, Email Address Obfuscation, Web Analytics (automatic setup), Mirage, Zaraz | **Off** | they inject scripts the dashboard's CSP (`script-src 'self'`) blocks |
-| Bot Fight Mode, challenges | Not on `/api/v1/node-setup/*` | the setup script is fetched with `curl` from new nodes |
+| Bot Fight Mode, challenges | Not on `API_HOST` (or at least not on `/api/v1/node-setup/*` and the payment webhooks) | the setup script is fetched with `curl` from new nodes; payment providers and API clients cannot answer a challenge |
 | Caching | Default (static assets only); never cache `/api/*` | API responses are per user |
 
 Cloudflare's shared origin-pull CA is used by every Cloudflare zone, so

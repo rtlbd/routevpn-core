@@ -8,7 +8,7 @@ The node gateway (port 9443) does not use it: it has its own PKI.
 
 | File | What | In git |
 |---|---|---|
-| `fullchain.pem` | the Cloudflare Origin Certificate for the site and API hostname | the real certificate (public): `rtlbd.com`, `*.rtlbd.com`, valid until 2041-12-05 |
+| `fullchain.pem` | the Cloudflare Origin Certificate for `APP_HOST` and `API_HOST` (app.rtlbd.com, api.rtlbd.com) | the real certificate (public): `rtlbd.com`, `*.rtlbd.com`, valid until 2041-12-05 |
 | `privkey.pem` | its private key | **placeholder** only, never the key |
 | `origin-pull-ca.pem` | Cloudflare's Authenticated Origin Pulls CA (public): Nginx accepts only connections that present a client certificate it signed | the real, public certificate |
 

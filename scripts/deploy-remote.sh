@@ -122,6 +122,14 @@ esac
 
 [ -d "$releases" ] && [ -d "$state" ] && [ -f "$etc/.env" ] ||
   die "the host is not prepared: run scripts/bootstrap-server.sh"
+# The edge's two names (configs/nginx/site-https.conf.template, ADR-0036).
+env_value() { sed -n "s/^$1=//p" "$etc/.env" | tail -n 1 | tr -d "'\""; }
+host_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+app_host=$(env_value APP_HOST)
+api_host=$(env_value API_HOST)
+[[ $app_host =~ $host_re && $api_host =~ $host_re ]] ||
+  die "$etc/.env needs APP_HOST (the dashboard) and API_HOST (the external API): see docs/operations/ci-deploy.md"
+[ "${app_host,,}" != "${api_host,,}" ] || die "APP_HOST and API_HOST must be different names"
 exec 9>"$state/deploy.lock"
 flock -n 9 || die "another deploy is running"
 
@@ -180,6 +188,7 @@ done <"$incoming/names"
 mkdir "$incoming/tree"
 tar -xzf "$incoming/bundle.tgz" -C "$incoming/tree" --no-same-owner --no-same-permissions
 for f in compose.yaml deployments/compose.production.yaml configs/nginx/site-https.conf \
+  configs/nginx/site-https.conf.template configs/nginx/api-locations.conf \
   scripts/backup.sh scripts/cloudflare-ips.sh certs/origin-pull-ca.pem; do
   [ -f "$incoming/tree/$f" ] || die "the bundle lacks $f"
 done

@@ -250,6 +250,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - The Origin Certificate's expiry is not monitored.
   - Tested with the real Nginx image and a stand-in CA and ranges
     (`make test-edge`), not through Cloudflare itself.
+  - The split into `APP_HOST` (dashboard, admin API) and `API_HOST`
+    (external API) is enforced by Nginx only; the API serves every route
+    on whichever name reaches it. The reseller API stays on both names.
 - **CI deploy (ADR-0037).** A release tag deploys the Core over SSH.
   - Tested in Docker (`make test-deploy`: bootstrap, forced command, first
     deploy, upgrade with backup, lock, rollback, pruning). Not yet run from

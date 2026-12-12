@@ -181,9 +181,9 @@ certs-check: ## Fail if certs/ holds a private key or anything but the key place
 compose-config: ## Validate compose files (base, observability, production, HA)
 	docker compose --env-file .env.example config --quiet
 	docker compose --env-file .env.example --profile observability config --quiet
-	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
+	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
 	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
-	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
+	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
 	@# Every file the production files bind-mount from this checkout must
 	@# exist (relative paths resolve from the project directory, the root).
 	scripts/check-compose-mounts.sh

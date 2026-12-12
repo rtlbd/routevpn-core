@@ -7,6 +7,14 @@ example responses and errors, is generated from the spec into
 contract is [openapi.yaml](openapi.yaml). `TestOpenAPICoversRoutes` fails
 if the router and the spec disagree.
 
+**Hostnames in production** (ADR-0036): the external API is on
+`API_HOST` (`https://api.rtlbd.com`): node setup, payment webhooks, the
+customer and reseller API, scratch-card activation and `/healthz`. The
+admin API (`/api/v1/admin/...`) and the dashboard's cookie sign-in
+(`X-Token-Transport: cookie`) are only on the dashboard's `APP_HOST`
+(`https://app.rtlbd.com`); on `API_HOST` the edge answers them with `404`
+and `400 invalid_request`. The examples below use a placeholder host.
+
 ## Implemented (Phase 1)
 
 ### `GET /healthz` — liveness

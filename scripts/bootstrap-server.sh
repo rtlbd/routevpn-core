@@ -3,8 +3,8 @@
 # docs/operations/ci-deploy.md). Run as root from a checkout of the release
 # you are about to deploy:
 #
-#   sudo scripts/bootstrap-server.sh --domain vpn.example.com \
-#     --gateway nodegw.example.com --smtp-host smtp.example.com \
+#   sudo scripts/bootstrap-server.sh --app-domain app.example.com \
+#     --api-domain api.example.com --gateway nodegw.example.com --smtp-host smtp.example.com \
 #     --smtp-from 'RouteVPN <no-reply@example.com>' \
 #     --origin-key origin.key \
 #     --pki-dir ./offline-pki --ci-pubkey routevpn-deploy.pub
@@ -30,15 +30,18 @@
 #   /usr/local/bin/routevpn-deploy and nothing else.
 #
 # Options (all optional on a terminal; required with --non-interactive):
-#   --domain HOST            site and API hostname, proxied by Cloudflare
-#                            (PUBLIC_URL=https://HOST)
+#   --app-domain HOST        the dashboard and its whole API, the admin API
+#                            included (APP_HOST), proxied by Cloudflare
+#   --api-domain HOST        the external API: node setup, payment webhooks,
+#                            customer and reseller API (API_HOST and
+#                            PUBLIC_URL=https://HOST), proxied by Cloudflare
 #   --gateway HOST[:PORT]    DNS-only name the Agents dial (NODE_SETUP_GATEWAY;
 #                            port 9443 when left out)
 #   --smtp-host, --smtp-port (587), --smtp-user, --smtp-from,
 #   --smtp-tls starttls|tls (starttls)
 #   --smtp-password-file F   the SMTP password; asked for when a terminal is
 #                            attached and --smtp-user is set; never an argument
-#   --email-link-base URL    client app for e-mail links (https://HOST)
+#   --email-link-base URL    client app for e-mail links (https://APP-DOMAIN)
 #   --origin-cert F --origin-key F
 #                            the Cloudflare Origin Certificate and its key
 #                            (the certificate defaults to certs/fullchain.pem
@@ -80,7 +83,8 @@ deploy_bin=${ROUTEVPN_DEPLOY_BIN:-/usr/local/bin/routevpn-deploy}
 app_uid=65532
 nginx_gid=101
 
-domain=''
+app_domain=''
+api_domain=''
 gateway=''
 gateway_ip=''
 smtp_host=''
@@ -118,7 +122,8 @@ while [ $# -gt 0 ]; do
   [ $# -ge 2 ] || die "$opt needs a value (--help)"
   val=$2
   case $opt in
-    --domain) domain=$val ;;
+    --app-domain) app_domain=$val ;;
+    --api-domain) api_domain=$val ;;
     --gateway) gateway=$val ;;
     --gateway-ip) gateway_ip=$val ;;
     --smtp-host) smtp_host=$val ;;
@@ -170,22 +175,28 @@ getent group docker >/dev/null || die "the docker group is missing: install Dock
 fresh_env=
 [ -e "$etc/.env" ] || fresh_env=1
 if [ -n "$fresh_env" ]; then
-  ask domain "Site and API hostname behind Cloudflare (e.g. vpn.example.com)"
-  [[ $domain =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] ||
-    die "--domain: a hostname is required (e.g. vpn.example.com)"
+  host_re='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$'
+  ask app_domain "Dashboard hostname behind Cloudflare (e.g. app.example.com)"
+  [[ $app_domain =~ $host_re ]] || die "--app-domain: a hostname is required (e.g. app.example.com)"
+  ask api_domain "External API hostname behind Cloudflare (e.g. api.example.com)"
+  [[ $api_domain =~ $host_re ]] || die "--api-domain: a hostname is required (e.g. api.example.com)"
+  app_domain=${app_domain,,} api_domain=${api_domain,,}
+  [ "$app_domain" != "$api_domain" ] || die "--app-domain and --api-domain must be different names"
   ask gateway "DNS-only hostname of the node gateway (not proxied by Cloudflare)"
   [ -n "$gateway" ] || die "--gateway is required: Agents cannot reach the gateway through Cloudflare (ADR-0036)"
   case $gateway in *:*) ;; *) gateway="$gateway:9443" ;; esac
   [[ $gateway =~ ^[A-Za-z0-9.-]+:[0-9]{1,5}$ ]] || die "--gateway: expected HOST[:PORT]"
-  [ "${gateway%:*}" != "$domain" ] || die "--gateway must not be the Cloudflare-proxied --domain"
+  case ${gateway%:*} in
+    "$app_domain" | "$api_domain") die "--gateway must not be a Cloudflare-proxied name (--app-domain, --api-domain)" ;;
+  esac
   ask smtp_host "SMTP relay host"
   [ -n "$smtp_host" ] || die "--smtp-host is required (production refuses to start without a relay)"
   ask smtp_port "SMTP port" 587
   ask smtp_tls "SMTP TLS mode (starttls or tls)" starttls
   case $smtp_tls in starttls | tls) ;; *) die "--smtp-tls: starttls or tls (none is refused in production)" ;; esac
   ask smtp_user "SMTP user name (empty for none)"
-  ask smtp_from "Sender address" "RouteVPN <no-reply@$domain>"
-  ask email_link_base "Base URL for links in e-mails" "https://$domain"
+  ask smtp_from "Sender address" "RouteVPN <no-reply@$app_domain>"
+  ask email_link_base "Base URL for links in e-mails" "https://$app_domain"
   [[ $smtp_port =~ ^[0-9]{1,5}$ ]] || die "--smtp-port: a port number"
   case $email_link_base in https://*) ;; *) die "--email-link-base must be an https URL" ;; esac
   smtp_password=
@@ -195,7 +206,7 @@ if [ -n "$fresh_env" ]; then
     read -r -s -p "SMTP password (not shown): " smtp_password
     echo
   fi
-  for v in domain gateway smtp_host smtp_user smtp_from smtp_password email_link_base; do env_safe "$v" "${!v}"; done
+  for v in app_domain api_domain gateway smtp_host smtp_user smtp_from smtp_password email_link_base; do env_safe "$v" "${!v}"; done
 fi
 
 # --- Deploy user ---------------------------------------------------------------
@@ -278,7 +289,11 @@ else
     echo "PUBLIC_BIND=0.0.0.0"
     echo "NODEGW_BIND=0.0.0.0"
     echo "NODEGW_PORT=${gateway##*:}"
-    echo "PUBLIC_URL=https://$domain"
+    echo "# The edge's two names (ADR-0036): the dashboard with its whole API,"
+    echo "# and the external API, which node setup and the probe use."
+    echo "APP_HOST=$app_domain"
+    echo "API_HOST=$api_domain"
+    echo "PUBLIC_URL=https://$api_domain"
     echo "NODE_SETUP_GATEWAY=$gateway"
     echo "SMTP_HOST='$smtp_host'"
     echo "SMTP_PORT=$smtp_port"
@@ -369,6 +384,10 @@ else
     [ -n "$pk" ] || die "the Origin Certificate key is not a PEM private key"
     [ "$pc" = "$pk" ] || die "the key does not belong to the Origin Certificate"
     openssl x509 -in "$origin_cert" -noout -checkend 0 >/dev/null || die "the Origin Certificate has expired"
+    while IFS= read -r h; do
+      openssl x509 -in "$origin_cert" -noout -checkhost "$h" 2>/dev/null | grep -q 'does match' ||
+        die "the Origin Certificate does not cover $h"
+    done < <(sed -n 's/^\(APP_HOST\|API_HOST\)=//p' "$etc/.env")
     install -m 0644 -o root -g root "$origin_cert" "$etc/certs/fullchain.pem"
     install -m 0640 -o root -g "$nginx_gid" "$origin_key" "$etc/certs/privkey.pem"
     say "installed the Origin Certificate ($(openssl x509 -in "$origin_cert" -noout -enddate))"
@@ -512,21 +531,24 @@ for k in /etc/ssh/ssh_host_ed25519_key.pub /etc/ssh/ssh_host_ecdsa_key.pub; do
   [ -r "$k" ] && { host_key=$(awk '{print $1" "$2}' "$k"); break; }
 done
 public_url=$(sed -n 's/^PUBLIC_URL=//p' "$etc/.env")
+app_host=$(sed -n 's/^APP_HOST=//p' "$etc/.env")
+api_host=$(sed -n 's/^API_HOST=//p' "$etc/.env")
 cat <<EOF
 
 Done. Still to do (docs/operations/ci-deploy.md):
   1. GitHub, repository settings:
      - Environment "production": deployment tags v*, secret DEPLOY_SSH_KEY,
        variables DEPLOY_HOST (this host's address), DEPLOY_PORT (if not 22),
-       DEPLOY_USER=$deploy_user, PUBLIC_URL=$public_url and
+       DEPLOY_USER=$deploy_user, PUBLIC_URL=$public_url,
+       APP_URL=https://$app_host and
        DEPLOY_KNOWN_HOSTS:
          <DEPLOY_HOST> $host_key
        (write it as [host]:port when the port is not 22)
      - repository variable DEPLOY_ENABLED=true
   2. Firewall: 80/443 from Cloudflare only, SSH from the CI runners and admin
      networks, the gateway port from the VPN nodes (docs/operations/deployment.md).
-  3. Cloudflare: proxied record for the site, Full (strict), Authenticated
-     Origin Pulls; DNS-only record for the gateway.
+  3. Cloudflare: proxied records for $app_host and $api_host, Full
+     (strict), Authenticated Origin Pulls; DNS-only record for the gateway.
   4. Agent release for new nodes, as $deploy_user:
        AGENT_RELEASE_DIR=$base/shared/agent-release scripts/fetch-agent-release.sh vX.Y.Z
   5. Push a vX.Y.Z tag on main. After the first deploy, create the first

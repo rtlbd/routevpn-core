@@ -34,8 +34,10 @@ info:
     name: Proprietary
     identifier: LicenseRef-RouteTechnologies-Proprietary
 servers:
-  - url: https://api.routevpn.example
-    description: Production (placeholder hostname)
+  - url: https://api.rtlbd.com
+    description: Production, external API (no admin API, no cookie sign-in)
+  - url: https://app.rtlbd.com
+    description: Production, the dashboard's hostname (the whole API, admin included)
   - url: http://localhost:8080
     description: Local development via Docker Compose (Nginx)
 security:

@@ -95,8 +95,8 @@ mkdir -p "$work/pki" "$work/cf"
 docker run --rm --network none --user 0:0 -v "$work/pki:/pki" "$core_src" /app/admin pki init-root --out /pki/root --name "Test Root" >/dev/null
 docker run --rm --network none --user 0:0 -v "$work/pki:/pki" "$core_src" /app/admin pki issue-intermediate --root-dir /pki/root --out /pki/issuing --name "Test Issuing" >/dev/null
 docker run --rm --network none --user 0:0 -v "$work/pki:/pki" "$core_src" /app/admin pki issue-server --ca-dir /pki/issuing --out /pki/nodegw --dns nodegw.example.test >/dev/null
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=vpn.example.test \
-  -keyout "$work/origin.key" -out "$work/origin.crt" 2>/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj /CN=app.example.test \
+  -addext subjectAltName=DNS:app.example.test,DNS:api.example.test -keyout "$work/origin.key" -out "$work/origin.crt" 2>/dev/null
 # "Cloudflare's" ranges: documentation ranges and the private ranges Docker
 # networks use, so a peer on the edge network counts as Cloudflare.
 printf '%s\n' 192.0.2.0/24 198.51.100.0/24 203.0.113.0/24 172.16.0.0/12 10.0.0.0/8 192.168.0.0/16 >"$work/cf/ips-v4"
@@ -123,7 +123,8 @@ on_srv sh -c "echo \"127.0.0.1 \$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.
 echo "deploy-test: bootstrap"
 bootstrap() {
   docker exec -e ROUTEVPN_ETC_DIR="$etc" -e ROUTEVPN_BASE_DIR="$base" -e ROUTEVPN_BACKUP_DIR="$backups" "$srv" \
-    /src/scripts/bootstrap-server.sh --non-interactive --domain vpn.example.test --gateway nodegw.example.test \
+    /src/scripts/bootstrap-server.sh --non-interactive --app-domain app.example.test \
+    --api-domain api.example.test --gateway nodegw.example.test \
     --smtp-host smtp.example.test --smtp-from 'RouteVPN <no-reply@example.test>' \
     --origin-cert "$work/origin.crt" --origin-key "$work/origin.key" --pki-dir "$work/pki" \
     --ci-pubkey "$work/ci_key.pub"
@@ -131,6 +132,8 @@ bootstrap() {
 bootstrap >"$work/bootstrap1.log" 2>&1 || { cat "$work/bootstrap1.log"; exit 1; }
 mode() { on_srv stat -c '%a %U:%G' "$1"; }
 check ".env is 0640 root:deploy" [ "$(mode "$etc/.env")" = "640 root:deploy" ]
+check ".env names the two hosts; PUBLIC_URL is the API's" bash -c \
+  "docker exec $srv grep -c -x -e APP_HOST=app.example.test -e API_HOST=api.example.test -e PUBLIC_URL=https://api.example.test $etc/.env | grep -qx 3"
 check "the JWT key is 0400 for the container user" [ "$(on_srv stat -c '%a %u' "$etc/secrets/jwt_private_key.pem")" = "400 65532" ]
 check "the issuing CA key is 0400 for the container user" [ "$(on_srv stat -c '%a %u' "$etc/secrets/pki/issuing/issuing.key")" = "400 65532" ]
 check "the Origin key is 0640, group 101" [ "$(on_srv stat -c '%a %g' "$etc/certs/privkey.pem")" = "640 101" ]
@@ -219,7 +222,14 @@ check "the stack runs v0.0.1's images" stack_runs "$core1" "$web1"
 check "status reports v0.0.1" bash -c "ssh_srv status </dev/null | grep -qx 'tag v0.0.1'"
 check "current points at the release" on_srv test -f "$base/current/compose.yaml"
 check "the release has Cloudflare's ranges" on_srv grep -q '^set_real_ip_from 172.16.0.0/12;' "$base/current/configs/nginx/cloudflare-realip.conf"
-check "the edge answers a Cloudflare peer" bash -c "[ \"\$(docker run --rm --network routevpn_edge $CURL_IMAGE -s -o /dev/null -w '%{http_code}' http://nginx:8080/)\" = 308 ]"
+edge_get() { # Host header: prints "<curl exit> <http code>"
+  local code rc=0
+  code=$(docker run --rm --network routevpn_edge "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' -H "Host: $1" http://nginx:8080/) || rc=$?
+  echo "$rc $code"
+}
+check "the edge answers a Cloudflare peer for the app host" [ "$(edge_get app.example.test)" = "0 308" ]
+check "the edge answers a Cloudflare peer for the api host" [ "$(edge_get api.example.test)" = "0 308" ]
+check "the edge closes another name" [ "$(edge_get other.example.test)" = "52 000" ]
 check "first deploy: no backup" bash -c "[ -z \"\$(docker exec $srv find $backups -name '*.dump')\" ]"
 
 echo "deploy-test: upgrade (v0.0.2)"

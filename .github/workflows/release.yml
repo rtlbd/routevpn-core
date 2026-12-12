@@ -9,7 +9,7 @@
 # exactly those digests to the production host over SSH, when the repository
 # variable DEPLOY_ENABLED is "true". It runs in the GitHub Environment
 # "production" (secret DEPLOY_SSH_KEY; variables DEPLOY_HOST, DEPLOY_PORT,
-# DEPLOY_USER, DEPLOY_KNOWN_HOSTS, PUBLIC_URL). The key can only run the
+# DEPLOY_USER, DEPLOY_KNOWN_HOSTS, PUBLIC_URL, APP_URL). The key can only run the
 # host's deploy command (scripts/deploy-remote.sh), which pulls by digest,
 # backs up, migrates, rolls out and rolls back on failure.
 #
@@ -217,7 +217,7 @@ jobs:
     timeout-minutes: 30
     environment:
       name: production
-      url: ${{ vars.PUBLIC_URL }}
+      url: ${{ vars.APP_URL }}
     concurrency:
       group: deploy-production
       cancel-in-progress: false
@@ -232,7 +232,9 @@ jobs:
       DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
       DEPLOY_USER: ${{ vars.DEPLOY_USER || 'deploy' }}
       DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+      # The external API (API_HOST) and the dashboard (APP_HOST).
       PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+      APP_URL: ${{ vars.APP_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -245,7 +247,9 @@ jobs:
           [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "DEPLOY_PORT is not a port"; exit 1; }
           [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "DEPLOY_USER is not a user name"; exit 1; }
           [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "set DEPLOY_KNOWN_HOSTS (the host's SSH key, pinned)"; exit 1; }
-          [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "set PUBLIC_URL to https://<site>"; exit 1; }
+          [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "set PUBLIC_URL to https://<API_HOST>"; exit 1; }
+          [[ "$APP_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "set APP_URL to https://<APP_HOST>"; exit 1; }
+          [ "$PUBLIC_URL" != "$APP_URL" ] || { echo "PUBLIC_URL (the API) and APP_URL (the dashboard) are different names"; exit 1; }
       - name: Bundle the deployment files
         # Only what the host needs: Compose files, configuration, scripts and
         # certs/ (the origin-pull CA, which the host keeps in step; the key is
@@ -282,16 +286,25 @@ jobs:
                 "$DEPLOY_USER@$DEPLOY_HOST" deploy
       - name: Smoke test through Cloudflare
         run: |
+          ok=
           for i in 1 2 3 4 5 6; do
             if body=$(curl -fsS --max-time 10 "$PUBLIC_URL/healthz") && grep -q '"ok"' <<<"$body"; then
-              echo "healthz: $body"
-              curl -fsS --max-time 10 -o /dev/null "$PUBLIC_URL/"
-              exit 0
+              echo "API healthz: $body"
+              ok=1
+              break
             fi
             sleep 10
           done
-          echo "$PUBLIC_URL/healthz did not answer ok"
-          exit 1
+          [ -n "$ok" ] || { echo "$PUBLIC_URL/healthz did not answer ok"; exit 1; }
+          # The dashboard is on APP_URL only; the API name has no dashboard
+          # and no admin API (ADR-0036).
+          curl -fsS --max-time 10 -o /dev/null "$APP_URL/"
+          echo "dashboard: $APP_URL/ answers"
+          for path in / /api/v1/admin/nodes; do
+            code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$PUBLIC_URL$path")
+            [ "$code" = 404 ] || { echo "$PUBLIC_URL$path answered $code, not 404"; exit 1; }
+          done
+          echo "API: no dashboard and no admin API, as intended"
       - name: Summary
         if: always()
         env:
@@ -304,7 +317,9 @@ jobs:
             echo
             echo "Edge: \`$WEB_IMAGE\`"
             echo
-            echo "Site: $PUBLIC_URL"
+            echo "Dashboard: $APP_URL"
+            echo
+            echo "API: $PUBLIC_URL"
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up
         if: always()

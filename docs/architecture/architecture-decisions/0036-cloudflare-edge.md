@@ -57,6 +57,34 @@ valid until 2041-12-05). Only `privkey.pem` stays a placeholder.
 fails on a key or anything else there and on anything but the placeholder in
 `privkey.pem`. Without the key, Nginx still does not start.
 
+**Amendment 2 (2026-12-12): two hostnames.** The edge serves two names,
+both proxied by Cloudflare and both covered by the Origin Certificate:
+
+| Name | `.env` | Serves |
+|---|---|---|
+| `api.rtlbd.com` | `API_HOST`, `PUBLIC_URL=https://API_HOST` | the external API: node setup and its probe, payment webhooks, the customer and reseller API, scratch-card activation, `/healthz` |
+| `app.rtlbd.com` | `APP_HOST`, `AUTH_EMAIL_LINK_BASE_URL` | the dashboard and its whole API, the admin API included |
+
+On `API_HOST` the edge answers the admin API (`/api/v1/admin`, also
+`/api/v1/admin/...`) with a JSON `404`, every path outside `/api/` and
+`/healthz` with a JSON `404` (no dashboard), and any request carrying
+`X-Token-Transport` with `400 invalid_request`, so the dashboard's refresh
+cookie (ADR-0029) is only ever set for `APP_HOST`. Any other name is closed:
+plain HTTP with 444, HTTPS by rejecting the TLS handshake
+(`ssl_reject_handshake`). Nginx itself answers `421` when the `Host` header
+names another server than the TLS server name, so a connection opened for
+`API_HOST` cannot reach the admin API by changing `Host`.
+
+The site is the template `configs/nginx/site-https.conf.template`, which
+the edge image's entrypoint renders at start with `ROUTEVPN_APP_HOST` and
+`ROUTEVPN_API_HOST` (from `APP_HOST`, `API_HOST`) into `/tmp`;
+`site-https.conf` includes the result. `deployments/compose.production.yaml`
+refuses to start without both names, and the deploy command refuses a
+`.env` without them. The split is enforced at the edge only: the API
+process serves every route on both names, as before, and still authorises
+every admin request with the caller's permissions and MFA. The development
+stack keeps one name (`site-http.conf`).
+
 ## Consequences
 
 - Better: the origin cannot be reached around Cloudflare (two independent

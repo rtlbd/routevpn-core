@@ -31,7 +31,11 @@ cookie (`__Secure-routevpn_refresh`, path `/api/v1/auth`; `routevpn_refresh`
 without `Secure` in development) and the body's `refresh_token` is empty.
 To refresh, `POST /api/v1/auth/refresh` with the header and `{}`. A failed
 refresh and logout clear the cookie. Without the header the cookie is
-ignored. The web app must be served from the API's origin.
+ignored. The web app must be served from the API's origin. In production
+that is the dashboard's hostname (`APP_HOST`); the external API hostname
+(`API_HOST`) refuses any request with `X-Token-Transport` with
+`400 invalid_request` at the edge, so a refresh cookie is only ever set for
+the dashboard's name (ADR-0036).
 
 A browser drops the response to a refresh that a reload or navigation
 interrupts, so its cookie can still hold the token the API has just used.

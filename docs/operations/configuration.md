@@ -105,7 +105,7 @@ place.
 
 | Variable | Default | Range | Description |
 |---|---|---|---|
-| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. |
+| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. In production, the external API: `https://API_HOST` (ADR-0036). |
 | `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. **Behind Cloudflare (ADR-0036) set it**: `PUBLIC_URL`'s host is proxied, and the gateway's mTLS on 9443 cannot pass Cloudflare; use a DNS-only (grey cloud) name. |
 | `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
 | `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |
@@ -331,7 +331,10 @@ URL-safe, ≥ 16 characters; `scripts/gen-dev-env.sh` adds both to an existing
 `.env`), `POSTGRES_DB`,
 `POSTGRES_HOST_PORT`, `DATABASE_SSLMODE`, `VALKEY_HOST_PORT`,
 `VALKEY_MAXMEMORY`, `HTTP_BIND`, `HTTP_PORT`, `PUBLIC_BIND` (production
-override), `TLS_CERT_DIR` (production: the directory holding the edge's
+override), `APP_HOST` and `API_HOST` (production, required: the dashboard's
+hostname, which serves its whole API including admin, and the external
+API's hostname, which serves no dashboard, no admin API and no cookie
+sign-in; both behind Cloudflare, ADR-0036), `TLS_CERT_DIR` (production: the directory holding the edge's
 `fullchain.pem`, `privkey.pem` and `origin-pull-ca.pem`, default the
 repository's `certs/`, ADR-0036), `ROUTEVPN_IMAGE`, `VERSION`,
 `COMMIT`, `BUILD_TIME`, `PROMETHEUS_PORT`, `PROMETHEUS_RETENTION`,
@@ -452,7 +455,9 @@ Files in `configs/nginx/`:
 |---|---|---|
 | `nginx.conf` | `/etc/nginx/nginx.conf` | Main config: JSON access log (no query strings), rate-limit zones (20 r/s per IP, 5 r/s per IP for `/api/v1/auth/`, 50 conns per IP), body limit 1 MiB, timeouts, upstream `api:8080`. Since Phase 8 the upstream has a shared `zone` and `server api:8080 resolve`: Nginx re-resolves `api` through Docker's DNS (`resolver 127.0.0.11`, answers cached 5 s), so every replica is used and replicas that restart with a new address or are added are found without a reload. A replica that fails is skipped for 10 s (`max_fails=1 fail_timeout=10s`). |
 | `site-http.conf` | `/etc/nginx/conf.d/default.conf` (dev) | HTTP server on 8080 |
-| `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | Cloudflare only (ADR-0036): a TCP peer outside Cloudflare's ranges is closed (444); 8080 → HTTPS redirect (and the container's own `/healthz`, from 127.0.0.1 only); TLS server on 8443 with the Origin Certificate from `/etc/nginx/certs`, Authenticated Origin Pulls (`ssl_verify_client on`, `origin-pull-ca.pem`), HSTS; the client's address from `CF-Connecting-IP` |
+| `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | Includes `/tmp/routevpn-site.conf`, rendered from the template below at start |
+| `site-https.conf.template` | `/etc/nginx/templates/routevpn-site.conf.template` (prod) | Rendered by the image's entrypoint with `ROUTEVPN_APP_HOST` and `ROUTEVPN_API_HOST` (from `APP_HOST`, `API_HOST`). Cloudflare only (ADR-0036): a TCP peer outside Cloudflare's ranges is closed (444); 8080 → HTTPS redirect for the two names (and the container's own `/healthz`, from 127.0.0.1 only; any other name closed); TLS on 8443 with the Origin Certificate from `/etc/nginx/certs`, Authenticated Origin Pulls (`ssl_verify_client on`, `origin-pull-ca.pem`), HSTS; `APP_HOST` with `locations.conf`, `API_HOST` with `api-locations.conf`, any other name's handshake rejected; the client's address from `CF-Connecting-IP` |
+| `api-locations.conf` | `/etc/nginx/snippets/routevpn-api-locations.conf` (prod) | `API_HOST`: the API with the same limits as `locations.conf`, but the admin API (`/api/v1/admin`) and every path outside `/api/` and `/healthz` are a JSON 404, and a request with `X-Token-Transport` (cookie sign-in) is `400 invalid_request` |
 | `cloudflare-realip.conf` | `/etc/nginx/snippets/cloudflare-realip.conf` (prod) | `set_real_ip_from` Cloudflare's ranges. Written by `scripts/cloudflare-ips.sh`; as committed, none |
 | `cloudflare-geo.conf` | `/etc/nginx/snippets/cloudflare-geo.conf` (prod) | The same ranges as `geo` entries: the peers allowed to connect. Written by `scripts/cloudflare-ips.sh`; as committed none, so the production edge refuses everything (fails closed) |
 | `locations.conf` | `/etc/nginx/snippets/routevpn-locations.conf` | Hides `/readyz` and `/metrics`. Rate limits. JSON 429/413/503 errors. `/api/` is proxied to the API; every other path serves the dashboard (a file, or `index.html` for client routes; ADR-0029). |

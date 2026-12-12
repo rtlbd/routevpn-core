@@ -44,7 +44,8 @@ the repository at the tag you will deploy first, then:
 
 ```bash
 sudo scripts/bootstrap-server.sh \
-  --domain vpn.example.com --gateway nodegw.example.com \
+  --app-domain app.rtlbd.com --api-domain api.rtlbd.com \
+  --gateway nodegw.rtlbd.com \
   --smtp-host smtp.example.com --smtp-user routevpn \
   --smtp-from 'RouteVPN <no-reply@example.com>' \
   --origin-key origin.key \
@@ -57,6 +58,13 @@ read from `--smtp-password-file`, never an argument). `--help` lists every
 option. Rerunning it is safe: it adds what is missing and never overwrites a
 file it wrote before.
 
+- **Two names** (ADR-0036): `--app-domain` is the dashboard with its whole
+  API, the admin API included (`APP_HOST`; e-mail links go there);
+  `--api-domain` is the external API (`API_HOST`, and `PUBLIC_URL`, which
+  the node setup command and its probe use). They must differ, and the
+  gateway must be neither. A `.env` written by an earlier version of the
+  script lacks `APP_HOST` and `API_HOST`: add them, and set `PUBLIC_URL`
+  to `https://API_HOST`; the deploy command refuses to run without them.
 - **Passwords and keys** are random (`openssl rand`; Ed25519 JWT key; 32-byte
   TOTP key). They never leave the host.
 - **Origin Certificate**: the certificate is committed in
@@ -64,7 +72,8 @@ file it wrote before.
   key is needed: pass `--origin-key`, or paste it when asked (it is not
   shown). `--origin-cert` overrides the committed certificate. The script
   refuses the repository's placeholders, a key that does not match the
-  certificate, and an expired certificate.
+  certificate, an expired certificate, and one that does not cover both
+  names.
 - **Node PKI**:
   - Recommended: make it on an offline machine
     ([pki.md](pki.md#production-setup)) and pass `--pki-dir`. Only
@@ -100,7 +109,12 @@ In the repository settings:
      - `DEPLOY_USER` (default `deploy`)
      - `DEPLOY_KNOWN_HOSTS`: `host ssh-ed25519 AAAA…`, or `[host]:port …`
        when the port is not 22.
-     - `PUBLIC_URL`: `https://vpn.example.com`.
+     - `PUBLIC_URL`: the external API, `https://api.rtlbd.com`
+       (`API_HOST`).
+     - `APP_URL`: the dashboard, `https://app.rtlbd.com` (`APP_HOST`).
+     After a deploy the job checks `PUBLIC_URL/healthz`, that `APP_URL/`
+     answers, and that `PUBLIC_URL` serves neither the dashboard nor the
+     admin API (both `404`).
 2. **Repository variable** `DEPLOY_ENABLED=true`. Until it is set, releases
    do not deploy.
 3. Optionally `DEPLOY_RUNS_ON`: a dedicated runner for the deploy job (JSON
@@ -118,8 +132,9 @@ In the repository settings:
     ([deployment.md](deployment.md#2-configure-and-restrict-the-port)).
 - Cloudflare: see
   [certificate-management.md](../security/certificate-management.md#edge-tls-cloudflare).
-  In short: a proxied record for the site, SSL mode Full (strict),
-  Authenticated Origin Pulls on, and a DNS-only record for the gateway.
+  In short: proxied records for both names (`APP_HOST`, `API_HOST`), SSL
+  mode Full (strict), Authenticated Origin Pulls on, and a DNS-only record
+  for the gateway.
 
 ### 4. First release
 

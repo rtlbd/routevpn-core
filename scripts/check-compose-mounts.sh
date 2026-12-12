@@ -9,8 +9,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 missing=0
-# Rendered first, so that a file compose refuses fails the check.
-config=$(env -u TLS_CERT_DIR docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml config) ||
+# Rendered first, so that a file compose refuses fails the check. The
+# production hostnames are not in .env.example (the stack it describes is
+# the development one, on a single name).
+config=$(env -u TLS_CERT_DIR APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml config) ||
   { echo "check-compose-mounts: compose refused the production files (without TLS_CERT_DIR)" >&2; exit 1; }
 while read -r src; do
   case "$src" in

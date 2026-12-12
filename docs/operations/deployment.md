@@ -107,7 +107,11 @@ deploy automates; it stays valid for hosts without CI access.
      `TLS_CERT_DIR`; `certs/origin-pull-ca.pem` is already there;
    - write Cloudflare's ranges: `scripts/cloudflare-ips.sh` (without it
      Nginx refuses every connection);
-   - in Cloudflare: proxied record for the site and API hostname, SSL mode
+   - set `APP_HOST` (the dashboard and its whole API, admin included) and
+     `API_HOST` (the external API; `PUBLIC_URL=https://API_HOST`) in
+     `.env` (ADR-0036); the production Compose file refuses to start
+     without them;
+   - in Cloudflare: proxied records for both names, SSL mode
      Full (strict), Authenticated Origin Pulls on, and the other settings in
      the table there;
    - a **DNS-only** record for the node gateway, set as

@@ -3,8 +3,10 @@
 #
 #   docker compose -f compose.yaml -f deployments/compose.production.yaml up -d
 #
-# The site and the API are served only through Cloudflare (ADR-0036). Requires
-# the Cloudflare Origin Certificate in the repository's certs/ (fullchain.pem,
+# The site and the API are served only through Cloudflare (ADR-0036), on two
+# names: APP_HOST (the dashboard and its whole API) and API_HOST (the
+# external API, without the admin API). Requires APP_HOST and API_HOST in
+# .env, the Cloudflare Origin Certificate in the repository's certs/ (fullchain.pem,
 # committed; privkey.pem, a placeholder replaced on the server) next to
 # Cloudflare's origin-pull CA (certs/origin-pull-ca.pem), or in TLS_CERT_DIR;
 # Cloudflare's IP ranges in configs/nginx/cloudflare-*.conf
@@ -77,14 +79,21 @@ services:
     ports: !reset []
 
   nginx:
+    environment:
+      # Rendered into site-https.conf.template at start (see that file).
+      ROUTEVPN_APP_HOST: ${APP_HOST:?set APP_HOST to the dashboard's hostname, e.g. app.example.com}
+      ROUTEVPN_API_HOST: ${API_HOST:?set API_HOST to the external API's hostname, e.g. api.example.com}
+      NGINX_ENVSUBST_OUTPUT_DIR: /tmp
     ports: !override
       - "${PUBLIC_BIND:-0.0.0.0}:80:8080"
       - "${PUBLIC_BIND:-0.0.0.0}:443:8443"
     volumes: !override
       - ./configs/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./configs/nginx/site-https.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./configs/nginx/site-https.conf.template:/etc/nginx/templates/routevpn-site.conf.template:ro
       - ./configs/nginx/proxy.conf:/etc/nginx/snippets/routevpn-proxy.conf:ro
       - ./configs/nginx/locations.conf:/etc/nginx/snippets/routevpn-locations.conf:ro
+      - ./configs/nginx/api-locations.conf:/etc/nginx/snippets/routevpn-api-locations.conf:ro
       - ./configs/nginx/web-headers.conf:/etc/nginx/snippets/routevpn-web-headers.conf:ro
       - ./configs/nginx/cloudflare-realip.conf:/etc/nginx/snippets/cloudflare-realip.conf:ro
       - ./configs/nginx/cloudflare-geo.conf:/etc/nginx/snippets/cloudflare-geo.conf:ro
