@@ -845,7 +845,7 @@ Permission: `cards:read`. States and last digits, never numbers.
 | `reseller_id` | query | string | no | A reseller's UUID, or `staff` for batches no reseller bought. |
 | `batch_id` | query | string (uuid) | no |  |
 | `status` | query | enum: `not_active`, `active`, `expired`, `pending`, `suspended`, `removed` | no | Default: every state; cards of removed batches only with batch_id or status=removed. |
-| `q` | query | string | no | A full 12-digit card number |
+| `q` | query | string | no | A full 12-digit card number, or its last 1-4 digits. |
 | `serial` | query | integer | no | The serial printed on a card (#00042 is 42); with batch_id, one card. |
 | `before` | query | string (uuid) | no | Keyset cursor, the last ID of the previous page. |
 | `limit` | query | integer | no | Page size. |

@@ -3619,7 +3619,7 @@ export interface components {
             /** @enum {string} */
             status: "open" | "paid" | "void" | "refunded";
             currency: string;
-            /** @description Integer minor units (cents */
+            /** @description Integer minor units (cents, paisa). */
             total_minor: number;
             lines: components["schemas"]["InvoiceLine"][];
             /** Format: date-time */
@@ -3636,7 +3636,7 @@ export interface components {
             id: string;
             /** Format: uuid */
             invoice_id: string;
-            /** @description The provider */
+            /** @description The provider, or manual. */
             provider: string;
             amount_minor: number;
             currency: string;
@@ -3677,7 +3677,7 @@ export interface components {
             payment_id: string;
             /** @enum {string} */
             kind: "payment" | "refund";
-            /** @description Positive for money received */
+            /** @description Positive for money received, negative for refunds. */
             amount_minor: number;
             currency: string;
             description: string;
@@ -3692,13 +3692,13 @@ export interface components {
         CardCounts: {
             /** @description Not activated yet. */
             not_active: number;
-            /** @description Activated */
+            /** @description Activated, subscription current. */
             active: number;
-            /** @description Activated */
+            /** @description Activated, subscription ended. */
             expired: number;
-            /** @description Not activated */
+            /** @description Not activated, batch waiting for approval. */
             pending: number;
-            /** @description Not activated */
+            /** @description Not activated, batch suspended. */
             suspended: number;
         };
         CardBatch: {
@@ -3780,7 +3780,7 @@ export interface components {
             /** Format: date-time */
             subscription_ends_at: string | null;
             reset_count: number;
-            /** @description Reset */
+            /** @description Reset, waiting to be activated on a new device. */
             rebind_pending: boolean;
         };
         CardExport: {
@@ -3820,7 +3820,7 @@ export interface components {
                 device: components["schemas"]["Device"] | null;
                 /** @description The current subscription; null in the same case. */
                 subscription: components["schemas"]["Subscription"] | null;
-                /** @description True when the card signed in an existing card account on this device (after a reset */
+                /** @description True when the card signed in an existing card account on this device (after a reset, or replacing its previous device). */
                 rebound: boolean;
             };
             meta?: components["schemas"]["Meta"];
@@ -3851,7 +3851,7 @@ export interface components {
             duration_days: number;
             /** @enum {string} */
             plan_status: "active" | "archived";
-            /** @description The effective price (the reseller's own */
+            /** @description The effective price (the reseller's own, else the plan's default). */
             wholesale_minor: number;
             retail_minor: number | null;
             /** @description The reseller has its own price for the plan. */
@@ -3867,7 +3867,7 @@ export interface components {
              * @enum {string}
              */
             kind: "credit" | "adjustment" | "subscription" | "card_batch" | "voucher_batch";
-            /** @description Credits positive */
+            /** @description Credits positive, purchases negative. */
             amount_minor: number;
             balance_after: number;
             currency: string;
@@ -4230,7 +4230,7 @@ export interface components {
              */
             currency: string;
             /**
-             * @description Amount in the currency's minor unit (cents
+             * @description Amount in the currency's minor unit (cents, paisa). Never a float.
              * @example 499
              */
             amount_minor: number;
@@ -4241,7 +4241,7 @@ export interface components {
              * @example BDT
              */
             currency: string;
-            /** @description What a reseller pays */
+            /** @description What a reseller pays, in minor units. */
             wholesale_minor: number;
             /** @description Suggested retail price (at least the wholesale price). */
             retail_minor?: number | null;
@@ -4936,7 +4936,7 @@ export interface components {
             kind: "amneziawg";
             /**
              * Format: byte
-             * @description The engine's public key (base64
+             * @description The engine's public key (base64, 32 bytes).
              */
             server_public_key: string;
             listen_port: number;
@@ -9894,7 +9894,7 @@ export interface operations {
                 batch_id?: string;
                 /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
                 status?: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
-                /** @description A full 12-digit card number */
+                /** @description A full 12-digit card number, or its last 1-4 digits. */
                 q?: string;
                 /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
                 serial?: number;
@@ -10661,7 +10661,7 @@ export interface operations {
                 batch_id?: string;
                 /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
                 status?: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
-                /** @description A full 12-digit card number */
+                /** @description A full 12-digit card number, or its last 1-4 digits. */
                 q?: string;
                 /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
                 serial?: number;

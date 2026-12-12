@@ -3955,7 +3955,7 @@ paths:
       parameters:
         - { name: batch_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
-        - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: A full 12-digit card number, or its last 1-4 digits. }
+        - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: "A full 12-digit card number, or its last 1-4 digits." }
         - { name: serial, in: query, schema: { type: integer, minimum: 1, maximum: 10000 }, description: "The serial printed on a card (#00042 is 42); with batch_id, one card." }
         - { $ref: "#/components/parameters/BeforeID" }
         - { $ref: "#/components/parameters/Limit" }
@@ -4678,7 +4678,7 @@ paths:
         - { name: reseller_id, in: query, schema: { type: string }, description: "A reseller's UUID, or `staff` for batches no reseller bought." }
         - { name: batch_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
-        - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: A full 12-digit card number, or its last 1-4 digits. }
+        - { name: q, in: query, schema: { type: string, maxLength: 32 }, description: "A full 12-digit card number, or its last 1-4 digits." }
         - { name: serial, in: query, schema: { type: integer, minimum: 1, maximum: 10000 }, description: "The serial printed on a card (#00042 is 42); with batch_id, one card." }
         - { $ref: "#/components/parameters/BeforeID" }
         - { $ref: "#/components/parameters/Limit" }
@@ -5514,7 +5514,7 @@ components:
         user_id: { type: string, format: uuid }
         status: { type: string, enum: [open, paid, void, refunded] }
         currency: { type: string }
-        total_minor: { type: integer, description: Integer minor units (cents, paisa). }
+        total_minor: { type: integer, description: "Integer minor units (cents, paisa)." }
         lines:
           type: array
           items: { $ref: "#/components/schemas/InvoiceLine" }
@@ -5529,7 +5529,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         invoice_id: { type: string, format: uuid }
-        provider: { type: string, description: The provider, or manual. }
+        provider: { type: string, description: "The provider, or manual." }
         amount_minor: { type: integer }
         currency: { type: string }
         status: { $ref: "#/components/schemas/PaymentStatus" }
@@ -5560,7 +5560,7 @@ components:
         invoice_id: { type: string, format: uuid }
         payment_id: { type: string, format: uuid }
         kind: { type: string, enum: [payment, refund] }
-        amount_minor: { type: integer, description: Positive for money received, negative for refunds. }
+        amount_minor: { type: integer, description: "Positive for money received, negative for refunds." }
         currency: { type: string }
         description: { type: string }
         actor_id: { type: [string, "null"], format: uuid, description: "The administrator (admin listing only; null for customers)." }
@@ -5571,10 +5571,10 @@ components:
       required: [not_active, active, expired, pending, suspended]
       properties:
         not_active: { type: integer, description: Not activated yet. }
-        active: { type: integer, description: Activated, subscription current. }
-        expired: { type: integer, description: Activated, subscription ended. }
-        pending: { type: integer, description: Not activated, batch waiting for approval. }
-        suspended: { type: integer, description: Not activated, batch suspended. }
+        active: { type: integer, description: "Activated, subscription current." }
+        expired: { type: integer, description: "Activated, subscription ended." }
+        pending: { type: integer, description: "Not activated, batch waiting for approval." }
+        suspended: { type: integer, description: "Not activated, batch suspended." }
     CardBatch:
       type: object
       additionalProperties: false
@@ -5633,7 +5633,7 @@ components:
         subscription_id: { type: [string, "null"], format: uuid }
         subscription_ends_at: { type: [string, "null"], format: date-time }
         reset_count: { type: integer }
-        rebind_pending: { type: boolean, description: Reset, waiting to be activated on a new device. }
+        rebind_pending: { type: boolean, description: "Reset, waiting to be activated on a new device." }
     CardExport:
       type: object
       additionalProperties: false
@@ -5693,7 +5693,7 @@ components:
               oneOf:
                 - { $ref: "#/components/schemas/Subscription" }
                 - { type: "null" }
-            rebound: { type: boolean, description: True when the card signed in an existing card account on this device (after a reset, or replacing its previous device). }
+            rebound: { type: boolean, description: "True when the card signed in an existing card account on this device (after a reset, or replacing its previous device)." }
         meta: { $ref: "#/components/schemas/Meta" }
     Reseller:
       type: object
@@ -5720,7 +5720,7 @@ components:
         plan_name: { type: string }
         duration_days: { type: integer }
         plan_status: { type: string, enum: [active, archived] }
-        wholesale_minor: { type: integer, description: The effective price (the reseller's own, else the plan's default). }
+        wholesale_minor: { type: integer, description: "The effective price (the reseller's own, else the plan's default)." }
         retail_minor: { type: [integer, "null"] }
         custom: { type: boolean, description: The reseller has its own price for the plan. }
         default_wholesale_minor: { type: [integer, "null"], description: The plan's default reseller price in the wallet's currency (null when none). }
@@ -5732,7 +5732,7 @@ components:
       properties:
         id: { type: integer }
         kind: { type: string, enum: [credit, adjustment, subscription, card_batch, voucher_batch], description: "`voucher_batch`: purchases made before the voucher system was removed." }
-        amount_minor: { type: integer, description: Credits positive, purchases negative. }
+        amount_minor: { type: integer, description: "Credits positive, purchases negative." }
         balance_after: { type: integer, minimum: 0 }
         currency: { type: string }
         plan_id: { type: [string, "null"], format: uuid }
@@ -6207,7 +6207,7 @@ components:
       required: [currency, amount_minor]
       properties:
         currency: { type: string, pattern: "^[A-Z]{3}$", description: ISO 4217 code (input is upper-cased)., examples: [USD] }
-        amount_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: Amount in the currency's minor unit (cents, paisa). Never a float., examples: [499] }
+        amount_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: "Amount in the currency's minor unit (cents, paisa). Never a float.", examples: [499] }
 
     ResellerPriceItem:
       type: object
@@ -6215,7 +6215,7 @@ components:
       required: [currency, wholesale_minor]
       properties:
         currency: { type: string, pattern: "^[A-Z]{3}$", description: ISO 4217 code (input is upper-cased)., examples: [BDT] }
-        wholesale_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: What a reseller pays, in minor units. }
+        wholesale_minor: { type: integer, minimum: 0, maximum: 1000000000000, description: "What a reseller pays, in minor units." }
         retail_minor: { type: [integer, "null"], minimum: 0, maximum: 1000000000000, description: Suggested retail price (at least the wholesale price). }
 
     CustomerPrice:
@@ -6864,7 +6864,7 @@ components:
       properties:
         engine_id: { type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,31}$", description: "`default` for an Agent with one engine." }
         kind: { type: string, enum: [amneziawg] }
-        server_public_key: { type: string, format: byte, description: The engine's public key (base64, 32 bytes). }
+        server_public_key: { type: string, format: byte, description: "The engine's public key (base64, 32 bytes)." }
         listen_port: { type: integer, minimum: 1, maximum: 65535 }
         ipv4_subnet:
           type: string
