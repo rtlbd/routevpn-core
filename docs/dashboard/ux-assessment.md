@@ -29,6 +29,7 @@ dashboard have today. "API" means an endpoint exists in
 | Plans, pricing | yes | `/admin/plans`, `/admin/pricing` | |
 | Subscriptions | yes | `/admin/subscriptions`, user detail | |
 | Nodes, node health, setup | yes | `/admin/nodes`, `/admin/nodes/$id` | Heartbeats, certificates, IP pools, probe and reconcile are on the node page. |
+| VPN engine settings (ADR-0035) | `GET`/`PUT /admin/vpn/settings`, `POST …/preview` | `/admin/vpn-settings` | The values every managed engine runs, as `Key = Value` text (pasting an `[Interface]` section keeps only those values; private keys and addresses are dropped in the browser). It also shows each engine's sync state and can start from an engine's own values. Saving is a check (preview), then a confirmation of the number of connections that stop working. Refreshes every 30 s. |
 | Peers | yes | `/admin/peers` | |
 | VPN sessions (fleet-wide) | `GET /admin/vpn-sessions` | `/admin/sessions` | Newest 200, filtered by node, user and open/all; refreshes every 30 s. |
 | Devices | per user | user detail; `/app/devices` | |

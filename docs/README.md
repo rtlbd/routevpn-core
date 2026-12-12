@@ -50,7 +50,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [scheduler.md](modules/scheduler.md) | **Implemented** (Phase 5) |
 | [ipam.md](modules/ipam.md) | **Implemented** (Phase 5) |
 | [vpn-provisioning.md](modules/vpn-provisioning.md) | **Implemented** (Phase 5) |
-| [engine-settings.md](modules/engine-settings.md) | **In progress** (ADR-0035: worker side and admin API done; dashboard page and Agent side to come) |
+| [engine-settings.md](modules/engine-settings.md) | **Implemented in the Core** (ADR-0035; the Agent side is to come) |
 | [sessions.md](modules/sessions.md) | **Implemented** (Phase 5) |
 | [usage.md](modules/usage.md) | **Implemented** (Phase 6) |
 | [billing.md](modules/billing.md) | **Implemented** (Phase 6) |

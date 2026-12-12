@@ -1,16 +1,16 @@
 # VPN Engine Settings and Server Keys
 
-- **Status:** Implemented in the Core, except the dashboard page:
+- **Status:** Implemented in the Core:
   - server key custody;
   - the HPKE key transport;
   - the `vpn.sync_engine` job and its scan;
   - the scheduling gate;
   - the heartbeat sealing key;
-  - the admin API and the customer e-mail.
+  - the admin API and the customer e-mail;
+  - the dashboard page `/admin/vpn-settings`.
 
-  Still to come: the dashboard page, and the Agent side (in
-  `routevpn-agent`). Until an Agent advertises `engine_settings.v1`, every
-  engine is `unmanaged`.
+  Still to come: the Agent side (in `routevpn-agent`). Until an Agent
+  advertises `engine_settings.v1`, every engine is `unmanaged`.
 - **Code:** `internal/engines`: `Syncer` (worker) and `Service` (API).
   - Wired in `internal/app/worker` and `internal/app/api`.
   - The gate is in `internal/scheduler`.
@@ -135,6 +135,28 @@ A save:
 Until an engine confirms the new generation it is `pending` and gets no
 new connections. Configurations are always built from what the engine
 *reports*, so no customer is handed values the engine does not run yet.
+
+### The dashboard page
+
+`/admin/vpn-settings` is in the admin menu for staff with `nodes:read`.
+- **Figures.** The current generation, how many managed engines are in
+  sync, how many are not (they get no new connections), and how many are
+  unmanaged. All are counted from the full engine list the API returns.
+- **Values.** The current values, in configuration-file form.
+- **Engines.** One row per engine: state, connections, applied
+  generation, where the key came from, and the last error.
+
+With `nodes:write`, an administrator can:
+- **Edit the values** as `Key = Value` lines. A whole `[Interface]`
+  section of a working configuration can be pasted: the browser keeps
+  only the managed parameters (`web/src/lib/awgparams.ts`), names the
+  lines it drops, and never sends them.
+- **Start from an engine's own values** ("Use these values"). Taking the
+  values of the engine most customers use keeps them working.
+- **Save in two steps.** *Check* calls the preview. *Save* is enabled
+  only after that, and, when connections are affected, only once the
+  administrator ticks that they understand how many stop working. A 409
+  (stale generation or count) clears the check, so it must be repeated.
 
 ## Keys and transport
 

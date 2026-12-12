@@ -109,7 +109,8 @@ const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$res
 const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", validateSearch: validateAuditSearch, component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
 const admR14 = createRoute({ getParentRoute: () => admin, path: "/pricing", component: lazyRouteComponent(() => import("@/pages/admin/Pricing")) });
 const admR15 = createRoute({ getParentRoute: () => admin, path: "/sessions", validateSearch: validateSessionsSearch, component: lazyRouteComponent(() => import("@/pages/admin/Sessions")) });
-const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14, admR15] as const;
+const admR16 = createRoute({ getParentRoute: () => admin, path: "/vpn-settings", component: lazyRouteComponent(() => import("@/pages/admin/VpnSettings")) });
+const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14, admR15, admR16] as const;
 
 const tree = root.addChildren([
   guest.addChildren([login, register, forgot]),

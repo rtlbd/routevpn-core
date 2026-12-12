@@ -209,11 +209,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - the worker side: it adopts and seals server keys, the HPKE
     transport, the `vpn.sync_engine` job, the scheduling gate, and the
     sealing key in heartbeats;
-  - the admin API (`/api/v1/admin/vpn/settings`) and the customer e-mail.
+  - the admin API (`/api/v1/admin/vpn/settings`), the customer e-mail and
+    the dashboard page `/admin/vpn-settings`. The page was checked against
+    a mocked API at desktop and phone sizes, not against a running stack:
+    no Playwright test covers it yet.
 
   Still missing:
-  - the dashboard page. Until then the settings can only be saved
-    through the API;
   - a way to generate fresh random values. An administrator types them,
     or copies a running engine's;
   - the Agent side, in `routevpn-agent`. No Agent advertises
