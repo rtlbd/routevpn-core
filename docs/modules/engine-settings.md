@@ -9,8 +9,11 @@
   - the admin API and the customer e-mail;
   - the dashboard page `/admin/vpn-settings`.
 
-  Still to come: the Agent side (in `routevpn-agent`). Until an Agent
-  advertises `engine_settings.v1`, every engine is `unmanaged`.
+  The Agent side is implemented in `routevpn-agent` (branch
+  `claude/routevpn-core-setup-y7u893`, not yet released): an Agent built
+  from it advertises `engine_settings.v1`. Engines of older Agents stay
+  `unmanaged`. Not yet run together on a real node (Core and Agent with a
+  customer tunnel through a changed engine).
 - **Code:** `internal/engines`: `Syncer` (worker) and `Service` (API).
   - Wired in `internal/app/worker` and `internal/app/api`.
   - The gate is in `internal/scheduler`.
@@ -185,7 +188,9 @@ does not get it: it only relays sealed bytes.
 
 ## Agent side (`routevpn-agent`)
 
-Not in this repository. Required for an Agent to advertise
+Not in this repository; implemented there (`internal/sealing`,
+`internal/agent/engines.go`, `internal/engine/settings.go`; its
+`docs/architecture.md#engine-settings`). What an Agent does to advertise
 `engine_settings.v1`:
 
 - **Sealing key.** Generate an X25519 sealing key once. Keep the private
@@ -195,7 +200,8 @@ Not in this repository. Required for an Agent to advertise
   - Open the key with HPKE (the `core-to-agent` info above).
   - Write the key and exactly the given parameters to the inbound. Absent
     optional fields are blank or off.
-  - Restart the inbound only if something changed.
+  - Change the inbound only if the key or a parameter differs. 3x-ui
+    v3.12.0 then reconfigures the running device in place.
   - Report those parameters and the public key in `EngineInfo`, and answer
     with the generation.
   - Cache the last applied command (still sealed) on disk, so the inbound
@@ -204,3 +210,9 @@ Not in this repository. Required for an Agent to advertise
   given recipient key (the `agent-to-core` info). Never send it in clear.
 - **No local generation.** Never generate obfuscation values or server keys
   for a managed engine.
+- **Restore.** The Agent also puts the last applied settings back when the
+  inbound no longer runs them (edited in the panel), without the Core.
+
+The transport was checked across the two code bases: the Agent's tests
+open a key sealed by this repository's `SealToAgent`, and a key the Agent
+sealed was opened by `OpenFromAgent` (a one-off check, 2026-12-12).

@@ -50,7 +50,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [scheduler.md](modules/scheduler.md) | **Implemented** (Phase 5) |
 | [ipam.md](modules/ipam.md) | **Implemented** (Phase 5) |
 | [vpn-provisioning.md](modules/vpn-provisioning.md) | **Implemented** (Phase 5) |
-| [engine-settings.md](modules/engine-settings.md) | **Implemented in the Core** (ADR-0035; the Agent side is to come) |
+| [engine-settings.md](modules/engine-settings.md) | **Implemented** (ADR-0035; the Agent side in `routevpn-agent`, not yet released or run with the Core on a node) |
 | [sessions.md](modules/sessions.md) | **Implemented** (Phase 5) |
 | [usage.md](modules/usage.md) | **Implemented** (Phase 6) |
 | [billing.md](modules/billing.md) | **Implemented** (Phase 6) |

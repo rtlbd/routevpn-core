@@ -201,7 +201,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   accepts and hands out `HeaderProtectionKey` and the other 3.1 fields
   (ADR-0006 amendment, 2026-12-12). They work in the official apps by the
   operator's report; no test here or in the Agent has run them with an
-  official client yet. Changing them on an inbound invalidates every
+  official client yet. The Agent now reports them and writes them to the
+  inbound like the other parameters (a real 3x-ui v3.12.0 panel stored and
+  ran them without a device failure); no tunnel has been tested with them. Changing them on an inbound invalidates every
   existing configuration of that inbound, and the Core does not warn about
   it. A Core older than this change refuses heartbeats with them.
 - **Core-managed engine settings and server keys (ADR-0035) are not
@@ -217,9 +219,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   Still missing:
   - a way to generate fresh random values. An administrator types them,
     or copies a running engine's;
-  - the Agent side, in `routevpn-agent`. No Agent advertises
-    `engine_settings.v1` yet, so every engine is `unmanaged` and behaves as
-    before.
+  - a release of the Agent side. It is implemented in `routevpn-agent`
+    (branch `claude/routevpn-core-setup-y7u893`) and tested against a fake
+    Core and a real 3x-ui v3.12.0 panel, not yet with this Core and a
+    customer tunnel. Until nodes run it, every engine is `unmanaged` and
+    behaves as before.
 
   Further limits:
   - The server keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`, which the
@@ -227,7 +231,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     exposes every managed node's VPN identity.
   - Listen port, tunnel subnet, DNS and MTU stay Agent-reported or fixed;
     they are not part of the settings.
-  - The whole flow has been tested against a fake Agent, not a real node.
+  - The Core's flow has been tested against a fake Agent, and the Agent's
+    against a fake Core; the two have not run together on a node yet.
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in
