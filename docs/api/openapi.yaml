@@ -49,6 +49,8 @@ tags:
     description: Registration, sign-in, token refresh, e-mail verification and password reset.
   - name: Profile
     description: The authenticated caller's account, password, sessions and two-factor authentication.
+  - name: App
+    description: What the mobile apps need before anyone signs in.
   - name: Plans
     description: The public plan catalogue.
   - name: Subscriptions
@@ -366,6 +368,59 @@ paths:
                 email: { type: string, maxLength: 320 }
       responses:
         "202": { $ref: "#/components/responses/Accepted" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/identify:
+    post:
+      tags: [Auth]
+      operationId: identify
+      summary: Tell whether an e-mail address has an account
+      description: |
+        For the mobile app's two-step sign-in (ADR-0031, amendment of
+        2026-12-12): `exists: true` leads to the password step,
+        `exists: false` to registration, and `email_verified: false` to
+        the e-mail code step. Only e-mail accounts that can sign in or
+        verify count (active, pending verification or suspended); card
+        accounts and deleted accounts do not exist here.
+
+        Unlike registration and the reset flow, this tells whether an
+        address is registered: an accepted trade-off, bounded by the rate
+        limits of 10 per minute per client IP and 5 per minute per
+        address.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, maxLength: 320, examples: ["rahim@example.com"] }
+      responses:
+        "200":
+          description: Whether the address has an account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [exists, email_verified]
+                    properties:
+                      exists: { type: boolean }
+                      email_verified:
+                        type: boolean
+                        description: Always `false` when `exists` is `false`.
+                  meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
@@ -1176,6 +1231,48 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/app/config:
+    get:
+      tags: [App]
+      operationId: appConfig
+      summary: Supported builds of a mobile app
+      description: |
+        Public. A build older than `min_version_code` asks the user to
+        update; one older than `latest_version_code` may offer the update.
+        Version codes are the platform's build numbers (Android
+        `versionCode`); `0` means not set. Configured with
+        `APP_ANDROID_MIN_VERSION_CODE`, `APP_ANDROID_LATEST_VERSION_CODE` and
+        `APP_ANDROID_UPDATE_URL`.
+      security: []
+      parameters:
+        - name: platform
+          in: query
+          required: true
+          schema: { type: string, enum: [android] }
+      responses:
+        "200":
+          description: The supported builds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [platform, min_version_code, latest_version_code, update_url]
+                    properties:
+                      platform: { type: string, enum: [android] }
+                      min_version_code: { type: integer, minimum: 0, examples: [17] }
+                      latest_version_code: { type: integer, minimum: 0, examples: [18] }
+                      update_url:
+                        type: [string, "null"]
+                        format: uri
+                        examples: ["https://play.google.com/store/apps/details?id=com.routevpn.app"]
+                  meta: { $ref: "#/components/schemas/Meta" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
   /api/v1/plans:
@@ -5794,11 +5891,23 @@ components:
     Profile:
       type: object
       additionalProperties: false
-      required: [id, email, email_verified, status, display_name, locale, timezone, mfa_enabled, roles, permissions, created_at, last_login_at]
+      required: [id, kind, email, email_verified, card_last4, status, display_name, locale, timezone, mfa_enabled, roles, permissions, created_at, last_login_at]
       properties:
         id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [email, card]
+          description: |
+            `card` for an account created by activating a scratch card
+            (ADR-0031): it has no e-mail address (`email` is a placeholder
+            in the reserved `.invalid` domain) and no password.
         email: { type: string }
         email_verified: { type: boolean }
+        card_last4:
+          type: [string, "null"]
+          pattern: "^[0-9]{4}$"
+          description: Card accounts only, the last four digits of the card that created the account; `null` otherwise.
+          examples: ["3456"]
         status: { $ref: "#/components/schemas/UserStatus" }
         display_name: { type: [string, "null"] }
         locale: { type: string, examples: [en] }

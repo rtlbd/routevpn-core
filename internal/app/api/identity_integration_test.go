@@ -113,7 +113,7 @@ func randomHex(n int) string {
 // newStack runs the real API router and a real queue runner against fresh
 // PostgreSQL and the test Valkey. A random client IP and e-mail suffix keep
 // rate-limit counters in the shared Valkey independent between runs.
-func newStack(t *testing.T) *stack {
+func newStack(t *testing.T, extraEnv ...map[string]string) *stack {
 	t.Helper()
 	pool, dsn := dbtest.NewMigratedPool(t)
 	addr := os.Getenv("ROUTEVPN_TEST_VALKEY_ADDR")
@@ -123,6 +123,11 @@ func newStack(t *testing.T) *stack {
 	env := configtest.APIEnv(t, dsn)
 	env["VALKEY_ADDRS"] = addr
 	env["VALKEY_PASSWORD"] = os.Getenv("ROUTEVPN_TEST_VALKEY_PASSWORD")
+	for _, extra := range extraEnv {
+		for k, v := range extra {
+			env[k] = v
+		}
+	}
 	cfg, err := config.Load(config.FromMap(env, nil), config.ComponentAPI)
 	if err != nil {
 		t.Fatal(err)

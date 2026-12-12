@@ -19,7 +19,17 @@ func (h *handlers) profileResponse(w http.ResponseWriter, r *http.Request, u *us
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, status, newProfileView(u, p, roles))
+	view := newProfileView(u, p, roles)
+	if u.Kind == users.KindCard && h.Cards != nil {
+		hint, err := h.Cards.AccountCardHint(r.Context(), u.ID)
+		if err != nil {
+			return err
+		}
+		if hint != "" {
+			view.CardLast4 = &hint
+		}
+	}
+	return writeData(w, r, status, view)
 }
 
 func (h *handlers) getProfile(w http.ResponseWriter, r *http.Request) error {

@@ -55,6 +55,8 @@ type Deps struct {
 	Now func() time.Time
 	// NodeSetup configures the one-command node setup (ADR-0030).
 	NodeSetup NodeSetup
+	// AppRelease answers GET /api/v1/app/config.
+	AppRelease AppRelease
 	// WebCookieInsecure drops the Secure attribute and the __Secure- prefix
 	// from the web refresh cookie, for development stacks served over plain
 	// HTTP (ADR-0029). Never set in production.
@@ -274,6 +276,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Post("/reset-password", h.wrap(h.resetPassword))
 			r.Post("/email-code", h.wrap(h.requestLoginCode))
 			r.Post("/email-code/verify", h.wrap(h.verifyLoginCode))
+			r.Post("/identify", h.wrap(h.identify))
 			r.With(requireAuth).Post("/logout", h.wrap(h.logout))
 			r.With(requireAuth).Post("/resend-verification", h.wrap(h.resendVerification))
 		})
@@ -322,6 +325,9 @@ func Mount(r chi.Router, d Deps) {
 			r.Get("/notifications", h.wrap(h.listNotifications))
 			r.Patch("/notifications/{notificationID}", h.wrap(h.markNotification))
 		})
+
+		// The mobile apps' supported builds: public.
+		r.Get("/app/config", h.wrap(h.appConfig))
 
 		// Payment provider webhooks: unauthenticated, verified by the
 		// provider adapter's signature check.

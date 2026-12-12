@@ -54,8 +54,10 @@ type acceptedView struct {
 
 type profileView struct {
 	ID            uuid.UUID            `json:"id"`
+	Kind          users.Kind           `json:"kind"`
 	Email         string               `json:"email"`
 	EmailVerified bool                 `json:"email_verified"`
+	CardLast4     *string              `json:"card_last4"`
 	Status        users.Status         `json:"status"`
 	DisplayName   *string              `json:"display_name"`
 	Locale        string               `json:"locale"`
@@ -75,7 +77,7 @@ func newProfileView(u *users.User, p *authctx.Principal, roles []string) profile
 	if roles == nil {
 		roles = []string{}
 	}
-	return profileView{ID: u.ID, Email: u.Email, EmailVerified: u.EmailVerified(), Status: u.Status,
+	return profileView{ID: u.ID, Kind: u.Kind, Email: u.Email, EmailVerified: u.EmailVerified(), Status: u.Status,
 		DisplayName: u.Profile.DisplayName, Locale: u.Profile.Locale, Timezone: u.Profile.Timezone,
 		MFAEnabled: p.MFAEnabled, Roles: roles, Permissions: perms, CreatedAt: u.CreatedAt.UTC(), LastLoginAt: utcPtr(u.LastLoginAt)}
 }

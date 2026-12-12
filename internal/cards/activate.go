@@ -3,6 +3,7 @@ package cards
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -204,6 +205,21 @@ func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUI
 		return nil, err
 	}
 	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true}, nil
+}
+
+// AccountCardHint returns the last four digits of the card that created a
+// card account (its first card), or "" when the account has none.
+func (s *Service) AccountCardHint(ctx context.Context, userID uuid.UUID) (string, error) {
+	var hint string
+	err := s.pool.QueryRow(ctx, `SELECT c.code_hint FROM cards c JOIN users u ON u.id = c.redeemed_by
+		WHERE c.redeemed_by = $1 AND u.kind = 'card' ORDER BY c.redeemed_at, c.id LIMIT 1`, userID).Scan(&hint)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("cards: account card: %w", err)
+	}
+	return hint, nil
 }
 
 // Redemption is a card redeemed by a signed-in account.
