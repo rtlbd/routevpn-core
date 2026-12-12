@@ -126,7 +126,9 @@ Derived from the card, its batch and the subscription it started:
   |---|---|
   | unused, batch active | **201**: a card account, one term of the plan **starting now**, the device registered, tokens |
   | reset (`rebind_allowed_at` set) | **200** `rebound: true`: the device registered on the same account, tokens; the subscription is kept |
-  | bound to a device | **409 `card_in_use`** |
+  | redeemed by an active card account | **200** `rebound: true`: the account signs in on this device; its previous device is revoked and its sessions end (see below) |
+  | redeemed by an e-mail account | **409 `card_in_use`** |
+  | redeemed by a deleted or suspended card account | **422 `invalid_card`** |
   | anything else (unknown, bad check digit, pending, suspended or removed batch) | **422 `invalid_card`** |
 
   A reset card whose account's subscription has ended answers `403
@@ -180,6 +182,28 @@ them find cards; `RouteVPNCardGlobalLimitReached` tells the operator (see
 the monitoring runbook). Signed-in renewal is not affected until the
 higher threshold.
 
+### Card accounts on the mobile app
+
+ADR-0031, amendment of 2026-12-12.
+
+- **Signing in again.** A customer who reinstalls the app or changes phone
+  activates the same card (or any card the account renewed with). The
+  account's devices are revoked (`card_signin`; their peers are removed
+  from the nodes), its sessions end (`card_signin`), the new device is
+  registered and signed in, and `rebind_allowed_at` is cleared. Audited
+  `cards.signed_in_again` (devices revoked, new device); metric event
+  `signed_in_again`. Limited to 5 a day per card (`cards.signin.card`,
+  fails closed). A lapsed account gets `403 subscription_required` and
+  nothing changes.
+- **Profile.** `GET /api/v1/profile` gives `kind: card` and `card_last4`,
+  the last four digits of the card that created the account.
+- **Deletion.** `POST /api/v1/profile/delete {card_code}`: the number of
+  any card the account redeemed (5 an hour per account,
+  `cards.delete.user`). Another number is `422 invalid_card`; `card_code`
+  from an e-mail account is `422 validation_failed`. The account is
+  deleted as any other (`users.self_deleted`, method `card`); its cards
+  stay redeemed and can no longer sign in.
+
 ## Reset
 
 `POST /api/v1/admin/cards/reset {code, reason}` or `.../cards/{cardID}/reset
@@ -225,7 +249,9 @@ creation response:
 - Audit: `admin.card_batch_created`, `reseller.cards_bought`,
   `admin.card_batch_approved`, `admin.card_batch_suspended`, `admin.card_batch_reactivated`,
   `admin.card_batch_removed`, `cards.activated`, `cards.rebound`,
-  `cards.redeemed`, `cards.reset`, and `auth.registered` with `kind: card`.
+  `cards.signed_in_again`, `cards.redeemed`, `cards.reset`,
+  `auth.registered` with `kind: card`, and `users.self_deleted` with
+  `method: card`.
   Numbers are never logged or audited.
 - `routevpn_cards_redeemed_total`, `routevpn_cards_rejected_total`
   (activations and redemptions with an unusable number; the alert

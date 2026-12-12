@@ -157,6 +157,8 @@ changes take effect **immediately**, not when the access token expires
 - Self-deletion (`POST /profile/delete`): password plus, when 2FA is enabled, a
   current code. Delegates to the users service (sessions revoked, credentials
   and roles removed, personal data anonymised, audited `users.self_deleted`).
+  A card account, which has no password, sends `card_code` instead (see
+  [cards](cards.md#card-accounts-on-the-mobile-app)).
 
 ### Two-factor management
 
@@ -207,6 +209,36 @@ Password sign-in is unchanged; an account may use both. The eligibility
 check runs again when the code is verified, so an account that gained a
 permission or a second factor in the meantime is refused.
 
+### E-mail codes
+
+For the mobile app (ADR-0031, amendment of 2026-12-12), the verification
+and reset e-mails carry a six-digit code as well as the link. The worker
+makes it with the link (`newAccountCode`), stores `SHA-256(user_id,
+purpose, code)` in `account_email_codes` and replaces the account's
+previous code for that purpose. A reset code is made for `reset`, not for
+`invite`, and only for e-mail accounts.
+
+| Endpoint | Body | Answer |
+|---|---|---|
+| `POST /api/v1/auth/verify-email/code` | `email`, `code` | confirms the address; `200` with tokens when the account may use sign-in codes (no permission, no second factor), otherwise `204` |
+| `POST /api/v1/auth/reset-password/code` | `email`, `code`, `new_password` | as `reset-password`: password set, address confirmed, every session revoked, `204` |
+| `POST /api/v1/auth/resend-code` | `email`, `purpose` (`verify_email`, `reset_password`) | `202`; `reset_password` is `forgot-password` |
+
+A code is valid 10 minutes, for 5 attempts (wrong attempts are committed;
+the 5th uses it up), once. Every unusable code, unknown address, card
+account or account that is not active or pending is `401
+invalid_login_code`. The password policy is checked before the code, so a
+rejected password uses no attempt. The links keep working; using one does
+not use the code.
+
+### Identify
+
+`POST /api/v1/auth/identify {email}` answers `{exists, email_verified}` so
+the app can show the password or the registration screen. Card and deleted
+accounts read as absent. This reveals registered addresses (threat model
+T54), so it is limited per address and per client address and fails
+closed.
+
 ## Rate limits
 
 Fixed windows in Valkey (`internal/platform/ratelimit`). Keys are hashed, and
@@ -233,6 +265,12 @@ processed without brute-force protection.
 | `auth.login_code.email` | 5 / hour | normalised address (code requests) |
 | `auth.login_code_verify.ip` | 20 / minute | client IP |
 | `auth.login_code.failures` | 10 attempts / hour; a correct code resets it | normalised address (any input) |
+| `auth.identify.ip` | 10 / minute | client IP |
+| `auth.identify.email` | 5 / minute | normalised address |
+| `auth.account_code.ip` | 20 / minute | client IP (verify-email/code, reset-password/code) |
+| `auth.account_code.failures` | 10 attempts / hour, both purposes; a correct code resets it | normalised address (any input) |
+| `auth.resend_code.ip` | 10 / hour | client IP (`verify_email`) |
+| `auth.resend_code.email` | 3 / 10 minutes | normalised address (`verify_email`) |
 
 Per-account counters are **reserved before the check**: the attempt is
 counted atomically (`INCR`) before the password or code is verified, and a
@@ -274,8 +312,9 @@ a day past expiry, in batches of 10 000.
 `wrong_password`, `wrong_code`),
 `auth.login_blocked` (`account_suspended`), `auth.mfa_failed`,
 `auth.refresh_token_reused`, `auth.logout`, `auth.session_revoked`,
-`auth.email_verified`, `auth.password_reset_requested`,
-`auth.password_reset_completed`, `auth.password_changed`,
+`auth.email_verified` (`method: code` with an e-mail code),
+`auth.email_code_failed` (`purpose`), `auth.password_reset_requested`,
+`auth.password_reset_completed` (`method`: `link` or `code`), `auth.password_changed`,
 `auth.password_change_failed`, `auth.mfa_setup_started`, `auth.mfa_enabled`,
 `auth.mfa_disabled`, `auth.recovery_codes_regenerated`,
 `admin.sessions_revoked`, `admin.user_created`. Passwords, tokens and codes
