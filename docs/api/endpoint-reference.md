@@ -2612,6 +2612,95 @@ Errors:
 - 409 (the node has no IPv4 pool);
 - 503 (not configured).
 
+## VPN engine settings (ADR-0035)
+
+The AmneziaWG settings the Core pushes to every managed engine, and the
+state of every engine
+([engine-settings.md](../modules/engine-settings.md)). An engine is
+managed when its Agent advertises `engine_settings.v1`.
+
+| Method and path | Permission | Success | Idempotency-Key |
+|---|---|---|---|
+| `GET /api/v1/admin/vpn/settings` | `nodes:read` | 200 overview | — |
+| `POST /api/v1/admin/vpn/settings/preview` | `nodes:read` | 200 impact | — (writes nothing) |
+| `PUT /api/v1/admin/vpn/settings` | `nodes:write` | 200 overview | — (naturally idempotent) |
+
+**Overview**:
+- `settings`: `params` (as below), `generation`, `updated_at` and
+  `updated_by`; `null` until the first save.
+- `engines`: one entry per reported engine of every enrolled node, by node
+  name. Each has `node_id`, `node_name`, `engine_id` and `state`:
+  - `unmanaged`: the Agent lacks `engine_settings.v1`;
+  - `adopting`: the Core holds no server key yet;
+  - `key_mismatch`: another key, and no settings to push;
+  - `pending`;
+  - `failed`: 3 or more errors;
+  - `in_sync`.
+
+  Engines in `key_mismatch`, `pending` and `failed` get no new
+  connections. The entry also has `managed`, `connected`, `key_source`
+  (`adopted`, `generated` or `null`), `applied_generation`, `applied_at`,
+  `sync_attempts`, `last_attempt_at`, `last_error`, `live_peers`, and
+  `params` (what the engine reports).
+
+**Parameters** are a list of `{"key","value"}`, each key once, at most 32.
+They are validated like reported ones:
+- a full `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`;
+- `I1`–`I5` and the AmneziaWG 3.1 fields optional.
+
+Responses list them in configuration-file order and canonical form. An
+invalid set: 422, with `details[0].field` `params` and the reason.
+
+### POST /api/v1/admin/vpn/settings/preview
+
+Body `{"params":[...]}`. It returns:
+- `params` (canonical);
+- `unchanged` (equal to the saved settings);
+- `affected_engines`: managed engines whose reported values differ;
+- `affected_peers`: their `provisioning` and `active` connections;
+- `affected_users`: the owners of those connections, who would be e-mailed.
+
+```http
+POST /api/v1/admin/vpn/settings/preview HTTP/1.1
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"params":[{"key":"Jc","value":"4"},{"key":"Jmin","value":"40"},{"key":"Jmax","value":"70"},
+ {"key":"S1","value":"52"},{"key":"S2","value":"88"},{"key":"S3","value":"20"},{"key":"S4","value":"12"},
+ {"key":"H1","value":"1418453081"},{"key":"H2","value":"2063118270"},{"key":"H3","value":"947662530"},
+ {"key":"H4","value":"1730015821"}]}
+```
+
+```json
+{"data":{"params":[{"key":"Jc","value":"4"}, "..."],"unchanged":false,
+ "affected_engines":3,"affected_peers":120,"affected_users":97},
+ "meta":{"request_id":"01J..."}}
+```
+
+### PUT /api/v1/admin/vpn/settings
+
+Body: `{"params":[...],"base_generation":0,"confirm_affected_peers":120}`.
+- `base_generation` is the generation the form was loaded with: `0` when
+  `settings` is `null`.
+- `confirm_affected_peers` is the preview's `affected_peers`.
+- If either is out of date, the answer is 409 `conflict` and nothing is
+  written: reload, or preview again.
+
+In one transaction it:
+1. stores the settings with the next generation;
+2. queues a `vpn.sync_engine` job for every managed engine;
+3. records a `vpn_configuration_changed` notification (e-mail and inbox)
+   for every affected customer;
+4. audits `admin.vpn_settings_changed`. The entry holds the generation,
+   the changed keys and the counts, never the values.
+
+Saving the saved values again changes nothing: no new generation, no
+e-mail, no audit entry.
+
+Success: 200 overview. Errors: 401, 403 (no `nodes:write`), 409, 415, 422
+(invalid parameters, missing `base_generation` or `confirm_affected_peers`,
+unknown fields).
+
 ## Planned endpoints
 
 Listed per module in `docs/modules/*.md` ("API surface"). Each gets full

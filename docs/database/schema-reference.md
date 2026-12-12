@@ -1624,7 +1624,7 @@ File: `migrations/00018_notifications.sql`. Design:
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `user_id` | uuid | no | | FK **RESTRICT** |
-| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026) |
+| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026); `vpn_configuration_changed` (00035) |
 | `channel` | text | no | `'email'` | `email`, `push` |
 | `dedup_key` | text | no | | 1…200 characters. UNIQUE with `user_id` and `template` (`notifications_dedup_uq`). |
 | `data` | jsonb | no | `'{}'` | a JSON object, at most 4096 bytes as text |
@@ -2145,6 +2145,11 @@ report, so a reinstalled node gets its key back; they go with the node
 Constraint `vpn_node_status_sealing_key_length`: NULL or exactly 32 bytes
 (`NOT VALID`: existing rows have none).
 
+### `notifications` (changed)
+
+`notifications_template_valid` now also allows `vpn_configuration_changed`
+(`NOT VALID`, as above): customers are told when the settings change.
+
 ### `agent_commands` (changed)
 
 `agent_commands_kind_valid` now also allows `ensure_engine` and
@@ -2157,4 +2162,5 @@ is append-only.
 **Down** refuses (raises an exception) while any sealed server key exists:
 dropping the table would destroy keys a reinstalled node needs. Otherwise it
 drops the tables and the column, deletes commands of the new kinds (they
-live for a day) and restores the original CHECK.
+live for a day) and `vpn_configuration_changed` notifications, and
+restores the original CHECKs.

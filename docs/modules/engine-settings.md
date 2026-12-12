@@ -1,18 +1,21 @@
 # VPN Engine Settings and Server Keys
 
-- **Status:** Implemented in part. The worker side is in place:
+- **Status:** Implemented in the Core, except the dashboard page:
   - server key custody;
   - the HPKE key transport;
   - the `vpn.sync_engine` job and its scan;
   - the scheduling gate;
-  - the heartbeat sealing key.
+  - the heartbeat sealing key;
+  - the admin API and the customer e-mail.
 
-  Still to come: the admin API (`GET`/`PUT /api/v1/admin/vpn/settings`),
-  the customer email and the dashboard page. Until then the settings row
-  can only be written by those future endpoints, so no settings are pushed
-  yet. Keys are already adopted.
-- **Code:** `internal/engines`. Wired in `internal/app/worker`; the gate is
-  in `internal/scheduler`; the heartbeat key is in `internal/nodes/agent.go`.
+  Still to come: the dashboard page, and the Agent side (in
+  `routevpn-agent`). Until an Agent advertises `engine_settings.v1`, every
+  engine is `unmanaged`.
+- **Code:** `internal/engines`: `Syncer` (worker) and `Service` (API).
+  - Wired in `internal/app/worker` and `internal/app/api`.
+  - The gate is in `internal/scheduler`.
+  - The heartbeat key is in `internal/nodes/agent.go`.
+  - The handlers are in `internal/app/api/v1/engine_handlers.go`.
 - **Design:**
   [ADR-0035](../architecture/architecture-decisions/0035-core-managed-engine-settings.md).
 - **Purpose:** The Core holds the AmneziaWG settings every engine runs and
@@ -92,6 +95,46 @@ its last attempt: 30 s, doubling to 15 min.
 The counter `routevpn_vpn_engine_syncs_total{action,outcome}` counts:
 - actions: `adopt`, `generate`, `ensure`;
 - outcomes: `ok`, `failed`.
+
+## Saving the settings
+
+Administrators read and save the settings through the admin API
+([endpoint reference](../api/endpoint-reference.md#vpn-engine-settings-adr-0035)):
+- `GET /api/v1/admin/vpn/settings` (`nodes:read`): the settings and every
+  engine's state.
+- `POST /api/v1/admin/vpn/settings/preview` (`nodes:read`): validates a set
+  and counts what it would affect. It writes nothing.
+- `PUT /api/v1/admin/vpn/settings` (`nodes:write`): saves.
+
+**Affected** connections are the `provisioning` and `active` peers on
+managed engines (capable Agent, enrolled node, engine not withdrawn)
+whose reported values differ from the new set. Those connections stop
+working once their engine applies the settings. Connections on unmanaged
+engines, or on engines that already run these values, are not affected.
+
+A save:
+1. **Is refused** (409) unless both of these are current:
+   - `base_generation`, the generation the form was loaded with (`0` for
+     the first set);
+   - `confirm_affected_peers`, the count the preview showed.
+
+   Two administrators cannot overwrite each other unknowingly, and nobody
+   saves without having seen the impact.
+2. **Runs in one transaction**, serialised by an advisory lock:
+   - stores the set with the next generation;
+   - queues `vpn.sync_engine` for every managed engine;
+   - records a `vpn_configuration_changed` notification for each affected
+     customer. It is e-mailed and shown in the inbox, once per generation,
+     and tells them to import their configuration again;
+   - audits `admin.vpn_settings_changed` with the generation, the changed
+     keys, the counts and the number of syncs queued. The values are
+     never recorded.
+3. **Changes nothing for the saved values.** Saving them again adds no
+   generation, no e-mail and no audit entry.
+
+Until an engine confirms the new generation it is `pending` and gets no
+new connections. Configurations are always built from what the engine
+*reports*, so no customer is handed values the engine does not run yet.
 
 ## Keys and transport
 

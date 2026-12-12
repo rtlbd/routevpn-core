@@ -1991,6 +1991,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/vpn/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * VPN engine settings and the sync state of every engine
+         * @description Permission: `nodes:read`. The AmneziaWG settings the Core pushes to
+         *     every managed engine (ADR-0035), `null` until an administrator saves
+         *     the first set, and the state of every reported engine of every
+         *     enrolled node. An engine is managed when its Agent advertises
+         *     `engine_settings.v1`; others are `unmanaged` and keep the values
+         *     they report.
+         */
+        get: operations["adminGetVPNSettings"];
+        /**
+         * Save the VPN engine settings
+         * @description Permission: `nodes:write`. Saves the settings every managed engine
+         *     runs and queues a sync of every managed engine in the same
+         *     transaction. The parameters are validated like reported ones: a full
+         *     set `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`; `I1`–`I5` and the
+         *     AmneziaWG 3.1 fields optional.
+         *
+         *     **Every live connection on a managed engine whose values change
+         *     stops working** once its engine applies the settings, and each
+         *     affected customer is sent an e-mail asking them to download their
+         *     configuration again. So the request must state:
+         *     - `base_generation`: the generation it was edited from (`0` when no
+         *       settings exist yet);
+         *     - `confirm_affected_peers`: the number of affected connections, as
+         *       `POST /admin/vpn/settings/preview` reported it.
+         *
+         *     Either one out of date: `409`. Saving the same values again changes
+         *     nothing (no new generation, no e-mail). Audited as
+         *     `admin.vpn_settings_changed`.
+         */
+        put: operations["adminSaveVPNSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/vpn/settings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What saving these VPN engine settings would affect
+         * @description Permission: `nodes:read`. Validates the parameters and counts the
+         *     live connections and customers on managed engines whose values
+         *     would change. Writes nothing. Pass `affected_peers` as
+         *     `confirm_affected_peers` when saving.
+         */
+        post: operations["adminPreviewVPNSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/peers": {
         parameters: {
             query?: never;
@@ -3717,7 +3786,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -4563,6 +4632,137 @@ export interface components {
              */
             command: string;
         };
+        EngineParam: {
+            /** @example Jc */
+            key: string;
+            /** @example 4 */
+            value: string;
+        };
+        /**
+         * @description AmneziaWG parameters as configuration-file keys and values (each key
+         *     once). Responses list them in configuration-file order and canonical
+         *     form.
+         * @example [
+         *       {
+         *         "key": "Jc",
+         *         "value": "4"
+         *       },
+         *       {
+         *         "key": "Jmin",
+         *         "value": "40"
+         *       },
+         *       {
+         *         "key": "Jmax",
+         *         "value": "70"
+         *       },
+         *       {
+         *         "key": "S1",
+         *         "value": "52"
+         *       },
+         *       {
+         *         "key": "S2",
+         *         "value": "88"
+         *       },
+         *       {
+         *         "key": "S3",
+         *         "value": "20"
+         *       },
+         *       {
+         *         "key": "S4",
+         *         "value": "12"
+         *       },
+         *       {
+         *         "key": "H1",
+         *         "value": "1418453081"
+         *       },
+         *       {
+         *         "key": "H2",
+         *         "value": "2063118270"
+         *       },
+         *       {
+         *         "key": "H3",
+         *         "value": "947662530"
+         *       },
+         *       {
+         *         "key": "H4",
+         *         "value": "1730015821"
+         *       }
+         *     ]
+         */
+        EngineParamList: components["schemas"]["EngineParam"][];
+        VPNSettings: {
+            params: components["schemas"]["EngineParamList"];
+            /**
+             * Format: int64
+             * @description Grows by one with every change.
+             * @example 3
+             */
+            generation: number;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: uuid
+             * @description The administrator who saved them; null once that account is deleted.
+             */
+            updated_by: string | null;
+        };
+        VPNEngineStatus: {
+            /** Format: uuid */
+            node_id: string;
+            /** @example sg-1 */
+            node_name: string;
+            /** @example default */
+            engine_id: string;
+            /**
+             * @description `unmanaged`: the Agent lacks `engine_settings.v1`. `adopting`: the
+             *     Core does not hold the server key yet. `key_mismatch`: the engine
+             *     runs another key and no settings exist to push. `pending`: being
+             *     brought in line. `failed`: as pending, after repeated errors.
+             *     `in_sync`: runs the Core's key and settings. Engines in
+             *     `key_mismatch`, `pending` or `failed` get no new connections.
+             * @enum {string}
+             */
+            state: "unmanaged" | "adopting" | "key_mismatch" | "pending" | "failed" | "in_sync";
+            /** @description The Agent advertises `engine_settings.v1`. */
+            managed: boolean;
+            /** @description The node's Agent stream is open. */
+            connected: boolean;
+            /**
+             * @description Where the Core's copy of the server key came from; null while none is held.
+             * @enum {string|null}
+             */
+            key_source: "adopted" | "generated" | null;
+            /**
+             * Format: int64
+             * @description The settings generation the Agent last confirmed.
+             */
+            applied_generation: number;
+            /** Format: date-time */
+            applied_at: string | null;
+            /** @description Failed or pending attempts since the last success. */
+            sync_attempts: number;
+            /** Format: date-time */
+            last_attempt_at: string | null;
+            /** @example ensure: the Agent answered UNAVAILABLE: inbound busy */
+            last_error: string | null;
+            live_peers: number;
+            params: components["schemas"]["EngineParamList"];
+        };
+        VPNSettingsOverview: {
+            settings: components["schemas"]["VPNSettings"] | null;
+            engines: components["schemas"]["VPNEngineStatus"][];
+        };
+        VPNSettingsImpact: {
+            params: components["schemas"]["EngineParamList"];
+            /** @description The parameters equal the saved settings; saving them changes nothing. */
+            unchanged: boolean;
+            /** @description Managed engines whose values would change. */
+            affected_engines: number;
+            /** @description Live connections on those engines. */
+            affected_peers: number;
+            /** @description Customers who would be e-mailed. */
+            affected_users: number;
+        };
         NodeEngine: {
             /** @description `default` for an Agent with one engine. */
             engine_id: string;
@@ -5018,6 +5218,18 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The settings and the state of every engine. */
+        VPNSettingsOverview: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["VPNSettingsOverview"];
+                    meta?: components["schemas"]["Meta"];
+                };
             };
         };
         /** @description The request conflicts with the current state (`conflict`). */
@@ -8209,6 +8421,85 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    adminGetVPNSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["VPNSettingsOverview"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminSaveVPNSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    params: components["schemas"]["EngineParamList"];
+                    /**
+                     * Format: int64
+                     * @example 3
+                     */
+                    base_generation: number;
+                    /** @example 120 */
+                    confirm_affected_peers: number;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["VPNSettingsOverview"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminPreviewVPNSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    params: components["schemas"]["EngineParamList"];
+                };
+            };
+        };
+        responses: {
+            /** @description The canonical parameters and what they would affect. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["VPNSettingsImpact"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     adminListPeers: {

@@ -49,20 +49,24 @@ const (
 	MFADisabled           Template = "mfa_disabled"
 	NewSignIn             Template = "new_sign_in"
 	RefreshTokenReused    Template = "refresh_token_reused"
+	// VPNConfigurationChanged: the VPN settings changed (ADR-0035) and the
+	// customer's configurations stop working.
+	VPNConfigurationChanged Template = "vpn_configuration_changed"
 )
 
 // params lists the parameters each template accepts (all required).
 var params = map[Template][]string{
-	SubscriptionExpiring:  {"plan_name", "ends_at"},
-	PaymentReceipt:        {"invoice_number", "amount_minor", "currency", "plan_name", "ends_at"},
-	PaymentRefunded:       {"invoice_number", "amount_minor", "currency"},
-	CardRedeemed:          {"plan_name", "ends_at"},
-	BandwidthLimitReached: {"plan_name", "term_ends_at"},
-	PasswordChanged:       {"occurred_at"},
-	MFAEnabled:            {"occurred_at"},
-	MFADisabled:           {"occurred_at"},
-	NewSignIn:             {"occurred_at", "ip", "device"},
-	RefreshTokenReused:    {"occurred_at"},
+	SubscriptionExpiring:    {"plan_name", "ends_at"},
+	PaymentReceipt:          {"invoice_number", "amount_minor", "currency", "plan_name", "ends_at"},
+	PaymentRefunded:         {"invoice_number", "amount_minor", "currency"},
+	CardRedeemed:            {"plan_name", "ends_at"},
+	BandwidthLimitReached:   {"plan_name", "term_ends_at"},
+	PasswordChanged:         {"occurred_at"},
+	MFAEnabled:              {"occurred_at"},
+	MFADisabled:             {"occurred_at"},
+	NewSignIn:               {"occurred_at", "ip", "device"},
+	RefreshTokenReused:      {"occurred_at"},
+	VPNConfigurationChanged: {"occurred_at"},
 }
 
 // KindSend delivers one notification.

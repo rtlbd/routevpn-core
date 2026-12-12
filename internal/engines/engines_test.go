@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
@@ -484,5 +486,60 @@ func TestUnmanagedEnginesAreLeftAlone(t *testing.T) {
 	list, err := ListStatus(f.ctx, f.pool, nil)
 	if err != nil || len(list) != 1 || list[0].NodeName != "sg-1" {
 		t.Fatalf("list: %v %v", list, err)
+	}
+}
+
+// TestSavedSettingsReachTheEngine saves settings through the service and
+// lets the worker push them: the full path an administrator's change
+// takes, and the service's own permission checks.
+func TestSavedSettingsReachTheEngine(t *testing.T) {
+	f := newFixture(t, true)
+	f.engine("default", "10.70.0.0/24")
+	f.peerOn("default")
+	f.sync("default") // adopt the key
+	svc := NewService(f.pool, logger.Discard())
+	var admin uuid.UUID
+	if err := f.pool.QueryRow(f.ctx, `INSERT INTO users (email, password_hash) VALUES ('ops@example.com', '!') RETURNING id`).
+		Scan(&admin); err != nil {
+		t.Fatal(err)
+	}
+	reader := &authctx.Principal{UserID: admin, Permissions: []authctx.Permission{nodes.PermRead}}
+	writer := &authctx.Principal{UserID: admin, Permissions: []authctx.Permission{nodes.PermRead, nodes.PermWrite}}
+	var params []nodes.EngineParam
+	for k, v := range settingsParams {
+		params = append(params, nodes.EngineParam{Key: k, Value: v})
+	}
+
+	if _, err := svc.Overview(f.ctx, &authctx.Principal{}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("overview without nodes:read: %v", err)
+	}
+	if _, err := svc.Preview(f.ctx, &authctx.Principal{}, params); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("preview without nodes:read: %v", err)
+	}
+	if _, err := svc.Save(f.ctx, reader, SaveRequest{Params: params, ConfirmAffectedPeers: 1}); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("save without nodes:write: %v", err)
+	}
+	imp, err := svc.Preview(f.ctx, reader, params)
+	if err != nil || imp.Peers != 1 || imp.Users != 1 || imp.Engines != 1 || imp.Unchanged {
+		t.Fatalf("preview: %+v %v", imp, err)
+	}
+	if _, err := svc.Save(f.ctx, writer, SaveRequest{Params: params, ConfirmAffectedPeers: 2}); !errors.Is(err, ErrStaleImpact) {
+		t.Fatalf("stale count: %v", err)
+	}
+	o, err := svc.Save(f.ctx, writer, SaveRequest{Params: params, ConfirmAffectedPeers: 1})
+	if err != nil || o.Settings == nil || o.Settings.Generation != 1 {
+		t.Fatalf("save: %+v %v", o, err)
+	}
+	if e := f.status("default"); e.State != StatePending {
+		t.Fatalf("after save: %s", e.State)
+	}
+	// The job the save queued, run by the worker.
+	f.sync("default")
+	if e := f.status("default"); e.State != StateInSync || e.AppliedGeneration != 1 || f.agent.ensured != 1 {
+		t.Fatalf("after the sync: %+v", e)
+	}
+	// Now the engine runs these values: nothing is affected any more.
+	if imp, err := svc.Preview(f.ctx, reader, params); err != nil || !imp.Unchanged || imp.Peers != 0 {
+		t.Fatalf("preview after the sync: %+v %v", imp, err)
 	}
 }

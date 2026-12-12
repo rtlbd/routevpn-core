@@ -28,6 +28,8 @@
 -- Both CHECKs on existing tables are added NOT VALID (migration policy):
 -- every existing row already satisfies them (the old kinds are a subset;
 -- the new column is NULL), and new rows are checked at once.
+-- notifications.template gains vpn_configuration_changed: customers are
+-- told when the settings change and their configurations stop working.
 -- See docs/modules/engine-settings.md.
 
 -- +goose Up
@@ -41,6 +43,14 @@ ALTER TABLE vpn_node_status
     ADD COLUMN sealing_public_key bytea,
     ADD CONSTRAINT vpn_node_status_sealing_key_length CHECK (
         sealing_public_key IS NULL OR octet_length(sealing_public_key) = 32) NOT VALID;
+
+ALTER TABLE notifications
+    DROP CONSTRAINT notifications_template_valid,
+    ADD CONSTRAINT notifications_template_valid CHECK (template IN (
+        'subscription_expiring', 'payment_receipt', 'payment_refunded', 'card_redeemed',
+        'bandwidth_limit_reached', 'password_changed', 'mfa_enabled', 'mfa_disabled',
+        'new_sign_in', 'refresh_token_reused', 'vpn_configuration_changed'
+    )) NOT VALID;
 
 COMMENT ON COLUMN vpn_node_status.sealing_public_key IS
     'The Agent''s X25519 sealing public key from its last heartbeat (ADR-0035); NULL if not reported.';
@@ -113,6 +123,15 @@ DROP TABLE vpn_engine_settings;
 ALTER TABLE vpn_node_status
     DROP CONSTRAINT vpn_node_status_sealing_key_length,
     DROP COLUMN sealing_public_key;
+
+DELETE FROM notifications WHERE template = 'vpn_configuration_changed';
+ALTER TABLE notifications
+    DROP CONSTRAINT notifications_template_valid,
+    ADD CONSTRAINT notifications_template_valid CHECK (template IN (
+        'subscription_expiring', 'payment_receipt', 'payment_refunded', 'card_redeemed',
+        'bandwidth_limit_reached', 'password_changed', 'mfa_enabled', 'mfa_disabled',
+        'new_sign_in', 'refresh_token_reused'
+    )) NOT VALID;
 
 -- Commands of the new kinds are short-lived (pruned after a day); they are
 -- deleted so that the original CHECK holds again.

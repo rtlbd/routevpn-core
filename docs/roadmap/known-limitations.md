@@ -204,13 +204,18 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   official client yet. Changing them on an inbound invalidates every
   existing configuration of that inbound, and the Core does not warn about
   it. A Core older than this change refuses heartbeats with them.
-- **Core-managed engine settings and server keys (ADR-0035) are only half
-  done.** The worker side is in place: it adopts and seals server keys, the
-  HPKE transport, the `vpn.sync_engine` job, the scheduling gate, and the
-  sealing key in heartbeats. Still missing:
-  - the admin API and the dashboard page to save the settings, and the
-    customer email when they change. Until then no settings exist and
-    nothing is pushed;
+- **Core-managed engine settings and server keys (ADR-0035) are not
+  finished.** In place in the Core:
+  - the worker side: it adopts and seals server keys, the HPKE
+    transport, the `vpn.sync_engine` job, the scheduling gate, and the
+    sealing key in heartbeats;
+  - the admin API (`/api/v1/admin/vpn/settings`) and the customer e-mail.
+
+  Still missing:
+  - the dashboard page. Until then the settings can only be saved
+    through the API;
+  - a way to generate fresh random values. An administrator types them,
+    or copies a running engine's;
   - the Agent side, in `routevpn-agent`. No Agent advertises
     `engine_settings.v1` yet, so every engine is `unmanaged` and behaves as
     before.

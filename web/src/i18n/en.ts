@@ -287,6 +287,7 @@ const en = {
       mfa_disabled: "Two-factor authentication was turned off ({{occurred_at}}).",
       new_sign_in: "New sign-in from {{ip}} ({{device}}) on {{occurred_at}}.",
       refresh_token_reused: "A session was signed out because an old sign-in token was used again ({{occurred_at}}).",
+      vpn_configuration_changed: "The VPN connection settings changed ({{occurred_at}}). Import your devices' configurations again.",
     },
   },
   reseller: {

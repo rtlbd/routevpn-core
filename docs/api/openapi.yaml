@@ -2678,6 +2678,103 @@ paths:
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /api/v1/admin/vpn/settings:
+    get:
+      tags: [Admin]
+      operationId: adminGetVPNSettings
+      summary: VPN engine settings and the sync state of every engine
+      description: |
+        Permission: `nodes:read`. The AmneziaWG settings the Core pushes to
+        every managed engine (ADR-0035), `null` until an administrator saves
+        the first set, and the state of every reported engine of every
+        enrolled node. An engine is managed when its Agent advertises
+        `engine_settings.v1`; others are `unmanaged` and keep the values
+        they report.
+      responses:
+        "200": { $ref: "#/components/responses/VPNSettingsOverview" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+    put:
+      tags: [Admin]
+      operationId: adminSaveVPNSettings
+      summary: Save the VPN engine settings
+      description: |
+        Permission: `nodes:write`. Saves the settings every managed engine
+        runs and queues a sync of every managed engine in the same
+        transaction. The parameters are validated like reported ones: a full
+        set `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`; `I1`–`I5` and the
+        AmneziaWG 3.1 fields optional.
+
+        **Every live connection on a managed engine whose values change
+        stops working** once its engine applies the settings, and each
+        affected customer is sent an e-mail asking them to download their
+        configuration again. So the request must state:
+        - `base_generation`: the generation it was edited from (`0` when no
+          settings exist yet);
+        - `confirm_affected_peers`: the number of affected connections, as
+          `POST /admin/vpn/settings/preview` reported it.
+
+        Either one out of date: `409`. Saving the same values again changes
+        nothing (no new generation, no e-mail). Audited as
+        `admin.vpn_settings_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [params, base_generation, confirm_affected_peers]
+              properties:
+                params: { $ref: "#/components/schemas/EngineParamList" }
+                base_generation: { type: integer, format: int64, minimum: 0, examples: [3] }
+                confirm_affected_peers: { type: integer, minimum: 0, examples: [120] }
+      responses:
+        "200": { $ref: "#/components/responses/VPNSettingsOverview" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/vpn/settings/preview:
+    post:
+      tags: [Admin]
+      operationId: adminPreviewVPNSettings
+      summary: What saving these VPN engine settings would affect
+      description: |
+        Permission: `nodes:read`. Validates the parameters and counts the
+        live connections and customers on managed engines whose values
+        would change. Writes nothing. Pass `affected_peers` as
+        `confirm_affected_peers` when saving.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [params]
+              properties:
+                params: { $ref: "#/components/schemas/EngineParamList" }
+      responses:
+        "200":
+          description: The canonical parameters and what they would affect.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/VPNSettingsImpact" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
   /api/v1/admin/peers:
     get:
       tags: [Admin]
@@ -5472,7 +5569,7 @@ components:
       required: [id, template, channel, data, status, created_at, sent_at, read_at]
       properties:
         id: { type: string, format: uuid }
-        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused] }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused, vpn_configuration_changed] }
         channel: { type: string, enum: [email, push] }
         data:
           type: object
@@ -6431,6 +6528,83 @@ components:
             The command to run on the new server (root, Linux with systemd, amd64 or
             arm64): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
           examples: ["curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"]
+    EngineParam:
+      type: object
+      additionalProperties: false
+      required: [key, value]
+      properties:
+        key: { type: string, examples: [Jc] }
+        value: { type: string, examples: ["4"] }
+    EngineParamList:
+      type: array
+      maxItems: 32
+      description: |
+        AmneziaWG parameters as configuration-file keys and values (each key
+        once). Responses list them in configuration-file order and canonical
+        form.
+      examples: [[{ key: Jc, value: "4" }, { key: Jmin, value: "40" }, { key: Jmax, value: "70" }, { key: S1, value: "52" }, { key: S2, value: "88" }, { key: S3, value: "20" }, { key: S4, value: "12" }, { key: H1, value: "1418453081" }, { key: H2, value: "2063118270" }, { key: H3, value: "947662530" }, { key: H4, value: "1730015821" }]]
+      items: { $ref: "#/components/schemas/EngineParam" }
+    VPNSettings:
+      type: object
+      additionalProperties: false
+      required: [params, generation, updated_at, updated_by]
+      properties:
+        params: { $ref: "#/components/schemas/EngineParamList" }
+        generation: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [3] }
+        updated_at: { type: string, format: date-time }
+        updated_by: { type: [string, "null"], format: uuid, description: The administrator who saved them; null once that account is deleted. }
+    VPNEngineStatus:
+      type: object
+      additionalProperties: false
+      required: [node_id, node_name, engine_id, state, managed, connected, key_source, applied_generation, applied_at,
+        sync_attempts, last_attempt_at, last_error, live_peers, params]
+      properties:
+        node_id: { type: string, format: uuid }
+        node_name: { type: string, examples: [sg-1] }
+        engine_id: { type: string, examples: [default] }
+        state:
+          type: string
+          enum: [unmanaged, adopting, key_mismatch, pending, failed, in_sync]
+          description: |
+            `unmanaged`: the Agent lacks `engine_settings.v1`. `adopting`: the
+            Core does not hold the server key yet. `key_mismatch`: the engine
+            runs another key and no settings exist to push. `pending`: being
+            brought in line. `failed`: as pending, after repeated errors.
+            `in_sync`: runs the Core's key and settings. Engines in
+            `key_mismatch`, `pending` or `failed` get no new connections.
+        managed: { type: boolean, description: The Agent advertises `engine_settings.v1`. }
+        connected: { type: boolean, description: The node's Agent stream is open. }
+        key_source:
+          type: [string, "null"]
+          enum: [adopted, generated, null]
+          description: Where the Core's copy of the server key came from; null while none is held.
+        applied_generation: { type: integer, format: int64, minimum: 0, description: The settings generation the Agent last confirmed. }
+        applied_at: { type: [string, "null"], format: date-time }
+        sync_attempts: { type: integer, minimum: 0, description: Failed or pending attempts since the last success. }
+        last_attempt_at: { type: [string, "null"], format: date-time }
+        last_error: { type: [string, "null"], examples: ["ensure: the Agent answered UNAVAILABLE: inbound busy"] }
+        live_peers: { type: integer, minimum: 0 }
+        params: { $ref: "#/components/schemas/EngineParamList" }
+    VPNSettingsOverview:
+      type: object
+      additionalProperties: false
+      required: [settings, engines]
+      properties:
+        settings:
+          oneOf:
+            - { $ref: "#/components/schemas/VPNSettings" }
+            - { type: "null" }
+        engines: { type: array, items: { $ref: "#/components/schemas/VPNEngineStatus" } }
+    VPNSettingsImpact:
+      type: object
+      additionalProperties: false
+      required: [params, unchanged, affected_engines, affected_peers, affected_users]
+      properties:
+        params: { $ref: "#/components/schemas/EngineParamList" }
+        unchanged: { type: boolean, description: The parameters equal the saved settings; saving them changes nothing. }
+        affected_engines: { type: integer, minimum: 0, description: Managed engines whose values would change. }
+        affected_peers: { type: integer, minimum: 0, description: Live connections on those engines. }
+        affected_users: { type: integer, minimum: 0, description: Customers who would be e-mailed. }
     NodeEngine:
       type: object
       additionalProperties: false
@@ -6724,6 +6898,16 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    VPNSettingsOverview:
+      description: The settings and the state of every engine.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/VPNSettingsOverview" }
+              meta: { $ref: "#/components/schemas/Meta" }
     Conflict:
       description: The request conflicts with the current state (`conflict`).
       content:

@@ -144,8 +144,10 @@ Commands and their results pass through `agent_commands`
 
 - **Who and where.** `PUT /api/v1/admin/vpn/settings` (`nodes:write`)
   saves a new set:
-  - The request must name how many live connections it affects. The page
-    shows that number, and a stale number is refused (`409`).
+  - The request must name how many live connections it affects, as
+    `POST /api/v1/admin/vpn/settings/preview` counted them. The page
+    shows that number, and a stale number is refused (`409`), as is a
+    stale `base_generation`.
   - The change is audited.
 - **Customers are told.** Every customer whose live connection is on a
   managed engine receives an email. It says that their configuration

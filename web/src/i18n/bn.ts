@@ -289,6 +289,7 @@ const bn: Dict = {
       mfa_disabled: "টু-ফ্যাক্টর অথেনটিকেশন বন্ধ করা হয়েছে ({{occurred_at}})।",
       new_sign_in: "{{occurred_at}} তারিখে {{ip}} ({{device}}) থেকে নতুন সাইন-ইন হয়েছে।",
       refresh_token_reused: "একটি পুরোনো সাইন-ইন টোকেন আবার ব্যবহার করা হয়েছে, তাই একটি সেশন সাইন আউট করা হয়েছে ({{occurred_at}})।",
+      vpn_configuration_changed: "VPN সংযোগের সেটিংস বদলেছে ({{occurred_at}})। আপনার ডিভাইসগুলোর কনফিগারেশন আবার ইমপোর্ট করুন।",
     },
   },
   reseller: {

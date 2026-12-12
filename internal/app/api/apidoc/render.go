@@ -56,7 +56,7 @@ var adminPages = []struct {
 }{
 	{"admin-accounts.md", "Admin: accounts, roles and audit", "Staff management of accounts (including per-customer prices), roles and permissions, and the audit log.", []string{"users", "roles", "permissions", "audit-logs"}},
 	{"admin-plans-subscriptions.md", "Admin: plans and subscriptions", "The plan catalogue and every account's subscriptions.", []string{"plans", "subscriptions"}},
-	{"admin-nodes.md", "Admin: nodes", "The node fleet: adding, enrolling, engines and address pools, state changes, certificates, heartbeats, probes and decommissioning.", []string{"nodes"}},
+	{"admin-nodes.md", "Admin: nodes", "The node fleet: adding, enrolling, engines and address pools, the VPN engine settings every managed engine runs, state changes, certificates, heartbeats, probes and decommissioning.", []string{"nodes", "vpn"}},
 	{"admin-vpn.md", "Admin: devices, connections and sessions", "Fleet-wide views of devices, VPN connections (peers) and sessions.", []string{"devices", "peers", "vpn-sessions"}},
 	{"admin-billing.md", "Admin: payments, invoices and ledger", "Payments (including manual ones and their review), invoices and the money ledger.", []string{"payments", "invoices", "transactions"}},
 	{"admin-cards.md", "Admin: scratch cards", "Card batches (creation, two-person approval, export, PDF), single cards and card statistics.", []string{"card-batches", "cards", "card-stats"}},
