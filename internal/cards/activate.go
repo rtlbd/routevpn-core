@@ -47,6 +47,10 @@ type Activation struct {
 	// Rebound is true when the card signed in an account that existed
 	// already (after a reset, or by replacing the account's device).
 	Rebound bool
+	// Device and Subscription are nil when an existing card account whose
+	// term has ended signs in: no device is registered, and the account
+	// renews with a new card (POST /api/v1/cards/redeem) before it
+	// registers one.
 	// Replaced is the number of devices of the account that were revoked
 	// because the card signed in on this one.
 	Replaced int
@@ -131,7 +135,9 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	if err != nil {
 		return nil, err
 	}
-	s.devices.Counted("registered", 1)
+	if out.Device != nil {
+		s.devices.Counted("registered", 1)
+	}
 	s.devices.Counted("revoked", out.Replaced)
 	switch {
 	case out.Replaced > 0:
@@ -201,17 +207,12 @@ func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUI
 	if u.Kind != users.KindCard || u.Status != users.StatusActive {
 		return nil, ErrInvalidCard
 	}
-	// A term that ended after the reset gives ErrSubscriptionRequired here
-	// (documented: the customer activates a new card).
-	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
+	// A term that ended after the reset signs in without a device.
+	d, sub, err := s.deviceIfCurrent(ctx, tx, u.ID, dev)
 	if err != nil {
 		return nil, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE cards SET rebind_allowed_at = NULL WHERE id = $1`, cardID); err != nil {
-		return nil, err
-	}
-	sub, err := subscriptions.ActiveForUpdate(ctx, tx, u.ID)
-	if err != nil {
 		return nil, err
 	}
 	pair, err := s.sessions.StartSessionTx(ctx, tx, u.ID, SignInMethod)
@@ -219,7 +220,7 @@ func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUI
 		return nil, err
 	}
 	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.rebound").Target("card", cardID.String()).
-		With("device_id", d.ID.String())); err != nil {
+		With("device_id", deviceIDOf(d))); err != nil {
 		return nil, err
 	}
 	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true}, nil
@@ -253,13 +254,9 @@ func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uui
 	if _, err := s.sessions.RevokeSessionsTx(ctx, tx, u.ID, reasonCardSignIn); err != nil {
 		return nil, err
 	}
-	// A lapsed term gives ErrSubscriptionRequired here and nothing changes
-	// (the customer activates a new card, as after a reset).
-	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
-	if err != nil {
-		return nil, err
-	}
-	sub, err := subscriptions.ActiveForUpdate(ctx, tx, u.ID)
+	// A lapsed term signs in without a device: the customer renews with a
+	// new card, then registers this device.
+	d, sub, err := s.deviceIfCurrent(ctx, tx, u.ID, dev)
 	if err != nil {
 		return nil, err
 	}
@@ -268,10 +265,33 @@ func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uui
 		return nil, err
 	}
 	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.signed_in_again").Target("card", cardID.String()).
-		With("device_id", d.ID.String()).With("devices_revoked", n)); err != nil {
+		With("device_id", deviceIDOf(d)).With("devices_revoked", n)); err != nil {
 		return nil, err
 	}
 	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true, Replaced: n}, nil
+}
+
+// deviceIfCurrent registers dev on a card account whose term is current and
+// returns it with the subscription; with no current term it registers
+// nothing and returns nil for both (amendment of 2026-12-12).
+func (s *Service) deviceIfCurrent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, dev devices.Input) (*devices.Device, *subscriptions.Subscription, error) {
+	sub, err := subscriptions.ActiveForUpdate(ctx, tx, userID)
+	if err != nil || sub == nil {
+		return nil, nil, err
+	}
+	d, err := s.devices.RegisterTx(ctx, tx, userID, dev)
+	if err != nil {
+		return nil, nil, err
+	}
+	return d, sub, nil
+}
+
+// deviceIDOf is the audit value of a device that may not exist.
+func deviceIDOf(d *devices.Device) any {
+	if d == nil {
+		return nil
+	}
+	return d.ID.String()
 }
 
 // AccountCardHint returns the last four digits of the card that created a

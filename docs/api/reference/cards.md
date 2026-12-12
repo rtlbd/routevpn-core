@@ -36,8 +36,10 @@ without one to have the Core generate the key pair (ADR-0034).
   reinstall or on a new phone): the account's previous device is
   revoked and its sessions end, so it keeps one device. `200` with
   `rebound: true`. Limited to 5 per day per card (`429`). If the
-  account's term has ended this is `403 subscription_required`
-  and nothing changes.
+  account's term has ended, it is still signed in, but no device is
+  registered: `device` and `subscription` are `null`, and the app
+  renews with `POST /api/v1/cards/redeem` before it registers the
+  device (`POST /api/v1/devices`).
 - A card redeemed by an e-mail account is `409 card_in_use`: sign
   in to that account.
 
@@ -208,7 +210,7 @@ curl -sS -X POST "$API/api/v1/cards/activate" \
 | Status | When |
 |---|---|
 | `400 Bad Request` | Malformed request. |
-| `403 Forbidden` | `subscription_required`: a used card whose subscription has ended (activate a new card). |
+| `403 Forbidden` | `subscription_required`: no longer returned for a used card (its account signs in without a device); kept for compatibility. |
 | `409 Conflict` | `card_in_use`, `device_limit_reached`, or `conflict` for a public key already registered. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | `invalid_card`, or `validation_failed` for the device fields. |

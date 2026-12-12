@@ -156,7 +156,11 @@ The product owner approved these changes:
    was for the first activation. Limits: 5 sign-ins a day per card
    (`cards.signin.card`), on top of the activation limits. A card on an
    e-mail account stays `409 card_in_use`; one of a deleted or suspended
-   card account is `invalid_card`. Resets keep working as before.
+   card account is `invalid_card`. Resets keep working as before. If the
+   account's term has ended, the card still signs it in but registers no
+   device (`device` and `subscription` are `null`): the customer renews
+   with a new card and then registers the phone, instead of losing the
+   account (this also applies to a reset card).
 2. **A card account deletes itself with a card number.** It has no
    password, so `POST /api/v1/profile/delete` accepts `card_code`, the
    number of any card the account redeemed, instead (5 an hour per

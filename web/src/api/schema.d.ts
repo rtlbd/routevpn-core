@@ -2459,8 +2459,10 @@ export interface paths {
          *       reinstall or on a new phone): the account's previous device is
          *       revoked and its sessions end, so it keeps one device. `200` with
          *       `rebound: true`. Limited to 5 per day per card (`429`). If the
-         *       account's term has ended this is `403 subscription_required`
-         *       and nothing changes.
+         *       account's term has ended, it is still signed in, but no device is
+         *       registered: `device` and `subscription` are `null`, and the app
+         *       renews with `POST /api/v1/cards/redeem` before it registers the
+         *       device (`POST /api/v1/devices`).
          *     - A card redeemed by an e-mail account is `409 card_in_use`: sign
          *       in to that account.
          *
@@ -3814,8 +3816,10 @@ export interface components {
         CardActivationResponse: {
             data: {
                 tokens: components["schemas"]["TokenPair"];
-                device: components["schemas"]["Device"];
-                subscription: components["schemas"]["Subscription"];
+                /** @description The registered device; null when a card account whose term has ended signs in again (renew with `POST /api/v1/cards/redeem`, then register the device). */
+                device: components["schemas"]["Device"] | null;
+                /** @description The current subscription; null in the same case. */
+                subscription: components["schemas"]["Subscription"] | null;
                 /** @description True when the card signed in an existing card account on this device (after a reset */
                 rebound: boolean;
             };
@@ -4523,7 +4527,7 @@ export interface components {
             /** Format: date-time */
             revoked_at: string | null;
             /** @enum {string|null} */
-            revoked_reason: "user" | "admin" | "account_deleted" | "card_reset" | null;
+            revoked_reason: "user" | "admin" | "account_deleted" | "card_reset" | "card_signin" | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -9259,7 +9263,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description `subscription_required`: a used card whose subscription has ended (activate a new card). */
+            /** @description `subscription_required`: no longer returned for a used card (its account signs in without a device); kept for compatibility. */
             403: {
                 headers: {
                     [name: string]: unknown;

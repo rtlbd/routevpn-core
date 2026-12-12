@@ -131,8 +131,12 @@ Derived from the card, its batch and the subscription it started:
   | redeemed by a deleted or suspended card account | **422 `invalid_card`** |
   | anything else (unknown, bad check digit, pending, suspended or removed batch) | **422 `invalid_card`** |
 
-  A reset card whose account's subscription has ended answers `403
-  subscription_required`: the customer activates a new card.
+  A used card whose account's term has ended (after a reset or not) still
+  signs the account in, but registers no device: `device` and
+  `subscription` are `null`. The customer renews with another card
+  (`POST /api/v1/cards/redeem`) and then registers the phone (`POST
+  /api/v1/devices`), keeping the account. Before the amendment of
+  2026-12-12 this was `403 subscription_required`.
 - **Card accounts** (`users.kind = 'card'`) have no address (a placeholder
   in `.invalid`), no password and **one device at most**, whatever the
   plan's device limit. They receive no e-mail.
@@ -193,8 +197,8 @@ ADR-0031, amendment of 2026-12-12.
   registered and signed in, and `rebind_allowed_at` is cleared. Audited
   `cards.signed_in_again` (devices revoked, new device); metric event
   `signed_in_again`. Limited to 5 a day per card (`cards.signin.card`,
-  fails closed). A lapsed account gets `403 subscription_required` and
-  nothing changes.
+  fails closed). A lapsed account is signed in without a device (see the
+  table above); its previous device is still revoked.
 - **Profile.** `GET /api/v1/profile` gives `kind: card` and `card_last4`,
   the last four digits of the card that created the account.
 - **Deletion.** `POST /api/v1/profile/delete {card_code}`: the number of

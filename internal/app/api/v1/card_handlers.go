@@ -199,9 +199,11 @@ func decodeReason(r *http.Request) (string, error) {
 // --- customer ----------------------------------------------------------------------------
 
 type cardActivationView struct {
-	Tokens       tokenView        `json:"tokens"`
-	Device       deviceView       `json:"device"`
-	Subscription subscriptionView `json:"subscription"`
+	Tokens tokenView `json:"tokens"`
+	// Device and Subscription are null when a card account whose term
+	// has ended signs in again: it renews before it registers a device.
+	Device       *deviceView       `json:"device"`
+	Subscription *subscriptionView `json:"subscription"`
 	// Rebound is true when the card signed in an existing card account.
 	Rebound bool `json:"rebound"`
 }
@@ -242,9 +244,14 @@ func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
 	if a.Rebound {
 		status = http.StatusOK
 	}
-	v := cardActivationView{Tokens: newTokenView(a.Tokens, h.Now()), Device: newDeviceView(a.Device), Rebound: a.Rebound}
+	v := cardActivationView{Tokens: newTokenView(a.Tokens, h.Now()), Rebound: a.Rebound}
+	if a.Device != nil {
+		dv := newDeviceView(a.Device)
+		v.Device = &dv
+	}
 	if a.Subscription != nil {
-		v.Subscription = newSubscriptionView(a.Subscription)
+		sv := newSubscriptionView(a.Subscription)
+		v.Subscription = &sv
 	}
 	return writeData(w, r, status, v)
 }

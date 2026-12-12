@@ -3357,8 +3357,10 @@ paths:
           reinstall or on a new phone): the account's previous device is
           revoked and its sessions end, so it keeps one device. `200` with
           `rebound: true`. Limited to 5 per day per card (`429`). If the
-          account's term has ended this is `403 subscription_required`
-          and nothing changes.
+          account's term has ended, it is still signed in, but no device is
+          registered: `device` and `subscription` are `null`, and the app
+          renews with `POST /api/v1/cards/redeem` before it registers the
+          device (`POST /api/v1/devices`).
         - A card redeemed by an e-mail account is `409 card_in_use`: sign
           in to that account.
 
@@ -3393,7 +3395,7 @@ paths:
               schema: { $ref: "#/components/schemas/CardActivationResponse" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403":
-          description: "`subscription_required`: a used card whose subscription has ended (activate a new card)."
+          description: "`subscription_required`: no longer returned for a used card (its account signs in without a device); kept for compatibility."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -5681,8 +5683,16 @@ components:
           required: [tokens, device, subscription, rebound]
           properties:
             tokens: { $ref: "#/components/schemas/TokenPair" }
-            device: { $ref: "#/components/schemas/Device" }
-            subscription: { $ref: "#/components/schemas/Subscription" }
+            device:
+              description: The registered device; null when a card account whose term has ended signs in again (renew with `POST /api/v1/cards/redeem`, then register the device).
+              oneOf:
+                - { $ref: "#/components/schemas/Device" }
+                - { type: "null" }
+            subscription:
+              description: The current subscription; null in the same case.
+              oneOf:
+                - { $ref: "#/components/schemas/Subscription" }
+                - { type: "null" }
             rebound: { type: boolean, description: True when the card signed in an existing card account on this device (after a reset, or replacing its previous device). }
         meta: { $ref: "#/components/schemas/Meta" }
     Reseller:
@@ -6533,7 +6543,7 @@ components:
           examples: [true]
         last_seen_at: { type: [string, "null"], format: date-time, description: Not tracked yet (null until Phase 5 session telemetry). }
         revoked_at: { type: [string, "null"], format: date-time }
-        revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, card_reset, null] }
+        revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, card_reset, card_signin, null] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 

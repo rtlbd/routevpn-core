@@ -419,3 +419,26 @@ func TestDeleteCardAccountIsLimited(t *testing.T) {
 	}
 	s.expect(s.do("POST", "/api/v1/profile/delete", access, map[string]string{"card_code": numbers[0]}), 429, "rate_limited")
 }
+
+func TestCardSignInAgainAfterTheTermEnded(t *testing.T) {
+	s := newStack(t)
+	numbers := s.cardNumbers(2)
+	first := s.activate(numbers[0])
+	s.expect(first, 201, "")
+	if _, err := s.pool.Exec(context.Background(), `UPDATE subscriptions SET starts_at = now() - interval '40 days',
+		ends_at = now() - interval '1 minute' WHERE id = $1`, first.data()["subscription"].(map[string]any)["id"]); err != nil {
+		t.Fatal(err)
+	}
+	// Signed in on the new phone, without a device.
+	r := s.activate(numbers[0])
+	s.expect(r, 200, "")
+	if r.data()["rebound"] != true || r.data()["device"] != nil || r.data()["subscription"] != nil {
+		t.Fatalf("sign-in after the term: %s", r.raw)
+	}
+	access := accessOf(r)
+	s.expect(s.do("GET", "/api/v1/profile", accessOf(first), nil), 401, "unauthenticated")
+	// Renew, then register the phone.
+	s.expect(s.do("POST", "/api/v1/devices", access, map[string]string{"name": "Phone", "platform": "android", "public_key": wgKey(t)}), 403, "subscription_required")
+	s.expect(s.do("POST", "/api/v1/cards/redeem", access, map[string]string{"code": numbers[1]}), 200, "")
+	s.expect(s.do("POST", "/api/v1/devices", access, map[string]string{"name": "Phone", "platform": "android", "public_key": wgKey(t)}), 201, "")
+}

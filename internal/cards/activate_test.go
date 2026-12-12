@@ -758,16 +758,67 @@ func TestRebindAfterTheTermEnded(t *testing.T) {
 	if _, err := f.svc.AdminResetByID(context.Background(), f.boss, a.CardID, "new phone"); err != nil {
 		t.Fatal(err)
 	}
-	// The term ends before the card is activated on the new phone.
+	// The term ends before the card is activated on the new phone: the
+	// account signs in without a device (amendment of 2026-12-12).
 	f.lapse(a.Subscription.ID)
-	if _, err := f.svc.Activate(f.ctx(), numbers[0], device(t)); !errors.Is(err, devices.ErrSubscriptionRequired) {
-		t.Fatalf("rebind of a lapsed card: %v, want ErrSubscriptionRequired", err)
+	r, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil || !r.Rebound || r.Device != nil || r.Subscription != nil || r.UserID != a.UserID {
+		t.Fatalf("rebind of a lapsed card: %+v %v", r, err)
 	}
-	var active int
+	if n := f.activeDevices(a.UserID); n != 0 {
+		t.Fatalf("active devices %d", n)
+	}
+}
+
+// TestSignInAgainAfterTheTermEnded: a card account whose term ended signs
+// in on a new phone with its card, without a device; it renews with a new
+// card and then registers the phone.
+func TestSignInAgainAfterTheTermEnded(t *testing.T) {
+	f := newFixture(t)
+	_, numbers := f.batch(2)
+	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.lapse(a.Subscription.ID)
+	r, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Rebound || r.Device != nil || r.Subscription != nil || r.Replaced != 1 || r.UserID != a.UserID {
+		t.Fatalf("sign-in again after the term %+v", r)
+	}
+	// The old phone is out, and no device is active.
+	if _, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken); err == nil {
+		t.Fatal("the old phone's session survived")
+	}
+	if n := f.activeDevices(a.UserID); n != 0 {
+		t.Fatalf("active devices %d", n)
+	}
+	// Renew on the new phone, then register it.
+	p, err := f.auth.Authenticate(context.Background(), r.Tokens.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Redeem(f.ctx(), p, numbers[1]); err != nil {
+		t.Fatalf("renewal: %v", err)
+	}
+	if _, err := f.devices.Register(context.Background(), p, device(t)); err != nil {
+		t.Fatalf("device after renewal: %v", err)
+	}
+	if n := f.activeDevices(a.UserID); n != 1 {
+		t.Fatalf("active devices %d", n)
+	}
+}
+
+func (f *fixture) activeDevices(userID uuid.UUID) int {
+	f.t.Helper()
+	var n int
 	if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`,
-		a.UserID).Scan(&active); err != nil || active != 0 {
-		t.Fatalf("active devices %d %v", active, err)
+		userID).Scan(&n); err != nil {
+		f.t.Fatal(err)
 	}
+	return n
 }
 
 func TestActivatedCardsOfARemovedBatchStayListed(t *testing.T) {
