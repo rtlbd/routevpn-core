@@ -126,7 +126,7 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
 | `POST /profile/password` | 5 per 15 minutes | account |
 | `POST /profile/delete` | 5 per 15 minutes; with `card_code`, 5 per hour | account |
 | `POST /auth/identify` | 10 per minute, and 5 per minute | client IP, and e-mail address |
-| `POST /auth/verify-email/code`, `POST /auth/reset-password/code` | 20 per minute, and 10 wrong codes per hour (shared) | client IP, and e-mail address |
+| `POST /auth/verify-email/code`, `POST /auth/reset-password/code` | 20 per minute, and 10 requests per hour whatever their outcome (shared; a right code resets the count) | client IP, and e-mail address |
 | `POST /auth/resend-code` (`verify_email`) | 10 per hour, and 3 per 10 minutes | client IP, and e-mail address; `reset_password` uses the `forgot-password` limits |
 | `POST /cards/activate` (sign in again with a used card) | 5 per day | card |
 | `POST /profile/2fa/setup`, `/enable`, `/disable`, `/recovery-codes` | 10 per 15 minutes, **shared** by the four | account |
@@ -144,9 +144,14 @@ full path.
 | `POST /api/v1/auth/refresh` | none | 200 tokens |
 | `POST /api/v1/auth/logout` | bearer | 204 |
 | `POST /api/v1/auth/verify-email` | none | 204 |
+| `POST /api/v1/auth/verify-email/code` | none | 200 tokens, or 204 |
 | `POST /api/v1/auth/resend-verification` | bearer | 202 accepted message |
 | `POST /api/v1/auth/forgot-password` | none | 202 accepted message |
 | `POST /api/v1/auth/reset-password` | none | 204 |
+
+The other endpoints of the mobile app (`auth/identify`, `auth/email-code`,
+`auth/email-code/verify`, `auth/reset-password/code`, `auth/resend-code`)
+are in the generated reference: [reference/auth.md](reference/auth.md).
 
 #### `POST /api/v1/auth/register` — create an account
 
@@ -156,11 +161,16 @@ blank, no control characters, not one repeated character, not the e-mail
 address or its local part).
 
 Creates an account in `pending_verification` status with the `customer`
-role and e-mails a verification link (valid 24 hours). An unverified
-account can already sign in. The response is the same `202` when the
-address is already registered: the owner then gets an "account exists"
-notice (at most one per hour) instead, so this endpoint cannot be used to
-discover accounts.
+role and e-mails a verification link (valid 24 hours) and a six-digit code
+(valid 10 minutes). An unverified account can already sign in. The
+response is the same `202` when the address is already registered: the
+owner then gets an "account exists" notice (at most one per hour) instead,
+so this endpoint cannot be used to discover accounts.
+
+Registering an address does not prove it is yours. Until the address is
+confirmed, whoever confirms it **with a code** becomes the account's
+owner, and the password sent here stops working unless it is sent again
+with the code (`POST /api/v1/auth/verify-email/code`, below).
 
 Errors: 422 `validation_failed` (missing field, invalid address, password
 policy; `details[].field` is `email` or `password`), 429, 503.
@@ -201,7 +211,10 @@ base64url characters), `refresh_token_expires_at` (30 days by default,
 never later than the session's absolute expiry of 90 days), `session_id`.
 
 Errors: 401 `invalid_credentials` (unknown address, wrong password, deleted
-account and invited account without a password all look the same),
+account and an account without a password all look the same; an account
+has no password after an invitation that was not accepted yet, or after
+its address was confirmed with an e-mail code and no `password`; also
+when the password was replaced while the request was running),
 403 `account_suspended` (returned only when the password is correct),
 422, 429 (IP limit, or 5 failures for this address in 15 minutes), 503.
 
@@ -250,9 +263,10 @@ Success: 200 with the token pair **directly in `data`** (not under
 `data.tokens` as in login).
 
 Errors: 400 `invalid_token` (challenge unknown, expired, already used,
-invalidated after 5 wrong codes, or the account was suspended or deleted in
-the meantime: sign in again), 401 `invalid_mfa_code` (wrong code; the
-challenge stays usable until its attempt limit), 422, 429, 503.
+invalidated after 5 wrong codes, or in the meantime the account was
+suspended or deleted or its password was changed, reset or removed: sign
+in again), 401 `invalid_mfa_code` (wrong code; the challenge stays usable
+until its attempt limit), 422, 429, 503.
 
 ```http
 POST /api/v1/auth/mfa/verify HTTP/1.1
@@ -319,15 +333,92 @@ refresh token stops working too. Success: 204. Errors: 401
 #### `POST /api/v1/auth/verify-email` — confirm an e-mail address
 
 Auth: none. Body: `token` (required, from the e-mailed link). A
-`pending_verification` account becomes `active`. Success: 204. Errors:
-400 `invalid_token` (unknown, expired after 24 hours, already used), 422,
-429, 503.
+`pending_verification` account becomes `active`. The link confirms the
+address and nothing else: nobody is signed in, and the password and the
+open sessions stay as they are. The code of the same e-mail stops working.
+Success: 204. Errors: 400 `invalid_token` (unknown, expired after 24
+hours, already used, or the address was confirmed with a code in the
+meantime), 422, 429, 503.
+
+#### `POST /api/v1/auth/verify-email/code` — confirm an address with a code, and own the account
+
+Auth: none. Body: `email` (required), `code` (required, the six digits
+from the verification e-mail), `password` (optional, password policy as
+for register).
+
+For the mobile app, where a link cannot reach the screen that asked for
+it. A code shows that the caller can read the mailbox, and nothing about
+who registered the account. So whoever confirms an address with a code
+becomes the account's owner (ADR-0031, amendment of 2026-12-13):
+
+- the password becomes `password`, or is **removed** when the field is
+  left out (the account then has none until one is set with
+  `POST /api/v1/auth/forgot-password`). The address is told by e-mail
+  when a password was removed, and when it was replaced by a different
+  one (the "password was changed" e-mail of a reset); sending the password
+  the account already has sends nothing;
+- every session opened before ends;
+- a two-factor setup, sign-ins waiting for a second factor and the link of
+  the same e-mail stop working.
+
+**A client that wants the user to keep the password typed at registration
+sends it again as `password`.**
+
+Success: 200 with the token pair directly in `data` (as `mfa/verify`) when
+the account may sign in with an e-mail code, which is every account
+without role permissions; 204 for an account that holds permissions (it
+signs in with its password).
+
+A code is valid 10 minutes, allows 5 attempts and works once; a new
+e-mail (`POST /api/v1/auth/resend-code`, or `POST
+/api/v1/auth/resend-verification` for a signed-in account) replaces it.
+Registering the address again does not: it only sends the "account
+exists" notice.
+It is accepted only while the address is not confirmed.
+
+Errors: 401 `invalid_login_code` (wrong, expired, used, replaced or out of
+attempts; an address without an e-mail account; or an address that is
+confirmed already, in which case a code that was still valid is used up),
+422 `validation_failed` (missing field; `password` rejected by the policy,
+`null` or not a string: `details[].field` is `password`; a rejected
+password uses none of the code's five attempts and leaves the code valid,
+but counts towards the address's ten requests an hour), 429 (also after
+ten requests an hour for the address to either code endpoint, whatever
+their outcome; only a right code resets the count), 503.
+
+```http
+POST /api/v1/auth/verify-email/code HTTP/1.1
+Host: api.routevpn.example
+Content-Type: application/json
+
+{"email":"alice@example.com","code":"493817","password":"correct horse battery staple"}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"token_type":"Bearer","access_token":"eyJhbGciOiJFZERTQSIs...","expires_in":900,"access_token_expires_at":"2026-12-13T10:16:00Z","refresh_token":"<43 base64url chars>","refresh_token_expires_at":"2027-01-12T10:01:00.207114Z","session_id":"0193b7f1-08d2-7a3e-8c41-5d6e7f8a9b0c"},"meta":{"request_id":"2b4d6f8a0c1e3f5a7b9d1e2f4a6b8c0d"}}
+```
+
+The same code once the address is confirmed:
+
+```http
+HTTP/1.1 401 Unauthorized
+Content-Type: application/json; charset=utf-8
+
+{"error":{"code":"invalid_login_code","message":"the code is invalid or expired; ask for a new one","request_id":"7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b"}}
+```
 
 #### `POST /api/v1/auth/resend-verification` — send a new verification e-mail
 
-Auth: bearer. No body. Invalidates the previous link. Does nothing (still
-202) for a verified account. Success: 202 with the accepted message (as
-register). Errors: 401 `unauthenticated`, 429, 503.
+Auth: bearer. No body. Invalidates the previous link and code. Does
+nothing (still 202) for a verified account. The e-mail goes to the
+account's address, whoever is signed in: confirming with its code makes
+the person who reads the mailbox the account's owner (see above).
+Success: 202 with the accepted message (as register). Errors: 401
+`unauthenticated`, 429, 503.
 
 #### `POST /api/v1/auth/forgot-password` — request a password reset e-mail
 
@@ -342,7 +433,8 @@ field), 429, 503.
 Auth: none. Body: `token` (required, from a reset link or an admin
 invitation, valid 72 hours), `new_password` (required, password policy).
 Sets the password, confirms the e-mail address, signs out every session of
-the account and clears the login failure counter. A password rejected by
+the account, ends sign-ins that were waiting for a second factor, and
+clears the login failure counter. A password rejected by
 the policy returns 422 and does not consume the token. Success: 204.
 Errors: 400 `invalid_token`, 422, 429, 503.
 
@@ -410,10 +502,13 @@ GET). Errors: 401, 422 (invalid value, `null` locale or timezone).
 #### `POST /api/v1/profile/password` — change the password
 
 Body: `current_password`, `new_password` (both required). Signs out every
-other session; the current one stays valid. Success: 204. Errors: 401
-`invalid_credentials` (wrong `current_password`; the access token is still
-valid), 401 `unauthenticated`, 422 (policy, or `new_password` equal to the
-current one), 429, 503.
+other session and ends sign-ins that were waiting for a second factor; the
+current session stays valid. Success: 204. Errors: 401
+`invalid_credentials` (wrong `current_password`, or the password was
+replaced by a reset or an e-mail code while the request was running; the
+access token is still valid in the first case), 401 `unauthenticated`
+(also when the session ended while the request was running), 422 (policy,
+or `new_password` equal to the current one), 429, 503.
 
 #### `POST /api/v1/profile/delete` — delete the caller's account
 

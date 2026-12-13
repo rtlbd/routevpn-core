@@ -7,7 +7,8 @@ business state and decides what every VPN node should be doing:
 
 - users, roles and permissions
 - plans and subscriptions
-- devices, and the client-generated public keys that belong to them
+- devices and their keys: always the public key, and the sealed private key
+  when the Core generated the pair
 - the VPN node fleet: identity, health, capacity
 - IP address allocation
 - peer provisioning and reconciliation
@@ -39,7 +40,7 @@ flowchart LR
 | Principle | Consequence |
 |---|---|
 | PostgreSQL is the single source of truth | Valkey holds only data that can be lost. 3x-ui's database is a node-local runtime cache, never business data. |
-| Client keys never leave the client | The Core stores and distributes only public keys. |
+| A key a device brings never leaves it | The Core then holds only the public key. When no key is sent (the dashboard never sends one), the Core generates the pair and keeps the private key sealed, so its owner can show the configuration again ([ADR-0034](architecture/architecture-decisions/0034-core-held-device-keys.md)). |
 | Asynchronous, idempotent provisioning | Every node operation is a durable job with explicit state transitions. Retries are safe. |
 | Telemetry, not assumptions | A peer counts as connected only when the engine reports a handshake. |
 | Engine independence | Domain logic depends on a `VPNEngine` interface, not on 3x-ui. |

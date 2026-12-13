@@ -387,11 +387,94 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   development compose stack. In production the override trusts only the
   edge network's fixed subnet (`EDGE_SUBNET`, Nginx and the API), and the
   API refuses ranges wider than /24 (IPv4) or /64 (IPv6).
-- **Pre-registration.** Anyone can register an address they do not own.
-  The account cannot enrol 2FA until verified, and a reset by the owner
-  removes anything set up before verification. But if the owner clicks the
-  verification link in an e-mail they did not ask for, the registrant
-  still knows the password. The e-mail says to ignore it.
+- **Pre-registration.** Anyone can register an address they do not own,
+  with a password of their choice, and can sign in before the address is
+  confirmed. What protects the owner (threat model T58):
+  - the unconfirmed account cannot enrol 2FA, and cannot hold a
+    subscription, a device or a VPN connection;
+  - confirming the address **with a code** (`auth/verify-email/code`, or
+    `auth/email-code/verify`) makes whoever enters the code the owner: the
+    registrant's password, sessions and anything else set up before are
+    removed (ADR-0031, amendment of 2026-12-13);
+  - a password reset by the owner does the same for an unconfirmed
+    account.
+
+  What remains is the **link** of the verification e-mail, which confirms
+  the address and changes nothing else, because the dashboard registers
+  with a password and confirms with the link (accepted risk A20):
+  - every verification e-mail for the address carries the link: the one
+    sent at registration, the one `resend-verification` sends, and the
+    one `resend-code` sends when the owner asks the app for a new code.
+    The link's page confirms as soon as it loads, without a click, so
+    anything that opens the link in a browser confirms the address. If
+    the owner opens it, the account is confirmed and the registrant still
+    knows its password and keeps any open session;
+  - the registrant can keep a live "Confirm" e-mail in the owner's mailbox
+    with `resend-verification` (3 an hour), and anyone, without the
+    mailbox, can make `verify-email/code` and `reset-password/code` answer
+    `429` for the address with ten requests an hour (the per-address
+    counter is hit before anything is checked). That pushes the owner
+    towards the link;
+  - the e-mail says this (since 2026-12-13): the code comes first, the link
+    second; the link is for someone who registered the account
+    themselves, for example on the website, and keeps the password chosen
+    by the person who registered it; a reader who did not register the
+    account is told not to open the link and to use the code or "Forgot
+    password" (whose page the e-mail gives), with which a password someone
+    else chose stops working. A reader who follows the link anyway is not
+    protected;
+  - the registrant can then enrol an authenticator, since the address is
+    confirmed. A password reset by the owner signs the registrant out but
+    keeps that authenticator: the owner cannot sign in until staff remove
+    it. There is no endpoint for that; a database operator deletes the
+    account's `user_totp` and `user_recovery_codes` rows, or an
+    administrator deletes the account so that the address can register
+    again;
+  - a sign-in code used after such a link only signs the owner in: the
+    account is confirmed, so nothing is removed and the registrant's
+    password keeps working until the owner resets it. (No code is sent
+    once the account has a second factor.)
+  - the link also confirms the address of a **suspended** account that was
+    never confirmed (a code does not: the account is not claimable). This
+    is unchanged; after staff reactivate the account, it is active with
+    the registrant's password.
+
+  Not built: a link page that asks for the password (a match confirms,
+  anything else claims the account as a code does), a staff action that
+  removes an account's second factor, and an e-mail with the code only for
+  `resend-code` (it needs a new job kind, because job payloads are decoded
+  strictly and an older worker would fail on a new field).
+
+  Accounts that a code confirmed before 2026-12-13 kept their password;
+  they are not repaired in code. ADR-0031 gives the audit-log query that
+  lists them.
+- **An account confirmed in the Android app has no password afterwards.**
+  The app registers with a password and then confirms with the code, but
+  does not send the password again with the code, so the claim removes it
+  (the account's owner is whoever reads the mailbox, and the Core cannot
+  know that this is the person who typed the password). The user is
+  signed in, gets an e-mail that says the password was removed, and
+  signs in later with an e-mail code or sets a password with "Forgot
+  password". This affects the released app (v1.0.7 to v1.1.0, the latest
+  on 2026-12-13) and ends when the app sends `password` with the code
+  (follow-up in `routevpn-android`).
+- **A reused refresh token can collide with a credential change.**
+  `refresh` locks the token and its session before it needs the account's
+  row (for the "session revoked" notice), while these lock the account's
+  row first and then revoke sessions: a claim, a password reset, a
+  password change, turning 2FA on or off, self-deletion, a suspension or
+  deletion by staff, and for card accounts a card sign-in on a new device
+  and a card reset. If a reused refresh token is presented at the very
+  moment one of them runs, PostgreSQL ends one of the two transactions
+  (deadlock) and that request answers `500`. Nothing is left half done,
+  but a claim with a verification code (`auth/verify-email/code`) that
+  loses has already used up its code: the owner asks for a new one. This
+  existed before codes could claim an account for all of them except the
+  claim itself and turning 2FA off, which takes the account's row first
+  since 2026-12-13.
+  Not built:
+  `refresh` taking a key-share lock on the account's row before the token
+  when the token was already used.
 - Small timing differences remain on `forgot-password` and on registration of
   an existing address (threat model A4).
 - Since Phase 6, password changes and resets and turning 2FA on or off are

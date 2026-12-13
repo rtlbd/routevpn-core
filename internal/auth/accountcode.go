@@ -27,6 +27,10 @@ import (
 // As with the links, the worker generates the code when it sends the
 // e-mail and only a hash is stored. A wrong code, an unknown address and an
 // account that cannot use the code all give the same answer.
+//
+// A verification code confirms an address that nobody has confirmed yet,
+// and whoever enters it becomes the account's owner (claim.go, amendment of
+// 2026-12-13). For a confirmed address it is refused like a wrong code.
 
 // Purposes of account codes (account_email_codes.purpose).
 const (
@@ -110,6 +114,17 @@ func useAccountCode(ctx context.Context, tx pgx.Tx, userID uuid.UUID, purpose, c
 	return err == nil, err
 }
 
+// consumeAccountCodes ends an account's unused code for a purpose (there is
+// at most one) and reports how many it ended.
+func consumeAccountCodes(ctx context.Context, tx pgx.Tx, userID uuid.UUID, purpose string) (int64, error) {
+	tag, err := tx.Exec(ctx, `UPDATE account_email_codes SET consumed_at = now()
+		WHERE user_id = $1 AND purpose = $2 AND consumed_at IS NULL`, userID, purpose)
+	if err != nil {
+		return 0, fmt.Errorf("auth: consume account codes: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
 // codeCheck applies the limits shared by the code endpoints and returns
 // the normalised address and the failure-counter key. A malformed address
 // or code is a wrong code, so the answer never depends on the address.
@@ -152,18 +167,33 @@ func codeAccountFor(ctx context.Context, tx pgx.Tx, email string) (*users.User, 
 }
 
 // VerifyEmailCode confirms an address with the code from the verification
-// e-mail. It also signs in, as a code sign-in does, when the account may
-// sign in with a code (no permission, no second factor); otherwise it
-// returns nil tokens and the account signs in with its password.
-func (s *Service) VerifyEmailCode(ctx context.Context, email, code string) (*TokenPair, error) {
+// e-mail and makes the caller the account's owner (claim.go): the code shows
+// who reads the mailbox, not who registered the account. password, when not
+// nil, becomes the account's password; without it the account has none. A
+// code is accepted only for an account whose address is not confirmed yet.
+//
+// It also signs in, as a code sign-in does, when the account may then sign
+// in with a code (it holds no permission); otherwise it returns nil tokens
+// and the account signs in with its password.
+func (s *Service) VerifyEmailCode(ctx context.Context, email, code string, password *string) (*TokenPair, error) {
 	const op = "verify_email_code"
 	norm, key, err := s.codeCheck(ctx, op, email, code)
 	if err != nil {
 		return nil, err
 	}
+	// The policy needs no account, so checking it first reveals nothing. A
+	// rejected password uses none of the code's attempts and leaves the code
+	// valid, but the request was counted for the address by codeCheck, like
+	// every request to the code endpoints.
+	if password != nil {
+		if err := validateNewPassword(*password, norm, "password"); err != nil {
+			return nil, err
+		}
+	}
+	// The code first, then the (expensive) hashes: wrong codes cost nothing.
 	var (
-		pair    *TokenPair
-		userID  uuid.UUID
+		uid     uuid.UUID
+		had     string // the account's password hash when the code was checked
 		outcome error
 	)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -175,31 +205,28 @@ func (s *Service) VerifyEmailCode(ctx context.Context, email, code string) (*Tok
 			outcome = ErrInvalidEmailCode
 			return nil
 		}
+		failed := audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.email_code_failed"}.
+			Target("user", u.ID.String()).With("purpose", CodePurposeVerifyEmail)
+		if !claimable(u) {
+			// Confirmed already (by the link, a reset or an earlier code):
+			// the owner is known, and a verification code has nothing left
+			// to prove. One that is still live is used up.
+			outcome = ErrInvalidEmailCode
+			if _, err := consumeAccountCodes(ctx, tx, u.ID, CodePurposeVerifyEmail); err != nil {
+				return err
+			}
+			return audit.Record(ctx, tx, failed.With("reason", "already_verified"))
+		}
 		ok, err := useAccountCode(ctx, tx, u.ID, CodePurposeVerifyEmail, code)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			outcome = ErrInvalidEmailCode
-			return audit.Record(ctx, tx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.email_code_failed"}.
-				Target("user", u.ID.String()).With("purpose", CodePurposeVerifyEmail))
+			return audit.Record(ctx, tx, failed)
 		}
-		if !u.EmailVerified() {
-			if err := users.MarkEmailVerified(ctx, tx, u.ID); err != nil {
-				return err
-			}
-			if err := audit.Record(ctx, tx, audit.User(u.ID, "auth.email_verified").Target("user", u.ID.String()).
-				With("method", "code")); err != nil {
-				return err
-			}
-		}
-		eligible, err := codeEligible(ctx, tx, u)
-		if err != nil || !eligible {
-			return err
-		}
-		userID = u.ID
-		pair, err = s.startSession(ctx, tx, u.ID, SignInMethodEmailCode)
-		return err
+		uid, had = u.ID, u.PasswordHash
+		return nil
 	})
 	if err != nil {
 		return nil, err
@@ -209,15 +236,80 @@ func (s *Service) VerifyEmailCode(ctx context.Context, email, code string) (*Tok
 		return nil, outcome
 	}
 	s.resetCodeFailures(ctx, key)
+	next := newPassword{hash: users.NoPassword}
+	if password != nil {
+		// Is it the password the account has? Then the claim replaces nothing
+		// and the address needs no notice (claim). A check that fails, also
+		// because the stored hash is unusable, means a different password.
+		if had != users.NoPassword {
+			if ok, _, verr := s.hasher.Verify(ctx, had, *password); verr == nil && ok {
+				next.sameAs = had
+			}
+		}
+		if next.hash, err = s.hasher.Hash(ctx, *password); err != nil {
+			return nil, err
+		}
+	}
+	pair, err := s.claimByCode(ctx, uid, next)
+	if errors.Is(err, ErrInvalidEmailCode) {
+		s.observe(op, "failed")
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
 	if pair == nil {
 		s.observe(op, "verified")
 		return nil, nil
 	}
-	if err := s.issueAccess(pair, userID); err != nil {
+	if err := s.issueAccess(pair, uid); err != nil {
 		return nil, err
 	}
 	s.observe(op, "signed_in")
 	return pair, nil
+}
+
+// claimByCode is the second transaction of VerifyEmailCode, for the account
+// whose code was found right in the first: it claims the account and, when
+// the account may sign in with a code, starts a session (the caller signs
+// the access token). next is the password the account gets.
+//
+// The account is locked again and must still be claimable: it may have been
+// confirmed, suspended or deleted since the code was checked, and then the
+// answer is the one for a wrong code and nothing changes.
+func (s *Service) claimByCode(ctx context.Context, uid uuid.UUID, next newPassword) (*TokenPair, error) {
+	var (
+		pair    *TokenPair
+		outcome error
+	)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		locked, err := users.GetByIDForUpdate(ctx, tx, uid)
+		if errors.Is(err, users.ErrNotFound) {
+			outcome = ErrInvalidEmailCode
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !claimable(locked) {
+			outcome = ErrInvalidEmailCode
+			return nil
+		}
+		if err := s.claim(ctx, tx, locked, next, "code"); err != nil {
+			return err
+		}
+		// After the claim: a second factor is gone, a permission is not.
+		eligible, err := codeEligible(ctx, tx, locked)
+		if err != nil || !eligible {
+			return err
+		}
+		pair, err = s.startSession(ctx, tx, uid, SignInMethodEmailCode)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return pair, outcome
 }
 
 // ResetPasswordCode sets a new password with the code from the reset

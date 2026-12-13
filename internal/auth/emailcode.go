@@ -25,7 +25,9 @@ import (
 // E-mail sign-in codes (ADR-0031). A customer enters an address, receives a
 // six-digit code and enters it: no password. An address without an
 // account gets one when its code is verified, so the same two steps sign
-// up and sign in.
+// up and sign in. An account that someone registered with a password and
+// nobody confirmed belongs, from then on, to whoever enters the code
+// (claim.go): the code shows who reads the mailbox, not who registered.
 //
 // Accounts that hold any permission, or that use two-factor
 // authentication, keep signing in with their password: a code sent to
@@ -170,7 +172,13 @@ func (m *Mailer) sendLoginCode(ctx context.Context, job *queue.Job) error {
 }
 
 // VerifyLoginCode signs in with an e-mail code. An address without an
-// account gets a new customer account, verified by the code itself.
+// account gets a new customer account, verified by the code itself; an
+// account that was registered and never confirmed is claimed (claim.go).
+//
+// The code row is locked before the users row, unlike the other credential
+// transactions: a sign-in code belongs to an address, which may have no
+// account yet. No transaction takes a users row and then an
+// email_login_codes row, so the two orders cannot wait for each other.
 func (s *Service) VerifyLoginCode(ctx context.Context, email, code string) (*TokenPair, error) {
 	if err := s.hit(ctx, ruleCodeVerifyIP, ipKey(ctx)); err != nil {
 		s.observe("login_code_verify", "rate_limited")
@@ -272,7 +280,8 @@ func createInSavepoint(ctx context.Context, tx pgx.Tx, email string) (*users.Use
 
 // codeAccount returns the account a verified code signs in to, creating
 // it for a new address, or nil when the account may not use codes (it
-// became privileged or was suspended after the code was sent).
+// became privileged or was suspended after the code was sent). An account
+// whose address nobody had confirmed is claimed for the caller.
 func (s *Service) codeAccount(ctx context.Context, tx pgx.Tx, email string) (*users.User, error) {
 	u, err := users.GetByEmail(ctx, tx, email)
 	if errors.Is(err, users.ErrNotFound) {
@@ -300,13 +309,12 @@ func (s *Service) codeAccount(ctx context.Context, tx pgx.Tx, email string) (*us
 	if err != nil || !ok {
 		return nil, err
 	}
-	// The code proves the address.
-	if !u.EmailVerified() {
-		if err := users.MarkEmailVerified(ctx, tx, u.ID); err != nil {
-			return nil, err
-		}
-		if err := audit.Record(ctx, tx, audit.User(u.ID, "auth.email_verified").Target("user", u.ID.String()).
-			With("method", SignInMethodEmailCode)); err != nil {
+	// The code proves the address, and nothing about who set the account
+	// up: an account that nobody has confirmed yet now belongs to the
+	// caller (claim.go). Its password, if someone registered it with one,
+	// is removed. A confirmed account is only signed in.
+	if claimable(u) {
+		if err := s.claim(ctx, tx, u, newPassword{hash: users.NoPassword}, SignInMethodEmailCode); err != nil {
 			return nil, err
 		}
 	}

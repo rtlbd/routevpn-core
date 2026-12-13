@@ -73,6 +73,13 @@ func (m *memLimiter) Reset(_ context.Context, r ratelimit.Rule, key string) erro
 
 func (m *memLimiter) setFail(v bool) { m.mu.Lock(); m.fail = v; m.mu.Unlock() }
 
+// count returns how often key was counted under r since its last reset.
+func (m *memLimiter) count(r ratelimit.Rule, key string) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.counts[r.Name+"|"+key]
+}
+
 type fakeSender struct {
 	mu   sync.Mutex
 	msgs []mail.Message
@@ -171,10 +178,11 @@ func (e *env) deliver() []mail.Message {
 	}
 	rows.Close()
 	handlers := map[string]queue.HandlerFunc{
-		KindSendVerificationEmail:   e.mailer.sendVerification,
-		KindSendResetEmail:          e.mailer.sendReset,
-		KindSendAccountExistsNotice: e.mailer.sendAccountExists,
-		KindSendLoginCode:           e.mailer.sendLoginCode,
+		KindSendVerificationEmail:     e.mailer.sendVerification,
+		KindSendResetEmail:            e.mailer.sendReset,
+		KindSendAccountExistsNotice:   e.mailer.sendAccountExists,
+		KindSendLoginCode:             e.mailer.sendLoginCode,
+		KindSendPasswordRemovedNotice: e.mailer.sendPasswordRemoved,
 	}
 	for _, j := range jobs {
 		if j.Kind == notifications.KindSend {

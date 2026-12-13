@@ -4,9 +4,12 @@ import (
 	"context"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/mail"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
@@ -216,9 +219,13 @@ func TestVerifyEmailCodeAttemptsAndReplacement(t *testing.T) {
 	m := s.sender.waitFor(t, email, "Confirm")
 	newCode := codeOf(t, m)
 	s.expect(s.do("POST", "/api/v1/auth/verify-email", "", map[string]string{"token": tokenOf(t, m)}), 204, "")
-	// Verified by the link: the code is not needed any more, but still
-	// works once (it signs in).
-	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": newCode}), 200, "")
+	// Confirmed by the link: the code of the same e-mail has nothing left
+	// to confirm and is refused like a wrong one, with or without a
+	// password. The link changed no credential: the password still works.
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": newCode}), 401, "invalid_login_code")
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": newCode, "password": "another passphrase entirely"}), 401, "invalid_login_code")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}), 200, "")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": "another passphrase entirely"}), 401, "invalid_credentials")
 
 	// Resend for a verified or unknown address: 202, no e-mail.
 	s.expect(s.do("POST", "/api/v1/auth/resend-code", "", map[string]string{"email": s.email("ghost"), "purpose": "verify_email"}), 202, "")
@@ -250,13 +257,373 @@ func TestVerifyEmailCodePrivilegedAccount(t *testing.T) {
 	if err := (admin.Repository{}).GrantRole(ctx, s.pool, u.ID, admin.RoleSupport, nil); err != nil {
 		t.Fatal(err)
 	}
+	early := s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw})
+	s.expect(early, 200, "")
 	// Verified, but no tokens: an account with permissions signs in with
-	// its password (and its second factor).
+	// its password (and its second factor). It is claimed like any other:
+	// without a password in the request it has none afterwards, and the
+	// session opened before is over.
 	r := s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": code})
 	s.expect(r, 204, "")
-	if u, err = users.GetByEmail(ctx, s.pool, email); err != nil || !u.EmailVerified() {
-		t.Fatalf("not verified: %v", err)
+	if u, err = users.GetByEmail(ctx, s.pool, email); err != nil || !u.EmailVerified() || u.PasswordHash != users.NoPassword {
+		t.Fatalf("not verified, or the password was kept: %v", err)
 	}
+	s.expect(s.do("GET", "/api/v1/profile", accessOf(early), nil), 401, "unauthenticated")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}), 401, "invalid_credentials")
+	s.sender.waitFor(t, email, "password was removed")
+
+	// With a password in the request, that is the password to sign in with.
+	second := s.email("vstaff2")
+	s.expect(s.do("POST", "/api/v1/auth/register", "", map[string]string{"email": second, "password": pw}), 202, "")
+	code = codeOf(t, s.sender.waitFor(t, second, "Confirm"))
+	if u, err = users.GetByEmail(ctx, s.pool, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := (admin.Repository{}).GrantRole(ctx, s.pool, u.ID, admin.RoleSupport, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": second, "code": code, "password": ownersPW}), 204, "")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": second, "password": ownersPW}), 200, "")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": second, "password": pw}), 401, "invalid_credentials")
+}
+
+// SEC-1 (ADR-0031, amendment of 2026-12-13): an account registered by
+// someone else must not stay usable by that person after the owner of the
+// address confirms it with a code. A is the person who registered the
+// address, O the one who reads its mailbox.
+
+const ownersPW = "the owner's own passphrase"
+
+// pendingAccount registers email with pw and returns the verification
+// e-mail (link and code); nobody has confirmed the address.
+func (s *stack) pendingAccount(email string) mail.Message {
+	s.t.Helper()
+	s.expect(s.do("POST", "/api/v1/auth/register", "", map[string]string{"email": email, "password": pw}), 202, "")
+	return s.sender.waitFor(s.t, email, "Confirm")
+}
+
+// passwordSignIn signs in with a password and returns the access and
+// refresh tokens.
+func (s *stack) passwordSignIn(email, password string) (access, refresh string) {
+	s.t.Helper()
+	r := s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": password})
+	s.expect(r, 200, "")
+	tok := r.data()["tokens"].(map[string]any)
+	return tok["access_token"].(string), tok["refresh_token"].(string)
+}
+
+func (s *stack) account(email string) *users.User {
+	s.t.Helper()
+	u, err := users.GetByEmail(context.Background(), s.pool, email)
+	if err != nil {
+		s.t.Fatalf("account %s: %v", email, err)
+	}
+	return u
+}
+
+// A registers O's address and signs in. O asks for a code, which needs no
+// authentication, and confirms without a password.
+func TestVerifyEmailCodeClaimsTheAccount(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	email := s.email("claim")
+	s.pendingAccount(email)
+	aAccess, aRefresh := s.passwordSignIn(email, pw)
+	s.expect(s.do("GET", "/api/v1/profile", aAccess, nil), 200, "")
+
+	s.expect(s.do("POST", "/api/v1/auth/resend-code", "", map[string]string{"email": email, "purpose": "verify_email"}), 202, "")
+	code := codeOf(t, s.sender.waitFor(t, email, "Confirm"))
+	r := s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": code})
+	s.expect(r, 200, "")
+	oAccess, oRefresh := r.data()["access_token"].(string), r.data()["refresh_token"].(string)
+	p := s.do("GET", "/api/v1/profile", oAccess, nil)
+	s.expect(p, 200, "")
+	if p.data()["status"] != "active" || p.data()["email_verified"] != true {
+		t.Fatalf("profile after the claim: %s", p.raw)
+	}
+
+	// A is out: the password, the access token and the refresh token.
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}), 401, "invalid_credentials")
+	s.expect(s.do("GET", "/api/v1/profile", aAccess, nil), 401, "unauthenticated")
+	s.expect(s.do("POST", "/api/v1/auth/refresh", "", map[string]string{"refresh_token": aRefresh}), 400, "invalid_token")
+	// O's tokens work.
+	s.expect(s.do("POST", "/api/v1/auth/refresh", "", map[string]string{"refresh_token": oRefresh}), 200, "")
+
+	u := s.account(email)
+	if u.PasswordHash != users.NoPassword {
+		t.Fatal("the registrant's password hash was kept")
+	}
+	var method string
+	var pwSet, hadPW bool
+	var revoked int
+	if err := s.pool.QueryRow(ctx, `SELECT metadata->>'method', (metadata->'pw_set')::boolean, (metadata->'had_pw')::boolean,
+		(metadata->'sessions_revoked')::int FROM audit_logs WHERE action = 'auth.email_verified' AND target_id = $1`,
+		u.ID.String()).Scan(&method, &pwSet, &hadPW, &revoked); err != nil || method != "code" || pwSet || !hadPW || revoked != 1 {
+		t.Fatalf("audit event: method %q pw_set %v had_pw %v sessions_revoked %d: %v", method, pwSet, hadPW, revoked, err)
+	}
+	var jobs int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE kind = $1 AND payload = jsonb_build_object('user_id', $2::text)`,
+		auth.KindSendPasswordRemovedNotice, u.ID.String()).Scan(&jobs); err != nil || jobs != 1 {
+		t.Fatalf("notice jobs: %d %v", jobs, err)
+	}
+	notice := s.sender.waitFor(t, email, "password was removed")
+	if !strings.Contains(notice.Text, "https://app.example.com/forgot-password") || strings.Contains(notice.Text, code) {
+		t.Fatalf("notice: %q", notice.Text)
+	}
+	// "Forgot password" then gives O a password of O's own.
+	s.expect(s.do("POST", "/api/v1/auth/forgot-password", "", map[string]string{"email": email}), 202, "")
+	reset := tokenOf(t, s.sender.waitFor(t, email, "Reset"))
+	s.expect(s.do("POST", "/api/v1/auth/reset-password", "", map[string]string{"token": reset, "new_password": ownersPW}), 204, "")
+	s.passwordSignIn(email, ownersPW)
+}
+
+// The registrant is the owner and the client sends the password again with
+// the code: it keeps working; a session opened while pending ends.
+func TestVerifyEmailCodeWithTheSamePassword(t *testing.T) {
+	s := newStack(t)
+	email := s.email("samepw")
+	m := s.pendingAccount(email)
+	early, _ := s.passwordSignIn(email, pw)
+	r := s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": codeOf(t, m), "password": pw})
+	s.expect(r, 200, "")
+	s.expect(s.do("GET", "/api/v1/profile", r.data()["access_token"].(string), nil), 200, "")
+	s.passwordSignIn(email, pw)
+	s.expect(s.do("GET", "/api/v1/profile", early, nil), 401, "unauthenticated")
+	var notices int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM jobs WHERE kind = $1`, auth.KindSendPasswordRemovedNotice).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("notice jobs: %d %v", notices, err)
+	}
+	// The password is the one the account had: nothing was replaced, so
+	// the address is not told about a password change either.
+	if n := s.passwordChangedNotices(email); n != 0 {
+		t.Fatalf("password_changed notices: %d", n)
+	}
+	if replaced := s.claimReplacedPassword(email); replaced {
+		t.Fatal("pw_replaced is true for the same password")
+	}
+}
+
+// passwordChangedNotices counts the "password was changed" security notices
+// of the account (the notifications worker, which e-mails them, is not part
+// of this stack).
+func (s *stack) passwordChangedNotices(email string) int {
+	s.t.Helper()
+	var n int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM notifications WHERE user_id = $1 AND template = $2`,
+		s.account(email).ID, string(notifications.PasswordChanged)).Scan(&n); err != nil {
+		s.t.Fatal(err)
+	}
+	return n
+}
+
+// claimReplacedPassword returns pw_replaced of the account's claim, as it
+// was stored in the audit log.
+func (s *stack) claimReplacedPassword(email string) bool {
+	s.t.Helper()
+	var replaced bool
+	if err := s.pool.QueryRow(context.Background(), `SELECT (metadata->'pw_replaced')::boolean FROM audit_logs
+		WHERE action = 'auth.email_verified' AND target_id = $1`, s.account(email).ID.String()).Scan(&replaced); err != nil {
+		s.t.Fatalf("pw_replaced: %v", err)
+	}
+	return replaced
+}
+
+// Racing registration: A registers first, O's registration gets the same
+// 202, and O confirms with the code of the e-mail and O's password.
+func TestVerifyEmailCodeAfterRacingRegistration(t *testing.T) {
+	s := newStack(t)
+	email := s.email("raced")
+	m := s.pendingAccount(email)
+	s.expect(s.do("POST", "/api/v1/auth/register", "", map[string]string{"email": email, "password": ownersPW}), 202, "")
+	s.sender.waitFor(t, email, "tried to register")
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": codeOf(t, m), "password": ownersPW}), 200, "")
+	s.passwordSignIn(email, ownersPW)
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}), 401, "invalid_credentials")
+	// A's password was replaced by a different one: the address is told, as
+	// after a reset, and no "removed" notice is queued.
+	if n := s.passwordChangedNotices(email); n != 1 {
+		t.Fatalf("password_changed notices: %d", n)
+	}
+	if !s.claimReplacedPassword(email) {
+		t.Fatal("pw_replaced is false for a different password")
+	}
+	var removed int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM jobs WHERE kind = $1`, auth.KindSendPasswordRemovedNotice).Scan(&removed); err != nil || removed != 0 {
+		t.Fatalf("removed notice jobs: %d %v", removed, err)
+	}
+}
+
+// A code for an address that is confirmed already changes nothing.
+func TestVerifyEmailCodeForConfirmedAccount(t *testing.T) {
+	s := newStack(t)
+	email := s.email("done")
+	m := s.pendingAccount(email)
+	s.expect(s.do("POST", "/api/v1/auth/verify-email", "", map[string]string{"token": tokenOf(t, m)}), 204, "")
+	access, _ := s.passwordSignIn(email, pw)
+	before := s.account(email)
+	for _, body := range []map[string]string{
+		{"email": email, "code": codeOf(t, m)},
+		{"email": email, "code": codeOf(t, m), "password": ownersPW},
+		{"email": email, "code": wrongCode(codeOf(t, m)), "password": ownersPW},
+	} {
+		s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", body), 401, "invalid_login_code")
+	}
+	if after := s.account(email); after.PasswordHash != before.PasswordHash {
+		t.Fatal("the password of a confirmed account changed")
+	}
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 200, "")
+	s.passwordSignIn(email, pw)
+	// No new code is sent for it either.
+	s.expect(s.do("POST", "/api/v1/auth/resend-code", "", map[string]string{"email": email, "purpose": "verify_email"}), 202, "")
+}
+
+// The code of an e-mail asked for by the signed-in registrant
+// (resend-verification) claims the account like any other code.
+func TestVerifyEmailCodeFromResendVerification(t *testing.T) {
+	s := newStack(t)
+	email := s.email("resent")
+	s.pendingAccount(email)
+	aAccess, _ := s.passwordSignIn(email, pw)
+	s.expect(s.do("POST", "/api/v1/auth/resend-verification", aAccess, nil), 202, "")
+	code := codeOf(t, s.sender.waitFor(t, email, "Confirm"))
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": code}), 200, "")
+	s.expect(s.do("GET", "/api/v1/profile", aAccess, nil), 401, "unauthenticated")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}), 401, "invalid_credentials")
+	if s.account(email).PasswordHash != users.NoPassword {
+		t.Fatal("the registrant's password hash was kept")
+	}
+}
+
+// The optional password: what the policy or the decoder rejects is 422,
+// uses none of the code's attempts and leaves the code valid (the request
+// still counts for the address: TestCodeConfirmationNegatives in auth);
+// wrong codes change nothing.
+func TestVerifyEmailCodePasswordField(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	email := s.email("pwfield")
+	m := s.pendingAccount(email)
+	code := codeOf(t, m)
+	access, _ := s.passwordSignIn(email, pw)
+	before := s.account(email)
+	untouched := func(when string) {
+		t.Helper()
+		u := s.account(email)
+		if u.PasswordHash != before.PasswordHash || u.EmailVerified() || u.Status != users.StatusPendingVerification {
+			t.Fatalf("%s: the account changed", when)
+		}
+		s.expect(s.do("GET", "/api/v1/profile", access, nil), 200, "")
+	}
+	for name, bad := range map[string]any{
+		"too short":       "short",
+		"empty":           "",
+		"the address":     email,
+		"over the policy": strings.Repeat("ab", 65),
+		"over the limit":  strings.Repeat("x", 2000),
+		"null":            nil,
+		"a number":        123456789012,
+		"an object":       map[string]string{"value": pw},
+	} {
+		r := s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]any{"email": email, "code": code, "password": bad})
+		if r.code != 422 || r.errCode() != "validation_failed" || !slices.Equal(detailFields(t, r), []string{"password"}) {
+			t.Fatalf("password %s: got %d %s", name, r.code, r.raw)
+		}
+	}
+	var attempts int
+	if err := s.pool.QueryRow(ctx, `SELECT attempts FROM account_email_codes WHERE user_id = $1 AND consumed_at IS NULL`, before.ID).Scan(&attempts); err != nil || attempts != 0 {
+		t.Fatalf("a rejected password used the code or an attempt: %d %v", attempts, err)
+	}
+	untouched("after rejected passwords")
+
+	// Unknown fields are still refused.
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": code, "new_password": ownersPW}), 422, "validation_failed")
+	// A wrong code and an unknown address, with a good password.
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": wrongCode(code), "password": ownersPW}), 401, "invalid_login_code")
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": s.email("nobody"), "code": code, "password": ownersPW}), 401, "invalid_login_code")
+	untouched("after a wrong code")
+	if _, err := users.GetByEmail(ctx, s.pool, s.email("nobody")); err == nil {
+		t.Fatal("an account was created for an unknown address")
+	}
+
+	// The code still works, and the password sent with it is the password.
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": code, "password": ownersPW}), 200, "")
+	s.passwordSignIn(email, ownersPW)
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+}
+
+// An invited account has no password. Its address can be confirmed with a
+// code, and the invitation link still sets the first password afterwards.
+func TestVerifyEmailCodeInvitedAccount(t *testing.T) {
+	s := newStack(t)
+	boss, _ := s.staffWithMFA("inviter", admin.RoleSuperadmin)
+	email := s.email("invitee")
+	s.expect(s.do("POST", "/api/v1/admin/users", boss, map[string]string{"email": email}), 201, "")
+	invitation := s.sender.waitFor(t, email, "invited")
+
+	s.expect(s.do("POST", "/api/v1/auth/resend-code", "", map[string]string{"email": email, "purpose": "verify_email"}), 202, "")
+	code := codeOf(t, s.sender.waitFor(t, email, "Confirm"))
+	r := s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": email, "code": code})
+	s.expect(r, 200, "")
+	byCode := r.data()["access_token"].(string)
+	s.expect(s.do("GET", "/api/v1/profile", byCode, nil), 200, "")
+
+	s.expect(s.do("POST", "/api/v1/auth/reset-password", "", map[string]string{"token": tokenOf(t, invitation), "new_password": ownersPW}), 204, "")
+	s.passwordSignIn(email, ownersPW)
+	// Setting the password signs out everywhere, as before.
+	s.expect(s.do("GET", "/api/v1/profile", byCode, nil), 401, "unauthenticated")
+	var notices int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM jobs WHERE kind = $1`, auth.KindSendPasswordRemovedNotice).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("notice for an account that had no password: %d %v", notices, err)
+	}
+}
+
+// A sign-in code claims an account nobody had confirmed, and only signs in
+// to one that is confirmed.
+func TestLoginCodeClaimsUnconfirmedAccount(t *testing.T) {
+	s := newStack(t)
+	email := s.email("codeclaim")
+	s.pendingAccount(email)
+	aAccess, _ := s.passwordSignIn(email, pw)
+	s.expect(s.do("POST", "/api/v1/auth/email-code", "", map[string]string{"email": email}), 202, "")
+	code := codeOf(t, s.sender.waitFor(t, email, "sign-in code"))
+	r := s.do("POST", "/api/v1/auth/email-code/verify", "", map[string]string{"email": email, "code": code})
+	s.expect(r, 200, "")
+	s.expect(s.do("GET", "/api/v1/profile", r.data()["access_token"].(string), nil), 200, "")
+	s.expect(s.do("GET", "/api/v1/profile", aAccess, nil), 401, "unauthenticated")
+	s.expect(s.do("POST", "/api/v1/auth/login", "", map[string]string{"email": email, "password": pw}), 401, "invalid_credentials")
+	s.sender.waitFor(t, email, "password was removed")
+
+	// A confirmed account keeps its password and its sessions.
+	known, access, _ := s.signUp("codeknown")
+	s.expect(s.do("POST", "/api/v1/auth/email-code", "", map[string]string{"email": known}), 202, "")
+	code = codeOf(t, s.sender.waitFor(t, known, "sign-in code"))
+	s.expect(s.do("POST", "/api/v1/auth/email-code/verify", "", map[string]string{"email": known, "code": code}), 200, "")
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 200, "")
+	s.passwordSignIn(known, pw)
+}
+
+// A card account has no mailbox: codes never reach it or change it.
+func TestCodesDoNotTouchCardAccounts(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	r := s.activate(s.cardNumbers(1)[0])
+	s.expect(r, 201, "")
+	access := accessOf(r)
+	var id, cardEmail, hash, status string
+	if err := s.pool.QueryRow(ctx, `SELECT id::text, email, password_hash, status FROM users WHERE kind = 'card'`).Scan(&id, &cardEmail, &hash, &status); err != nil {
+		t.Fatal(err)
+	}
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": cardEmail, "code": "123456", "password": ownersPW}), 401, "invalid_login_code")
+	s.expect(s.do("POST", "/api/v1/auth/verify-email/code", "", map[string]string{"email": cardEmail, "code": "123456"}), 401, "invalid_login_code")
+	s.expect(s.do("POST", "/api/v1/auth/email-code/verify", "", map[string]string{"email": cardEmail, "code": "123456"}), 401, "invalid_login_code")
+	s.expect(s.do("POST", "/api/v1/auth/resend-code", "", map[string]string{"email": cardEmail, "purpose": "verify_email"}), 422, "validation_failed")
+	var hashAfter, statusAfter string
+	var codes int
+	if err := s.pool.QueryRow(ctx, `SELECT password_hash, status, (SELECT count(*) FROM account_email_codes WHERE user_id = users.id)
+		FROM users WHERE id = $1`, id).Scan(&hashAfter, &statusAfter, &codes); err != nil || hashAfter != hash || statusAfter != status || codes != 0 {
+		t.Fatalf("the card account changed: %q %q %d %v", hashAfter, statusAfter, codes, err)
+	}
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 200, "")
 }
 
 func TestResetPasswordCode(t *testing.T) {

@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -687,13 +688,20 @@ func (h *handlers) verifyLoginCode(w http.ResponseWriter, r *http.Request) error
 // --- account codes (mobile app) --------------------------------------------------------------
 
 // verifyEmailCode is POST /api/v1/auth/verify-email/code: confirms the
-// address with the code from the verification e-mail. 200 with tokens when
-// the account may sign in with a code, otherwise 204 (sign in with the
-// password).
+// address with the code from the verification e-mail and makes the caller
+// the account's owner (auth.Service.VerifyEmailCode). password is optional:
+// when sent it becomes the account's password, when left out the account
+// has none. 200 with tokens when the account may sign in with a code,
+// otherwise 204 (sign in with the password).
 func (h *handlers) verifyEmailCode(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Email string `json:"email"`
 		Code  string `json:"code"`
+		// json.RawMessage tells a missing member (nil) from null. Leaving
+		// the password out removes the account's password, so a null, which
+		// a client sends by mistake more easily than nothing, is refused
+		// instead of being read as "no password".
+		Password json.RawMessage `json:"password"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -701,10 +709,20 @@ func (h *handlers) verifyEmailCode(w http.ResponseWriter, r *http.Request) error
 	var fc fieldCheck
 	fc.required("email", req.Email, maxEmailLength)
 	fc.required("code", req.Code, maxCodeLength)
+	var password *string
+	if req.Password != nil {
+		var pw string
+		if string(req.Password) == "null" || json.Unmarshal(req.Password, &pw) != nil {
+			fc = append(fc, httpx.FieldError{Field: "password", Reason: "must be a string; leave it out to set no password"})
+		} else {
+			fc.optional("password", pw, maxPasswordBytes)
+			password = &pw
+		}
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	pair, err := h.Auth.VerifyEmailCode(r.Context(), req.Email, req.Code)
+	pair, err := h.Auth.VerifyEmailCode(r.Context(), req.Email, req.Code, password)
 	if err != nil {
 		return err
 	}

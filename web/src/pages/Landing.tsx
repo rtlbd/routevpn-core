@@ -184,8 +184,8 @@ function Steps() {
 
 function Privacy() {
   const { t } = useTranslation();
-  const keep = [t("landing.keep1"), t("landing.keep2"), t("landing.keep3")];
-  const never = [t("landing.never1"), t("landing.never2"), t("landing.never3")];
+  const keep = [t("landing.keep1"), t("landing.keep2"), t("landing.keep3"), t("landing.keep4")];
+  const never = [t("landing.never2"), t("landing.never3")];
   return (
     <Section id="privacy" eyebrow={t("landing.navPrivacy")} title={t("landing.privacyTitle")} lead={t("landing.privacyLead")}>
       <div className="grid gap-4 md:grid-cols-2">

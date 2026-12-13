@@ -61,6 +61,12 @@ func (s *Service) SetupMFA(ctx context.Context, p *authctx.Principal) (*MFASetup
 		if err != nil {
 			return err
 		}
+		// Not for a request whose session a claim or a reset has just ended:
+		// it would leave its secret on an account that is someone else's
+		// now.
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
+			return err
+		}
 		if !u.EmailVerified() {
 			return ErrEmailNotVerified
 		}
@@ -105,6 +111,9 @@ func (s *Service) EnableMFA(ctx context.Context, p *authctx.Principal, password,
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
 		if err != nil {
+			return err
+		}
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
 			return err
 		}
 		if !u.EmailVerified() {
@@ -161,6 +170,13 @@ func (s *Service) DisableMFA(ctx context.Context, p *authctx.Principal, password
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The users row first (the lock order of claim.go).
+		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
+			return err
+		}
 		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
 		if err != nil {
 			return err
@@ -201,6 +217,13 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, p *authctx.Princi
 		return nil, err
 	}
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The users row first (the lock order of claim.go).
+		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
+			return err
+		}
 		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
 		if err != nil {
 			return err
@@ -234,16 +257,25 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, p *authctx.Princi
 
 // checkPassword re-verifies the caller's password for a sensitive action.
 func (s *Service) checkPassword(ctx context.Context, p *authctx.Principal, password string) error {
+	_, err := s.verifyPassword(ctx, p, password)
+	return err
+}
+
+// verifyPassword is checkPassword for a caller that goes on to replace the
+// password: it also returns the stored hash the password was verified
+// against, so that the replacement can require, under the users row lock,
+// that it is still the account's hash.
+func (s *Service) verifyPassword(ctx context.Context, p *authctx.Principal, password string) (string, error) {
 	u, err := users.GetByID(ctx, s.pool, p.UserID)
 	if err != nil {
-		return err
+		return "", err
 	}
 	ok, _, err := s.hasher.Verify(ctx, u.PasswordHash, password)
 	if err != nil && ctx.Err() != nil {
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	if !ok {
-		return ErrInvalidCredentials
+		return "", ErrInvalidCredentials
 	}
-	return nil
+	return u.PasswordHash, nil
 }
