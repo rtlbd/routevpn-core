@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (176)
+## All endpoints (178)
 
 ### [Operations](operations.md)
 
@@ -96,7 +96,7 @@ item.
 
 | Method | Path | Summary | Access |
 |---|---|---|---|
-| `GET` | `/api/v1/app/config` | [Supported builds of a mobile app](app.md#supported-builds-of-a-mobile-app) | public |
+| `GET` | `/api/v1/app/config` | [Supported builds of a mobile app, and its links and texts](app.md#supported-builds-of-a-mobile-app-and-its-links-and-texts) | public |
 
 ### [Plans](plans.md)
 
@@ -328,6 +328,13 @@ item.
 | `PUT` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Set a reseller's own price for a plan](admin-resellers.md#set-a-resellers-own-price-for-a-plan) | `resellers:write` |
 | `DELETE` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Remove a reseller's own price](admin-resellers.md#remove-a-resellers-own-price) | `resellers:write` |
 | `GET` | `/api/v1/admin/resellers/{resellerID}/customers` | [A reseller's customers](admin-resellers.md#a-resellers-customers) | `resellers:read` |
+
+### [Admin: mobile app](admin-app.md)
+
+| Method | Path | Summary | Access |
+|---|---|---|---|
+| `GET` | `/api/v1/admin/app-info` | [The links and texts the mobile apps show](admin-app.md#the-links-and-texts-the-mobile-apps-show) | `app:read` |
+| `PUT` | `/api/v1/admin/app-info` | [Change the links and texts the mobile apps show](admin-app.md#change-the-links-and-texts-the-mobile-apps-show) | `app:write` |
 
 ## Errors
 

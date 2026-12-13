@@ -1,0 +1,394 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
+	"github.com/rtlbd/routevpn-core/internal/appinfo"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+)
+
+// keys returns the sorted keys of the JSON object v (a test failure if v
+// is not one).
+func keys(t *testing.T, v any, what string) []string {
+	t.Helper()
+	m, ok := v.(map[string]any)
+	if !ok {
+		t.Fatalf("%s is not an object: %v", what, v)
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+var (
+	appLinkKeys    = []string{"faq", "privacy", "renew", "support", "terms", "website"}
+	appAboutKeys   = []string{"company", "tagline"}
+	appTaglineKeys = []string{"bn", "en"}
+)
+
+// checkAppContent checks that links and about have exactly the contract's
+// keys and returns them.
+func checkAppContent(t *testing.T, d map[string]any) (links, about, tagline map[string]any) {
+	t.Helper()
+	if got := keys(t, d["links"], "links"); !slices.Equal(got, appLinkKeys) {
+		t.Fatalf("links keys: %v", got)
+	}
+	if got := keys(t, d["about"], "about"); !slices.Equal(got, appAboutKeys) {
+		t.Fatalf("about keys: %v", got)
+	}
+	about = d["about"].(map[string]any)
+	if got := keys(t, about["tagline"], "about.tagline"); !slices.Equal(got, appTaglineKeys) {
+		t.Fatalf("tagline keys: %v", got)
+	}
+	return d["links"].(map[string]any), about, about["tagline"].(map[string]any)
+}
+
+func appInfoBody(base any, links map[string]any, tagline map[string]any, company any) map[string]any {
+	return map[string]any{"base_generation": base, "links": links, "about": map[string]any{"tagline": tagline, "company": company}}
+}
+
+func allLinks(v any) map[string]any {
+	return map[string]any{"renew": v, "support": v, "faq": v, "privacy": v, "terms": v, "website": v}
+}
+
+// detailFields returns the field names of a 422 answer's details.
+func detailFields(t *testing.T, r response) []string {
+	t.Helper()
+	e, _ := r.body["error"].(map[string]any)
+	ds, _ := e["details"].([]any)
+	var out []string
+	for _, d := range ds {
+		out = append(out, d.(map[string]any)["field"].(string))
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestAppInfoHTTPFlow changes the links and texts the mobile apps show
+// over the admin API (ADR-0038): permissions, validation, the stale
+// check, the audit entry, that saving the same values again changes
+// nothing, and what GET /api/v1/app/config then serves.
+func TestAppInfoHTTPFlow(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	adm, admID := s.staffWithMFA("adm", admin.RoleAdmin)
+	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	_, cust, _ := s.signUp("cust")
+	s.expect(s.do("POST", "/api/v1/admin/roles", boss, map[string]any{"name": "app_reader", "permissions": []string{"app:read"}}), 201, "")
+	reader, _ := s.staffWithMFA("reader", "app_reader")
+
+	const path = "/api/v1/admin/app-info"
+
+	// Reading: app:read.
+	s.expect(s.do("GET", path, "", nil), 401, "unauthenticated")
+	s.expect(s.do("GET", path, cust, nil), 403, "")
+	s.expect(s.do("GET", path, support, nil), 403, "forbidden")
+	for _, tok := range []string{boss, adm, reader} {
+		s.expect(s.do("GET", path, tok, nil), 200, "")
+	}
+	r := s.do("GET", path, reader, nil)
+	d := r.data()
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "generation", "links", "updated_at", "updated_by"}) {
+		t.Fatalf("admin view keys: %v", got)
+	}
+	links, about, tagline := checkAppContent(t, d)
+	for k, v := range links {
+		if v != nil {
+			t.Fatalf("seeded link %s: %v", k, v)
+		}
+	}
+	if d["generation"] != float64(1) || d["updated_at"] != nil || d["updated_by"] != nil || about["company"] != "Route Technologies" ||
+		tagline["en"] != nil || tagline["bn"] != nil {
+		t.Fatalf("seeded record: %s", r.raw)
+	}
+
+	bn := "যেখানেই থাকুন, দ্রুত ও নিরাপদ র\u200d্যাব"
+	valid := appInfoBody(1, map[string]any{
+		"renew": " https://routevpn.example/renew ", "support": "https://routevpn.example/support", "faq": "",
+		"privacy": "https://routevpn.example/privacy", "terms": nil, "website": "https://routevpn.example/",
+	}, map[string]any{"en": "Fast and private internet", "bn": bn}, "Route Technologies")
+
+	// Saving: app:write.
+	s.expect(s.do("PUT", path, "", valid), 401, "unauthenticated")
+	s.expect(s.do("PUT", path, cust, valid), 403, "")
+	s.expect(s.do("PUT", path, support, valid), 403, "forbidden")
+	s.expect(s.do("PUT", path, reader, valid), 403, "forbidden")
+
+	// Validation: every field at once, by its API name.
+	bad := appInfoBody(1, map[string]any{
+		"renew": "http://routevpn.example/renew", "support": "https://admin:pw@routevpn.example/", "faq": "https://routevpn.example/a b",
+		"privacy": "https://routevpn.example/" + strings.Repeat("a", 2048), "terms": "https://bücher.example/", "website": "https://",
+	}, map[string]any{"en": "one\ntwo", "bn": strings.Repeat("ক", 161)}, "Route\u202eTechnologies")
+	r = s.do("PUT", path, boss, bad)
+	s.expect(r, 422, "validation_failed")
+	if got, want := detailFields(t, r), []string{"about.company", "about.tagline.bn", "about.tagline.en", "links.faq", "links.privacy",
+		"links.renew", "links.support", "links.terms", "links.website"}; !slices.Equal(got, want) {
+		t.Fatalf("422 fields: %v, want %v", got, want)
+	}
+	// 160 code points (480 bytes) are fine; 161 are not.
+	ok160 := appInfoBody(1, allLinks(nil), map[string]any{"en": nil, "bn": strings.Repeat("ক", 160)}, nil)
+	s.expect(s.do("PUT", path, boss, appInfoBody(1, allLinks(nil), map[string]any{"en": nil, "bn": strings.Repeat("ক", 161)}, nil)), 422, "validation_failed")
+	// Members are required (null when not set), with the right types.
+	missing := appInfoBody(1, map[string]any{"renew": nil}, map[string]any{"en": nil}, nil)
+	delete(missing["about"].(map[string]any), "company")
+	r = s.do("PUT", path, boss, missing)
+	s.expect(r, 422, "validation_failed")
+	if got, want := detailFields(t, r), []string{"about.company", "about.tagline.bn", "links.faq", "links.privacy", "links.support",
+		"links.terms", "links.website"}; !slices.Equal(got, want) {
+		t.Fatalf("missing members: %v, want %v", got, want)
+	}
+	r = s.do("PUT", path, boss, appInfoBody(1, map[string]any{"renew": 5, "support": true, "faq": nil, "privacy": nil, "terms": nil,
+		"website": []string{"x"}}, map[string]any{"en": nil, "bn": nil}, 7))
+	s.expect(r, 422, "validation_failed")
+	if got := detailFields(t, r); !slices.Equal(got, []string{"about.company", "links.renew", "links.support", "links.website"}) {
+		t.Fatalf("wrong types: %v", got)
+	}
+	r = s.do("PUT", path, boss, map[string]any{"links": allLinks(nil), "about": map[string]any{"tagline": map[string]any{"en": nil, "bn": nil}, "company": nil}})
+	s.expect(r, 422, "validation_failed")
+	if got := detailFields(t, r); !slices.Equal(got, []string{"base_generation"}) {
+		t.Fatalf("no base generation: %v", got)
+	}
+	s.expect(s.do("PUT", path, boss, appInfoBody(0, allLinks(nil), map[string]any{"en": nil, "bn": nil}, nil)), 422, "validation_failed")
+	s.expect(s.do("PUT", path, boss, map[string]any{"base_generation": 1}), 422, "validation_failed")
+	withExtra := appInfoBody(1, allLinks(nil), map[string]any{"en": nil, "bn": nil}, nil)
+	withExtra["links"].(map[string]any)["blog"] = "https://routevpn.example/blog"
+	s.expect(s.do("PUT", path, boss, withExtra), 422, "validation_failed")
+	// A base generation that is not the current one.
+	stale := appInfoBody(2, allLinks(nil), map[string]any{"en": nil, "bn": nil}, nil)
+	s.expect(s.do("PUT", path, boss, stale), 409, "conflict")
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'admin.app_info_changed'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("a refused save was audited: %d %v", n, err)
+	}
+	if r = s.do("GET", path, reader, nil); r.data()["generation"] != float64(1) {
+		t.Fatalf("a refused save changed the record: %s", r.raw)
+	}
+
+	// A valid save: values trimmed, empty ones null, generation 2.
+	r = s.do("PUT", path, adm, valid)
+	s.expect(r, 200, "")
+	d = r.data()
+	links, about, tagline = checkAppContent(t, d)
+	if links["renew"] != "https://routevpn.example/renew" || links["faq"] != nil || links["terms"] != nil ||
+		links["website"] != "https://routevpn.example/" || tagline["bn"] != bn || about["company"] != "Route Technologies" ||
+		d["generation"] != float64(2) || d["updated_at"] == nil || d["updated_by"] != admID {
+		t.Fatalf("saved: %s", r.raw)
+	}
+	var meta map[string]any
+	var target string
+	if err := s.pool.QueryRow(ctx, `SELECT metadata, target_type || '/' || target_id FROM audit_logs WHERE action = 'admin.app_info_changed'`).
+		Scan(&meta, &target); err != nil {
+		t.Fatal(err)
+	}
+	if fields, _ := meta["fields"].([]any); target != "app_info/default" || meta["generation"] != float64(2) ||
+		!slices.Equal(fields, []any{"links.renew", "links.support", "links.privacy", "links.website", "about.tagline.en", "about.tagline.bn"}) {
+		t.Fatalf("audit: %s %v", target, meta)
+	}
+
+	// The same values again: nothing changes, nothing is audited.
+	same := appInfoBody(2, map[string]any{
+		"renew": "https://routevpn.example/renew", "support": "https://routevpn.example/support", "faq": nil,
+		"privacy": "https://routevpn.example/privacy", "terms": "  ", "website": "https://routevpn.example/",
+	}, map[string]any{"en": "Fast and private internet ", "bn": bn}, "Route Technologies")
+	r = s.do("PUT", path, boss, same)
+	s.expect(r, 200, "")
+	if r.data()["generation"] != float64(2) {
+		t.Fatalf("no-op save: %s", r.raw)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'admin.app_info_changed'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("audit entries after a no-op save: %d %v", n, err)
+	}
+	// An edit of generation 1 is refused now.
+	s.expect(s.do("PUT", path, boss, valid), 409, "conflict")
+
+	// The apps see the new values, without signing in.
+	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
+	s.expect(r, 200, "")
+	d = r.data()
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
+		t.Fatalf("app config keys: %v", got)
+	}
+	links, about, tagline = checkAppContent(t, d)
+	if links["renew"] != "https://routevpn.example/renew" || links["support"] != "https://routevpn.example/support" ||
+		links["faq"] != nil || links["privacy"] != "https://routevpn.example/privacy" || links["terms"] != nil ||
+		links["website"] != "https://routevpn.example/" || tagline["en"] != "Fast and private internet" || tagline["bn"] != bn ||
+		about["company"] != "Route Technologies" {
+		t.Fatalf("app config: %s", r.raw)
+	}
+
+	// 160 code points of Bengali are accepted and served unchanged.
+	ok160["base_generation"] = 2
+	s.expect(s.do("PUT", path, boss, ok160), 200, "")
+	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
+	if _, about, tagline = checkAppContent(t, r.data()); tagline["bn"] != strings.Repeat("ক", 160) || about["company"] != nil {
+		t.Fatalf("app config after clearing: %s", r.raw)
+	}
+}
+
+// syncBuffer is a log sink that is safe for concurrent writes.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// TestAppConfigWhenAppInfoCannotBeRead: if reading the record fails, the
+// apps still get the version fields, with links and about null (so they
+// keep their stored copy), and the error is logged as a warning without any stored value. A read that
+// stalls (a locked table here; an exhausted pool alike) gives up after
+// about two seconds, long before the app stops waiting. A client that went
+// away is not logged; a missing record gives the same null blocks.
+func TestAppConfigWhenAppInfoCannotBeRead(t *testing.T) {
+	pool, appURL := dbtest.NewMigratedPool(t)
+	owner := dbtest.OwnerPool(t, appURL)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `UPDATE app_info SET renew_url = 'https://routevpn.example/renew-secret-path', generation = 2, updated_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	var logs syncBuffer
+	log := slog.New(slog.NewJSONHandler(&logs, nil))
+	router := chi.NewRouter()
+	v1.Mount(router, v1.Deps{Log: log, AppInfo: appinfo.NewService(pool, log),
+		AppRelease: v1.AppRelease{AndroidMinVersionCode: 17, AndroidLatestVersionCode: 18}})
+	serve := func(reqCtx context.Context) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/api/v1/app/config?platform=android", nil))
+		return rec
+	}
+	data := func(rec *httptest.ResponseRecorder) map[string]any {
+		t.Helper()
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("app config: %d %s", rec.Code, rec.Body.String())
+		}
+		return body.Data
+	}
+	get := func() map[string]any {
+		t.Helper()
+		return data(serve(ctx))
+	}
+	// Not available: both keys present, both null (not objects of nulls,
+	// which would mean "not set" and make the apps drop their copy).
+	allNull := func(d map[string]any) bool {
+		links, hasLinks := d["links"]
+		about, hasAbout := d["about"]
+		return hasLinks && hasAbout && links == nil && about == nil
+	}
+
+	if d := get(); d["links"].(map[string]any)["renew"] != "https://routevpn.example/renew-secret-path" {
+		t.Fatalf("readable record: %v", d)
+	}
+	if logs.String() != "" {
+		t.Fatalf("logged on success: %s", logs.String())
+	}
+
+	// A database error.
+	if _, err := owner.Exec(ctx, `REVOKE SELECT ON app_info FROM routevpn_app`); err != nil {
+		t.Fatal(err)
+	}
+	d := get()
+	if d["platform"] != "android" || d["min_version_code"] != float64(17) || d["latest_version_code"] != float64(18) || !allNull(d) {
+		t.Fatalf("unreadable record: %v", d)
+	}
+	out := logs.String()
+	if !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, "app info could not be read") ||
+		strings.Contains(out, "renew-secret-path") || strings.Contains(out, "Route Technologies") {
+		t.Fatalf("log: %s", out)
+	}
+	if _, err := owner.Exec(ctx, `GRANT SELECT ON app_info TO routevpn_app`); err != nil {
+		t.Fatal(err)
+	}
+
+	// A client that went away: still answered, not logged.
+	before := logs.String()
+	gone, cancelGone := context.WithCancel(ctx)
+	cancelGone()
+	if d := data(serve(gone)); d["min_version_code"] != float64(17) || !allNull(d) {
+		t.Fatalf("client gone: %v", d)
+	}
+	if logs.String() != before {
+		t.Fatalf("a client that went away was logged: %s", strings.TrimPrefix(logs.String(), before))
+	}
+
+	// A stalled read: a lock held on the table blocks it. The request has
+	// no deadline of its own here, so without the bound it would wait as
+	// long as the lock is held.
+	lockTx, err := owner.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lockTx.Rollback(ctx) }() // a no-op once rolled back below
+	if _, err := lockTx.Exec(ctx, `LOCK TABLE app_info IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	before = logs.String()
+	started := time.Now()
+	stalled := make(chan *httptest.ResponseRecorder, 1)
+	go func() { stalled <- serve(ctx) }()
+	select {
+	case rec := <-stalled:
+		if took := time.Since(started); took > 10*time.Second {
+			t.Fatalf("a stalled read took %v", took)
+		}
+		if d := data(rec); d["min_version_code"] != float64(17) || !allNull(d) {
+			t.Fatalf("stalled read: %v", d)
+		}
+	case <-time.After(15 * time.Second):
+		_ = lockTx.Rollback(ctx) // unblock the request before failing
+		<-stalled
+		t.Fatal("a stalled read was not bounded")
+	}
+	if out := strings.TrimPrefix(logs.String(), before); !strings.Contains(out, `"level":"WARN"`) || !strings.Contains(out, "app info could not be read") {
+		t.Fatalf("stalled read log: %s", out)
+	}
+	if err := lockTx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d := get(); d["links"].(map[string]any)["renew"] != "https://routevpn.example/renew-secret-path" {
+		t.Fatalf("after the lock: %v", d)
+	}
+
+	// No record.
+	if _, err := owner.Exec(ctx, `DELETE FROM app_info`); err != nil {
+		t.Fatal(err)
+	}
+	before = logs.String()
+	if d := get(); d["min_version_code"] != float64(17) || !allNull(d) {
+		t.Fatalf("no record: %v", d)
+	}
+	if logs.String() != before {
+		t.Fatalf("a missing record was logged as an error: %s", strings.TrimPrefix(logs.String(), before))
+	}
+}

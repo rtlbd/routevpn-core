@@ -49,6 +49,8 @@
 | `resellers:read` | View resellers, their wallets, plans and customers (Phase 6) |
 | `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans (Phase 6) |
 | `usage:read` | View users' traffic usage (Phase 6) |
+| `app:read` | View the links and texts the mobile apps show (ADR-0038, migration 00037) |
+| `app:write` | Change the links and texts the mobile apps show (ADR-0038, migration 00037). Not given to `support`: a link the apps open is a phishing risk if misused. |
 
 | System role | Permissions |
 |---|---|
@@ -140,7 +142,8 @@ Router coverage: `TestAdminRoutesDeclarePermissions`. HTTP: support versus
 superadmin scenarios in `internal/app/api/identity_integration_test.go`;
 for the node permissions (support may read nodes but not create, edit,
 issue enrolment tokens or revoke certificates),
-`internal/app/api/node_integration_test.go`.
+`internal/app/api/node_integration_test.go`; for `app:read` and `app:write`
+(support has neither), `internal/app/api/app_info_integration_test.go`.
 
 ## Not in Phase 2
 

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"regexp"
+	"slices"
 	"testing"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
@@ -109,6 +110,20 @@ func TestAppConfig(t *testing.T) {
 	if d["platform"] != "android" || d["min_version_code"] != float64(17) || d["latest_version_code"] != float64(18) ||
 		d["update_url"] != "https://example.com/routevpn.apk" {
 		t.Fatalf("config: %s", r.raw)
+	}
+	// The links and texts (ADR-0038): every key, as seeded by migration
+	// 00037 (only the company is set).
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
+		t.Fatalf("keys: %v", got)
+	}
+	links, about, tagline := checkAppContent(t, d)
+	for k, v := range links {
+		if v != nil {
+			t.Fatalf("link %s: %v", k, v)
+		}
+	}
+	if about["company"] != "Route Technologies" || tagline["en"] != nil || tagline["bn"] != nil {
+		t.Fatalf("about: %s", r.raw)
 	}
 	s.expect(s.do("GET", "/api/v1/app/config", "", nil), 422, "validation_failed")
 	s.expect(s.do("GET", "/api/v1/app/config?platform=ios", "", nil), 422, "validation_failed")

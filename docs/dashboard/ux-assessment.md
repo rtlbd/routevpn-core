@@ -30,6 +30,7 @@ dashboard have today. "API" means an endpoint exists in
 | Subscriptions | yes | `/admin/subscriptions`, user detail | |
 | Nodes, node health, setup | yes | `/admin/nodes`, `/admin/nodes/$id` | Heartbeats, certificates, IP pools, probe and reconcile are on the node page. |
 | VPN engine settings (ADR-0035) | `GET`/`PUT /admin/vpn/settings`, `POST …/preview` | `/admin/vpn-settings` | The values every managed engine runs, as `Key = Value` text (pasting an `[Interface]` section keeps only those values; private keys and addresses are dropped in the browser). It also shows each engine's sync state and can start from an engine's own values. Saving is a check (preview), then a confirmation of the number of connections that stop working. Refreshes every 30 s. |
+| App links and texts (ADR-0038) | `GET`/`PUT /admin/app-info` | `/admin/app-info` | The six links, the English and Bangla tagline and the company that `GET /api/v1/app/config` serves to the mobile apps. Read-only with `app:read`; `app:write` edits them in a dialog. A save sends the generation it started from: on `409` the dialog loads the newer values and says so; `422` errors show under their fields. |
 | Peers | yes | `/admin/peers` | |
 | VPN sessions (fleet-wide) | `GET /admin/vpn-sessions` | `/admin/sessions` | Newest 200, filtered by node, user and open/all; refreshes every 30 s. |
 | Devices | per user | user detail; `/app/devices` | |

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/appinfo"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/cards"
@@ -171,6 +172,10 @@ func apiError(err error) error {
 		return conflict("the VPN settings were changed meanwhile; reload them and try again")
 	case errors.Is(err, engines.ErrStaleImpact):
 		return conflict("the number of affected connections changed; preview the settings again and confirm the new number")
+	case errors.Is(err, appinfo.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, appinfo.ErrStale):
+		return conflict("the app links and texts were changed meanwhile; reload them and try again")
 	case errors.Is(err, nodes.ErrNotFound), errors.Is(err, nodes.ErrCertificateNotFound):
 		return httpx.ErrNotFound()
 	case errors.Is(err, nodes.ErrForbidden):

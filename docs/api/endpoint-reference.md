@@ -2713,6 +2713,98 @@ Success: 200 overview. Errors: 401, 403 (no `nodes:write`), 409, 415, 422
 (invalid parameters, missing `base_generation` or `confirm_affected_peers`,
 unknown fields).
 
+## Mobile app: builds, links and texts (ADR-0038)
+
+What the mobile apps need before anyone signs in
+([app-info.md](../modules/app-info.md)). The build numbers are settings
+(`APP_ANDROID_*`, [configuration](../operations/configuration.md)); the
+links and texts are stored in the database and changed by administrators,
+so they change without an app release.
+
+| Method and path | Permission | Success | Idempotency-Key |
+|---|---|---|---|
+| `GET /api/v1/app/config?platform=android` | none (public) | 200 config | — |
+| `GET /api/v1/admin/app-info` | `app:read` | 200 record | — |
+| `PUT /api/v1/admin/app-info` | `app:write` | 200 record | — (naturally idempotent) |
+
+### GET /api/v1/app/config
+
+`platform` is required and must be `android` (else 422 with
+`details[0].field` `platform`). `links` and `about` always hold every key;
+a value not set is `null`, and the app hides that entry. They are read
+from the database on every request (one primary-key read, given at most
+2 seconds). If that read fails or takes longer, the answer is still 200
+with the version fields and `links` and `about` themselves `null` ("not
+available now", so the app keeps the values it stored earlier); the error
+is logged as a warning without any stored value.
+
+```http
+GET /api/v1/app/config?platform=android HTTP/1.1
+```
+
+```json
+{"data":{"platform":"android","min_version_code":17,"latest_version_code":18,
+ "update_url":"https://play.google.com/store/apps/details?id=com.routevpn.app",
+ "links":{"renew":"https://routevpn.example/renew","support":"https://routevpn.example/support",
+          "faq":null,"privacy":"https://routevpn.example/privacy","terms":null,"website":"https://routevpn.example/"},
+ "about":{"tagline":{"en":"Fast and private internet, wherever you are","bn":"যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"},
+          "company":"Route Technologies"}},
+ "meta":{"request_id":"01J..."}}
+```
+
+### GET /api/v1/admin/app-info
+
+The same `links` and `about`, plus `generation` (1 for the seeded record,
+one more with every change), `updated_at` and `updated_by` (both `null`
+until an administrator saves; `updated_by` also once that account is
+deleted). Errors: 401, 403 (no `app:read`; `support` does not have it).
+
+### PUT /api/v1/admin/app-info
+
+The body replaces everything: `base_generation` and every member of
+`links` and `about`, each a string or `null` (an empty string also means
+not set). Missing members, wrong types and unknown fields are 422.
+
+```http
+PUT /api/v1/admin/app-info HTTP/1.1
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"base_generation":1,
+ "links":{"renew":"https://routevpn.example/renew","support":"https://routevpn.example/support",
+          "faq":null,"privacy":"https://routevpn.example/privacy","terms":"","website":"https://routevpn.example/"},
+ "about":{"tagline":{"en":"Fast and private internet, wherever you are","bn":"যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"},
+          "company":"Route Technologies"}}
+```
+
+Values are trimmed; then each link must be an absolute `https://` URL
+without a user name or password, in printable ASCII without a backslash,
+at most 2048 bytes, whose host is a domain name (labels of letters,
+digits, `-` and `_`; an internationalised name in its `xn--` form) or an
+IP address and whose port, if any, is from 1 to 65535; each text must be
+one line of valid UTF-8 without control or format characters (the
+zero-width joiner and non-joiner are allowed for Bengali), at most 160
+code points for a tagline and 100 for the company. Every
+invalid field is reported at once:
+
+```json
+{"error":{"code":"validation_failed","message":"request validation failed","request_id":"01J...",
+ "details":[{"field":"links.privacy","reason":"must be an https:// URL"},
+            {"field":"about.tagline.bn","reason":"must be at most 160 characters"}]}}
+```
+
+- `base_generation` not the current generation: 409 `conflict`, nothing
+  written; reload and edit again.
+- The same values again: 200, nothing changes (same `generation`, no audit
+  entry).
+- A change: the next `generation`, and an `admin.app_info_changed` audit
+  entry (target `app_info`/`default`) with the new generation and the
+  names of the changed fields (for example `["links.renew","about.tagline.bn"]`).
+  The values are not recorded: old and new links could exceed the audit
+  log's 16 KiB metadata limit.
+
+Errors: 400, 401, 403 (no `app:write`), 409, 415, 422.
+
 ## Planned endpoints
 
 Listed per module in `docs/modules/*.md` ("API surface"). Each gets full

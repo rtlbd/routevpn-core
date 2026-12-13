@@ -61,6 +61,7 @@ var adminPages = []struct {
 	{"admin-billing.md", "Admin: payments, invoices and ledger", "Payments (including manual ones and their review), invoices and the money ledger.", []string{"payments", "invoices", "transactions"}},
 	{"admin-cards.md", "Admin: scratch cards", "Card batches (creation, two-person approval, export, PDF), single cards and card statistics.", []string{"card-batches", "cards", "card-stats"}},
 	{"admin-resellers.md", "Admin: resellers", "Reseller accounts, their wallets, prices and customers.", []string{"resellers"}},
+	{"admin-app.md", "Admin: mobile app", "The links and texts the mobile apps show (ADR-0038).", []string{"app-info"}},
 }
 
 // tagPages are the pages for the non-admin tags, in reading order.

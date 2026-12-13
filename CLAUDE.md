@@ -50,7 +50,7 @@ internal/app/       composition roots; api/v1 = handlers, admin route table, vie
 internal/platform/  infrastructure: config database httpx queue pki logger ...
 internal/<module>/  auth users admin audit plans subscriptions devices nodes ipam
                     scheduler provisioning vpn engines sessions usage billing payments
-                    reseller cards notifications nodeprobe retention backups
+                    reseller cards notifications nodeprobe retention backups appinfo
 migrations/         goose SQL, embedded
 api/openapi/        canonical OpenAPI 3.2.1 (copy in docs/api/ via make openapi-sync)
 api/proto/          Agent gRPC contract; api/gen/go is generated — never hand-edit

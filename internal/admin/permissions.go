@@ -10,8 +10,9 @@ import (
 )
 
 // Permissions. The catalogue below is the source of truth; migrations 00004,
-// 00010, 00012, 00014 and 00019 seed the same rows (TestCatalogueMatchesDatabase keeps them
-// equal). New permissions are added by a migration together with this list.
+// 00010, 00012, 00014, 00019, 00030 and 00037 seed the same rows
+// (TestCatalogueMatchesDatabase keeps them equal). New permissions are added
+// by a migration together with this list.
 const (
 	PermUsersRead      authctx.Permission = "users:read"
 	PermUsersCreate    authctx.Permission = "users:create"
@@ -47,6 +48,9 @@ const (
 	PermResellersRead  authctx.Permission = "resellers:read"
 	PermResellersWrite authctx.Permission = "resellers:write"
 	PermUsageRead      authctx.Permission = "usage:read"
+
+	PermAppRead  authctx.Permission = "app:read"
+	PermAppWrite authctx.Permission = "app:write"
 )
 
 // Definition describes one permission.
@@ -86,6 +90,8 @@ var catalogue = []Definition{
 	{PermResellersRead, "View resellers, their wallets, plans and customers"},
 	{PermResellersWrite, "Create, suspend and edit resellers, credit or adjust their wallets and set their plans"},
 	{PermUsageRead, "View users' traffic usage"},
+	{PermAppRead, "View the links and texts the mobile apps show"},
+	{PermAppWrite, "Change the links and texts the mobile apps show"},
 }
 
 // Catalogue returns every permission definition.

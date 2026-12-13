@@ -44,5 +44,6 @@ ADR-NNNN*.
 | [0035](0035-core-managed-engine-settings.md) | The Core manages VPN engine settings and server keys | Accepted |
 | [0036](0036-cloudflare-edge.md) | The site and the API are served only through Cloudflare | Accepted |
 | [0037](0037-ci-deploy-over-ssh.md) | A release deploys the Core to production over SSH | Accepted |
+| [0038](0038-app-info-for-mobile-apps.md) | The links and texts the mobile apps show are stored in the Core | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.
