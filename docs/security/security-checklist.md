@@ -31,6 +31,7 @@ Use this for every pull request, and fully before each release. Items marked
 - ✅ Production config validation (Valkey password, DB TLS unless waived, https CORS only)
 - ✅ Migrations: rollback guarded in production
 - ✅ gosec (via golangci-lint) and secret scanning of the full git history (gitleaks) in CI
+- ✅ No application container shares a Docker network with Alertmanager, whose API has no login: only Prometheus does (`alerting`, internal in production), and Mailpit on `alert-egress` in development; `make compose-config` fails otherwise
 - ✅ CI uses least-privilege `permissions: contents: read`, no secrets, `persist-credentials: false`; the workflow files are linted (actionlint)
 
 ## Before production (Phase 7 gate)

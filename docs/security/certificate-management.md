@@ -66,7 +66,7 @@ in the operator calendar.
 flowchart TB
   ROOT[RouteVPN Root CA<br/>offline, ECDSA P-384, 10 y, path length 1]
   INT[Node Issuing CA<br/>held by the node gateway, ECDSA P-384, 2 y, path length 0]
-  CORE[Node gateway server certificate<br/>ECDSA P-256, 90 d, server auth]
+  CORE[Node gateway server certificate<br/>ECDSA P-256, 397 d from bootstrap-server.sh, 90 d by default from the CLI,<br/>server auth]
   NODE[Node client certificates<br/>key generated on the node, 30 d, client auth,<br/>SAN spiffe://routevpn/node/ID]
   ROOT --> INT --> CORE
   INT --> NODE
@@ -76,7 +76,7 @@ flowchart TB
 |---|---|
 | Root CA | Created offline with `admin pki init-root`. Its key stays in offline storage (or an HSM) and is never mounted into a container. Signs only intermediates. |
 | Issuing CA | Created with `admin pki issue-intermediate`. Its key is a secret file read only by the node gateway (`NODEGW_ISSUING_CA_KEY_FILE`); the API and worker never load it. At startup the gateway refuses a root CA as issuing CA, a key that does not match the certificate, and an issuing CA that does not chain to the trust bundle. |
-| Gateway server certificate | `admin pki issue-server` (DNS names and/or IP addresses the Agents dial). Server authentication only. Hot-reloaded when its files change (checked at most every 30 s); an invalid new pair is ignored and logged. |
+| Gateway server certificate | `admin pki issue-server` (DNS names and/or IP addresses the Agents dial). Server authentication only. Hot-reloaded when its files change (checked at most every 30 s); an invalid new pair is ignored and logged. Nothing renews it: `bootstrap-server.sh --renew-gateway-cert` on a host that CI deploys to ([pki.md](../operations/pki.md#renewing-the-gateway-certificate)). |
 | Node certificates | Signed from a CSR at enrolment and renewal; the key is generated on the node and never seen by the Core; **a new key for every certificate**. Default lifetime 30 days (`NODEGW_NODE_CERT_TTL`), renewal allowed after half and expected at two thirds of the lifetime. Profile: [node-registration.md](../grpc/node-registration.md#certificate-profile). |
 | Revocation | Checked on **every call** against `vpn_node_certificates` (fingerprint lookup), not only at the handshake, so it applies to open connections at once. No CRL/OCSP (closed PKI). Short lifetimes limit exposure further. |
 | Trust | The gateway verifies node certificates against the root only (`NODEGW_CLIENT_CA_FILE`). Agents trust only the root bundle, never system roots, for the gateway. |

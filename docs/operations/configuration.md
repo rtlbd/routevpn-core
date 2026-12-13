@@ -209,7 +209,7 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
 | `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | as for the API | The same key as the API's: seals the server keys of Core-managed engines and derives the engine-key export key (ADR-0035, [engine-settings.md](../modules/engine-settings.md)). |
-| `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | A peer with neither a connect nor a handshake for this long is revoked (reason `idle`) by `vpn_idle_peer_sweep`. A disconnect does not remove peers (ADR-0028). |
+| `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | How long a peer may stay unused. A peer with neither a connect through the API nor a handshake reported by its node for this long is removed from the node (revoked with reason `idle` by `vpn_idle_peer_sweep`; a disconnect does not remove peers, ADR-0028). **A configuration the customer saved as a QR code or a file (ADR-0034) stops working then, for good:** the customer has to sign in, make a new configuration and import it again. Until then the peer keeps its address and counts against the node's `max_peers`, so size the address pools for the value. Which peers the sweep looks at, and what does not count as idle time: [vpn-provisioning.md](../modules/vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep). `compose.yaml` passes the value of `.env` to the worker, the only process that reads it; `24h` is the default of the code, and a production host made by `scripts/bootstrap-server.sh` gets `VPN_PEER_IDLE_TTL=720h` (30 days) in its `.env`. The sweep finds handshakes in ended sessions, so the worker refuses to start when `RETENTION_VPN_SESSIONS_DAYS` is on (greater than 0) and shorter than this value; the default retention (180 days) covers every allowed value. |
 
 ### Connection probe (worker, ADR-0030)
 
@@ -232,7 +232,7 @@ and usage totals are never pruned.
 | `RETENTION_USAGE_LEDGER_DAYS` | `400` | 0 or 90–3650 | usage-ledger samples (daily and per-term totals stay) |
 | `RETENTION_NOTIFICATIONS_DAYS` | `90` | 0 or 7–3650 | sent, failed and skipped notifications (never pending ones) |
 | `RETENTION_PAYMENT_EVENTS_DAYS` | `30` | 0 or 7–3650 | processed webhook events |
-| `RETENTION_VPN_SESSIONS_DAYS` | `180` | 0 or 7–3650 | ended VPN sessions |
+| `RETENTION_VPN_SESSIONS_DAYS` | `180` | 0 or 7–3650 | ended VPN sessions. When on, it must cover `VPN_PEER_IDLE_TTL` (days × 24 h ≥ the TTL), or the worker refuses to start: the idle sweep reads handshakes from these sessions, and deleting them earlier would revoke peers in use as idle. |
 | `RETENTION_PEER_EVENTS_DAYS` | `180` | 0 or 7–3650 | peer state history |
 
 ## E-mail (worker)
@@ -241,6 +241,11 @@ Loaded by `cmd/worker` only; the worker does not start without `SMTP_HOST`,
 `SMTP_FROM` and `AUTH_EMAIL_LINK_BASE_URL`. Compose defaults deliver to the
 Mailpit development sink (`SMTP_HOST=mailpit`, `SMTP_PORT=1025`,
 `SMTP_TLS_MODE=none`).
+
+Compose passes `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_FROM` and
+`SMTP_TLS_MODE` to Alertmanager as well, which mails the alerts through the
+same relay. It does not get `SMTP_PASSWORD`: its copy of the password is a
+file ([Alert delivery](#alert-delivery-alertmanager-observability-profile)).
 
 | Variable | Default | Range / format | Description |
 |---|---|---|---|
@@ -355,6 +360,8 @@ sign-in; both behind Cloudflare, ADR-0036), `TLS_CERT_DIR` (production: the dire
 `fullchain.pem`, `privkey.pem` and `origin-pull-ca.pem`, default the
 repository's `certs/`, ADR-0036), `ROUTEVPN_IMAGE`, `VERSION`,
 `COMMIT`, `BUILD_TIME`, `PROMETHEUS_PORT`, `PROMETHEUS_RETENTION`,
+`ALERTMANAGER_PORT` (loopback port of Alertmanager in development, default
+`9093`; the production override publishes none),
 `GRAFANA_PORT`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` 🔑,
 `SECRETS_DIR` (directory holding `jwt_private_key.pem` and
 `totp_encryption_key`, default `./secrets`), `MAILPIT_UI_PORT` (loopback port
@@ -381,6 +388,34 @@ through to the gateway. Its PKI files are Compose secrets under
 
 `pki/root/root.key` is not referenced by any Compose file. In production it
 must not be on the host at all ([pki.md](pki.md)).
+
+### Alert delivery (`alertmanager`, observability profile)
+
+Who gets the alerts of `configs/prometheus/alerts.yml`. Read by
+`configs/alertmanager/entrypoint.sh`, which writes Alertmanager's
+configuration at every start; how the alerts travel, the commands to set
+this up on a host and the delivery test are in
+[monitoring.md](monitoring.md#alert-delivery).
+
+| Variable or file | Default | Rules | Description |
+|---|---|---|---|
+| `ALERT_EMAIL_TO` | `alerts@routevpn.localhost` in `compose.yaml` (Mailpit receives it); **the line is required in production** | one e-mail address, or several separated by commas; empty: no e-mail | Receives every alert by e-mail through the relay of [E-mail](#e-mail-worker). The production override refuses a `.env` without the line (`docker compose config` fails), so that a host cannot run without anyone having decided where its alerts go. With e-mail on, `SMTP_HOST` and `SMTP_FROM` must be set. |
+| `${SECRETS_DIR}/alertmanager/smtp_password` 🔑 | no file | one line | The relay's password for Alertmanager. Required when `SMTP_USERNAME` is set and `ALERT_EMAIL_TO` is not empty; keep it equal to the worker's `SMTP_PASSWORD`. |
+| `${SECRETS_DIR}/alertmanager/webhook_url` 🔑 | no file | one `http://` or `https://` URL | Also receives every alert, as JSON by `POST`. A file, because such a URL usually carries a token. |
+| `${SECRETS_DIR}/alertmanager/heartbeat_url` 🔑 | no file | one `http://` or `https://` URL | Receives a `POST` every 5 minutes while Prometheus and Alertmanager work ([monitoring.md](monitoring.md#heartbeat)). |
+
+The directory `${SECRETS_DIR}/alertmanager` is mounted read-only at
+`/run/secrets` of the `alertmanager` service only. Its files have to be
+readable by UID 65534, the user of the Alertmanager image (owner 65534,
+mode 0400); the application's secrets belong to UID 65532. An empty file
+counts as no file. The files are read whenever a notification is sent, so
+new content needs no restart; a file that is new, and every change of the
+variables, needs the service to be created again
+(`docker compose up -d --force-recreate alertmanager`). With neither an
+address nor a webhook the service runs and drops every alert, and says so
+in its log. Settings that cannot work (a user name without the password
+file, a file its user cannot read, a file that is not exactly one URL) stop
+it at start with the reason in its log.
 
 ### WAL archiving (`compose.yaml`, Phase 8)
 
@@ -443,11 +478,11 @@ and `pitr-restore.sh`, not by Compose. `scripts/ha-failover.sh` and
 | Variable | Default | Description |
 |---|---|---|
 | `COMPOSE_PROJECT_NAME` | `routevpn` | The stack's Compose project |
-| `COMPOSE_FILES` | *(empty)* | Extra arguments for `docker compose`, before its command (`-f file`, `--env-file file`). With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. In production: `--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml`. |
+| `COMPOSE_FILES` | *(empty)* | Extra arguments for `docker compose`, before its command (`-f file`, `--env-file file`). With the HA overlay: `-f compose.yaml -f compose.ha.yaml`. In production: `--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml`. On a host that CI deploys to, `bootstrap-server.sh` writes it to `/etc/routevpn/backup.env`, with `--env-file /opt/routevpn/state/images.env` as well. |
 | `POSTGRES_SERVICE` | the current primary | The PostgreSQL service to work on (`postgres` or, with the overlay, `postgres-standby`). Unset, the scripts find the one read-write node and stop if there is none or more than one (`scripts/lib/postgres.sh`). |
 
-`BACKUP_AGE_RECIPIENT` and `AGE_IDENTITY_FILE` are described in
-[backup-restore.md](backup-restore.md).
+`BACKUP_AGE_RECIPIENT`, `BACKUP_KEEP_DAYS` and `AGE_IDENTITY_FILE` are
+described in [backup-restore.md](backup-restore.md).
 
 ## Test-only variables
 

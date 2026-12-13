@@ -99,7 +99,7 @@ skipped integration tests as skipped.
 | `api/proto` | `make proto`, then `make proto-check` |
 | The dashboard (`web/`) | `cd web && npm run lint && npm run typecheck && npm test && npm run build && npm run check:api` |
 | HTTP behaviour, auth flows, the dashboard's flows | `make up`, then `make e2e …` and `cd web && npm run e2e` |
-| Alerts (`configs/prometheus/`) | `make prom-check` |
+| Alerts and their delivery (`configs/prometheus/`, `configs/alertmanager/`) | `make prom-check`, `make test-alerting` |
 | Compose, Nginx, Dockerfiles | `make compose-config`, `make docker-build` |
 | Workflows (`.github/workflows/`) | `make actionlint` |
 | Dependencies | `make vuln`, `make npm-audit` |

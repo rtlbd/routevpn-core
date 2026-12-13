@@ -47,7 +47,6 @@
     outlive a job, so a pull request could leave a poisoned base image or
     tool for the next release.
   - Protect `v*` tags with a repository ruleset.
-  - The workflow has not run yet: it needs a tag push on GitHub.
 
 ## CI vs. deployment
 
@@ -95,6 +94,16 @@ deploy automates; it stays valid for hosts without CI access.
    `SMTP_FROM`, `SMTP_TLS_MODE` (`starttls` or `tls`; `none` is refused) and
    `AUTH_EMAIL_LINK_BASE_URL` (https URL of the client app). The production
    override refuses to start without them, and it disables Mailpit.
+   It also refuses a `.env` without an `ALERT_EMAIL_TO` line: who receives
+   the alerts by e-mail, or empty for no e-mail. When `SMTP_USERNAME` is
+   set, Alertmanager needs its own copy of the password in
+   `${SECRETS_DIR}/alertmanager/smtp_password`
+   ([monitoring.md](monitoring.md#configuring-the-receiver)). Add the line
+   to `.env` **before** a release with Alertmanager is checked out on the
+   host: without it every Compose command with the production file fails,
+   also without the `observability` profile, and so do the backup, PITR,
+   off-site, restore and failover scripts that run from that checkout
+   ([Upgrading to alert delivery](#upgrading-to-alert-delivery)).
 3. The site and the API are served only through Cloudflare
    ([ADR-0036](../architecture/architecture-decisions/0036-cloudflare-edge.md),
    [certificate-management.md](../security/certificate-management.md#edge-tls-cloudflare)):
@@ -127,6 +136,11 @@ $COMPOSE ps
 make e2e E2E_BASE_URL=https://api.example.com
 ```
 
+   Prometheus, Alertmanager and Grafana start only with the `observability`
+   profile: run `export COMPOSE_PROFILES=observability` first. Without it
+   nothing evaluates the alert rules, and nobody is told about a failure
+   ([monitoring.md](monitoring.md#alert-delivery)).
+
 5. First deployment only: create the first superadmin and enrol 2FA
    ([installation.md](installation.md#first-administrator)):
    `printf '%s' "$PW" | $COMPOSE run --rm -T admin create-superadmin --email ops@example.com`.
@@ -154,9 +168,10 @@ Follow [pki.md](pki.md#production-setup). In short:
 1. On an offline machine, create the root CA (`admin pki init-root`), the
    issuing CA (`admin pki issue-intermediate`) and the gateway's server
    certificate for the DNS name and/or address the Agents dial
-   (`admin pki issue-server --dns … --ip …`). **The root key (`root.key`)
-   stays offline**: it is never copied to the Core host and never mounted
-   into a container.
+   (`admin pki issue-server --dns … --ip … --days 397`; without `--days` it
+   ends after 90 days, and nothing renews it by itself). **The root key
+   (`root.key`) stays offline**: it is never copied to the Core host and
+   never mounted into a container.
 2. Copy `root.crt`, `issuing.crt`, `issuing.key`, `server.crt` and
    `server.key` to the host, into `${SECRETS_DIR}/pki/root/`,
    `${SECRETS_DIR}/pki/issuing/` and `${SECRETS_DIR}/pki/nodegw/` (the
@@ -215,6 +230,12 @@ Verify with `$COMPOSE ps nodegw`, the log line
 
 ### Rotating the gateway TLS certificate
 
+Nothing renews the gateway certificate by itself. When to do it, and what
+happens when nobody does:
+[pki.md](pki.md#renewing-the-gateway-certificate). On a host that
+`scripts/bootstrap-server.sh` prepared, one command does the steps below:
+`sudo /opt/routevpn/current/scripts/bootstrap-server.sh --renew-gateway-cert`.
+
 The server certificate is reloaded without a restart, but only if the files
 are overwritten **in place**. Compose file secrets are single-file bind
 mounts: a file renamed over the old one (`mv`, `install`, an editor's "safe
@@ -223,7 +244,7 @@ save") is not seen by the running container.
 ```bash
 NEW=$(mktemp -d)
 # the same --dns/--ip values as the current certificate:
-admin pki issue-server --ca-dir ${SECRETS_DIR}/pki/issuing --out "$NEW" --dns nodegw.example.com
+admin pki issue-server --ca-dir ${SECRETS_DIR}/pki/issuing --out "$NEW" --dns nodegw.example.com --days 397
 cat "$NEW/server.key" > ${SECRETS_DIR}/pki/nodegw/server.key   # keeps inode, owner and mode
 cat "$NEW/server.crt" > ${SECRETS_DIR}/pki/nodegw/server.crt
 rm -rf "$NEW"
@@ -356,6 +377,39 @@ ranges wider than /24 (IPv4) or /64 (IPv6).
   in the production `.env` first.
 - A value of `HTTP_TRUSTED_PROXIES` in the production `.env` is no longer
   used.
+
+### Upgrading to alert delivery
+
+This release adds Alertmanager to the `observability` profile
+([monitoring.md](monitoring.md#alert-delivery)). In this order:
+
+1. **Before the new release is checked out or deployed**, add
+   `ALERT_EMAIL_TO='you@example.com'` (or `ALERT_EMAIL_TO=` for no e-mail)
+   to the production `.env`, and, when `SMTP_USERNAME` is set, the relay's
+   password to `${SECRETS_DIR}/alertmanager/smtp_password` (owner UID
+   65534, mode `0400`;
+   [monitoring.md](monitoring.md#configuring-the-receiver)). Without the
+   line, Compose refuses every command with the production file, whatever
+   the profile, including the `config --services` that
+   `scripts/lib/postgres.sh` runs: on a host managed by hand, the scheduled
+   backups, PITR and off-site copies fail from the new checkout until the
+   line is there. A host that CI deploys to is refused by the deploy before
+   anything changes, and the old release keeps running
+   ([ci-deploy.md](ci-deploy.md)).
+2. Optionally put a webhook in `${SECRETS_DIR}/alertmanager/webhook_url`
+   and the outside check's address in `heartbeat_url`
+   ([monitoring.md](monitoring.md#heartbeat)).
+3. Then the usual steps: backup, `migrate up`, `up -d`, smoke test
+   (steps 1 to 5 of
+   [Upgrading to the Cloudflare edge](#upgrading-to-the-cloudflare-edge-adr-0036);
+   the backup of step 2 already needs the line), and run the delivery
+   test ([monitoring.md](monitoring.md#testing-the-delivery)).
+
+Expect a short outage of the whole stack on this rollout: PostgreSQL,
+Valkey, Nginx, Prometheus and Grafana now have a bounded container log
+(Prometheus also a new network), so `up -d` recreates their containers
+too, not only those whose image changed. Valkey's data is lost, as on any
+restart. A rollback to an earlier release recreates them once more.
 
 ## Rollback
 

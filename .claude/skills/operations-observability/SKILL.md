@@ -20,8 +20,11 @@ Changes in `internal/telemetry`, metrics in any module, `configs/**`,
 - Metrics: Prometheus client, names prefixed `routevpn_`; process ops
   listener (`OPS_ADDR`) serves `/healthz`, `/readyz`, `/metrics` — not public.
 - Alerts: `configs/prometheus/alerts.yml` with unit tests in
-  `alerts_test.yml` (`make prom-check`). Dashboards:
-  `configs/grafana/dashboards/*.json` (provisioned).
+  `alerts_test.yml` (`make prom-check`). Delivery: Alertmanager,
+  `configs/alertmanager/` (`entrypoint.sh` writes its configuration from
+  `ALERT_EMAIL_TO`, `SMTP_*` and the secret files; `make prom-check` runs
+  `entrypoint_test.sh`, `make test-alerting` sends an alert through to
+  Mailpit). Dashboards: `configs/grafana/dashboards/*.json` (provisioned).
 - Images: distroless, non-root (`nonroot:nonroot`), read-only, caps dropped;
   Trivy in CI; releases deploy by digest (ADR-0024).
 - Backups: `scripts/backup.sh` (age-encrypted), PITR (ADR-0026), off-site
@@ -62,12 +65,12 @@ Changes in `internal/telemetry`, metrics in any module, `configs/**`,
 
 ## Quality checklist
 - [ ] Metric + alert + promtool test + doc for each new failure mode
-- [ ] `make compose-config` and `make prom-check` pass (or reported not run: need Docker)
+- [ ] `make compose-config`, `make prom-check` and, for a change to alert delivery, `make test-alerting` pass (or reported not run: need Docker)
 - [ ] Config documented; secrets via `_FILE`
 - [ ] CI least privilege preserved
 
 ## Validation
-`make prom-check`, `make compose-config`, `make docker-build`,
+`make prom-check`, `make test-alerting`, `make compose-config`, `make docker-build`,
 `make build` (no Docker). Report Docker-dependent checks as not run when
 Docker is unavailable.
 

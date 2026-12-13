@@ -89,7 +89,7 @@ All metrics carry the `routevpn_` prefix unless noted.
 | `routevpn_nodegw_requests_total` | counter | method (`RegisterNode`, `RenewCertificate`, `Heartbeat`), code (gRPC code name, e.g. `OK`, `Unauthenticated`) | nodegw |
 | `routevpn_nodegw_request_duration_seconds` | histogram (5 ms – 10 s) | method | nodegw |
 | `routevpn_nodegw_certificate_expiry_timestamp_seconds` | gauge (Unix time) | certificate (`server`, `issuing_ca`, `trust_anchor`) | nodegw (`server` updated on every reload) |
-| `routevpn_node_events_total` | counter | event (`created`, `enrolled`, `enrolment_rejected`, `certificate_renewed`, `certificate_revoked`, `authentication_failed`) | api (`created`, `certificate_revoked`), nodegw (the others) |
+| `routevpn_node_events_total` | counter | event (`created`, `enrolled`, `enrolment_rejected`, `certificate_renewed`, `certificate_revoked`, `authentication_failed`, `probe_succeeded`, `probe_failed`, `auto_enabled`, `decommissioned`, `idle_clocks_restarted`) | api (`created`, `certificate_revoked`, `decommissioned`), worker (`probe_succeeded`, `probe_failed`, `auto_enabled`), nodegw (the others; `idle_clocks_restarted` counts heartbeats that restarted the idle clocks of a node's peers, [vpn-provisioning.md](vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep)) |
 | `routevpn_node_health_transitions_total` | counter | health (`healthy`, `unhealthy`), reason (`heartbeat_missed`, `engine_degraded`, `engine_down`, empty when healthy) | nodegw (heartbeat-driven), worker (`heartbeat_missed`) |
 | `routevpn_nodes` | gauge | health (`unknown`, `healthy`, `unhealthy`), admin_state (`enabled`, `disabled`, `maintenance`, `draining`) | worker (enrolled nodes that are not decommissioned, refreshed by `node_health_sweep` every 10 s; every combination is published, zeros included) |
 | `go_*`, `process_*` | standard | — | all |
@@ -211,6 +211,18 @@ days (`RouteVPNAuditChainNotVerified`). Phase 8 adds the group
 The staleness alerts are silent while `routevpn_wal_archive_enabled` is 0.
 Prometheus scrapes the gateway as job `routevpn-nodegw` (every replica,
 port 9091).
+
+The group `routevpn-alerting` is about the delivery itself. Prometheus
+hands every firing alert to Alertmanager (service `alertmanager`, profile
+`observability`), which sends it to the operator by e-mail and, when one is
+set, to a webhook
+([operations/monitoring.md](../operations/monitoring.md#alert-delivery)):
+
+| Alert | Severity | Condition |
+|---|---|---|
+| `RouteVPNAlertNotificationsFailing` | critical | `alertmanager_notifications_failed_total` rose in the last 15 minutes, by receiver and integration (Prometheus scrapes Alertmanager as job `alertmanager`) |
+| `RouteVPNHeartbeat` | none | always fires (`vector(1)`); Alertmanager sends it only to the heartbeat URL, so an outside service notices when the host or the monitoring stops |
+
 First responses: [operations/monitoring.md](../operations/monitoring.md#alerts-and-first-response).
 
 ## Tests
@@ -225,7 +237,12 @@ running stack.
 `TestObserveAndExport` (`internal/backups`, integration) reads the archiver
 statistics and the catalogue as the application role and checks the
 exported values, including 0 for a kind with no backup.
-`make prom-check` runs `promtool check rules` and the `promtool` unit tests
-in `configs/prometheus/alerts_test.yml` (the three recovery alerts, also
-with archiving off and with only a logical dump, and
-`RouteVPNAuditChainBroken`); CI runs it in `.github/workflows/docker.yml`.
+`make prom-check` runs `promtool check config`, `promtool check rules` and
+the `promtool` unit tests in `configs/prometheus/alerts_test.yml` (the
+three recovery alerts, also with archiving off and with only a logical
+dump, `RouteVPNAuditChainBroken` and the two alerts about the delivery),
+and then `configs/alertmanager/entrypoint_test.sh` in the Alertmanager
+image. `make test-alerting` starts Prometheus, Alertmanager and Mailpit
+from the production files and follows a test alert into the mailbox. CI
+runs both in `.github/workflows/docker.yml`
+([operations/monitoring.md](../operations/monitoring.md#alert-rule-tests)).

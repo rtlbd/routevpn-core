@@ -19,8 +19,11 @@ flowchart TB
       MIG[migrate — one-shot]
       PG[(postgres :5432<br/>volume pgdata)]
       VK[(valkey :6379<br/>no persistence)]
-      PROM[prometheus :9090]
+      PROM[prometheus :9090<br/>also on network: alerting]
       GRAF[grafana :3000]
+    end
+    subgraph alerting[network: alerting — Prometheus and Alertmanager only, internal in production]
+      AM[alertmanager :9093<br/>also on network: alert-egress]
     end
   end
   NGX --> API
@@ -29,13 +32,25 @@ flowchart TB
   NGW --> PG & VK
   MIG --> PG
   PROM --> API & WRK & NGW
+  PROM -- "firing alerts" --> AM
   GRAF --> PROM
 ```
 
 `api` is attached to `edge` and `backend`, `nodegw` to `agents` and
-`backend`, and the worker to `backend` and `egress` (SMTP). In production
-`backend` is internal (no outbound access), so each process reaches the
-outside only through its own network. The node gateway's gRPC port is
+`backend`, and the worker to `backend` and `egress` (SMTP, the nodes' VPN
+ports). Prometheus, Alertmanager and Grafana are in the `observability`
+profile. Alertmanager's API has no login, and whoever reaches port 9093 can
+silence every alert or send made-up ones, so it is on no network of the
+application: Prometheus hands it the alerts on `alerting`, where nobody else
+is, and it sends them to the operator through the SMTP relay or a webhook
+over `alert-egress`, a network of its own
+([monitoring.md](../operations/monitoring.md#alert-delivery)). Mailpit, the
+development mail catcher, is on `egress` and on `alert-egress`, so that it
+receives both the worker's mail and the alerts; it never runs in production.
+`make compose-config` fails when any other service shares a network with
+Alertmanager. In production `backend` and `alerting` are internal (no
+outbound access), so each process reaches the outside only through its own
+network. The node gateway's gRPC port is
 published directly, **not through Nginx**: mutual TLS terminates in the
 gateway ([ADR-0017](architecture-decisions/0017-node-gateway-and-node-pki.md)).
 In development it is published on `127.0.0.1:9443` only; the production
@@ -57,6 +72,7 @@ Start order, enforced with Compose `depends_on` conditions:
 | `deployments/compose.production.yaml` | Production overrides: TLS site, public 80/443, the node gateway's gRPC port on `NODEGW_BIND` (default `0.0.0.0`) with `NODEGW_DRAIN_DELAY=5s`, no host ports for data services, internal backend network, resource limits (nodegw: 1 CPU, 512 MiB), `APP_ENV=production` |
 | `configs/nginx/*` | Edge configuration |
 | `configs/prometheus/*` | Scrape config and alert rules |
+| `configs/alertmanager/*` | Alert delivery: the entrypoint that writes Alertmanager's configuration, the delivery test |
 
 ## Container hardening
 
@@ -66,6 +82,14 @@ Start order, enforced with Compose `depends_on` conditions:
 | nginx | 101 (official image, forced with `user: "101:101"`) | read-only, tmpfs `/tmp`, `/var/cache/nginx` | all dropped |
 | valkey | drops to `valkey` | read-only, tmpfs `/data` | SETUID, SETGID, CHOWN only |
 | postgres | drops to `postgres` | read-only, tmpfs `/var/run/postgresql`, `/tmp` | default (entrypoint needs chown/setuid) |
+| prometheus, alertmanager (profile `observability`) | the images' user (65534) | read-only; alertmanager: tmpfs `/tmp` for the configuration its entrypoint writes | all dropped, `no-new-privileges` |
+
+Prometheus's and Alertmanager's HTTP APIs have no authentication and publish
+no port in production. Alertmanager shares a network only with Prometheus
+(`alerting`) and, in development, Mailpit (`alert-egress`): no application
+container can silence or forge an alert. Prometheus's own API (port 9090) is
+still reachable from every container on `backend`; its admin and lifecycle
+APIs are off, so it can be read but not changed.
 
 ## Scaling path
 

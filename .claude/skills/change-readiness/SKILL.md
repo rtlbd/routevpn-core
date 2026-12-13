@@ -59,7 +59,7 @@ At the end of every non-trivial change; when reviewing someone else's diff.
 | SQL / migrations | `make test-integration migrate-validate` (Docker) |
 | Proto | `make proto-check` |
 | Web | `cd web && npm run lint && npm run typecheck && npm test && npm run build && npm run check:api` |
-| Ops | `make prom-check compose-config` (Docker) |
+| Ops | `make prom-check test-alerting compose-config` (Docker) |
 | Whole stack | `make up && make e2e …`, `cd web && npm run e2e` |
 
 ## Final report template

@@ -7,7 +7,49 @@ the node PKI: the issuing CA certificate and key and the gateway certificate
 (`${SECRETS_DIR}/pki`), plus the offline root CA key in its own offline
 storage ([pki.md](pki.md)). Losing the root key means a new hierarchy and
 re-enrolling every node; losing the issuing key means a new intermediate
-(existing node certificates keep working until renewal).
+(existing node certificates keep working until renewal). On a host that CI
+deploys to, `scripts/secrets-backup.sh` makes that encrypted copy
+([ci-deploy.md](ci-deploy.md#the-copy-of-the-secrets)).
+
+## Where the scripts run
+
+The commands on this page are written from the top of a checkout. There are
+two host layouts, and they differ only in where the scripts are and how they
+find the stack.
+
+**A host that CI deploys to** (ADR-0037, [ci-deploy.md](ci-deploy.md)). There
+is no checkout. The scripts are in the running release,
+`/opt/routevpn/current/scripts`, and `scripts/bootstrap-server.sh` wrote their
+settings to `/etc/routevpn/backup.env`. The scheduled backups need nothing
+more ([below](#on-a-host-that-ci-deploys-to)). To run a command of this page
+by hand, as root:
+
+```bash
+sudo -i
+cd -P /opt/routevpn/current                     # the release itself, not the link
+set -a; . /etc/routevpn/backup.env; set +a      # COMPOSE_FILES, BACKUP_AGE_RECIPIENT, BACKUP_KEEP_DAYS
+scripts/pitr-backup.sh full                     # for example
+```
+
+`COMPOSE_FILES` there holds the arguments the deploy gives Compose:
+
+```
+--env-file /etc/routevpn/.env --env-file /opt/routevpn/state/images.env -f compose.yaml -f deployments/compose.production.yaml
+```
+
+With them the scripts act on the deployed stack, and a restore starts
+`migrate` and the services again with the images that were running (by
+digest, from `images.env`). Without `images.env` Compose would look for
+`routevpn-core:dev`, which a production host does not have. The scripts
+enter the release directory with `cd -P` themselves, so Compose sees the
+directory the deploy used and finds the containers up to date. Do not change
+the mode of `/etc/routevpn` or of `backup.env` (0644, no secrets): the deploy
+user reads both.
+
+**A manual checkout** ([deployment.md](deployment.md)): the scripts run from
+the checkout, for example `/opt/routevpn`, with `COMPOSE_FILES` naming the
+files that deployment uses
+([below](#on-a-manual-checkout)).
 
 ## Logical backups: `scripts/backup.sh`
 
@@ -37,8 +79,13 @@ What else to do with the files:
 - Copy them to a different failure domain:
   [`scripts/offsite-copy.sh`](#off-host-copies) does it daily, for
   encrypted dumps only.
-- Retention: 7 daily, 4 weekly and 12 monthly (adjust to legal
-  requirements).
+- Retention on the host: with `BACKUP_KEEP_DAYS=N` the script removes, after
+  a successful run, its own dumps (and their metadata) that have been in the
+  directory for more than N days. `bootstrap-server.sh` sets 14. Without the
+  setting nothing is ever removed, and the disk fills.
+- Retention off the host is the bucket's lifecycle
+  ([below](#off-host-copies)). Decide how long you must keep backups (for
+  example 7 daily, 4 weekly and 12 monthly; legal requirements may say).
 
 ## Point-in-time recovery
 
@@ -72,6 +119,9 @@ scripts/pitr-prune.sh --keep-full 2  # drop chains (and their WAL) older than th
   `RouteVPNBackupStale` watches).
 - A directory still named `<id>.partial` is incomplete. Prune removes it
   after a day.
+- `incremental` takes a full backup when the archive holds no backup yet.
+  The first scheduled run on a new host therefore starts the chain,
+  whatever the day.
 
 **Restore to a point in time.**
 
@@ -109,7 +159,9 @@ of the archive, which would silently drop everything after it.
 **Afterwards** (as after a logical restore):
 - take a new full backup: the timeline is new;
 - reconcile every node;
-- re-apply revocations made after the target time.
+- re-apply revocations made after the target time;
+- check that each node with peers logged `idle clocks restarted` once
+  ([idle peers after a restore](#idle-peers-after-a-restore)).
 
 With the HA overlay, the restore goes into the primary. The other node is
 fenced and rebuilt as the new standby
@@ -147,13 +199,16 @@ schedule above:
 | `routevpn-offsite.timer` | `scripts/offsite-copy.sh all`, daily at 04:15 |
 
 How they run:
-- As root, from the checkout in `/opt/routevpn`. For another path, add a
-  drop-in: `systemctl edit routevpn-backup.service`, then
+- As root, in the directory that holds `scripts/`: `/opt/routevpn` in the
+  unit files, `/opt/routevpn/current` on a host that CI deploys to (a
+  drop-in per service, written by `bootstrap-server.sh`). For another path,
+  add a drop-in: `systemctl edit routevpn-backup.service`, then
   `[Service]` and `WorkingDirectory=<path>` (for each service).
 - With the settings from `/etc/routevpn/backup.env`, if it exists:
   `COMPOSE_PROJECT_NAME`, `COMPOSE_FILES` (the arguments `docker compose`
-  needs before its command: the production env file and override, the HA
-  overlay), `BACKUP_AGE_RECIPIENT`. Make it readable by root only.
+  needs before its command: the env files and the production override, the
+  HA overlay), `BACKUP_AGE_RECIPIENT`, `BACKUP_KEEP_DAYS`. It holds no
+  secret.
 - One at a time: each service takes the lock
   `/run/lock/routevpn-backup.lock` (`flock`), so a job that starts while
   another runs waits for it. A slow full backup therefore cannot overlap
@@ -161,39 +216,92 @@ How they run:
 - A run missed while the host was down starts after the next boot
   (`Persistent=true`), up to 5 minutes late (`RandomizedDelaySec`).
 
-Installation:
-
-```bash
-install -m 0644 deployments/systemd/routevpn-*.service deployments/systemd/routevpn-*.timer /etc/systemd/system/
-install -d -m 0700 /etc/routevpn
-# The same files the deployment uses (deployment.md), so that the scripts'
-# docker compose calls see the production configuration:
-cat > /etc/routevpn/backup.env <<'ENV'
-COMPOSE_FILES="--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml"
-BACKUP_AGE_RECIPIENT=age1...
-ENV
-chmod 600 /etc/routevpn/backup.env
-systemctl daemon-reload
-systemctl start routevpn-pitr-full.service   # the first full backup now: incrementals need one
-systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer \
-  routevpn-pitr-prune.timer routevpn-backup.timer
-systemctl list-timers 'routevpn-*'
-```
-
 Each run's output is in the journal (`journalctl -u routevpn-backup`). A
 failed run leaves the service failed (`systemctl --failed`). The
 `RouteVPNBackupStale` alert fires when no base backup was recorded for 26
-hours ([monitoring.md](monitoring.md)), whatever the reason.
-
-**Tested:** the units pass `systemd-analyze verify`. Their commands, with
-the same `flock` wrapper, ran against a Compose stack: a full and an
-incremental backup started together ran one after the other, and the
-incremental was taken from that full backup; then the prune and a logical
-backup. The timers themselves have not run on a host with systemd as
-PID 1.
+hours ([monitoring.md](monitoring.md)), whatever the reason; on a new host
+it fires until the first base backup exists.
 
 The two off-host timers need `/etc/routevpn/offsite.env` first: see
 [Off-host copies](#off-host-copies).
+
+#### On a host that CI deploys to
+
+`scripts/bootstrap-server.sh` does the installation
+([ci-deploy.md](ci-deploy.md#backups)). It never replaces a file that is
+there and never changes a timer whose unit file it did not install in the
+same run, so running it again is safe. It:
+
+- copies the twelve unit files to `/etc/systemd/system` as they are;
+- gives each service the drop-in `10-routevpn-release.conf`:
+  `WorkingDirectory=/opt/routevpn/current`, and
+  `ConditionPathExists=/opt/routevpn/current/compose.yaml`, so that a job
+  does nothing before the first deploy;
+- writes `/etc/routevpn/backup.env` (0644) with `COMPOSE_FILES` as shown
+  [above](#where-the-scripts-run), the recipient given with
+  `--backup-recipient` and `BACKUP_KEEP_DAYS=14`;
+- enables each timer in the run that installs its unit file: the four
+  local ones, and the two off-host ones only if `/etc/routevpn/offsite.env`
+  exists and a recipient is set at that moment. A later run enables
+  nothing: a timer you turned off, the pruning one for example, stays off,
+  and the closing list shows each timer's state with the command for those
+  that are not enabled. Where systemd is not running it prints the command
+  instead.
+
+The jobs follow the deploys by themselves: each run starts in the release
+that is current at that moment. After the first deploy:
+
+```bash
+systemctl list-timers 'routevpn-*'
+sudo systemctl start routevpn-pitr-full.service    # the first base backup now, not at 02:30
+journalctl -u routevpn-pitr-full.service -n 20
+```
+
+The dumps go to `/var/backups/routevpn`. That directory belongs to the
+deploy user (0700): the deploy command writes its pre-deploy dump there, the
+daily job writes there as root. Leave its owner and mode as they are.
+
+A release can change a unit file. The deploy does not install units (the
+deploy user cannot write to `/etc/systemd/system`); run
+`bootstrap-server.sh` again from the new release, which adds new units and
+reports a unit that differs from the release's without replacing it.
+
+#### On a manual checkout
+
+```bash
+install -m 0644 deployments/systemd/routevpn-*.service deployments/systemd/routevpn-*.timer /etc/systemd/system/
+install -d -m 0755 /etc/routevpn
+# The same files the deployment uses (deployment.md), so that the scripts'
+# docker compose calls see the production configuration and its images:
+cat > /etc/routevpn/backup.env <<'ENV'
+COMPOSE_FILES="--env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml"
+BACKUP_AGE_RECIPIENT=age1...
+BACKUP_KEEP_DAYS=14
+ENV
+systemctl daemon-reload
+systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer \
+  routevpn-pitr-prune.timer routevpn-backup.timer
+systemctl start routevpn-pitr-full.service   # the first full backup now
+systemctl list-timers 'routevpn-*'
+```
+
+`COMPOSE_FILES` must name every file your `docker compose` command names,
+the env file with `ROUTEVPN_IMAGE` and `ROUTEVPN_WEB_IMAGE` included:
+a restore starts `migrate` and the stack with it. This block is for a host
+without the CI deploy. **Do not run it on a host that
+`bootstrap-server.sh` prepared:** everything in it is done there already,
+with other values.
+
+**Tested:** the units pass `systemd-analyze verify`, with the drop-ins of
+the CI-deploy layout too. Their commands, with the same `flock` wrapper, ran
+against a Compose stack: a full and an incremental backup started together
+ran one after the other, and the incremental was taken from that full
+backup; then the prune and a logical backup. For the CI-deploy layout,
+`make test-deploy` checks the installed units, drop-ins and `backup.env`,
+and runs the dump, base-backup and prune jobs' own commands the way systemd
+starts them (as root, in the drop-in's directory, with `backup.env`) against
+the deployed stack. The timers themselves have not run on a host with
+systemd as PID 1.
 
 ## Off-host copies
 
@@ -220,8 +328,36 @@ the script refuses to run without it.
 - Only metadata (`.json`: sizes, times, LSNs, checksums, row counts) is
   stored unencrypted.
 
-**Add-only.** The script never overwrites or deletes an object (`rclone
-copy --immutable`). Retention is the bucket's job; see below.
+**Add-only.** The script never overwrites or deletes an object. WAL files,
+dumps and all metadata are uploaded with `rclone copy --immutable`, which
+refuses to replace an object that exists. A base backup's archive is a
+stream, which the S3 API cannot refuse to replace, so the script first looks
+at what the bucket holds and writes only to a name that is free (see the
+layout). Retention is the bucket's job; see below.
+
+**Unfinished runs.** What is missing is decided by the bucket, not by what
+this host remembers. A run that was killed, lost the network or ran out of
+disk is finished by the next one, which uploads only what the bucket does
+not hold yet:
+- WAL: before it encrypts anything, the script asks the bucket for each file
+  it has not recorded as copied (one request per file, no listing). A file
+  that is already there is recorded and not uploaded again; the journal says
+  `WAL: N files were already in the bucket (an earlier run did not finish)`.
+- Base backups: an archive without its `.json` is what an interrupted copy
+  left. It may be cut short, so it is not used, and it is not overwritten:
+  the backup is uploaded again as `<id>.2.tar.age` (then `.3`, ...) and the
+  `.json` names the archive that counts. The leftover stays until the
+  lifecycle rule removes it.
+- Dumps: when a dump is in the bucket and its `.json` is not, only the
+  `.json` is uploaded.
+
+**Independent copies.** The WAL, the base backups and the dumps are copied
+one after the other, and a failure of one does not stop the others: while
+the WAL copy fails, the base backups and the dumps still leave the host. A
+dump that is missing, unreadable or does not match its checksum is reported
+and skipped; the other dumps are copied. If anything failed, the script
+exits non-zero at the end and says what (`offsite-copy: FAILED (all): WAL`),
+so the systemd unit fails.
 
 **Layout** under `OFFSITE_S3_PREFIX`:
 
@@ -229,7 +365,8 @@ copy --immutable`). Retention is the bucket's job; see below.
 |---|---|
 | `pitr/wal/<segment>.zst.age` | one archived WAL file (also `.history` and `.backup` files) |
 | `pitr/base/<id>.tar.age` | one base backup: its directory and metadata |
-| `pitr/base/<id>.json` | its metadata plus `archive_sha256`, the SHA-256 of the `.tar.age`. Written last: a backup without it is incomplete and is copied again on the next run. |
+| `pitr/base/<id>.<n>.tar.age` | the same, when an interrupted copy left an archive without `.json` under the names before it (`<n>` is 2, 3, ...) |
+| `pitr/base/<id>.json` | its metadata plus `archive`, the name of the archive that belongs to it, and `archive_sha256`, that archive's SHA-256. Written last: a backup without it is incomplete, and the next run uploads it again under the next free name. Metadata written by earlier releases has no `archive`; its archive is `<id>.tar.age`. |
 | `logical/routevpn-<UTC>.dump.age`, `.json` | as `scripts/backup.sh` wrote them; the dump first |
 
 **Settings**, in `/etc/routevpn/offsite.env` (root only, `chmod 600`); the
@@ -245,7 +382,7 @@ systemd units also read `/etc/routevpn/backup.env` for
 | `OFFSITE_S3_PROVIDER` | `Other` | rclone's S3 provider: `AWS`, `Cloudflare`, `Wasabi`, `Minio`, `Other`, ... |
 | `OFFSITE_S3_ACCESS_KEY_ID`, `OFFSITE_S3_SECRET_ACCESS_KEY` | (required) | Credentials; or `..._FILE` with a path to read them from |
 | `OFFSITE_LOGICAL_DIR` | `/var/backups/routevpn` | Where `scripts/backup.sh` writes |
-| `OFFSITE_STATE_DIR` | `/var/lib/routevpn/offsite` | The names of the WAL files already copied (rebuilt from the bucket when missing) |
+| `OFFSITE_STATE_DIR` | `/var/lib/routevpn/offsite` | A cache, never the truth: `wal-copied` (the names of the WAL files known to be in the bucket), `wal-copied.dest` (the bucket, prefix and endpoint it was written for) and `lock` (one copy at a time on this host). Safe to delete: it is rebuilt from one listing of `pitr/wal`, also when the bucket, prefix or endpoint changes. |
 | `OFFSITE_STAGE_DIR` | `/var/tmp` | Where encrypted WAL waits for upload. It is bind-mounted into the rclone container, so it must be a path the Docker daemon sees (the same on a normal host). |
 | `OFFSITE_RCLONE_IMAGE` | `rclone/rclone:1.76.0` | Pin by digest if you prefer |
 
@@ -262,13 +399,22 @@ on a command line.
   default schedule (`--keep-full 2`, weekly full backups): a full backup
   must outlive the WAL and incrementals that depend on it. 35 days keeps
   four weeks of point-in-time recovery.
+- Also abort incomplete multipart uploads after a few days: a killed copy
+  of a base backup can leave one.
 - Keep the age **identity** (private key) off this host, for example in a
   password manager and offline. The host holds only the recipient.
 
 **Installation**, after the backup timers
-([scheduling with systemd](#scheduling-with-systemd)):
+([scheduling with systemd](#scheduling-with-systemd)). It is the same on both
+layouts; on a host that CI deploys to the units are installed already, and
+`BACKUP_AGE_RECIPIENT` must be set in `/etc/routevpn/backup.env` first.
+Enable the two timers yourself, as below: `bootstrap-server.sh` enables them
+only in the run that installs their unit files, which on this layout is its
+first run, usually before `offsite.env` exists. It warns, also in its
+closing list, when `offsite.env` is not mode 0600 and owned by root:
 
 ```bash
+install -m 0600 /dev/null /etc/routevpn/offsite.env
 cat > /etc/routevpn/offsite.env <<'ENV'
 OFFSITE_S3_BUCKET=routevpn-backups
 OFFSITE_S3_ENDPOINT=https://<account>.r2.cloudflarestorage.com
@@ -279,9 +425,19 @@ OFFSITE_S3_SECRET_ACCESS_KEY_FILE=/etc/routevpn/offsite-secret-access-key
 ENV
 chmod 600 /etc/routevpn/offsite.env /etc/routevpn/offsite-*
 systemctl daemon-reload
-systemctl start routevpn-offsite.service      # the first copy now; check its journal
 systemctl enable --now routevpn-offsite-wal.timer routevpn-offsite.timer
+systemctl start routevpn-offsite.service      # the first copy now
+journalctl -u routevpn-offsite.service -n 30  # the script's last line: "offsite-copy: done (all, N bytes, Ns) to ..." or "offsite-copy: FAILED (all): ..."
 ```
+
+On a host that CI deploys to the jobs do nothing before the first deploy:
+start the first copy after it.
+
+Until this is done nothing leaves the host: `bootstrap-server.sh` says so in
+its closing list, the deploy command at every deploy, and the two alerts
+below fire. The dump directory of a bootstrapped host belongs to the deploy
+user (0700). The copy job reads it as root; its rclone container is given
+the capability for that (`scripts/lib/offsite.sh`).
 
 How the units run:
 - `routevpn-offsite-wal` takes the lock `/run/lock/routevpn-offsite.lock`
@@ -289,13 +445,26 @@ How the units run:
 - `routevpn-offsite` takes the backup lock and then the off-host lock: a
   prune cannot remove a base backup while it is copied, and two copies
   never run together.
+- Both run as root. rclone runs in its container as uid 0 with every
+  capability dropped; only for the commands that read the dump directory
+  (and for `offsite-fetch.sh logical`, which writes into it) it keeps
+  `CAP_DAC_OVERRIDE`. On a host made by `scripts/bootstrap-server.sh` that
+  directory is `/var/backups/routevpn`, mode 0700, owned by the deploy user,
+  with dumps written by the deploy user (before a deploy) and by root (the
+  timer): leave its owner and mode as they are. If you run the units as
+  another user (`User=`), that user must own the directory and every dump in
+  it and must be able to read the `..._FILE` secrets.
+- The script also takes its own lock (`lock` in `OFFSITE_STATE_DIR`): a run
+  started by hand waits for a running one.
 
-**Monitoring.** Each run is recorded in `backup_runs`: kind `offsite_wal`
-(one row per hour, moved forward by every run) and `offsite` (one per daily
-run). Two alerts watch them ([monitoring.md](monitoring.md)):
+**Monitoring.** Each successful copy is recorded in `backup_runs`: kind
+`offsite_wal` when the WAL copy succeeded (one row per hour, moved forward
+by every run) and `offsite` when a daily run copied the base backups and the
+dumps (one per run), whether or not its WAL copy succeeded. Two alerts watch
+them ([monitoring.md](monitoring.md)):
 - `RouteVPNOffsiteWALStale`: no successful WAL copy for 30 minutes;
-- `RouteVPNOffsiteBackupStale`: no daily copy for 26 hours. A deployment
-  that never set up off-host copies fires too.
+- `RouteVPNOffsiteBackupStale`: no daily copy of the base backups and dumps
+  for 26 hours. A deployment that never set up off-host copies fires too.
 
 **RPO for the loss of the host:** the WAL is archived after at most
 `archive_timeout` (5 minutes) and copied within the next 5 minutes, so
@@ -304,7 +473,10 @@ about **10 minutes**.
 ### Restoring from the off-host copies
 
 On a new host (the [host rebuild runbook](disaster-recovery.md#host-rebuild-runbook)),
-with `/etc/routevpn` restored and **nothing started yet**:
+with `/etc/routevpn` restored and **nothing started yet**. The commands are
+for a manual checkout; on a host that CI deploys to the same steps are split
+around the first deploy, in the order of
+[its runbook](disaster-recovery.md#host-rebuild-on-a-host-that-ci-deploys-to):
 
 ```bash
 scripts/offsite-fetch.sh list                  # dumps and base backups in the bucket
@@ -322,6 +494,11 @@ AGE_IDENTITY_FILE=/secure/age.key scripts/restore.sh /var/backups/routevpn/route
 - downloads every base backup and WAL file the `pgarchive` volume does not
   hold yet, into `OFFSITE_FETCH_DIR` (default `/var/tmp`; it needs room for
   the encrypted copies);
+- reads each base backup's `.json` first and downloads the archive it names
+  (`<id>.tar.age`, or `<id>.<n>.tar.age` after an interrupted copy); an
+  archive without `.json` is never fetched. Use the scripts of the release
+  that made the copies, or a newer one: an older `offsite-fetch.sh` refuses
+  a retried copy with a checksum error;
 - checks each base backup against `archive_sha256`, refuses archives with
   paths outside the backup's own directory or with links, and decrypts it
   into `/archive/base`;
@@ -331,6 +508,12 @@ AGE_IDENTITY_FILE=/secure/age.key scripts/restore.sh /var/backups/routevpn/route
   empty cluster would archive its own WAL under the same names (the
   archive refuses to overwrite them, but the fetch then skips the ones it
   finds).
+- **A new cluster needs a new prefix.** After a restore from a logical dump
+  (or any `initdb`) the cluster starts again at the first WAL file name. The
+  copy trusts names: a WAL file whose name is already in the bucket counts
+  as copied. Set a new `OFFSITE_S3_PREFIX` before turning the off-host
+  timers on again. A point-in-time recovery continues on a new timeline,
+  whose file names are new, and keeps the prefix.
 
 **Integrity, not authenticity**, as for local backups: anyone who can
 write to the bucket can replace an object and its checksum together. Object
@@ -339,13 +522,20 @@ lock and write-only credentials on the database host are the defence.
 **Tested** by the `backups` CI workflow on every change to the scripts, on
 the compose stack with an S3-compatible server (Versity Gateway): a
 write A, a full backup, an encrypted dump and `offsite-copy.sh all` (twice:
-the second run copies nothing); a write B and `offsite-copy.sh wal`; a
-write C. Every object in the bucket is checked to be age-encrypted
+the second run copies nothing). Then two unfinished runs. A run whose WAL
+copy fails after its upload (the state file cannot be written) still copies
+a new base backup and dump and exits non-zero; the next run records the
+uploaded WAL without uploading it again (every object keeps its bytes). And
+an archive and a dump, each without metadata, placed in the bucket as a
+killed copy leaves them, are completed without being overwritten (the base
+backup goes to `<id>.2.tar.age`). Then a write B and `offsite-copy.sh wal`;
+a write C. Every object in the bucket is checked to be age-encrypted
 (metadata aside). Then **every container and volume is deleted**,
 `offsite-fetch.sh logical` gets back the identical dump, and
 `offsite-fetch.sh pitr` with `pitr-restore.sh --latest` recovers A and B
-(C was written after the last copy and is lost, as expected). It is not
-tested against a cloud provider in CI.
+from the newest base backup, the one stored as `<id>.2.tar.age` (C was
+written after the last copy and is lost, as expected). It is not tested
+against a cloud provider in CI.
 
 ## Restore: `scripts/restore.sh`
 
@@ -379,6 +569,35 @@ the stopped services again. It also refuses to continue if a service is
 still running after the stop. A failure after the swap prints the exact
 commands to put the previous database back.
 
+**On a host that CI deploys to**, run it (and `pitr-restore.sh`) as root from
+the running release with `backup.env` loaded
+([Where the scripts run](#where-the-scripts-run)), and hold the two locks so
+that neither a backup job nor a deploy starts in the middle:
+
+```bash
+sudo -i
+cd -P /opt/routevpn/current
+set -a; . /etc/routevpn/backup.env; set +a
+export AGE_IDENTITY_FILE=/root/routevpn-backup.key     # brought to the host for the restore only
+flock /run/lock/routevpn-backup.lock flock /opt/routevpn/state/deploy.lock \
+  scripts/restore.sh /var/backups/routevpn/routevpn-<UTC>.dump.age
+shred -u /root/routevpn-backup.key
+```
+
+- `migrate` and the stack start with the deployed images, and the admin CLI
+  of the same release verifies the audit chain.
+- Prometheus, Alertmanager and Grafana keep running; the script does not
+  touch them.
+- A deploy that arrives meanwhile stops with "another deploy is running" and
+  changes nothing. Re-run its job afterwards.
+- `/opt/routevpn/state/deploy.lock` exists after the first deploy. Do not
+  create it yourself: the deploy user must own it.
+
+This is reasoned from the scripts and the deploy test (which checks that
+`backup.env` names the deployed images and that `migrate`, `up` and the
+admin CLI run with it without making a container again). A restore has not
+been drilled on this layout: [disaster-recovery.md](disaster-recovery.md).
+
 **Integrity, not authenticity.** The SHA-256 in the metadata detects
 corruption, not tampering: whoever can replace a backup can replace its
 metadata too, and age encryption to a public recipient is not signed.
@@ -397,10 +616,67 @@ database. Reconciliation converges nodes back to the database state:
 
 **Revocations made after the backup are lost with the restore.** Devices
 revoked, keys rotated, subscriptions ended and accounts suspended after the
-backup time are live again in the restored database, and reconciliation
-would put their peers back on the nodes. Before re-enabling nodes:
+backup time are live again in the restored database: their owners can
+connect again, and reconciliation puts their peers back on a node whose
+Agent no longer holds its tombstones for them (it keeps one for 30 days
+after a removal, and loses them with its state). Before re-enabling nodes:
 - re-apply those changes from the audit log and the application logs;
 - disable nodes, or keep the API closed, until that is done.
+
+### Idle peers after a restore
+
+Handshakes that nodes reported after the backup are lost with that part of
+the data, so the restored database cannot say which peers were in use
+since. The Core therefore removes no peer as idle at first:
+- The idle sweep that runs when the worker starts revokes nothing. It only
+  considers nodes with a heartbeat from the last 90 s, and every stored
+  heartbeat is as old as the backup.
+- Then the first heartbeat of each node starts the idle clocks of that
+  node's peers again (`vpn_peers.last_used_at`), because its previous
+  stored heartbeat is more than 5 minutes old.
+- The gateway logs this once per node (`idle clocks restarted: the node
+  could not report handshakes`, `cause=heartbeats_stopped`, with the gap
+  and the number of peers) and counts it in
+  `routevpn_node_events_total{event="idle_clocks_restarted"}`. Check that
+  each node with peers logged it once.
+
+Every peer that is live in the restored data is then kept for at least one
+more `VPN_PEER_IDLE_TTL`. No manual step is needed; do not edit
+`last_used_at`.
+
+**Peers removed as idle after the restore point come back as `active`.**
+They are in the restored database, their clocks restart with all others,
+and the Core keeps them for at least one more TTL. Their node removed them
+when they were swept, and reconciliation does not put them back while the
+Agent holds its tombstone for them (30 days from the removal): it skips a
+desired peer whose generation is not above the tombstone
+([command reference](../grpc/command-reference.md)). Until then such a
+customer's configuration does not work although the dashboard shows the
+device as connected, and connecting again returns the same peer.
+- Who: the peers swept between the restore point and the moment the worker
+  stopped. After a point-in-time recovery to the end of the WAL that is a
+  few minutes of sweeps; after a restore from a day-old dump, a day.
+- The Core cannot list them. The Agent's log counts them at every
+  reconciliation (`reconciled`, with `tombstoned=N`).
+- A connection works again once it is replaced. The customer can choose
+  another region, rotate the device's key, or remove the device and add it
+  again; staff can revoke the peer
+  (`POST /api/v1/admin/peers/{peerID}/revoke`). The next connect makes a
+  new one. Nothing repairs them all at once
+  ([known limitations](../roadmap/known-limitations.md)).
+
+The above holds for a restore that goes back more than 5 minutes.
+
+- If it goes back more than 90 seconds but less than 5 minutes, the sweep
+  at worker start revokes nothing: it skips each node until that node has
+  a fresh heartbeat and an open stream again. No idle clock restarts,
+  though. Handshakes reported in the lost minutes are gone, so a peer whose
+  only use in the TTL fell in them can be revoked once its node reports
+  again, unless the device connects first.
+- If it goes back less than 90 seconds, the stored heartbeats and stream
+  confirmations still count as fresh when the worker starts, so the sweep
+  at worker start runs as usual and can revoke idle peers at once. No clock
+  restarts, and the same few seconds of handshakes are lost.
 
 ## Testing
 

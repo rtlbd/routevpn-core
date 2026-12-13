@@ -54,7 +54,9 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make docker-build` | image `routevpn-core:dev` |
 | `make compose-config` | validates base, observability and production compose files, and that every production bind mount is in the checkout |
 | `make test-edge` | the production edge serves only Cloudflare: the real Nginx image with the production site config in Docker (ADR-0036; `EDGE_IMAGE`, default `routevpn-web:dev`) |
-| `make test-deploy` | the CI deploy end to end in Docker: bootstrap, SSH forced command, first deploy, upgrade with backup, lock, rollback, pruning (ADR-0037; `DEPLOY_TEST_CORE`, `DEPLOY_TEST_WEB`, default the `:dev` images) |
+| `make test-deploy` | the CI deploy end to end in Docker: bootstrap with its backup units and `backup.env`, SSH forced command, first deploy, upgrade with an encrypted backup, the backup jobs' commands, renewal of the gateway certificate, the refusals, lock, rollback, a failed migration, pruning (ADR-0037; `DEPLOY_TEST_CORE`, `DEPLOY_TEST_WEB`, default the `:dev` images) |
+| `make prom-check` | `promtool` on the Prometheus configuration, the alert rules and their unit tests, then the tests of Alertmanager's entrypoint and delivery test (Docker, pinned images) |
+| `make test-alerting` | an alert travels from Prometheus through Alertmanager into Mailpit's mailbox, with the three services as the production files run them (Docker) |
 | `make certs-check` | `certs/` holds no private key: `privkey.pem` is the placeholder, `fullchain.pem` the placeholder or certificates only, and Cloudflare's origin-pull CA |
 | `make logs` | follow api and worker logs (`docker compose logs -f nodegw` for the gateway) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
