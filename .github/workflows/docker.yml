@@ -1,7 +1,7 @@
 # Container image build, non-root check, Trivy scan and compose validation.
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
-# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# defaults to ["ubuntu-latest"] (GitHub-hosted). See docs/testing/integration-testing.md#ci.
 # No secrets are used. Deployment is the deploy job of release.yml
 # (docs/operations/ci-deploy.md); its scripts are tested here (make test-deploy).
 
@@ -27,7 +27,7 @@ env:
 jobs:
   docker:
     name: Image build, scan and compose validation
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -52,9 +52,10 @@ jobs:
           docker run --rm routevpn-core:ci-${{ github.run_id }} /app/api version
       - name: Build the edge image (nginx + dashboard)
         run: docker build -t routevpn-web:ci-${{ github.run_id }} web
-      # The runner is a container using the host's Docker: bind mounts
-      # resolve on the host, which shares only the runner's work directory
-      # (as in backups.yml), so the tests keep their files under runner.temp.
+      # On a self-hosted runner that is a container using the host's Docker,
+      # bind mounts resolve on the host, which shares only the runner's work
+      # directory (as in backups.yml), so the tests keep their files under
+      # runner.temp. On GitHub-hosted runners this changes nothing.
       - name: The edge serves only Cloudflare (ADR-0036)
         env:
           TMPDIR: ${{ runner.temp }}

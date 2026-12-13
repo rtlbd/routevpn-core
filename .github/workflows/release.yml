@@ -20,14 +20,12 @@
 # artifact of the run.
 #
 # Runners: `runs-on` reads the repository variable RELEASE_RUNS_ON (JSON
-# array), then RUNS_ON, and defaults to ["self-hosted","docker-runner"]: the
-# same ephemeral rtlbd/gh-runners pool as the other jobs, to avoid
-# GitHub-hosted minutes (decided 2026-12-01, ADR-0024 amendment). That pool
-# also runs pull-request jobs and keeps each DinD daemon's images and build
-# cache, and a shared tool cache, between jobs, so a pull request could leave
-# a poisoned base image or tool behind for the release. Set RELEASE_RUNS_ON to
-# ["ubuntu-latest"] for a fresh GitHub-hosted VM per release
-# (docs/operations/deployment.md#releases). The release job uses only the
+# array), then RUNS_ON, and defaults to ["ubuntu-latest"]: a fresh
+# GitHub-hosted VM per release, which no pull request can poison (ADR-0024,
+# second amendment). Setting either variable to a self-hosted pool that also
+# runs pull-request jobs gives that back
+# (docs/operations/deployment.md#releases). The deploy job reads
+# DEPLOY_RUNS_ON first. The release job uses only the
 # workflow's GITHUB_TOKEN (packages: write, attestations: write, id-token:
 # write); the deploy job hands the host a packages: read token for the pull.
 
@@ -47,7 +45,7 @@ concurrency:
 jobs:
   release:
     name: Build, scan, push and attest the images
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -213,7 +211,7 @@ jobs:
     name: Deploy to production
     needs: release
     if: vars.DEPLOY_ENABLED == 'true'
-    runs-on: ${{ fromJSON(vars.DEPLOY_RUNS_ON || vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.DEPLOY_RUNS_ON || vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     environment:
       name: production

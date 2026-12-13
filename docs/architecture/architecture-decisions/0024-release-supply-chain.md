@@ -59,6 +59,23 @@ on the self-hosted `rtlbd/gh-runners` pool like every other job:
 - Reverting: set `RELEASE_RUNS_ON` to `["ubuntu-latest"]`, or to a dedicated
   runner that never runs pull-request jobs.
 
+## Amendment (2026-12-13): GitHub-hosted runners by default
+
+Before making the repositories public, the owner decided that every job,
+the release and deploy jobs included, runs on GitHub-hosted runners by
+default: `["ubuntu-latest"]` after `RUNS_ON` (and, for the release,
+`RELEASE_RUNS_ON`; for the deploy, `DEPLOY_RUNS_ON`).
+
+- This restores "an isolated runner" above and ends the accepted risk of the
+  2026-12-01 amendment: each job gets a fresh VM, so no pull request can
+  leave anything behind for a release.
+- In a public repository anyone may open a pull request, and its jobs would
+  run on self-hosted machines if a variable pointed there
+  ([branch-protection.md](../../development/branch-protection.md#self-hosted-runners-and-forks)).
+- Cost: GitHub-hosted minutes are billed while a repository is private and
+  free once it is public.
+- The deploy job's address now changes from run to run (ADR-0037).
+
 ## Consequences
 
 - **What runs is what was scanned.** The digest ties production to the

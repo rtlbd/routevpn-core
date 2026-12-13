@@ -158,23 +158,36 @@ These are manual too. They are recommended alongside the ruleset.
 
 ## Self-hosted runners and forks
 
-Every workflow runs on the self-hosted pool by default (`RUNS_ON`, see
-[integration-testing.md](../testing/integration-testing.md#ci)). Code from a
-pull request runs on those machines.
+Every workflow runs on GitHub-hosted runners (`ubuntu-latest`) by default
+(ADR-0024, second amendment; see
+[integration-testing.md](../testing/integration-testing.md#ci)). Each job gets
+a fresh virtual machine, so code from a pull request cannot reach the next job.
+The repository variables `RUNS_ON`, `RELEASE_RUNS_ON` and `DEPLOY_RUNS_ON` can
+move jobs to self-hosted runners again; on those, code from a pull request
+runs on your machines.
 
 - **Private repository:** only people with access can open pull requests,
   and fork workflows are off by default. Keep it that way.
 - **Public repository:** anyone can fork the repository and open a pull
-  request. Before making it public, do one of these:
-  - move pull-request jobs to GitHub-hosted runners (set `RUNS_ON` to
-    `["ubuntu-latest"]`);
-  - or require approval of workflows for all outside contributors, and keep
-    the self-hosted pool ephemeral.
+  request. Before making it public:
+  - check that `RUNS_ON` and `RELEASE_RUNS_ON` are unset or GitHub-hosted;
+  - in the organisation's runner groups, do not allow public repositories
+    on a self-hosted group;
+  - require approval of workflows for all outside contributors
+    (*Settings → Actions → General*);
+  - make routevpn-agent public at the same time: each repository's
+    end-to-end workflow uses an action from the other, and a public
+    repository cannot use an action from a private one.
 
   Never give pull-request jobs secrets. The workflows use none today.
-- **Releases:** `release.yml` can already run on a fresh GitHub-hosted
-  virtual machine (`RELEASE_RUNS_ON`), so a pull request cannot poison it
-  through the shared pool ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).
+- **Releases:** `release.yml` runs on a fresh GitHub-hosted virtual machine,
+  so a pull request cannot poison it
+  ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).
+- **Deploy:** the deploy job connects to the server over SSH. GitHub-hosted
+  runners have changing addresses, so either let the server's SSH port
+  accept them (the key may only run the deploy command) or set
+  `DEPLOY_RUNS_ON` to a dedicated self-hosted runner that runs no
+  pull-request jobs ([ci-deploy.md](../operations/ci-deploy.md)).
 
 ## Checking the configuration
 

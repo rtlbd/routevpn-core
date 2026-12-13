@@ -26,7 +26,8 @@ Phases 1–8 are implemented; production readiness is **not** claimed
   react-hook-form + zod, i18next (en, bn), Recharts, Vitest, Playwright.
 - **Edge/ops:** Nginx (TLS, CSP, rate limits, serves the SPA), Docker Compose
   (base, production, HA overlays), Prometheus + Grafana, Mailpit (dev).
-- **CI:** GitHub Actions on self-hosted runners, one workflow per check
+- **CI:** GitHub Actions on GitHub-hosted runners (`ubuntu-latest`; the
+  `RUNS_ON` variables can select others), one workflow per check
   (`.github/workflows/`).
 
 ## 3. Architecture

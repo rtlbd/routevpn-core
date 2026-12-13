@@ -118,8 +118,11 @@ In the repository settings:
 2. **Repository variable** `DEPLOY_ENABLED=true`. Until it is set, releases
    do not deploy.
 3. Optionally `DEPLOY_RUNS_ON`: a dedicated runner for the deploy job (JSON
-   array, like `RELEASE_RUNS_ON`). The default pool also runs pull-request
-   jobs (ADR-0024 amendment).
+   array, like `RELEASE_RUNS_ON`). By default the job runs on a GitHub-hosted
+   runner (`ubuntu-latest`), whose address changes from run to run: the
+   server's SSH port must then accept it (see the firewall below). A
+   dedicated self-hosted runner with a fixed address lets you keep SSH
+   closed to everyone else; it must run no pull-request jobs.
 4. A tag ruleset that lets only maintainers create `v*` tags. A tag is a
    deploy.
 
@@ -127,7 +130,9 @@ In the repository settings:
 
 - Firewall:
   - 80 and 443 from Cloudflare's ranges;
-  - SSH only from the CI runners and admin networks;
+  - SSH only from the CI runners and admin networks (GitHub-hosted runners
+    have no fixed address: open SSH more widely, relying on the key's
+    forced command, or set `DEPLOY_RUNS_ON`);
   - the gateway port only from the VPN nodes, in `DOCKER-USER`
     ([deployment.md](deployment.md#2-configure-and-restrict-the-port)).
 - Cloudflare: see
