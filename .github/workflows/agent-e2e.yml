@@ -5,7 +5,7 @@
 # live in routevpn-agent (test/e2e; its docs/testing.md).
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
-# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# defaults to ["ubuntu-latest"] (GitHub-hosted). See docs/testing/integration-testing.md#ci.
 #
 # The Agent is a private repository. It is read without any key or token:
 # routevpn-agent's agent-source action copies its files here, and GitHub
@@ -39,7 +39,7 @@ env:
 jobs:
   agent-e2e:
     name: End-to-end with the Agent
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 45
     env:
       # A project and host ports of its own, so this job cannot collide with

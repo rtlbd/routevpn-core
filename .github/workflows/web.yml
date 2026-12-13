@@ -2,7 +2,7 @@
 # check that src/api/schema.d.ts matches api/openapi/openapi.yaml.
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
-# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# defaults to ["ubuntu-latest"] (GitHub-hosted). See docs/testing/integration-testing.md#ci.
 # Node runs in the official image, so the runner needs only Docker.
 # No secrets are used. The browser tests run in e2e.yml against the full stack.
 
@@ -24,7 +24,7 @@ concurrency:
 jobs:
   web:
     name: Lint, type check, test, build
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -5,7 +5,7 @@
 # dashboard, not its node_modules.
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
-# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# defaults to ["ubuntu-latest"] (GitHub-hosted). See docs/testing/integration-testing.md#ci.
 # No secrets are used. Deployment is a separate workflow (docs/operations/deployment.md).
 
 name: vulncheck
@@ -30,7 +30,7 @@ env:
 jobs:
   vulncheck:
     name: Dependency vulnerability scan
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -43,7 +43,7 @@ jobs:
         run: make vuln
   npm-audit:
     name: Dashboard dependency audit (npm)
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

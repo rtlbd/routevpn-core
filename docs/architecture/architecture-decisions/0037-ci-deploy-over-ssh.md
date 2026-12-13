@@ -71,10 +71,11 @@ credential can do more than necessary.
   Environment's tag rule and optional required reviewers, a tag ruleset,
   `from=` on the key, SSH reachable only from the runners and admins
   (threat model T51).
-- The deploy job runs on the release runner pool; with the default
-  self-hosted pool the SSH key passes through a runner that also runs
-  pull-request jobs (ADR-0024 amendment). `DEPLOY_RUNS_ON` can move it to a
-  dedicated runner.
+- The deploy job runs on the release runner, by default a fresh
+  GitHub-hosted VM (ADR-0024, second amendment), whose address changes:
+  SSH must then accept connections from GitHub-hosted runners, and `from=`
+  on the key cannot name them. `DEPLOY_RUNS_ON` can move it to a dedicated
+  runner with a fixed address that runs no pull-request jobs.
 - A rollback does not undo a migration. A migration that breaks the
   previous release (contrary to the policy) needs a restore.
 - The first administrator, the Agent release for node setup and Cloudflare's

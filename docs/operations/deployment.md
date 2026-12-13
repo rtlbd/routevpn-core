@@ -40,15 +40,12 @@
     and the same for `ghcr.io/<owner>/<repo>-web@sha256:…`.
     Without them, deploy only the digests from the release run's summary.
   - **Runner.** It runs on the repository variable `RELEASE_RUNS_ON`, then
-    `RUNS_ON`, and by default on `["self-hosted","docker-runner"]`: the same
-    ephemeral `rtlbd/gh-runners` pool as pull-request jobs, chosen on
-    2026-12-01 to avoid GitHub-hosted minutes (ADR-0024 amendment). One job
-    runs per runner at a time and the push checks the scanned image ID, but
-    each runner's Docker daemon keeps images and build cache, and the runners
-    share a tool cache, between jobs: a pull request could leave a poisoned
-    base image or tool for the next release. For a release built on a fresh
-    VM, set `RELEASE_RUNS_ON` to `["ubuntu-latest"]` (GitHub-hosted, billed
-    minutes) or to a dedicated runner that never runs pull-request jobs.
+    `RUNS_ON`, and by default on `["ubuntu-latest"]`: a fresh GitHub-hosted
+    VM per release (ADR-0024, second amendment). For a private repository
+    these are billed minutes. Do not point either variable at a self-hosted
+    pool that also runs pull-request jobs: its Docker daemons and tool cache
+    outlive a job, so a pull request could leave a poisoned base image or
+    tool for the next release.
   - Protect `v*` tags with a repository ruleset.
   - The workflow has not run yet: it needs a tag push on GitHub.
 

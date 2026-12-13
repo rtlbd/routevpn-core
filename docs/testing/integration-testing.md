@@ -174,10 +174,12 @@ between them (GitHub `needs` works only inside one file). Which of them
 `main` requires, and how to enable that, is in
 [branch-protection.md](../development/branch-protection.md).
 
-All jobs run on self-hosted runners labelled `docker-runner` by default
-(`runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}`).
-Set the repository variable `RUNS_ON` (a JSON array) to use other runners.
-Runners need Docker, make, bash, openssl and curl. Go is installed by
+All jobs run on GitHub-hosted runners by default
+(`runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}`; ADR-0024,
+second amendment). Set the repository variable `RUNS_ON` (a JSON array) to
+use other runners, for example `["self-hosted","docker-runner"]`, but read
+[branch-protection.md](../development/branch-protection.md#self-hosted-runners-and-forks)
+first. Runners need Docker, make, bash, openssl and curl. Go is installed by
 `actions/setup-go` in the workflows that need it (in `e2e.yml`,
 `scripts/gen-dev-env.sh` creates the development PKI with `go run ./cmd/admin pki`).
 

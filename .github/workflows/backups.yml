@@ -7,7 +7,7 @@
 # copied. See docs/operations/backup-restore.md#off-host-copies.
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
-# defaults to ["self-hosted","docker-runner"]. See docs/testing/integration-testing.md#ci.
+# defaults to ["ubuntu-latest"] (GitHub-hosted). See docs/testing/integration-testing.md#ci.
 # No secrets are used: the S3 and age keys are generated for this job.
 
 name: backups
@@ -40,7 +40,7 @@ env:
 jobs:
   backups:
     name: Off-host backup round trip
-    runs-on: ${{ fromJSON(vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
     env:
       COMPOSE_PROJECT_NAME: routevpn-backups-${{ github.run_id }}
