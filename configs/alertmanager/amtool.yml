@@ -1,0 +1,8 @@
+# amtool's defaults in the alertmanager container (mounted at
+# /etc/amtool/config.yml), so that the operator's commands need no URL:
+#
+#   docker compose ... exec alertmanager amtool alert query
+#   docker compose ... exec alertmanager amtool silence add alertname=... --duration=2h --author="$USER" --comment="..."
+#
+# docs/operations/monitoring.md#silencing-an-alert
+alertmanager.url: http://127.0.0.1:9093
