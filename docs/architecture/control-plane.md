@@ -37,6 +37,23 @@ stateDiagram-v2
   ([modules/sessions.md](../modules/sessions.md)).
 - **A peer missing on its node** is repaired by reconciliation without a
   status change: the Agent re-adds the `active` peer.
+- **`idle` needs a node that reports.** Whether a peer is used is known
+  from the handshakes its node reports, so a node that cannot report must
+  not make its peers look unused. A peer is revoked as `idle` only after a
+  full `VPN_PEER_IDLE_TTL` in which its node could have reported a
+  handshake and did not:
+  - the idle sweep leaves the peers of a node alone unless it is healthy
+    and its heartbeat and stream are fresh;
+  - the heartbeat that ends a gap of more than 5 minutes (a disconnected
+    Agent, an outage of the gateway or of the whole Core, a restored
+    database, an engine that was down) starts the idle clocks of the
+    node's `provisioning` and `active` peers again;
+  - ended sessions, where the sweep finds handshakes, must be kept at
+    least one TTL: the worker refuses a `RETENTION_VPN_SESSIONS_DAYS` that
+    is on and shorter than `VPN_PEER_IDLE_TTL`.
+
+  See [ADR-0028](architecture-decisions/0028-peers-outlive-disconnect.md#amendment-nodes-that-could-not-report-2026-12-13)
+  and [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep).
 - **Details** are in [modules/vpn-provisioning.md](../modules/vpn-provisioning.md).
 
 ## Engine independence

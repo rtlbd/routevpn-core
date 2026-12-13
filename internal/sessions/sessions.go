@@ -131,7 +131,8 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 			latest[h.PeerID] = h.At
 		}
 	}
-	// Peers are locked in ID order, like every other multi-peer transaction.
+	// Peers are locked in ID order, like every other multi-peer transaction,
+	// each after its user and its device.
 	ids := make([]uuid.UUID, 0, len(latest))
 	for id := range latest {
 		ids = append(ids, id)
@@ -156,14 +157,43 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 				s.ignored.WithLabelValues("stale").Inc()
 				continue
 			}
+			// The peer's user and device never change, so they are read
+			// without a lock; whether the peer still counts is decided
+			// under its lock below.
+			var userID, deviceID uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT user_id, device_id FROM vpn_peers
+				WHERE id = $1 AND node_id = $2 AND status IN ('provisioning', 'active')`, peerID, nodeID).Scan(&userID, &deviceID)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// Another node's peer, or a revoked one: never trusted.
+				s.ignored.WithLabelValues("foreign_peer").Inc()
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			// Lock the customer's rows in the global order user → device →
+			// peer used by vpn.Connect, device revocation and
+			// administrative actions. KEY SHARE is what the foreign-key
+			// checks of a new session row take anyway; taken explicitly,
+			// before the peer, they cannot wait for a transaction that
+			// holds the device or the user and waits for this peer
+			// (deadlocks otherwise, see
+			// TestObserveLockOrderAgainstOtherTransactions; usage.Record
+			// does the same).
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE`, userID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id = $1 FOR KEY SHARE`, deviceID); err != nil {
+				return err
+			}
 			// FOR SHARE: a concurrent revocation (which closes the open
 			// session) either commits first, and the peer no longer
 			// qualifies, or waits until this session exists.
-			var userID, deviceID uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT user_id, device_id FROM vpn_peers
-				WHERE id = $1 AND node_id = $2 AND status IN ('provisioning', 'active') FOR SHARE`, peerID, nodeID).Scan(&userID, &deviceID)
+			var live bool
+			err = tx.QueryRow(ctx, `SELECT true FROM vpn_peers
+				WHERE id = $1 AND node_id = $2 AND status IN ('provisioning', 'active') FOR SHARE`, peerID, nodeID).Scan(&live)
 			if errors.Is(err, pgx.ErrNoRows) {
-				// Another node's peer, or a revoked one: never trusted.
+				// Revoked while this report waited for the locks.
 				s.ignored.WithLabelValues("foreign_peer").Inc()
 				continue
 			}

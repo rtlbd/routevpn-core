@@ -138,6 +138,14 @@ stateDiagram-v2
   peer set ([vpn-provisioning.md](vpn-provisioning.md#reconciliation)).
 - A node that never sent a heartbeat stays `unknown`.
 - `health_changed_at` records the last change of health or reason.
+- A heartbeat that ends a time of more than 5 minutes in which the node
+  could not report handshakes starts the idle clocks of the node's
+  `provisioning` and `active` peers again, in the same transaction
+  ([vpn-provisioning.md](vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep)).
+  The gap is measured from the previous heartbeat of a healthy node, or
+  from `health_changed_at` or the previous heartbeat of an unhealthy one,
+  whichever is earlier. After an enrolment it is unknown, and the clocks
+  always restart.
 
 ## Rules
 
@@ -172,7 +180,13 @@ stateDiagram-v2
   lock, so a heartbeat that raced a revocation or re-enrolment is refused
   instead of overwriting the new state. The sweep skips rows locked by an
   in-flight heartbeat. A concurrency test runs heartbeats against
-  re-enrolments and edits of the same node.
+  re-enrolments and edits of the same node. Peer rows come before the
+  status row (decommissioning is the other transaction that holds both), so
+  a heartbeat that restarts idle clocks is run twice: the second run locks
+  the node's `provisioning` and `active` peers first (in ID order,
+  `FOR NO KEY UPDATE`) and restarts their clocks, then locks the status
+  row, so the status row is held only for the status update, not for the
+  restart.
 
 ## Decommissioning
 
@@ -353,7 +367,7 @@ auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions a
 
 Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes that are not
 decommissioned), `routevpn_node_events_total{event}` (including
-`probe_succeeded`, `probe_failed`, `auto_enabled` and `decommissioned`), `routevpn_node_health_transitions_total{health,reason}`,
+`probe_succeeded`, `probe_failed`, `auto_enabled`, `decommissioned` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
 gateway metrics in [monitoring.md](monitoring.md).
 
 ## Tests

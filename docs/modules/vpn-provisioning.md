@@ -126,7 +126,8 @@ Leaves the device's peer on its node ([ADR-0028](../architecture/architecture-de
 Every peer added to or removed from a 3x-ui inbound resets the sessions of
 all its clients for about 15 s, so removing the peer on every disconnect
 would cost everyone on the inbound two outages per app toggle. The next
-connect returns the same peer (`200`) and records the use (`last_used_at`).
+connect returns the same peer (`200`) and starts its idle clock again
+(`last_used_at`).
 Disconnecting checks that the device is the caller's and changes nothing
 else; the response is `204` whether or not the device has a peer.
 
@@ -137,13 +138,114 @@ its peer at once.
 ### Idle sweep (`vpn_idle_peer_sweep`)
 
 Every 5 minutes the worker revokes, with reason `idle`, the `active` peers
-with neither a connect (`last_used_at`) nor a reported handshake
-(`vpn_sessions.last_handshake_at`) for `VPN_PEER_IDLE_TTL` (default 24 h,
-1 h to 90 days). Each transaction takes at most 500 peers, locked with
-`SKIP LOCKED`: a connect that holds a peer keeps it, and a connect that
-comes after the sweep's lock finds the peer `revoking` and places a new
-one. The removals are queued together, so the Agent applies them in one
-3x-ui change.
+nobody used for `VPN_PEER_IDLE_TTL` (default 24 h, 1 h to 90 days): the
+peer's idle clock (`last_used_at`) started that long ago, and its node has
+reported no handshake since (`vpn_sessions.last_handshake_at`). Each
+transaction takes at most 500 peers, locked with `SKIP LOCKED`: a connect
+that holds a peer keeps it, and a connect that comes after the sweep's lock
+finds the peer `revoking` and places a new one. The removals are queued
+together, so the Agent applies them in one 3x-ui change.
+
+**"The node reported no handshake" is not "the customer did not use the
+VPN"** ([ADR-0028, amendment of 2026-12-13](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md#amendment-nodes-that-could-not-report-2026-12-13)).
+A customer who uses a saved configuration never calls connect again; only
+the handshakes the node reports show the use. Two rules keep a node's
+outage from looking like disuse:
+
+1. **Only peers of a node that is reporting now are considered.** The
+   node is `healthy`, and both its last heartbeat and the gateway's
+   confirmation of its Connect stream are at most 90 s old
+   (`provisioning.StreamFreshness`, the window the scheduler uses).
+   - Handshakes arrive on the stream only, so a node that still sends
+     heartbeats but has no stream is not reporting either.
+   - A node whose Agent cannot use the panel reports `ENGINE_STATUS_DOWN`
+     and is `unhealthy` ([nodes.md](nodes.md)).
+   - Nothing is revoked on a node that is away, however long.
+   - Nothing is revoked when the worker starts after an outage, or on a
+     restored database, whose last stored heartbeats are more than 90 s
+     old: the sweep runs at once at start, like every periodic task, and
+     skips every node until it reports again. After a shorter outage, or a
+     restore that goes back less than 90 s, the stored heartbeats still
+     count as fresh and that first sweep runs as usual.
+2. **Time in which the node could not report does not count.** The
+   heartbeat that ends a gap of more than 5 minutes
+   (`provisioning.MaxReportingGap`) starts the idle clocks of the node's
+   `provisioning` and `active` peers again (`last_used_at = now()`), in the
+   transaction that records the heartbeat. The sweep reads a node's status
+   and its peers' clocks in one statement, so it never sees a reporting
+   node with clocks from before the gap.
+
+The gap is measured from when the node was last known to report.
+`nodes.Service.Heartbeat` reads it from the status row before it
+overwrites the row (`internal/nodes/reporting.go`):
+
+| The node before the heartbeat | Gap | Covers |
+|---|---|---|
+| `healthy` | since `last_heartbeat_at` | what no health sweep saw: the gateway or the whole Core was down, the Agent was away while the worker was down, or the database was restored from a backup |
+| `unhealthy` | since `health_changed_at`, or `last_heartbeat_at` if that is earlier | a disconnected Agent; an engine that was down while heartbeats continued; a silence the health sweep noticed late |
+| `unknown`, or no heartbeat on record | not known: the clocks always restart | a node that was enrolled again (enrolment resets the status row) |
+
+The first heartbeat after a silence therefore measures from the previous
+heartbeat, not from when the health sweep noticed. If the node stays
+`unhealthy` after it, the heartbeat that makes it healthy again finds
+`last_heartbeat_at` already moved and measures from `health_changed_at`,
+which for a silence is when the health sweep noticed it (45 to 55 s after
+the last heartbeat before the silence).
+
+- **Why 5 minutes.** The Core accepts a handshake up to 10 minutes old
+  (`sessions.Timeout`), and after a shorter gap the Agent's next report
+  still carries what happened meanwhile. `MaxReportingGap` is half that
+  window: the gap is measured between heartbeats, while handshakes arrive
+  on the stream, which comes back on its own schedule.
+- **Short interruptions restart nothing**: a gateway restart during a
+  deploy, an Agent that reconnects, one missed health sweep.
+- **A node that stays unhealthy** restarts nothing on its heartbeats. The
+  heartbeat that makes it healthy again does, and so does one that changes
+  its reason (which moves `health_changed_at`, the record of the gap).
+- **Cost.** One `UPDATE` per node (at most 20 000 rows), only on the
+  heartbeat that ends a gap, never on every heartbeat. It also moves the
+  peers' `updated_at`. At 20 000 peers it took 0.9 to 1.7 s on the local
+  test database. It holds the node's `provisioning` and `active` peers for
+  that time (connects and handshake reports of those peers wait), but not
+  the node's status row: the gateway's stream marker refresh and other
+  heartbeats are not held up. After an outage of the Core or of a gateway
+  every node does this in the same round.
+- **Locks.** Two transactions hold peer rows and a node's status row:
+  decommissioning (the node's peers in ID order, the node row, tokens and
+  certificates, the status row) and the heartbeat that restarts clocks.
+  Connect locks peers and the node row, never a status row. A heartbeat
+  learns that it must restart clocks while it holds the status row, so it
+  is rolled back and run once more in this order: the node's
+  `provisioning` and `active` peers (`FOR NO KEY UPDATE`, in ID order), the
+  update of their clocks, then the status row (`FOR UPDATE`), where it
+  decides again, the certificate re-check, the heartbeat sample (which
+  takes `FOR KEY SHARE` on the node row through its foreign key), the
+  status update, the engines and the reconcile job. All of it is one
+  transaction, so the sweep sees the new clocks exactly when it sees the
+  heartbeat that makes the node reporting. The status row is held only for
+  the status update. A heartbeat of the same node that commits between the
+  two runs makes the second run move the clocks once more without counting
+  it; that is harmless (the first run saw a real gap, and clocks only move
+  forward). Two gateways that receive heartbeats of the same node therefore
+  count and log one restart. A heartbeat that cannot finish within the
+  gateway's 10 s limit fails and changes nothing; the next one finds the
+  same gap.
+- **Visible to operators.** Each restart is logged by the gateway
+  (`idle clocks restarted: the node could not report handshakes`, with
+  `node_id`, `gap`, `peers` and `cause`: `heartbeats_stopped`, `unhealthy`
+  or `enrolled`) and counted in
+  `routevpn_node_events_total{event="idle_clocks_restarted"}`.
+
+A peer is therefore removed as idle only after a full TTL in which its
+node could have reported a handshake and did not, provided ended sessions
+are kept at least that long: the sweep finds handshakes in `vpn_sessions`,
+which `data_retention` prunes after `RETENTION_VPN_SESSIONS_DAYS`. The
+worker therefore refuses to start when that retention is on (greater than
+0) and shorter than `VPN_PEER_IDLE_TTL`
+([configuration.md](../operations/configuration.md)). The price is capacity: a
+node that is away for more than 5 minutes at least once per TTL never has
+an idle peer swept. What the two rules do not cover is listed under
+[Limitations](#limitations-phase-8).
 
 ### Revocation fan-out (`vpn.revoke_peers`)
 
@@ -247,7 +349,7 @@ permanently (`ErrMessageTooLarge`).
 |---|---|---|
 | `vpn_reconcile_schedule` | 1 min | Queues `periodic` reconciliations, one per node per 15-min bucket. |
 | `agent_command_prune` | 1 h | Deletes `agent_commands` rows older than 24 h. |
-| `vpn_idle_peer_sweep` | 5 min | Revokes peers unused for `VPN_PEER_IDLE_TTL` (see [Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). |
+| `vpn_idle_peer_sweep` | 5 min | Revokes peers unused for `VPN_PEER_IDLE_TTL`, on nodes that are reporting (see [Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). |
 | `vpn_session_sweep` | 1 min | [sessions.md](sessions.md) |
 
 ## Invariants and security rules
@@ -285,6 +387,45 @@ permanently (`ErrMessageTooLarge`).
   every peer change triggers a full Xray restart within 30 s. That
   restart closes in-flight relayed TCP connections on every inbound of the
   instance. Batching therefore has to be per instance, not per engine.
+- **Idle clocks: what is not covered.** The idle sweep keeps a node's
+  outage apart from disuse for every gap that heartbeats or health show
+  ([Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). It cannot in these
+  cases:
+  - *The stream is away while heartbeats stay healthy.* The sweep skips
+    the node meanwhile, but no clock restarts when the stream returns: the
+    status row has no record of when a stream was lost (a clean close
+    clears the marker). A handshake that is more than 10 minutes old by
+    then is dropped, so a peer that was used only early in such an outage
+    can be removed as idle afterwards.
+  - *The Agent reports `ENGINE_STATUS_OK` but cannot read handshakes.*
+    The node looks like one on which nobody uses the VPN.
+  - *Handshakes are delivered at most once.* If the Core fails to store a
+    report, the Agent does not send it again; the peer's next handshake
+    is reported as usual.
+  - *The node's clock is wrong.* Handshake times come from the node. More
+    than 10 minutes behind or 2 minutes ahead, they are ignored
+    (`routevpn_vpn_handshakes_ignored_total`), while the node still counts
+    as reporting.
+  - *Gaps of at most 5 minutes that follow each other.* Every change of
+    health or reason starts a new measurement, and the gaps are not added
+    up. A silence of up to 5 minutes on a node that is still `healthy`,
+    ended by a heartbeat that makes it `unhealthy`, then up to 5 minutes
+    `unhealthy`, restarts nothing, although the node could not report for
+    up to about 10 minutes; nor does an unhealthy node whose reason
+    changes more often than every 5 minutes.
+  - *A restore to a point less than 5 minutes back* restarts no clock; the
+    handshakes reported in those minutes are lost with them. Between 90 s
+    and 5 minutes the sweep waits for each node to report again; under
+    90 s it runs as usual at worker start.
+- **After a restore, peers removed as idle since the backup are `active`
+  again.** Their clocks restart with all others, so the Core keeps them for
+  at least one more TTL, although their node removed them. Before
+  2026-12-13 the sweep revoked them again when the worker started, along
+  with peers that had been in use since the backup.
+- **A connect moves a device whose node is away.** A connect while the
+  peer's node is not eligible places the device on another node and
+  revokes the old peer (`moved`); a configuration saved from the old peer
+  stops working. The idle rules do not change that.
 - **Not verified end to end:** real IPv6 egress from a node, ICMPv6, and
   the official Amnezia apps (Android, iOS, Windows, macOS). The Phase 8
   gate carried IPv6 TCP only inside the tunnel, between two 3x-ui
@@ -298,6 +439,7 @@ permanently (`ErrMessageTooLarge`).
 |---|---|---|
 | `routevpn_vpn_peer_transitions_total` | `status` | Status changes made by provisioning jobs |
 | `routevpn_vpn_agent_commands_total` | `kind`, `outcome` (`ok`, `rejected`, `failed`, `offline`, `timeout`, `error`) | Agent commands |
+| `routevpn_node_events_total` | `event` = `idle_clocks_restarted` | Heartbeats that restarted the idle clocks of a node's peers (exported by the gateway with the other node events, [nodes.md](nodes.md)) |
 
 Alerts: [monitoring.md](../operations/monitoring.md).
 
@@ -317,6 +459,37 @@ Alerts: [monitoring.md](../operations/monitoring.md).
   - the superseded-snapshot race, reproduced deterministically;
   - sessions;
   - admin operations.
+- Idle peers and nodes that could not report:
+  - `internal/provisioning/idle_test.go`: which node states let the sweep
+    consider a peer (healthy, fresh heartbeat, fresh stream; every other
+    combination is left alone), handshakes on reporting nodes,
+    `LockIdleClocks` and `RestartIdleClocks`, and the sweep against a
+    heartbeat or a restart in flight.
+  - `internal/nodes/reporting_test.go`: the decision table of
+    `idleClockRestart`, and the relation of `MaxReportingGap` to the
+    heartbeat, recovery and handshake timings.
+  - `internal/nodes/idle_clocks_test.go`: one restart after each kind of
+    long gap (Agent disconnected, Core down, database restored, silence
+    noticed late, engine down with heartbeats continuing, reason changed
+    during an outage, node enrolled again), with the peer surviving until
+    a full TTL has passed; no restart after short interruptions; the log
+    line and the counter; concurrent heartbeats restart once; the restart
+    is atomic with the heartbeat (the sweep, run while the restart waits
+    for a peer lock, revokes nothing); the lock order against
+    Connect-like, decommission-like, handshake and sweep transactions
+    (the only test that catches a wrong order in the heartbeat itself).
+  - `internal/platform/config`: a session retention shorter than the idle
+    TTL is refused.
+  - `internal/vpn/idle_sweep_test.go`: the same through Connect and the
+    Agent double: an idle peer on a reporting node is revoked and removed;
+    nothing is revoked when the worker starts with old heartbeats
+    everywhere, or on a node that does not report; a peer outlives its
+    node's outage by a full TTL; restarts, connects, handshake reports and
+    the sweep running at once.
+  - `internal/app/nodegw/idle_clocks_test.go`: the path over gRPC with
+    mutual TLS (Heartbeat and handshakes on the stream).
+- `internal/sessions/lockorder_test.go`: a handshake report locks a
+  peer's user and device before the peer, like Connect.
 - `internal/provisioning/commands_test.go` covers the mailbox.
 - `internal/app/nodegw/stream_test.go` covers commands and events over a
   real gRPC stream.

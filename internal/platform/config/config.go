@@ -417,6 +417,14 @@ func loadWorker(l *loader, c *Config) {
 	if c.Worker.BackoffBase > c.Worker.BackoffMax {
 		l.errorf("WORKER_BACKOFF_BASE must not exceed WORKER_BACKOFF_MAX")
 	}
+	// The idle sweep finds use of a peer in its sessions' handshakes
+	// (ADR-0028). If data_retention deletes ended sessions before the idle
+	// TTL has passed, a peer used within the TTL loses its only evidence of
+	// use and is revoked as idle.
+	if days := c.Retention.VPNSessionsDays; days > 0 && time.Duration(days)*24*time.Hour < c.Worker.PeerIdleTTL {
+		l.errorf("RETENTION_VPN_SESSIONS_DAYS (%d days) must be 0 or cover VPN_PEER_IDLE_TTL (%s): "+
+			"the idle sweep reads handshakes from the sessions this retention deletes", days, c.Worker.PeerIdleTTL)
+	}
 }
 
 func validateDatabaseURL(l *loader, raw string, env Environment) {

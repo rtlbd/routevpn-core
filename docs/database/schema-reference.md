@@ -1251,7 +1251,7 @@ Since [00023](#00023_engines_ipv6_tiers): one row per engine, with
 | `last_error` | text | yes | | Last command error, 1…500 characters |
 | `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `vpn_peers_set_updated_at` |
 | `activated_at` | timestamptz | yes | | required when `active` |
-| `last_used_at` | timestamptz | no | `now()` | 00024: when a connect last created or returned the peer; with the latest handshake it decides the idle sweep (ADR-0028). Index `vpn_peers_active_last_used_idx` (active peers). |
+| `last_used_at` | timestamptz | no | `now()` | 00024: start of the peer's idle clock. Set when a connect creates or returns the peer, and again by the heartbeat that ends a time of more than 5 minutes in which the peer's node could not report handshakes (ADR-0028, amendment of 2026-12-13); with the latest handshake it decides the idle sweep. Read by the sweep only; not part of any API. Index `vpn_peers_active_last_used_idx` (active peers). |
 | `revoke_requested_at` | timestamptz | yes | | set exactly for `revoking` and `revoked` |
 | `revoked_at` | timestamptz | yes | | set exactly for `revoked`; starts the address quarantine |
 
