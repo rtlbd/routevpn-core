@@ -26,7 +26,9 @@
 # credentials.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+# -P: the real path, also when started through /opt/routevpn/current, so that
+# Compose sees the project directory the deploy used (docs/operations/ci-deploy.md).
+cd -P "$(dirname "$0")/.."
 export LC_ALL=C
 offsite_name=offsite-fetch
 umask 077
@@ -60,10 +62,14 @@ logical)
   for f in "$name.json" "$name.dump.age"; do
     [ ! -e "$out/$f" ] || offsite_fail "$out/$f already exists"
   done
-  rc -v "$(cd "$out" && pwd):/dst" -- copyto "$offsite_dest/logical/$name.json" "/dst/$name.json"
+  # rclone writes into a directory this script did not make (on a host made
+  # by scripts/bootstrap-server.sh the default one belongs to the deploy
+  # user, mode 0700): root keeps the capability for that
+  # (scripts/lib/offsite.sh).
+  rc "${offsite_as_root[@]}" -v "$(cd "$out" && pwd):/dst" -- copyto "$offsite_dest/logical/$name.json" "/dst/$name.json"
   file=$(sed -n 's/.*"file": *"\([^"]*\)".*/\1/p' "$out/$name.json")
   [ "$file" = "$name.dump.age" ] || offsite_fail "$name.json names '$file', not $name.dump.age"
-  rc -v "$(cd "$out" && pwd):/dst" -- copyto "$offsite_dest/logical/$file" "/dst/$file"
+  rc "${offsite_as_root[@]}" -v "$(cd "$out" && pwd):/dst" -- copyto "$offsite_dest/logical/$file" "/dst/$file"
   want=$(sed -n 's/.*"sha256": *"\([0-9a-f]\{64\}\)".*/\1/p' "$out/$name.json")
   got=$(sha256sum "$out/$file" | cut -d' ' -f1)
   if [ "$want" != "$got" ]; then
@@ -99,29 +105,53 @@ pitr)
   stage=$(mktemp -d "${OFFSITE_FETCH_DIR:-/var/tmp}/routevpn-fetch.XXXXXX")
   trap 'rm -rf "$stage"' EXIT
   mkdir -m 700 "$stage/enc" "$stage/wal"
-  : > "$stage/list"
-  for id in $need_base; do printf 'base/%s.tar.age\nbase/%s.json\n' "$id" "$id" >> "$stage/list"; done
-  for w in $need_wal; do printf 'wal/%s.age\n' "$w" >> "$stage/list"; done
-  if [ -s "$stage/list" ]; then
-    rc -v "$stage/enc:/dst" -v "$stage/list:/list:ro" -- \
+  # fetch LIST downloads the objects LIST names, relative to pitr/.
+  fetch() {
+    [ -s "$1" ] || return 0
+    rc -v "$stage/enc:/dst" -v "$1:/list:ro" -- \
       copy --no-traverse --files-from-raw /list "$offsite_dest/pitr" /dst
-  fi
+  }
+  # The metadata first: it names the archive. That is <id>.tar.age, or
+  # <id>.<n>.tar.age when offsite-copy.sh found the archive of an interrupted
+  # copy under the names before it; such an archive has no metadata and is
+  # never fetched.
+  : > "$stage/metas"
+  for id in $need_base; do printf 'base/%s.json\n' "$id" >> "$stage/metas"; done
+  fetch "$stage/metas"
+  # archive_of ID prints the name of the archive of base backup ID.
+  archive_of() {
+    local a
+    [ -s "$stage/enc/base/$1.json" ] || offsite_fail "base $1: its metadata could not be fetched"
+    a=$(sed -n 's/.*"archive": *"\([^"]*\)".*/\1/p' "$stage/enc/base/$1.json")
+    a=${a:-$1.tar.age} # written before the archive was named in the metadata
+    [[ $a =~ ^$1(\.[0-9]+)?\.tar\.age$ ]] || offsite_fail "base $1: its metadata names an unexpected archive '$a'"
+    printf '%s\n' "$a"
+  }
+  : > "$stage/list"
+  for id in $need_base; do
+    a=$(archive_of "$id")
+    printf 'base/%s\n' "$a" >> "$stage/list"
+  done
+  for w in $need_wal; do printf 'wal/%s.age\n' "$w" >> "$stage/list"; done
+  fetch "$stage/list"
 
   for id in $need_base; do
+    a=$stage/enc/base/$(archive_of "$id")
+    [ -s "$a" ] || offsite_fail "base $id: its archive could not be fetched"
     want=$(sed -n 's/.*"archive_sha256": *"\([0-9a-f]\{64\}\)".*/\1/p' "$stage/enc/base/$id.json")
-    got=$(sha256sum "$stage/enc/base/$id.tar.age" | cut -d' ' -f1)
+    got=$(sha256sum "$a" | cut -d' ' -f1)
     [ -n "$want" ] && [ "$want" = "$got" ] || offsite_fail "base $id does not match its checksum"
     # Only the backup's own directory and metadata may be in the archive.
-    members=$(age -d -i "$AGE_IDENTITY_FILE" < "$stage/enc/base/$id.tar.age" | tar -tf -)
+    members=$(age -d -i "$AGE_IDENTITY_FILE" < "$a" | tar -tf -)
     bad=$( { grep -vxE "$id(/.*)?|$id\.json" <<<"$members"; grep -E '(^|/)\.\.(/|$)' <<<"$members"; } || true)
     [ -z "$bad" ] || offsite_fail "base $id holds unexpected paths: $(head -n 3 <<<"$bad")"
     # Nor links, which could point extraction outside it.
-    types=$(age -d -i "$AGE_IDENTITY_FILE" < "$stage/enc/base/$id.tar.age" | tar -tvf - | cut -c1)
+    types=$(age -d -i "$AGE_IDENTITY_FILE" < "$a" | tar -tvf - | cut -c1)
     if grep -q '[lh]' <<<"$types"; then
       offsite_fail "base $id holds links; refused"
     fi
     # shellcheck disable=SC2016 # expanded in the container
-    age -d -i "$AGE_IDENTITY_FILE" < "$stage/enc/base/$id.tar.age" |
+    age -d -i "$AGE_IDENTITY_FILE" < "$a" |
       archive 'cd /archive/base && tar -xf - && chown -R postgres:postgres "$1" "$1.json"' "$id"
     echo "$offsite_name: base: restored $id"
   done

@@ -6,6 +6,13 @@
 # scripts/pitr-restore.sh --latest must bring back every write that was
 # copied. See docs/operations/backup-restore.md#off-host-copies.
 #
+# On the way, runs that do not finish: a run whose WAL copy fails after its
+# upload must still copy the base backup and the dump and exit non-zero, and
+# the next run must finish it without uploading anything twice; what a copy
+# killed between an object and its metadata left in the bucket must be
+# completed and not overwritten (the recovery then starts from that base
+# backup).
+#
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
 # defaults to ["ubuntu-latest"] (GitHub-hosted). See docs/testing/integration-testing.md#ci.
 # No secrets are used: the S3 and age keys are generated for this job.
@@ -122,6 +129,126 @@ jobs:
           scripts/offsite-copy.sh all
           # A second run copies nothing new and still succeeds.
           scripts/offsite-copy.sh all
+      - name: A failed WAL copy does not stop the other copies, and the next run finishes it
+        run: |
+          export LC_ALL=C # one order for sort and comm
+          sql() { docker compose exec -T postgres sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
+          # One more file in the WAL archive. ci_marker is left alone: the
+          # recovery at the end expects exactly A and B in it.
+          new_wal() {
+            sql "INSERT INTO ci_filler VALUES (1)"
+            last=$(sql "SELECT pg_walfile_name(pg_switch_wal())")
+            for _ in $(seq 1 60); do
+              [ "$(sql "SELECT coalesce(last_archived_wal >= '$last', false) FROM pg_stat_archiver")" = t ] && break
+              sleep 1
+            done
+            [ "$(sql "SELECT coalesce(last_archived_wal >= '$last', false) FROM pg_stat_archiver")" = t ]
+          }
+          # The SHA-256 and name of every object in one directory of the
+          # bucket, read from the S3 server's own files.
+          objects() {
+            rm -rf "$WORK/peek"
+            docker cp "$S3_NAME:/s3/data/$OFFSITE_S3_BUCKET/$OFFSITE_S3_PREFIX/$1" "$WORK/peek" >/dev/null
+            (cd "$WORK/peek" && sha256sum -- * | sort)
+          }
+          wal_recorded() { sql "SELECT coalesce(max(finished_at)::text, 'never') FROM backup_runs WHERE kind = 'offsite_wal'"; }
+          sql "CREATE TABLE ci_filler (n int)"
+          # Something new for each of the three copies.
+          scripts/pitr-backup.sh full
+          scripts/backup.sh "$OFFSITE_LOGICAL_DIR"
+          new_wal
+          before=$(objects pitr/wal)
+          wal_before=$(wal_recorded)
+          daily_before=$(sql "SELECT count(*) FROM backup_runs WHERE kind = 'offsite'")
+
+          # This run uploads the WAL and then cannot write down what it
+          # uploaded, as with a full disk: a directory has taken the name of
+          # the state file's temporary file (wal-copied.tmp).
+          mkdir "$OFFSITE_STATE_DIR/wal-copied.tmp"
+          if scripts/offsite-copy.sh all > "$WORK/failed.log" 2>&1; then
+            cat "$WORK/failed.log"
+            echo "this run was expected to fail"
+            exit 1
+          fi
+          cat "$WORK/failed.log"
+          rmdir "$OFFSITE_STATE_DIR/wal-copied.tmp"
+          grep -q 'WAL: FAILED' "$WORK/failed.log"
+          grep -q 'FAILED (all): WAL ' "$WORK/failed.log"
+          uploaded=$(objects pitr/wal)
+          [ "$uploaded" != "$before" ]
+          # The base backup and the dump left the host all the same.
+          id=$(sed -n 's/^offsite-copy: base: copied \(.*\)$/\1/p' "$WORK/failed.log")
+          [ -n "$id" ]
+          objects pitr/base | grep -q " $id\.json\$"
+          grep -q 'logical: copied 1 dumps' "$WORK/failed.log"
+          # Recorded for the alerts: the daily copy, and not the WAL copy.
+          [ "$(sql "SELECT count(*) FROM backup_runs WHERE kind = 'offsite'")" -eq $((daily_before + 1)) ]
+          [ "$(wal_recorded)" = "$wal_before" ]
+
+          # The next run. With one more WAL file, the failed run has left a
+          # part of what is missing now.
+          new_wal
+          scripts/offsite-copy.sh wal > "$WORK/next.log" 2>&1 || { cat "$WORK/next.log"; exit 1; }
+          cat "$WORK/next.log"
+          grep -q 'were already in the bucket' "$WORK/next.log"
+          grep -q 'WAL: copied [0-9]* files' "$WORK/next.log"
+          finished=$(objects pitr/wal)
+          # Every object the failed run uploaded is still there with the same
+          # bytes (encrypting a file again gives other bytes): none was
+          # uploaded a second time. The new file was added.
+          [ -z "$(comm -23 <(echo "$uploaded") <(echo "$finished"))" ]
+          [ "$finished" != "$uploaded" ]
+          [ "$(wal_recorded)" != "$wal_before" ]
+          # And the run after that finds nothing to repair.
+          scripts/offsite-copy.sh wal > "$WORK/clean.log" 2>&1 || { cat "$WORK/clean.log"; exit 1; }
+          cat "$WORK/clean.log"
+          if grep -q 'already in the bucket' "$WORK/clean.log"; then echo "the repair was not written down"; exit 1; fi
+      - name: What an interrupted copy left in the bucket is completed, not overwritten
+        run: |
+          export LC_ALL=C
+          objects() {
+            rm -rf "$WORK/peek"
+            docker cp "$S3_NAME:/s3/data/$OFFSITE_S3_BUCKET/$OFFSITE_S3_PREFIX/$1" "$WORK/peek" >/dev/null
+            (cd "$WORK/peek" && sha256sum -- * | sort)
+          }
+          . scripts/lib/offsite.sh
+          offsite_init
+          scripts/pitr-backup.sh full > "$WORK/base.log"
+          cat "$WORK/base.log"
+          id=$(sed -n 's|^pitr-backup: wrote /archive/base/\([^ ]*\) .*|\1|p' "$WORK/base.log")
+          [ -n "$id" ]
+          scripts/backup.sh "$OFFSITE_LOGICAL_DIR" > "$WORK/dump.log"
+          cat "$WORK/dump.log"
+          dump=$(sed -n 's|^backup: wrote .*/\(routevpn-[0-9TZ]*\.dump\.age\) .*|\1|p' "$WORK/dump.log")
+          [ -n "$dump" ]
+          # What a copy killed between an object and its metadata leaves: the
+          # archive of the base backup (here cut short) without its .json,
+          # and the dump without its .json.
+          printf 'cut short' | age -r "$BACKUP_AGE_RECIPIENT" | rc rcat "$offsite_dest/pitr/base/$id.tar.age"
+          rc "${offsite_as_root[@]}" -v "$OFFSITE_LOGICAL_DIR:/src:ro" -- copyto "/src/$dump" "$offsite_dest/logical/$dump"
+          left_base=$(objects pitr/base | grep " $id\.tar\.age\$")
+          left_dump=$(objects logical | grep " $dump\$")
+
+          scripts/offsite-copy.sh all > "$WORK/completed.log" 2>&1 || { cat "$WORK/completed.log"; exit 1; }
+          cat "$WORK/completed.log"
+          # The base backup went to the next name, which its metadata
+          # records; what the killed copy left is as it was.
+          grep -q "base: $id: an earlier copy was interrupted; this one is $id\.2\.tar\.age" "$WORK/completed.log"
+          objects pitr/base > "$WORK/base.sums"
+          grep -qxF "$left_base" "$WORK/base.sums"
+          grep -q " $id\.2\.tar\.age\$" "$WORK/base.sums"
+          grep -q "\"archive\": \"$id\.2\.tar\.age\"" "$WORK/peek/$id.json"
+          # Of the dump only the metadata was missing.
+          grep -q "logical: $dump is already in the bucket" "$WORK/completed.log"
+          objects logical > "$WORK/logical.sums"
+          grep -qxF "$left_dump" "$WORK/logical.sums"
+          grep -q " ${dump%.dump.age}\.json\$" "$WORK/logical.sums"
+          # Nothing is left to do. The recovery below starts from this base
+          # backup, the newest: offsite-fetch.sh has to take the archive its
+          # metadata names, not the one that was cut short.
+          scripts/offsite-copy.sh all > "$WORK/again.log" 2>&1 || { cat "$WORK/again.log"; exit 1; }
+          cat "$WORK/again.log"
+          if grep -q 'base: copied\|logical: copied' "$WORK/again.log"; then echo "copied a second time"; exit 1; fi
       - name: Write B, archive its WAL, copy the WAL off the host
         run: |
           sql() { docker compose exec -T postgres sh -c 'psql -X -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }

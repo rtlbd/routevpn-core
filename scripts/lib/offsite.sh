@@ -57,6 +57,22 @@ offsite_init() {
   # most 10 000 of them: 32 MiB parts allow objects up to 320 GiB.
   export RCLONE_CONFIG_OFFSITE_CHUNK_SIZE=32M
   offsite_dest="offsite:$OFFSITE_S3_BUCKET${offsite_prefix:+/$offsite_prefix}"
+
+  # rclone runs as the caller and without capabilities (rc). That is enough
+  # for what the scripts make themselves (their staging directories). It is
+  # not enough for root in a directory that belongs to someone else: without
+  # capabilities, uid 0 is refused there like any other user. The backup
+  # directory is such a place on a host made by scripts/bootstrap-server.sh
+  # (/var/backups/routevpn: the deploy user's, mode 0700, with dumps written
+  # by that user before a deploy and by root from the timer). For a mount of
+  # a directory the script did not make, root therefore keeps one capability:
+  #   rc "${offsite_as_root[@]}" -v "$dir:/src:ro" -- ...
+  # DAC_OVERRIDE covers the paths mounted into the container and nothing
+  # else; DAC_READ_SEARCH would also open the host's file systems to
+  # open_by_handle_at(2). Empty for every other user, who reads and writes
+  # what their own uid may.
+  # shellcheck disable=SC2034 # used by the scripts that source this file
+  if [ "$(id -u)" -eq 0 ]; then offsite_as_root=(--cap-add DAC_OVERRIDE); else offsite_as_root=(); fi
 }
 
 # rc runs rclone; extra "docker run" options go before a "--" argument:
@@ -68,7 +84,8 @@ rc() {
     shift
   fi
   # As the caller: files it downloads belong to them, and it reads only what
-  # they can.
+  # they can. No capabilities, except the one a caller adds for root
+  # (offsite_as_root, above).
   docker run --rm -i --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /tmp:size=64m -e HOME=/tmp -e XDG_CONFIG_HOME=/tmp -e XDG_CACHE_HOME=/tmp \
     ${OFFSITE_DOCKER_NETWORK:+--network "$OFFSITE_DOCKER_NETWORK"} \
@@ -79,16 +96,32 @@ rc() {
     "${opts[@]}" "${OFFSITE_RCLONE_IMAGE:-rclone/rclone:1.76.0}" --retries 5 --low-level-retries 10 "$@"
 }
 
-# rc_ls DIR lists the file names directly under DIR of the remote, one per
-# line; nothing for a directory that does not exist yet.
-rc_ls() {
-  local out err status=0
+# rc_names WHAT RC-ARGUMENTS... runs an "rclone lsf" through rc and prints
+# the names it found; nothing for a directory that does not exist yet.
+rc_names() {
+  local what=$1 out err status=0
+  shift
   err=$(mktemp)
-  out=$(rc lsf --files-only "$offsite_dest/$1/" 2>"$err") || status=$?
+  out=$(rc "$@" 2>"$err") || status=$?
   case $status in
     0) [ -z "$out" ] || printf '%s\n' "$out" ;;
     3) ;; # directory not found: nothing copied yet
-    *) cat "$err" >&2; rm -f "$err"; offsite_fail "cannot list $1 on the remote (rclone exit $status)" ;;
+    *) cat "$err" >&2; rm -f "$err"; offsite_fail "cannot $what on the remote (rclone exit $status)" ;;
   esac
   rm -f "$err"
+}
+
+# rc_ls DIR lists the file names directly under DIR of the remote, one per
+# line; nothing for a directory that does not exist yet.
+rc_ls() { rc_names "list $1" lsf --files-only "$offsite_dest/$1/"; }
+
+# rc_have DIR LIST prints those of the names in the file LIST (one per line)
+# that exist directly under DIR of the remote. With --files-from and
+# --no-traverse rclone asks for each name by itself, one request per name,
+# and does not list DIR: the price of a few names does not grow with the
+# many thousands of objects DIR may hold. LIST is bind-mounted, so it must be
+# under a path the Docker daemon sees.
+rc_have() {
+  rc_names "look for files in $1" -v "$2:/list:ro" -- \
+    lsf --files-only --no-traverse --files-from-raw /list "$offsite_dest/$1/"
 }
