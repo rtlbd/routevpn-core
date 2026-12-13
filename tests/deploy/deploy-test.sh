@@ -120,8 +120,11 @@ docker run -d --name "$srv" \
   -v "$work/bin/docker:/usr/bin/docker:ro" \
   -v "$work/bin/docker-compose:/usr/libexec/docker/cli-plugins/docker-compose:ro" \
   -v "$work:$work" -v "$repo:/src:ro" "$server_image" >/dev/null
-on_srv groupadd -g "$(stat -c %g /var/run/docker.sock)" docker 2>/dev/null ||
-  on_srv groupmod -g "$(stat -c %g /var/run/docker.sock)" docker
+# The socket's group as the server sees it: the host's socket, which this
+# machine may not have (CI reaches the host's Docker without it).
+sock_gid=$(on_srv stat -c %g /var/run/docker.sock)
+on_srv groupadd -g "$sock_gid" docker 2>/dev/null ||
+  on_srv groupmod -g "$sock_gid" docker
 on_srv ssh-keygen -q -t ed25519 -N '' -C test-ci -f "$work/ci_key"
 on_srv sh -c "echo \"127.0.0.1 \$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)\" > $work/known_hosts"
 
