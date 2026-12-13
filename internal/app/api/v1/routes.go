@@ -8,6 +8,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/appinfo"
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
@@ -57,6 +58,9 @@ type Deps struct {
 	NodeSetup NodeSetup
 	// AppRelease answers GET /api/v1/app/config.
 	AppRelease AppRelease
+	// AppInfo serves the links and texts the mobile apps show, in
+	// GET /api/v1/app/config and the admin endpoints (ADR-0038).
+	AppInfo *appinfo.Service
 	// WebCookieInsecure drops the Secure attribute and the __Secure- prefix
 	// from the web refresh cookie, for development stacks served over plain
 	// HTTP (ADR-0029). Never set in production.
@@ -203,6 +207,10 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/users/{userID}/prices", admin.PermPlansRead, h.adminCustomerPrices},
 		{http.MethodPut, "/users/{userID}/prices/{planID}", admin.PermPlansWrite, h.adminSetCustomerPrice},
 		{http.MethodDelete, "/users/{userID}/prices/{planID}", admin.PermPlansWrite, h.adminDeleteCustomerPrice},
+
+		// The links and texts the mobile apps show (ADR-0038).
+		{http.MethodGet, "/app-info", admin.PermAppRead, h.adminGetAppInfo},
+		{http.MethodPut, "/app-info", admin.PermAppWrite, h.adminSaveAppInfo},
 	}
 }
 
@@ -329,7 +337,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Patch("/notifications/{notificationID}", h.wrap(h.markNotification))
 		})
 
-		// The mobile apps' supported builds: public.
+		// The mobile apps' supported builds, links and texts: public.
 		r.Get("/app/config", h.wrap(h.appConfig))
 
 		// Payment provider webhooks: unauthenticated, verified by the

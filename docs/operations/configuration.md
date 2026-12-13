@@ -101,6 +101,12 @@ Agent, not from here.
 Served by `GET /api/v1/app/config?platform=android` (public), so the app
 can ask the user to update. Unset values are `0` and `null`.
 
+The links and texts the same endpoint serves (renew, support, FAQ, privacy
+policy, terms, website, tagline, company) are **not** settings: they are
+stored in the database and changed by administrators with
+`PUT /api/v1/admin/app-info` (permission `app:write`), so no restart or
+redeploy is needed ([app-info.md](../modules/app-info.md), ADR-0038).
+
 | Variable | Default | Range | Description |
 |---|---|---|---|
 | `APP_ANDROID_MIN_VERSION_CODE` | `0` | 0–2100000000 | The oldest Android `versionCode` that may still be used; older apps must update. 0: none. |

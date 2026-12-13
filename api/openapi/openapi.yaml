@@ -89,7 +89,8 @@ tags:
   - name: Admin
     description: |
       Administrative management of users, roles, sessions, the audit log,
-      plans, subscriptions, devices and VPN nodes. Every
+      plans, subscriptions, devices, VPN nodes and the links and texts the
+      mobile apps show. Every
       operation requires an access token of an account with two-factor
       authentication enabled (`403 mfa_enrollment_required` otherwise) and the
       permission named in its description. Staff can only manage accounts whose
@@ -1359,7 +1360,7 @@ paths:
     get:
       tags: [App]
       operationId: appConfig
-      summary: Supported builds of a mobile app
+      summary: Supported builds of a mobile app, and its links and texts
       description: |
         Public. A build older than `min_version_code` asks the user to
         update; one older than `latest_version_code` may offer the update.
@@ -1367,6 +1368,17 @@ paths:
         `versionCode`); `0` means not set. Configured with
         `APP_ANDROID_MIN_VERSION_CODE`, `APP_ANDROID_LATEST_VERSION_CODE` and
         `APP_ANDROID_UPDATE_URL`.
+
+        `links` and `about` are what the app shows besides (renewal,
+        support, FAQ, privacy policy, terms, website, tagline, company):
+        administrators change them with `PUT /api/v1/admin/app-info`, so no
+        app release is needed (ADR-0038). Every key is always present; a
+        value not set is `null`, and the app hides that entry. Read per
+        request, given at most 2 seconds: if the stored values cannot be
+        read in time (or there is no stored record), the answer is still
+        `200` with the version fields, and `links` and `about` themselves
+        are `null`: "not available now", not "not set", so an app keeps
+        the values it stored from an earlier answer.
       security: []
       parameters:
         - name: platform
@@ -1385,7 +1397,7 @@ paths:
                   data:
                     type: object
                     additionalProperties: false
-                    required: [platform, min_version_code, latest_version_code, update_url]
+                    required: [platform, min_version_code, latest_version_code, update_url, links, about]
                     properties:
                       platform: { type: string, enum: [android] }
                       min_version_code: { type: integer, minimum: 0, examples: [17] }
@@ -1394,6 +1406,16 @@ paths:
                         type: [string, "null"]
                         format: uri
                         examples: ["https://play.google.com/store/apps/details?id=com.routevpn.app"]
+                      links:
+                        description: Null when the stored values could not be read.
+                        oneOf:
+                          - { $ref: "#/components/schemas/AppLinks" }
+                          - { type: "null" }
+                      about:
+                        description: Null when the stored values could not be read.
+                        oneOf:
+                          - { $ref: "#/components/schemas/AppAbout" }
+                          - { type: "null" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
@@ -5305,6 +5327,77 @@ paths:
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/app-info:
+    get:
+      tags: [Admin]
+      operationId: adminGetAppInfo
+      summary: The links and texts the mobile apps show
+      description: |
+        Permission: `app:read`. The links and texts `GET /api/v1/app/config`
+        serves to the mobile apps (ADR-0038), the record's `generation`, and
+        who changed it last. A value not set is `null`.
+      responses:
+        "200": { $ref: "#/components/responses/AppInfo" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+    put:
+      tags: [Admin]
+      operationId: adminSaveAppInfo
+      summary: Change the links and texts the mobile apps show
+      description: |
+        Permission: `app:write`. Replaces every link and text: send all of
+        them, `null` (or an empty string) for one that is not set. Apps
+        read the new values the next time they ask for
+        `GET /api/v1/app/config`; no release is needed.
+
+        Values are trimmed, then checked:
+        - a link is an absolute `https://` URL without a user name or
+          password, in printable ASCII without a backslash (percent-encode
+          anything else), at most 2048 bytes; its host is a domain name
+          (dot-separated labels of 1 to 63 letters, digits, `-` and `_`, at
+          most 253 bytes, the last not a number; an internationalised name
+          in its `xn--` form) or an IP address (IPv6 in brackets), and its
+          port, if any, is from 1 to 65535;
+        - `about.tagline.en`, `about.tagline.bn` (at most 160 characters)
+          and `about.company` (at most 100) are one line of valid UTF-8
+          without control or format characters, except the zero-width
+          joiner and non-joiner (U+200D, U+200C) that Bengali needs.
+          Characters are Unicode code points.
+
+        Failures answer `422` with one entry in `details` per field
+        (`links.privacy`, `about.tagline.bn`, ...).
+
+        `base_generation` is the `generation` the edit started from: if
+        someone saved in the meantime, `409` and nothing is written. Saving
+        the current values again changes nothing (same generation, no audit
+        entry). A change is audited as `admin.app_info_changed` with the new
+        generation and the names of the changed fields.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_generation, links, about]
+              properties:
+                base_generation:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: The `generation` of the values the edit started from (as `GET` returned it).
+                  examples: [2]
+                links: { $ref: "#/components/schemas/AppLinks" }
+                about: { $ref: "#/components/schemas/AppAbout" }
+      responses:
+        "200": { $ref: "#/components/responses/AppInfo" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -6857,6 +6950,82 @@ components:
         affected_engines: { type: integer, minimum: 0, description: Managed engines whose values would change. }
         affected_peers: { type: integer, minimum: 0, description: Live connections on those engines. }
         affected_users: { type: integer, minimum: 0, description: Customers who would be e-mailed. }
+    AppLinks:
+      type: object
+      additionalProperties: false
+      required: [renew, support, faq, privacy, terms, website]
+      description: |
+        Links the mobile apps open. Each is an absolute `https://` URL
+        (printable ASCII, at most 2048 bytes, no user name or password), or
+        `null` when not set: the app then hides the entry. Every key is
+        always present.
+      properties:
+        renew:
+          type: [string, "null"]
+          maxLength: 2048
+          description: Where a customer renews or buys a plan.
+          examples: ["https://routevpn.example/renew"]
+        support:
+          type: [string, "null"]
+          maxLength: 2048
+          description: How to reach support.
+          examples: ["https://routevpn.example/support"]
+        faq:
+          type: [string, "null"]
+          maxLength: 2048
+          description: Frequently asked questions.
+          examples: ["https://routevpn.example/faq"]
+        privacy:
+          type: [string, "null"]
+          maxLength: 2048
+          description: The privacy policy.
+          examples: ["https://routevpn.example/privacy"]
+        terms:
+          type: [string, "null"]
+          maxLength: 2048
+          description: The terms of service.
+          examples: ["https://routevpn.example/terms"]
+        website:
+          type: [string, "null"]
+          maxLength: 2048
+          description: The service's website.
+          examples: ["https://routevpn.example/"]
+    AppTagline:
+      type: object
+      additionalProperties: false
+      required: [en, bn]
+      description: A one-line tagline in each language the apps ship; `null` when not set.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 160
+          examples: ["Fast and private internet, wherever you are"]
+        bn:
+          type: [string, "null"]
+          maxLength: 160
+          examples: ["যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"]
+    AppAbout:
+      type: object
+      additionalProperties: false
+      required: [tagline, company]
+      description: Texts the mobile apps show about the service. Every key is always present.
+      properties:
+        tagline: { $ref: "#/components/schemas/AppTagline" }
+        company:
+          type: [string, "null"]
+          maxLength: 100
+          description: The company behind the service, one line.
+          examples: ["Route Technologies"]
+    AppInfo:
+      type: object
+      additionalProperties: false
+      required: [links, about, generation, updated_at, updated_by]
+      properties:
+        links: { $ref: "#/components/schemas/AppLinks" }
+        about: { $ref: "#/components/schemas/AppAbout" }
+        generation: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [3] }
+        updated_at: { type: [string, "null"], format: date-time, description: When an administrator last changed them; null until then. }
+        updated_by: { type: [string, "null"], format: uuid, description: Who changed them last; null until then and once that account is deleted. }
     NodeEngine:
       type: object
       additionalProperties: false
@@ -7159,6 +7328,16 @@ components:
             required: [data]
             properties:
               data: { $ref: "#/components/schemas/VPNSettingsOverview" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    AppInfo:
+      description: The links and texts the mobile apps show.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/AppInfo" }
               meta: { $ref: "#/components/schemas/Meta" }
     Conflict:
       description: The request conflicts with the current state (`conflict`).

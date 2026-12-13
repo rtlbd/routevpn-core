@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Activity, Bell, CreditCard, FileClock, Gauge, Globe, KeyRound, LayoutGrid, Network, Package, ReceiptText, Server, ShieldCheck, SlidersHorizontal, Smartphone, Store, Tags, Ticket, UserRound, Users, Wallet } from "lucide-react";
+import { Activity, Bell, CreditCard, FileClock, Gauge, Globe, Info, KeyRound, LayoutGrid, Network, Package, ReceiptText, Server, ShieldCheck, SlidersHorizontal, Smartphone, Store, Tags, Ticket, UserRound, Users, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
 import { Button, Empty } from "@/ui";
@@ -85,6 +85,7 @@ export function AdminArea() {
     { to: "/admin/payments", label: t("nav.payments"), icon: CreditCard, perm: "payments:read" },
     { to: "/admin/cards", label: t("nav.cardManager"), icon: Ticket, perm: "cards:read" },
     { to: "/admin/resellers", label: t("nav.resellers"), icon: Store, perm: "resellers:read" },
+    { to: "/admin/app-info", label: t("nav.appInfo"), icon: Info, perm: "app:read" },
     { to: "/admin/roles", label: t("nav.roles"), icon: KeyRound, perm: "roles:read" },
     { to: "/admin/audit", label: t("nav.audit"), icon: ShieldCheck, perm: "audit:read" },
   ];

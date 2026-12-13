@@ -8,9 +8,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/v1/app/config` | [Supported builds of a mobile app](#supported-builds-of-a-mobile-app) |
+| `GET` | `/api/v1/app/config` | [Supported builds of a mobile app, and its links and texts](#supported-builds-of-a-mobile-app-and-its-links-and-texts) |
 
-## Supported builds of a mobile app
+## Supported builds of a mobile app, and its links and texts
 
 `GET /api/v1/app/config`
 
@@ -25,6 +25,17 @@ Version codes are the platform's build numbers (Android
 `versionCode`); `0` means not set. Configured with
 `APP_ANDROID_MIN_VERSION_CODE`, `APP_ANDROID_LATEST_VERSION_CODE` and
 `APP_ANDROID_UPDATE_URL`.
+
+`links` and `about` are what the app shows besides (renewal,
+support, FAQ, privacy policy, terms, website, tagline, company):
+administrators change them with `PUT /api/v1/admin/app-info`, so no
+app release is needed (ADR-0038). Every key is always present; a
+value not set is `null`, and the app hides that entry. Read per
+request, given at most 2 seconds: if the stored values cannot be
+read in time (or there is no stored record), the answer is still
+`200` with the version fields, and `links` and `about` themselves
+are `null`: "not available now", not "not set", so an app keeps
+the values it stored from an earlier answer.
 
 ### Parameters
 
@@ -48,7 +59,22 @@ curl -sS -X GET "$API/api/v1/app/config?platform=android"
     "platform": "android",
     "min_version_code": 17,
     "latest_version_code": 18,
-    "update_url": "https://play.google.com/store/apps/details?id=com.routevpn.app"
+    "update_url": "https://play.google.com/store/apps/details?id=com.routevpn.app",
+    "links": {
+      "renew": "https://routevpn.example/renew",
+      "support": "https://routevpn.example/support",
+      "faq": "https://routevpn.example/faq",
+      "privacy": "https://routevpn.example/privacy",
+      "terms": "https://routevpn.example/terms",
+      "website": "https://routevpn.example/"
+    },
+    "about": {
+      "tagline": {
+        "en": "Fast and private internet, wherever you are",
+        "bn": "যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"
+      },
+      "company": "Route Technologies"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",

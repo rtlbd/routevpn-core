@@ -921,13 +921,24 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Supported builds of a mobile app
+         * Supported builds of a mobile app, and its links and texts
          * @description Public. A build older than `min_version_code` asks the user to
          *     update; one older than `latest_version_code` may offer the update.
          *     Version codes are the platform's build numbers (Android
          *     `versionCode`); `0` means not set. Configured with
          *     `APP_ANDROID_MIN_VERSION_CODE`, `APP_ANDROID_LATEST_VERSION_CODE` and
          *     `APP_ANDROID_UPDATE_URL`.
+         *
+         *     `links` and `about` are what the app shows besides (renewal,
+         *     support, FAQ, privacy policy, terms, website, tagline, company):
+         *     administrators change them with `PUT /api/v1/admin/app-info`, so no
+         *     app release is needed (ADR-0038). Every key is always present; a
+         *     value not set is `null`, and the app hides that entry. Read per
+         *     request, given at most 2 seconds: if the stored values cannot be
+         *     read in time (or there is no stored record), the answer is still
+         *     `200` with the version fields, and `links` and `about` themselves
+         *     are `null`: "not available now", not "not set", so an app keeps
+         *     the values it stored from an earlier answer.
          */
         get: operations["appConfig"];
         put?: never;
@@ -3589,6 +3600,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/app-info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The links and texts the mobile apps show
+         * @description Permission: `app:read`. The links and texts `GET /api/v1/app/config`
+         *     serves to the mobile apps (ADR-0038), the record's `generation`, and
+         *     who changed it last. A value not set is `null`.
+         */
+        get: operations["adminGetAppInfo"];
+        /**
+         * Change the links and texts the mobile apps show
+         * @description Permission: `app:write`. Replaces every link and text: send all of
+         *     them, `null` (or an empty string) for one that is not set. Apps
+         *     read the new values the next time they ask for
+         *     `GET /api/v1/app/config`; no release is needed.
+         *
+         *     Values are trimmed, then checked:
+         *     - a link is an absolute `https://` URL without a user name or
+         *       password, in printable ASCII without a backslash (percent-encode
+         *       anything else), at most 2048 bytes; its host is a domain name
+         *       (dot-separated labels of 1 to 63 letters, digits, `-` and `_`, at
+         *       most 253 bytes, the last not a number; an internationalised name
+         *       in its `xn--` form) or an IP address (IPv6 in brackets), and its
+         *       port, if any, is from 1 to 65535;
+         *     - `about.tagline.en`, `about.tagline.bn` (at most 160 characters)
+         *       and `about.company` (at most 100) are one line of valid UTF-8
+         *       without control or format characters, except the zero-width
+         *       joiner and non-joiner (U+200D, U+200C) that Bengali needs.
+         *       Characters are Unicode code points.
+         *
+         *     Failures answer `422` with one entry in `details` per field
+         *     (`links.privacy`, `about.tagline.bn`, ...).
+         *
+         *     `base_generation` is the `generation` the edit started from: if
+         *     someone saved in the meantime, `409` and nothing is written. Saving
+         *     the current values again changes nothing (same generation, no audit
+         *     entry). A change is audited as `admin.app_info_changed` with the new
+         *     generation and the names of the changed fields.
+         */
+        put: operations["adminSaveAppInfo"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4929,6 +4992,80 @@ export interface components {
             /** @description Customers who would be e-mailed. */
             affected_users: number;
         };
+        /**
+         * @description Links the mobile apps open. Each is an absolute `https://` URL
+         *     (printable ASCII, at most 2048 bytes, no user name or password), or
+         *     `null` when not set: the app then hides the entry. Every key is
+         *     always present.
+         */
+        AppLinks: {
+            /**
+             * @description Where a customer renews or buys a plan.
+             * @example https://routevpn.example/renew
+             */
+            renew: string | null;
+            /**
+             * @description How to reach support.
+             * @example https://routevpn.example/support
+             */
+            support: string | null;
+            /**
+             * @description Frequently asked questions.
+             * @example https://routevpn.example/faq
+             */
+            faq: string | null;
+            /**
+             * @description The privacy policy.
+             * @example https://routevpn.example/privacy
+             */
+            privacy: string | null;
+            /**
+             * @description The terms of service.
+             * @example https://routevpn.example/terms
+             */
+            terms: string | null;
+            /**
+             * @description The service's website.
+             * @example https://routevpn.example/
+             */
+            website: string | null;
+        };
+        /** @description A one-line tagline in each language the apps ship; `null` when not set. */
+        AppTagline: {
+            /** @example Fast and private internet, wherever you are */
+            en: string | null;
+            /** @example যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট */
+            bn: string | null;
+        };
+        /** @description Texts the mobile apps show about the service. Every key is always present. */
+        AppAbout: {
+            tagline: components["schemas"]["AppTagline"];
+            /**
+             * @description The company behind the service, one line.
+             * @example Route Technologies
+             */
+            company: string | null;
+        };
+        AppInfo: {
+            links: components["schemas"]["AppLinks"];
+            about: components["schemas"]["AppAbout"];
+            /**
+             * Format: int64
+             * @description Grows by one with every change.
+             * @example 3
+             */
+            generation: number;
+            /**
+             * Format: date-time
+             * @description When an administrator last changed them; null until then.
+             */
+            updated_at: string | null;
+            /**
+             * Format: uuid
+             * @description Who changed them last; null until then and once that account is deleted.
+             */
+            updated_by: string | null;
+        };
         NodeEngine: {
             /** @description `default` for an Agent with one engine. */
             engine_id: string;
@@ -5394,6 +5531,18 @@ export interface components {
             content: {
                 "application/json": {
                     data: components["schemas"]["VPNSettingsOverview"];
+                    meta?: components["schemas"]["Meta"];
+                };
+            };
+        };
+        /** @description The links and texts the mobile apps show. */
+        AppInfo: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["AppInfo"];
                     meta?: components["schemas"]["Meta"];
                 };
             };
@@ -7159,6 +7308,10 @@ export interface operations {
                              * @example https://play.google.com/store/apps/details?id=com.routevpn.app
                              */
                             update_url: string | null;
+                            /** @description Null when the stored values could not be read. */
+                            links: components["schemas"]["AppLinks"] | null;
+                            /** @description Null when the stored values could not be read. */
+                            about: components["schemas"]["AppAbout"] | null;
                         };
                         meta?: components["schemas"]["Meta"];
                     };
@@ -11385,6 +11538,51 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminGetAppInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["AppInfo"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminSaveAppInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description The `generation` of the values the edit started from (as `GET` returned it).
+                     * @example 2
+                     */
+                    base_generation: number;
+                    links: components["schemas"]["AppLinks"];
+                    about: components["schemas"]["AppAbout"];
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["AppInfo"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
         };
     };

@@ -1,7 +1,11 @@
 package v1
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
+	"time"
 )
 
 // AppRelease tells the mobile apps which builds the Core supports
@@ -18,10 +22,28 @@ type appConfigView struct {
 	MinVersionCode    int     `json:"min_version_code"`
 	LatestVersionCode int     `json:"latest_version_code"`
 	UpdateURL         *string `json:"update_url"`
+	// Links and About are null when the stored record cannot be read (or
+	// does not exist): "not available now", which an app answers by
+	// keeping what it showed before. A link or text that is not set is a
+	// null member inside them instead.
+	Links *appLinksView `json:"links"`
+	About *appAboutView `json:"about"`
 }
 
+// appInfoReadTimeout bounds the read of the links and texts in
+// GET /api/v1/app/config. The read is one primary-key lookup; when the
+// database stalls or the pool is exhausted, the update check answers
+// without them after this long instead of waiting for the request
+// deadline (HTTP_REQUEST_TIMEOUT, 20 s by default, as long as the app
+// waits).
+const appInfoReadTimeout = 2 * time.Second
+
 // appConfig is GET /api/v1/app/config?platform=android: public, so an app
-// can tell an outdated build to update before anyone signs in.
+// can tell an outdated build to update before anyone signs in, and show
+// the links and texts administrators set (ADR-0038). The stored record is
+// read on every request (one primary-key read, at most
+// appInfoReadTimeout); if that fails, the app still gets the version
+// fields, with links and about null so that it keeps its stored copy.
 func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 	platform := r.URL.Query().Get("platform")
 	if platform != "android" {
@@ -34,6 +56,24 @@ func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 	}
 	if u := h.AppRelease.AndroidUpdateURL; u != "" {
 		v.UpdateURL = &u
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), appInfoReadTimeout)
+	content, err := h.AppInfo.Public(ctx)
+	cancel()
+	if err != nil {
+		// Warn, not Error: the answer is degraded but served, and this runs
+		// on every request while the database is unwell. A client that went
+		// away is not worth a line. The error names the failure, never a
+		// stored value.
+		if !errors.Is(r.Context().Err(), context.Canceled) {
+			h.Log.WarnContext(r.Context(), "app config: the app info could not be read; serving links and about as null",
+				slog.String("error", err.Error()))
+		}
+		content = nil
+	}
+	if content != nil {
+		links, about := appContentViews(content)
+		v.Links, v.About = &links, &about
 	}
 	return writeData(w, r, http.StatusOK, v)
 }

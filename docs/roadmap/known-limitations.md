@@ -138,8 +138,24 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   e2e test through Nginx (`tests/e2e/cards_test.go`); the app has not been
   tested against them. The web dashboard does not offer card activation,
   code sign-in or the e-mail codes to customers (it uses the links).
-- **`GET /api/v1/app/config` knows only Android**, and its values are
-  settings, not read from a store.
+- **`GET /api/v1/app/config` knows only Android.** Its build numbers are
+  settings (`APP_ANDROID_*`); its links and texts (`links`, `about`) are
+  stored in the database and changed by administrators
+  (`PUT /api/v1/admin/app-info`, ADR-0038). There is one set for every
+  app and platform, and taglines in English and Bengali only.
+- **App links and texts.** The dashboard page `/admin/app-info` was
+  checked with unit tests (Vitest, against a mocked API), not against a
+  running stack, in Playwright or at phone width in a browser. The record
+  is read on every request, without a cache; if the read fails the apps
+  get `links` and `about` as `null` and keep the copy they stored from an
+  earlier answer (an app that never had one shows no links until the
+  record can be read). The audit entry names the
+  changed fields but not the old and new values (the audit log's 16 KiB
+  metadata limit), so a past value cannot be recovered from the log. A
+  change takes effect the next time an app asks; a malicious link set by
+  a compromised `app:write` account reaches every app until it is
+  corrected (mitigations: MFA, a permission only `superadmin` and `admin`
+  hold, the audit entry, `https://` only).
 - Sign-in, verification and reset codes are e-mailed in English only, like the other e-mails.
 
 ## Nodes (Phase 4)

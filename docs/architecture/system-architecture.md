@@ -112,6 +112,8 @@ internal/
               health state machine and the worker's sweep/prune tasks (Phase 4)
   engines/    Core-managed engine settings and server keys: sealing, HPKE key transport,
               the vpn.sync_engine job and its scan (ADR-0035)
+  appinfo/    the links and texts the mobile apps show: validation, the seeded record,
+              saving with a generation check and audit (ADR-0038)
   auth/ users/ admin/ … audit/   other domain modules (implemented, or a documented package boundary until their phase)
 migrations/   versioned SQL + embed.go
 api/openapi/  canonical OpenAPI 3.2.1 spec

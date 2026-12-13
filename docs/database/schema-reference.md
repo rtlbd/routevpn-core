@@ -2207,3 +2207,57 @@ its card, which revokes its previous device and sessions.
 
 **Down** rewrites `card_signin` to `card_reset`, restores the previous
 CHECKs and drops the table (live codes are lost; users ask for new ones).
+
+## 00037_app_info
+
+File: `migrations/00037_app_info.sql`. Design:
+[app-info.md](../modules/app-info.md),
+[ADR-0038](../architecture/architecture-decisions/0038-app-info-for-mobile-apps.md).
+
+### `app_info`
+
+The links and texts the mobile apps show, served by
+`GET /api/v1/app/config` and changed by `PUT /api/v1/admin/app-info`. One
+row, `default`, seeded by the migration with generation 1 and the company
+`Route Technologies`; every other value starts NULL (not set: the app
+hides the entry). The application (`internal/appinfo`) validates every
+value; the CHECKs are a second guard.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `name` | text | no | | PK; only `default` is used |
+| `renew_url` | text | yes | | where a customer renews or buys a plan |
+| `support_url` | text | yes | | how to reach support |
+| `faq_url` | text | yes | | frequently asked questions |
+| `privacy_url` | text | yes | | the privacy policy |
+| `terms_url` | text | yes | | the terms of service |
+| `website_url` | text | yes | | the website |
+| `tagline_en` | text | yes | | one-line tagline in English |
+| `tagline_bn` | text | yes | | one-line tagline in Bengali (may contain U+200C/U+200D) |
+| `company` | text | yes | | the company behind the service |
+| `generation` | bigint | no | `1` | grows by one with every saved change |
+| `updated_at` | timestamptz | yes | | last save by an administrator; NULL until then |
+| `updated_by` | uuid | yes | | FK `users` `ON DELETE SET NULL`; NULL until the first save |
+
+| Constraint | Rule |
+|---|---|
+| `app_info_name_valid` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `app_info_generation_positive` | `generation >= 1` |
+| `app_info_saved_has_time` | `generation = 1 OR updated_at IS NOT NULL` |
+| `app_info_renew_url_valid`, `app_info_support_url_valid`, `app_info_faq_url_valid`, `app_info_privacy_url_valid`, `app_info_terms_url_valid`, `app_info_website_url_valid` | NULL, or `^https://[!-~]+$` (https, printable ASCII, no spaces) and at most 2048 bytes |
+| `app_info_tagline_en_valid`, `app_info_tagline_bn_valid` | NULL, or 1–160 characters without C0/C1 control characters, U+2028 or U+2029 |
+| `app_info_company_valid` | NULL, or 1–100 characters, same characters |
+
+`routevpn_app` gets SELECT and UPDATE only: the migration revokes the
+INSERT and DELETE the default privileges (00020) grant, so the application
+can neither remove the seeded row nor add others (`TestAppRolePrivileges`,
+category `updateOnly`).
+
+### Permissions (changed)
+
+`app:read` (view the links and texts) and `app:write` (change them), granted
+to `superadmin` and `admin`; `support` gets neither.
+
+**Down** deletes the two permissions and their grants and drops the table
+(the links and texts administrators entered are lost; they are public
+values, so nothing secret is destroyed).
