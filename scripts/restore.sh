@@ -28,7 +28,9 @@
 # only operators can write (docs/operations/backup-restore.md).
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+# -P: the real path, also when started through /opt/routevpn/current, so that
+# Compose sees the project directory the deploy used (docs/operations/ci-deploy.md).
+cd -P "$(dirname "$0")/.."
 file=${1:?usage: scripts/restore.sh <backup.dump|backup.dump.age> [--yes]}
 yes=${2:-}
 meta="${file%.age}"

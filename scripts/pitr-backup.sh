@@ -9,7 +9,9 @@
 #   full         a complete copy of the cluster;
 #   incremental  only the blocks changed since the newest backup (PostgreSQL
 #                WAL summaries, summarize_wal=on). Restoring combines the
-#                chain with pg_combinebackup.
+#                chain with pg_combinebackup. When the archive holds no
+#                backup yet, a full one is taken instead: the first scheduled
+#                run on a new host starts the chain by itself.
 # Each backup carries the WAL it needs (-X stream), is checked with
 # pg_verifybackup, and only then appears under its final name: a directory
 # without the ".partial" suffix is complete. Restores to any later point in
@@ -19,7 +21,9 @@
 # the current primary; see scripts/lib/postgres.sh).
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+# -P: the real path, also when started through /opt/routevpn/current, so that
+# Compose sees the project directory the deploy used (docs/operations/ci-deploy.md).
+cd -P "$(dirname "$0")/.."
 kind=${1:?usage: scripts/pitr-backup.sh full|incremental}
 case $kind in full | incremental) ;; *) echo "pitr-backup: kind must be full or incremental" >&2; exit 2 ;; esac
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
@@ -32,7 +36,6 @@ pgsvc=$(pg_target)
 # arguments after the snippet are its $1, $2, ...
 pg() { local script=$1; shift; dc exec -T -u postgres "$pgsvc" sh -c "$script" -- "$@"; }
 
-id="$(date -u +%Y%m%dT%H%M%SZ)-$kind"
 start=$(date +%s)
 started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
@@ -41,10 +44,11 @@ if [ "$kind" = incremental ]; then
   # The newest complete backup is the parent; a chain starts with a full one.
   parent=$(pg 'for j in /archive/base/*.json; do b=${j%.json}; [ -d "$b" ] && basename "$b"; done | grep -E "^[0-9]{8}T[0-9]{6}Z-(full|incremental)$" | sort | tail -n 1')
   if [ -z "$parent" ]; then
-    echo "pitr-backup: no previous backup; take a full backup first" >&2
-    exit 1
+    echo "pitr-backup: no previous backup to build on; taking a full backup instead"
+    kind=full
   fi
 fi
+id="$(date -u +%Y%m%dT%H%M%SZ)-$kind"
 
 echo "pitr-backup: $id${parent:+ (parent $parent)}"
 # Prints "<bytes> <start LSN> <finished_at>" on success.

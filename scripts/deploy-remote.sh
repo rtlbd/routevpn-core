@@ -28,8 +28,9 @@
 #      /etc/routevpn/certs/origin-pull-ca.pem in step with it
 #   3. pulls both images by digest with a registry login that lives only in a
 #      temporary directory, removed right after the pull
-#   4. after the first deploy: backs up the database (scripts/backup.sh); a
-#      failed backup stops the deploy before anything changed
+#   4. after the first deploy: backs up the database (scripts/backup.sh, into
+#      BACKUP_DIR, encrypted when a recipient is set); a failed backup stops
+#      the deploy before anything changed
 #   5. migrate up, then docker compose up -d --no-build --wait, then checks
 #      that api, worker, nodegw and nginx run the requested images
 #   6. on success records the images (/opt/routevpn/state/images.env), points
@@ -38,9 +39,18 @@
 #      (migrations are expand/contract, so the previous release works with
 #      the newer schema) and exits non-zero.
 #
+# It refuses to start when the node gateway's certificate has expired (nodegw
+# would not start, and neither would the rollback), and when Alertmanager is
+# to mail the alerts as a relay user and has no copy of the password (it
+# would not start either). It ends with a WARNING line for each thing that
+# is not protected: backups without a recipient or without off-host copies,
+# alerts that nobody evaluates or receives.
+#
 # The registry token is never printed or written to disk outside the
 # temporary Docker configuration. Settings: /etc/routevpn/deploy.conf
-# (KEY=value; read, never executed).
+# (KEY=value; read, never executed). The age recipient of the backups is
+# taken from /etc/routevpn/backup.env when deploy.conf names none, so it is
+# set in one place for the scheduled backups and this one.
 #
 # For tests only: ROUTEVPN_ETC_DIR, ROUTEVPN_BASE_DIR. sshd does not pass a
 # client's environment to the forced command.
@@ -85,6 +95,11 @@ fi
 [[ $WAIT_TIMEOUT =~ ^[0-9]+$ ]] || die "deploy.conf: WAIT_TIMEOUT must be a number of seconds"
 [[ $COMPOSE_PROFILES =~ ^[a-z0-9,_-]*$ ]] || die "deploy.conf: COMPOSE_PROFILES must be a list of profile names"
 export COMPOSE_PROFILES
+# The recipient of the scheduled backups (written by bootstrap-server.sh),
+# unless deploy.conf names its own. Read as text, like deploy.conf.
+if [ -z "$BACKUP_AGE_RECIPIENT" ] && [ -r "$etc/backup.env" ]; then
+  BACKUP_AGE_RECIPIENT=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$etc/backup.env" | tail -n 1 | tr -d "'\"")
+fi
 # Empty: cloudflare-ips.sh uses Cloudflare's own lists.
 for v in CLOUDFLARE_IPS_V4_URL CLOUDFLARE_IPS_V6_URL; do
   if [ -n "${!v}" ]; then export "${v?}"; else unset "$v"; fi
@@ -133,6 +148,36 @@ api_host=$(env_value API_HOST)
 exec 9>"$state/deploy.lock"
 flock -n 9 || die "another deploy is running"
 
+# The node gateway does not start with an expired certificate, and the
+# rollback would fail the same way: stop before anything changes. (When the
+# file cannot be read here, nodegw says what is wrong when it starts.)
+secrets_dir=$(env_value SECRETS_DIR)
+gw_crt=${secrets_dir:-$etc/secrets}/pki/nodegw/server.crt
+if gw_end=$(openssl x509 -in "$gw_crt" -noout -enddate 2>/dev/null); then
+  gw_end=${gw_end#notAfter=}
+  renew="sudo $base/current/scripts/bootstrap-server.sh --renew-gateway-cert (docs/operations/pki.md#renewing-the-gateway-certificate)"
+  openssl x509 -in "$gw_crt" -noout -checkend 0 >/dev/null ||
+    die "the node gateway certificate expired on $gw_end; nothing was changed. Renew it first: $renew"
+  openssl x509 -in "$gw_crt" -noout -checkend $((30 * 86400)) >/dev/null ||
+    log "WARNING: the node gateway certificate expires on $gw_end. Renew it: $renew"
+fi
+
+# Alertmanager (observability profile) does not start when it is to mail the
+# alerts as a relay user and has no copy of the password
+# (configs/alertmanager/entrypoint.sh). "up --wait" would fail on it after
+# the migration and roll back: stop before anything changes. The file is for
+# Alertmanager's user only; whether it is there and not empty can be seen.
+observability=''
+case ",$COMPOSE_PROFILES," in *,observability,*) observability=1 ;; esac
+alert_to=$(env_value ALERT_EMAIL_TO)
+alert_to=${alert_to//[[:space:]]/}
+smtp_user=$(env_value SMTP_USERNAME)
+alert_dir=${secrets_dir:-$etc/secrets}/alertmanager
+if [ -n "$observability" ] && [ -n "$alert_to" ] && [ -n "${smtp_user//[[:space:]]/}" ] &&
+  [ ! -s "$alert_dir/smtp_password" ]; then
+  die "Alertmanager would not start: $etc/.env sets SMTP_USERNAME and ALERT_EMAIL_TO, but the relay's password is not in $alert_dir/smtp_password; nothing was changed. As root: install -m 0400 -o 65534 -g 65534 /dev/stdin $alert_dir/smtp_password (paste the password, Enter, Ctrl-D). For no alert e-mail instead: ALERT_EMAIL_TO= in $etc/.env (docs/operations/monitoring.md#configuring-the-receiver)"
+fi
+
 # --- Request -------------------------------------------------------------------
 field() { # field NAME: the value of the next header line, which must be NAME
   local line
@@ -175,7 +220,9 @@ head -c "$bundle_size" >"$incoming/bundle.tgz"
 # Only regular files and directories, under the expected top-level names.
 tar -tvzf "$incoming/bundle.tgz" >"$incoming/list" || die "the bundle is not a gzip tar"
 tar -tzf "$incoming/bundle.tgz" >"$incoming/names"
-if cut -c1 "$incoming/list" | grep -qv '[-d]'; then die "the bundle holds links or special files"; fi
+# (One command, no pipe: under pipefail a writer that grep -q leaves behind
+# would turn a match into a failure of the pipeline.)
+if grep -qv '^[-d]' "$incoming/list"; then die "the bundle holds links or special files"; fi
 while IFS= read -r name; do
   name=${name%/}
   case /$name/ in */../* | *//*) die "bad path in the bundle: $name" ;; esac
@@ -296,9 +343,11 @@ fi
 
 log "migrate up"
 if ! compose "$rel" run --rm -T migrate /app/migrate up; then
-  rm -rf "$rel"
+  # The release directory stays: Compose was run against it, and PostgreSQL
+  # may already have been started again with this release's configs/postgres
+  # (its WAL archive command lives there). Pruning removes it later.
   record failed
-  die "migrate up failed; the running services were not changed"
+  die "migrate up failed; api, worker, nodegw and nginx were not changed (the release is kept in $rel)"
 fi
 
 log "starting $tag"
@@ -334,4 +383,16 @@ done < <(find "$releases" -mindepth 1 -maxdepth 1 -type d -name 'v*' -printf '%T
 log "deployed $tag"
 if [ -z "$previous" ]; then
   log "first deploy: create the first administrator (docs/operations/installation.md#first-administrator)"
+  log "first deploy: the first base backup is taken at 02:30 by its timer; to take it now, as root: systemctl start routevpn-pitr-full.service"
+fi
+# Said at every deploy until it is done (docs/operations/ci-deploy.md#backups).
+[ -n "$BACKUP_AGE_RECIPIENT" ] ||
+  log "WARNING: the backups are not encrypted and cannot leave this host: set BACKUP_AGE_RECIPIENT in $etc/backup.env"
+[ -e "$etc/offsite.env" ] ||
+  log "WARNING: no off-host copies of the backups ($etc/offsite.env is missing): if this host is lost, so is the database"
+# The same for the alerts (docs/operations/monitoring.md#alert-delivery).
+if [ -z "$observability" ]; then
+  log "WARNING: no alert rule is evaluated and nobody is told about a failure: the observability profile is not in COMPOSE_PROFILES ($etc/deploy.conf)"
+elif [ -z "$alert_to" ] && [ ! -s "$alert_dir/webhook_url" ]; then
+  log "WARNING: no alert receiver is configured: every alert is dropped. Set ALERT_EMAIL_TO in $etc/.env or put a URL in $alert_dir/webhook_url (docs/operations/monitoring.md#configuring-the-receiver)"
 fi

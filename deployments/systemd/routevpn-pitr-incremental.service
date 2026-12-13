@@ -1,6 +1,8 @@
 # RouteVPN incremental base backup (docs/operations/backup-restore.md#scheduling-with-systemd).
-# Runs from the RouteVPN checkout in /opt/routevpn; to use another path,
-# add a drop-in (systemctl edit routevpn-pitr-incremental.service) with
+# Runs from the RouteVPN checkout in /opt/routevpn. On a host that CI deploys
+# to, scripts/bootstrap-server.sh installs this unit with a drop-in that sets
+# WorkingDirectory=/opt/routevpn/current (the running release). For another
+# path, add a drop-in (systemctl edit routevpn-pitr-incremental.service) with
 # [Service] WorkingDirectory=<path>. The settings the scripts read
 # (COMPOSE_PROJECT_NAME, COMPOSE_FILES, BACKUP_AGE_RECIPIENT, ...) go in
 # /etc/routevpn/backup.env.

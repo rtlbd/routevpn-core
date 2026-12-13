@@ -29,7 +29,9 @@
 # Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES, POSTGRES_SERVICE.
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+# -P: the real path, also when started through /opt/routevpn/current, so that
+# Compose sees the project directory the deploy used (docs/operations/ci-deploy.md).
+cd -P "$(dirname "$0")/.."
 target='' latest='' yes=''
 while [ $# -gt 0 ]; do
   case $1 in
