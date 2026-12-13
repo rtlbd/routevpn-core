@@ -42,8 +42,8 @@ const (
 	RevokeDisconnected = "disconnected"
 	RevokeMoved        = "moved"
 	RevokeAdmin        = "admin"
-	// RevokeIdle: neither a connect nor a handshake for the idle TTL
-	// (vpn_idle_peer_sweep).
+	// RevokeIdle: neither a connect nor a handshake for the idle TTL, on a
+	// node that could have reported one (vpn_idle_peer_sweep).
 	RevokeIdle = "idle"
 )
 

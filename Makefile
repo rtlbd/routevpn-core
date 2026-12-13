@@ -23,6 +23,8 @@ GITLEAKS_VERSION ?= v8.30.1
 ACTIONLINT_VERSION ?= v1.7.12
 # promtool for the alert rules and their unit tests (same image as compose).
 PROMETHEUS_IMAGE ?= prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+# amtool and alertmanager for the alert delivery tests (same image as compose).
+ALERTMANAGER_IMAGE ?= prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
 BUF_VERSION ?= v1.75.0
 # Released contract that api/proto must stay compatible with (buf breaking).
 BUF_AGAINST ?= refs/remotes/origin/main
@@ -156,9 +158,41 @@ $(DEV_SECRETS):
 	./scripts/gen-dev-env.sh
 
 .PHONY: prom-check
-prom-check: ## Validate the Prometheus alert rules and run their unit tests (promtool)
+prom-check: ## Validate the Prometheus configuration and alert rules, run the rule unit tests (promtool) and the alert delivery tests (amtool, alertmanager)
+	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) check config prometheus.yml
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) check rules alerts.yml
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml
+	@# The alertmanager service's entrypoint and delivery test, run the way
+	@# compose runs the service: the image's user, a read-only root, no
+	@# capabilities, /tmp the only writable place. No network: loopback only.
+	docker run --rm --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true --network none \
+		-v "$$PWD/configs/alertmanager:/etc/alertmanager:ro" --entrypoint /bin/sh $(ALERTMANAGER_IMAGE) /etc/alertmanager/entrypoint_test.sh
+
+.PHONY: test-alerting
+test-alerting: ## An alert travels from Prometheus through Alertmanager into Mailpit's mailbox: the three services in Docker, as the production files run them
+	@# A Compose project of its own with no published port, so that a stack
+	@# running beside it is left alone. test-delivery.sh is what an operator
+	@# runs on a host (docs/operations/monitoring.md#testing-the-delivery);
+	@# the second run shows that it can be repeated at once. The last step
+	@# is the runbook's way to list and silence alerts. A failure prints
+	@# the three services' last log lines before the project is removed.
+	export TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com; \
+	c="docker compose -p routevpn-alerting-$$$$ --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability --profile development-mail"; \
+	trap 'rc=$$?; [ "$$rc" -eq 0 ] || $$c logs --tail 40 mailpit prometheus alertmanager >&2 || true; $$c down -v >/dev/null 2>&1' EXIT; \
+	mkdir -p secrets/alertmanager; \
+	$$c up -d --wait --wait-timeout 180 mailpit prometheus alertmanager; \
+	for run in first second; do \
+		out=$$($$c exec -T -e TEST_DELIVERY_WAIT=150 alertmanager sh /etc/alertmanager/test-delivery.sh) || { echo "$$out"; exit 1; }; \
+		echo "$$out"; \
+		alert=$$(sed -n 's/.*sent the test alert \(RouteVPNDeliveryTest [^ ]*\) to: .*/\1/p' <<<"$$out"); \
+		[ -n "$$alert" ] || { echo "test-alerting: the $$run run did not name its alert" >&2; exit 1; }; \
+		mail=$$($$c exec -T alertmanager wget -q -O - http://mailpit:8025/api/v1/messages) || { echo "test-alerting: Mailpit's API does not answer the alertmanager container" >&2; exit 1; }; \
+		grep -qF "$$alert" <<<"$$mail" || { echo "test-alerting: no mail about $$alert in Mailpit's mailbox" >&2; exit 1; }; \
+		echo "test-alerting: the mail about $$alert is in Mailpit's mailbox"; \
+	done; \
+	firing=$$($$c exec -T alertmanager amtool alert query) || { echo "test-alerting: amtool without a URL does not reach Alertmanager (configs/alertmanager/amtool.yml)" >&2; exit 1; }; \
+	grep -q RouteVPNHeartbeat <<<"$$firing" || { echo "test-alerting: amtool does not list RouteVPNHeartbeat" >&2; exit 1; }; \
+	echo "test-alerting: amtool reaches Alertmanager the way the runbook uses it"
 
 EDGE_IMAGE ?= routevpn-web:dev
 
@@ -177,13 +211,80 @@ test-deploy: ## The CI deploy end to end: bootstrap, SSH forced command, deploy,
 certs-check: ## Fail if certs/ holds a private key or anything but the key placeholder, certificates and Cloudflare's origin-pull CA
 	scripts/check-certs.sh
 
+# For the output of `docker compose config`: fails when a service has no
+# json-file log limit, or when the services do not all have the same one
+# (x-logging in compose.yaml and compose.ha.yaml).
+define LOG_LIMIT_AWK
+/^[^ ]/ { in_services = ($$0 == "services:") }
+in_services && /^  [^ ]+:$$/ { service = substr($$1, 1, length($$1) - 1); seen[service] = 1 }
+/^    [^ ]/ { in_logging = ($$0 == "    logging:") }
+in_logging && $$1 == "driver:" && $$2 == "json-file" { driver[service] = 1 }
+in_logging && $$1 == "max-size:" { size[service] = $$2 }
+in_logging && $$1 == "max-file:" { files[service] = $$2 }
+END {
+  for (s in seen) {
+    services++
+    if (driver[s] && size[s] != "" && files[s] != "") limits[size[s] " x " files[s]] = 1
+    else { print "compose-config: service " s " has no json-file log limit (x-logging)"; bad = 1 }
+  }
+  for (l in limits) n++
+  if (n > 1) { print "compose-config: the services do not share one log limit"; bad = 1 }
+  if (!services) { print "compose-config: found no service in the rendered configuration"; bad = 1 }
+  exit bad
+}
+endef
+export LOG_LIMIT_AWK
+
+# For the output of `docker compose config`: Alertmanager's API has no login,
+# so no service but Prometheus may share a network with it (on "alerting"),
+# and Mailpit on "alert-egress" when allow_mailpit=1 (development and
+# `make test-alerting`). Fails also when there is no alertmanager service or
+# Prometheus is not on "alerting" (docs/operations/monitoring.md#alert-delivery).
+define ALERT_NETWORK_AWK
+/^[^ ]/ { in_services = ($$0 == "services:"); in_networks = 0 }
+in_services && /^  [^ ]+:$$/ { service = substr($$1, 1, length($$1) - 1); seen[service] = 1; in_networks = 0; next }
+in_services && /^    [^ ]/ { in_networks = ($$0 == "    networks:"); next }
+in_services && in_networks && /^      [^ ]+:/ { net = substr($$1, 1, length($$1) - 1); member[service, net] = 1 }
+END {
+  if (!("alertmanager" in seen)) { print "compose-config: found no alertmanager service in the rendered configuration"; exit 1 }
+  if (!(("alertmanager", "alerting") in member)) { print "compose-config: alertmanager is not on the alerting network"; bad = 1 }
+  if (!(("prometheus", "alerting") in member)) { print "compose-config: prometheus is not on the alerting network"; bad = 1 }
+  for (key in member) {
+    split(key, part, SUBSEP)
+    if (part[1] == "alertmanager" || !(("alertmanager", part[2]) in member)) continue
+    if (part[1] == "prometheus" && part[2] == "alerting") continue
+    if (part[1] == "mailpit" && part[2] == "alert-egress" && allow_mailpit) continue
+    print "compose-config: service " part[1] " shares the network " part[2] " with alertmanager, whose API has no login"; bad = 1
+  }
+  exit bad
+}
+endef
+export ALERT_NETWORK_AWK
+
 .PHONY: compose-config
-compose-config: ## Validate compose files (base, observability, production, HA)
+compose-config: ## Validate compose files (base, observability, production, HA), that every service's log is bounded and that only Prometheus (and Mailpit in development) shares a network with Alertmanager
 	docker compose --env-file .env.example config --quiet
 	docker compose --env-file .env.example --profile observability config --quiet
 	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
 	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
-	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
+	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml --profile observability config --quiet
+	@# Every service of every combination, whatever its profile, has the
+	@# shared log limit (docs/operations/monitoring.md#container-logs), and
+	@# only Prometheus, and Mailpit on alert-egress, share a network with
+	@# Alertmanager. The production renders without the development-mail
+	@# profile (what a host runs) allow no Mailpit either.
+	@for files in "-f compose.yaml" "-f compose.yaml -f deployments/compose.production.yaml" "-f compose.yaml -f compose.ha.yaml" \
+		"-f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml"; do \
+		render=$$(TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com \
+			docker compose --env-file .env.example $$files --profile '*' config); \
+		awk "$$LOG_LIMIT_AWK" <<<"$$render" || { echo "compose-config: failed for $$files --profile '*'" >&2; exit 1; }; \
+		awk -v allow_mailpit=1 "$$ALERT_NETWORK_AWK" <<<"$$render" || { echo "compose-config: failed for $$files --profile '*'" >&2; exit 1; }; \
+	done
+	@for files in "-f compose.yaml -f deployments/compose.production.yaml" "-f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml"; do \
+		render=$$(TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com \
+			docker compose --env-file .env.example $$files --profile observability config); \
+		awk -v allow_mailpit=0 "$$ALERT_NETWORK_AWK" <<<"$$render" || { echo "compose-config: failed for $$files --profile observability" >&2; exit 1; }; \
+	done
 	@# Every file the production files bind-mount from this checkout must
 	@# exist (relative paths resolve from the project directory, the root).
 	scripts/check-compose-mounts.sh

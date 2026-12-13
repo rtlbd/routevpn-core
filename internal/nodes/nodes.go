@@ -291,7 +291,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned, idle_clocks_restarted).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",

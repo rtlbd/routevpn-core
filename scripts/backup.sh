@@ -19,10 +19,26 @@
 #   BACKUP_AGE_RECIPIENT   encrypt with age to this recipient (recommended
 #                          before the file leaves the host); the plaintext
 #                          dump is never written to disk then
+#   BACKUP_KEEP_DAYS       after a successful backup, remove the dumps of this
+#                          script (and their metadata) that have been in
+#                          out-dir for more than this many days; empty: keep
+#                          them all
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+# -P: the real path, also when started through /opt/routevpn/current, so that
+# Compose sees the project directory the deploy used (docs/operations/ci-deploy.md).
+cd -P "$(dirname "$0")/.."
 out=${1:-/var/backups/routevpn}
+keep_days=${BACKUP_KEEP_DAYS:-}
+case $keep_days in
+  '') ;;
+  *[!0-9]*) keep_days=0 ;;
+  *) keep_days=$((10#$keep_days)) ;;
+esac
+if [ "$keep_days" = 0 ]; then
+  echo "backup: BACKUP_KEEP_DAYS must be a number of days, 1 or more" >&2
+  exit 2
+fi
 umask 077 # the directory too, when it is created here
 mkdir -p "$out"
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
@@ -137,3 +153,19 @@ then
   echo "backup: WARNING: the backup is complete, but recording it in backup_runs failed" >&2
 fi
 echo "backup: wrote $file ($size bytes, schema $version, ${elapsed}s)"
+
+# Retention on this host. Only this script's names, only in this directory,
+# and a dump goes together with its metadata (which is written last). The age
+# is the time the file arrived here (ctime), not the date in its name: a dump
+# fetched back for a restore (scripts/offsite-fetch.sh) is not removed because
+# it is old. The trailing slash makes find enter the directory when $out is a
+# symbolic link to it; it still lists only the files directly in it.
+if [ -n "$keep_days" ]; then
+  removed=0
+  while IFS= read -r old; do
+    rm -f -- "${old%.json}.dump" "${old%.json}.dump.age" "$old"
+    removed=$((removed + 1))
+  done < <(find "${out%/}/" -maxdepth 1 -type f -regextype posix-extended \
+    -regex '.*/routevpn-[0-9]{8}T[0-9]{6}Z\.json' -cmin "+$((keep_days * 1440))")
+  [ "$removed" -eq 0 ] || echo "backup: dumps older than $keep_days days removed from $out: $removed"
+fi

@@ -7,12 +7,25 @@
 #
 #   make test-deploy [DEPLOY_TEST_CORE=routevpn-core:dev DEPLOY_TEST_WEB=routevpn-web:dev]
 #
-# Checks: the bootstrap's files and modes, a rerun changes nothing, the key
-# runs nothing but the deploy command, bad requests change nothing, a first
-# deploy and an upgrade (with its backup), the lock, a broken release rolls
-# back, old releases are pruned, and the registry token is never written or
-# printed. It runs the production stack (project "routevpn", host ports 80,
-# 443 and 9443) and refuses to start if that project or its volumes exist.
+# Checks: the bootstrap's files and modes, the backup units with their
+# drop-ins and backup.env, a rerun changes nothing, a first installation
+# enables the timers when systemd runs and a rerun leaves a disabled one
+# disabled, what the closing list says about a .env of an earlier release,
+# about older dumps and about an open offsite.env, a refused alert address,
+# the key runs nothing but the deploy command, bad requests change nothing,
+# a first deploy and an upgrade (with its encrypted backup), the
+# backup jobs and what a restore starts with backup.env, the gateway
+# certificate's renewal and an expired one, Alertmanager without the relay's
+# password, the lock, a broken release rolls back, a failed migration, old
+# releases are pruned, and the registry token is never written or printed.
+# It runs the production stack
+# (project "routevpn", host ports 80, 443 and 9443) and refuses to start if
+# that project or its volumes exist.
+#
+# systemd is not PID 1 in the stand-in server: the units are checked as
+# files, their commands are run the way systemd would start them, and a
+# stand-in systemctl records what the bootstrap asks for. That the timers
+# fire is not tested here.
 #
 # DEPLOY_TEST_SERVER_IMAGE: use this image instead of building
 # tests/deploy/server.Dockerfile. REGISTRY_IMAGE, CURL_IMAGE: images used.
@@ -44,6 +57,7 @@ chmod 0755 "$work"
 etc=$work/etc
 base=$work/opt
 backups=$work/backups
+sysd=$work/systemd
 token=test-registry-token-$$-$RANDOM
 
 # shellcheck disable=SC2329 # called by the EXIT trap
@@ -88,6 +102,8 @@ core2=$(push "$(derive "$core_src" core2)" "$repo_core:v0.0.2")
 web2=$(push "$(derive "$web_src" web2)" "$repo_core-web:v0.0.2")
 # v0.0.3's API is not the API: it exits at once, so it never becomes healthy.
 core3=$(push "$(derive "$core_src" core3 'COPY --from=src /app/migrate /app/api')" "$repo_core:v0.0.3")
+# v0.0.4's migrate is not migrate: the admin CLI knows no "up" and fails.
+core4=$(push "$(derive "$core_src" core4 'COPY --from=src /app/admin /app/migrate')" "$repo_core:v0.0.4")
 
 # --- Inputs the operator brings ----------------------------------------------
 echo "deploy-test: PKI, Origin Certificate, CI key"
@@ -127,17 +143,29 @@ on_srv groupadd -g "$sock_gid" docker 2>/dev/null ||
   on_srv groupmod -g "$sock_gid" docker
 on_srv ssh-keygen -q -t ed25519 -N '' -C test-ci -f "$work/ci_key"
 on_srv sh -c "echo \"127.0.0.1 \$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)\" > $work/known_hosts"
+# The recipient of the backups. Its key, made here for this run, plays the
+# one an operator keeps off the host.
+on_srv age-keygen -o "$work/age.key" 2>/dev/null
+recipient=$(on_srv age-keygen -y "$work/age.key")
 
 # --- Bootstrap ----------------------------------------------------------------
 echo "deploy-test: bootstrap"
 bootstrap() {
-  docker exec -e ROUTEVPN_ETC_DIR="$etc" -e ROUTEVPN_BASE_DIR="$base" -e ROUTEVPN_BACKUP_DIR="$backups" "$srv" \
+  docker exec -e ROUTEVPN_ETC_DIR="$etc" -e ROUTEVPN_BASE_DIR="$base" -e ROUTEVPN_BACKUP_DIR="$backups" \
+    -e ROUTEVPN_SYSTEMD_DIR="$sysd" "$srv" \
     /src/scripts/bootstrap-server.sh --non-interactive --app-domain app.example.test \
     --api-domain api.example.test --gateway nodegw.example.test \
     --smtp-host smtp.example.test --smtp-from 'RouteVPN <no-reply@example.test>' \
+    --alert-email alerts@example.test --backup-recipient "$recipient" \
     --origin-cert "$work/origin.crt" --origin-key "$work/origin.key" --pki-dir "$work/pki" \
-    --ci-pubkey "$work/ci_key.pub"
+    --ci-pubkey "$work/ci_key.pub" "$@"
 }
+# A value that Alertmanager's entrypoint would refuse at the first deploy
+# (configs/alertmanager/entrypoint.sh) is refused before anything is written.
+if bootstrap --alert-email 'a{{b@example.test' >"$work/bootstrap0.log" 2>&1; then refused=0; else refused=1; fi
+check "an alert address with {{ is refused" [ "$refused" = 1 ]
+check "with the reason" grep -qF -- '--alert-email must not contain {{' "$work/bootstrap0.log"
+check "and nothing is written" on_srv test ! -e "$etc"
 bootstrap >"$work/bootstrap1.log" 2>&1 || { cat "$work/bootstrap1.log"; exit 1; }
 mode() { on_srv stat -c '%a %U:%G' "$1"; }
 check ".env is 0640 root:deploy" [ "$(mode "$etc/.env")" = "640 root:deploy" ]
@@ -150,10 +178,121 @@ check "the root CA key was not copied" bash -c "! docker exec $srv find $etc -na
 check "the bootstrap warned about the root key next to the PKI" grep -q 'root.key exists: it is NOT copied' "$work/bootstrap1.log"
 check ".env holds no placeholder" bash -c "! docker exec $srv grep -q change-me $etc/.env"
 check "the CI key may run only the deploy command" on_srv grep -q '^restrict,command="ROUTEVPN_BASE_DIR=.* ROUTEVPN_ETC_DIR=.*/usr/local/bin/routevpn-deploy" ssh-ed25519 ' /var/lib/routevpn-deploy/.ssh/authorized_keys
-sum_before=$(on_srv sha256sum "$etc/.env" "$etc/secrets/jwt_private_key.pem" "$etc/deploy.conf")
+check ".env keeps a saved configuration for 720h" on_srv grep -qx 'VPN_PEER_IDLE_TTL=720h' "$etc/.env"
+check ".env names who receives the alerts" on_srv grep -qxF "ALERT_EMAIL_TO='alerts@example.test'" "$etc/.env"
+
+# The scheduled backups (docs/operations/backup-restore.md).
+# shellcheck disable=SC2329 # used through check
+units_installed() { # the units of deployments/systemd, byte for byte
+  local u n=0
+  for u in deployments/systemd/routevpn-*.service deployments/systemd/routevpn-*.timer; do
+    on_srv cmp -s "/src/$u" "$sysd/${u##*/}" || return 1
+    n=$((n + 1))
+  done
+  [ "$n" = 12 ]
+}
+# shellcheck disable=SC2329 # used through check
+dropins_installed() { # each job runs in the running release, once there is one
+  local u d n=0
+  for u in deployments/systemd/routevpn-*.service; do
+    d=$sysd/${u##*/}.d/10-routevpn-release.conf
+    on_srv grep -qx "WorkingDirectory=$base/current" "$d" || return 1
+    on_srv grep -qx "ConditionPathExists=$base/current/compose.yaml" "$d" || return 1
+    n=$((n + 1))
+  done
+  [ "$n" = 6 ]
+}
+compose_args="--env-file $etc/.env --env-file $base/state/images.env -f compose.yaml -f deployments/compose.production.yaml"
+check "/etc/routevpn is 0755 root:root" [ "$(mode "$etc")" = "755 root:root" ]
+check "backup.env is 0644 root:root" [ "$(mode "$etc/backup.env")" = "644 root:root" ]
+check "backup.env carries the deploy's Compose arguments" on_srv grep -qxF "COMPOSE_FILES=\"$compose_args\"" "$etc/backup.env"
+check "backup.env names the recipient" on_srv grep -qxF "BACKUP_AGE_RECIPIENT=\"$recipient\"" "$etc/backup.env"
+check "backup.env keeps the dumps for 14 days" on_srv grep -qx 'BACKUP_KEEP_DAYS=14' "$etc/backup.env"
+check "the dump directory is 0700 deploy:deploy" [ "$(mode "$backups")" = "700 deploy:deploy" ]
+check "the twelve backup units are installed as the release has them" units_installed
+check "each job's drop-in points it at the running release" dropins_installed
+check "without systemd: nothing is scheduled, and the command that does it" grep -q \
+  'no backup is scheduled; on a host with systemd: systemctl daemon-reload && systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer$' "$work/bootstrap1.log"
+check "the closing list: nothing leaves the host yet" grep -q 'NOTHING IS COPIED OFF THIS HOST YET' "$work/bootstrap1.log"
+check "the closing list: the copy of the secrets" grep -q 'sudo scripts/secrets-backup.sh --out ' "$work/bootstrap1.log"
+gw_crt=$etc/secrets/pki/nodegw/server.crt
+gw_key=$etc/secrets/pki/nodegw/server.key
+gw_until() { # the certificate file's last moment, as openssl prints it
+  local end
+  end=$(on_srv openssl x509 -in "$gw_crt" -noout -enddate) || return 1
+  echo "${end#notAfter=}"
+}
+gw_day=$(on_srv date -u -d "$(gw_until)" +%Y-%m-%d)
+check "the closing list: the gateway certificate's last day" grep -q "gateway certificate ends on $gw_day " "$work/bootstrap1.log"
+check "the closing list: the command that renews it" grep -qF -- "sudo $base/current/scripts/bootstrap-server.sh --renew-gateway-cert" "$work/bootstrap1.log"
+# shellcheck disable=SC2329 # used through check
+delivery_test_cmd() { # the three lines of the command, with the deploy's Compose arguments
+  grep -qF -- "cd -P $base/current && COMPOSE_PROFILES=observability docker compose \\" "$work/bootstrap1.log" &&
+    grep -qF -- "$compose_args \\" "$work/bootstrap1.log" &&
+    grep -qF -- 'exec alertmanager sh /etc/alertmanager/test-delivery.sh' "$work/bootstrap1.log"
+}
+check "the closing list: the command that tests the alert delivery" delivery_test_cmd
+check "the closing list: where that mail must arrive" grep -q 'must be in the mailbox of alerts@example.test$' "$work/bootstrap1.log"
+check "the closing list: the heartbeat is not set up" grep -qF "/dev/stdin $etc/secrets/alertmanager/heartbeat_url" "$work/bootstrap1.log"
+
+sums() { # what a rerun must leave alone
+  on_srv sh -c "sha256sum $etc/.env $etc/secrets/jwt_private_key.pem $etc/deploy.conf $etc/backup.env \$(find $sysd -type f | sort)"
+}
+sum_before=$(sums)
 bootstrap >"$work/bootstrap2.log" 2>&1 || { cat "$work/bootstrap2.log"; exit 1; }
-check "a second bootstrap changes nothing" [ "$sum_before" = "$(on_srv sha256sum "$etc/.env" "$etc/secrets/jwt_private_key.pem" "$etc/deploy.conf")" ]
+check "a second bootstrap changes nothing" [ "$sum_before" = "$(sums)" ]
 check "a second bootstrap adds no second key line" [ "$(on_srv grep -c ssh-ed25519 /var/lib/routevpn-deploy/.ssh/authorized_keys)" = 1 ]
+# With systemd running, the run that installs a timer's unit file enables
+# it; a later run changes no timer and lists their state. A stand-in
+# systemctl records what it is asked to do (is-enabled is answered, not
+# recorded): it reports the pruning timer as disabled while $work/prune-off
+# exists, every other timer as enabled.
+docker exec -i "$srv" sh -c 'cat >/usr/local/bin/systemctl && chmod 0755 /usr/local/bin/systemctl && mkdir -p /run/systemd/system' <<EOF
+#!/bin/sh
+if [ "\$1" = is-enabled ]; then
+  if [ "\$2" = routevpn-pitr-prune.timer ] && [ -e $work/prune-off ]; then echo disabled; exit 1; fi
+  echo enabled
+  exit 0
+fi
+echo "\$*" >>$work/systemctl.log
+EOF
+# A first installation: the timer files are not there yet. backup.env is
+# new too, on a dump directory that holds a dump of an earlier release.
+on_srv sh -c "rm -f $sysd/routevpn-*.timer && mv $etc/backup.env $work/backup.env.keep && touch $backups/routevpn-20200101T000000Z.dump.age"
+bootstrap >"$work/bootstrap3.log" 2>&1 || { cat "$work/bootstrap3.log"; exit 1; }
+on_srv rm -f "$backups/routevpn-20200101T000000Z.dump.age" "$work/backup.env.keep"
+check "first installation with systemd: it reloads the units and enables the four local timers" [ "$(on_srv cat "$work/systemctl.log")" = "daemon-reload
+-q enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer" ]
+check "first installation with systemd: the closing list says the backups run by themselves" grep -q 'Backups run by themselves once the first deploy is done' "$work/bootstrap3.log"
+check "a new backup.env over older dumps: the closing list says they are removed after 14 days" grep -q 'DUMPS OLDER THAN 14 DAYS ARE REMOVED FROM NOW ON' "$work/bootstrap3.log"
+check "that bootstrap changed nothing either" [ "$sum_before" = "$(sums)" ]
+# A rerun after the operator turned the pruning timer off, with an
+# offsite.env that others can read: no timer is touched, the closing list
+# says which one is off, how to enable it, and that offsite.env is open.
+on_srv sh -c "rm -f $work/systemctl.log && touch $work/prune-off && install -m 0644 /dev/null $etc/offsite.env"
+bootstrap >"$work/bootstrap3b.log" 2>&1 || { cat "$work/bootstrap3b.log"; exit 1; }
+on_srv sh -c "rm -f /usr/local/bin/systemctl $work/prune-off $etc/offsite.env && rmdir /run/systemd/system"
+check "a rerun enables no timer" on_srv test ! -s "$work/systemctl.log"
+check "a rerun: the closing list shows the disabled timer" grep -q 'routevpn-pitr-prune\.timer  *disabled$' "$work/bootstrap3b.log"
+check "a rerun: and the command that enables it" grep -q 'sudo systemctl enable --now routevpn-pitr-prune\.timer$' "$work/bootstrap3b.log"
+check "a rerun: no claim that every backup runs" bash -c "! grep -q 'Backups run by themselves' $work/bootstrap3b.log"
+check "an offsite.env that others can read: the closing list says so" grep -q 'offsite.env CAN BE READ BY OTHER USERS OF THIS HOST (644 root:root)' "$work/bootstrap3b.log"
+check "that bootstrap changed nothing either" [ "$sum_before" = "$(sums)" ]
+# A host that an earlier release prepared, with a relay that wants a
+# password: its .env has no VPN_PEER_IDLE_TTL line, and Alertmanager has no
+# copy of the password. The closing list says both; .env stays the operator's.
+# (The changed .env is written into the file that is there, so its owner and
+# mode stay.)
+on_srv cp -p "$etc/.env" "$work/env.keep"
+on_srv sh -c "sed -e '/^VPN_PEER_IDLE_TTL=/d' -e \"s/^SMTP_USERNAME=.*/SMTP_USERNAME='relay'/\" $work/env.keep >$etc/.env"
+older_env=$(on_srv sha256sum "$etc/.env")
+bootstrap >"$work/bootstrap4.log" 2>&1 || { cat "$work/bootstrap4.log"; exit 1; }
+check "an older .env: the closing list says that the 24h default applies" grep -q 'has no VPN_PEER_IDLE_TTL line' "$work/bootstrap4.log"
+check "a relay user: the closing list has the command for Alertmanager's password" grep -qF "install -m 0400 -o 65534 -g 65534 /dev/stdin $etc/secrets/alertmanager/smtp_password" "$work/bootstrap4.log"
+check "the bootstrap left that .env alone" [ "$older_env" = "$(on_srv sha256sum "$etc/.env")" ]
+check "and made no password file itself" on_srv test ! -e "$etc/secrets/alertmanager/smtp_password"
+on_srv sh -c "cat $work/env.keep >$etc/.env"
+check "nothing else changed" [ "$sum_before" = "$(sums)" ]
 # The test registry, "Cloudflare's" lists, a short stack (no observability
 # profile) and room for two releases.
 on_srv sed -i -e "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|" -e "s|^KEEP_RELEASES=.*|KEEP_RELEASES=2|" \
@@ -191,6 +330,81 @@ running() { # SERVICE: the image its container runs
 # shellcheck disable=SC2329 # used through check
 stack_runs() { # CORE WEB
   [ "$(running api)" = "$1" ] && [ "$(running worker)" = "$1" ] && [ "$(running nodegw)" = "$1" ] && [ "$(running nginx)" = "$2" ]
+}
+
+# shellcheck disable=SC2329 # used through check
+stack_ids() { # the containers of the services that keep running
+  local s
+  for s in postgres valkey api worker nodegw nginx; do docker compose -p routevpn ps -q "$s" || return 1; done
+}
+# as_job SNIPPET: run a shell snippet the way systemd starts the backup jobs:
+# as root, in the working directory of the units' drop-in (systemd sets no
+# PWD), with backup.env.
+# shellcheck disable=SC2329 # used through check
+as_job() {
+  # shellcheck disable=SC2016 # a script for the server's shell
+  on_srv bash -c '
+    set -euo pipefail
+    wd=$(sed -n "s/^WorkingDirectory=//p" "$1/routevpn-backup.service.d/10-routevpn-release.conf")
+    set -a
+    . "$2"
+    set +a
+    cd "$wd"
+    unset PWD OLDPWD
+    mkdir -p /run/lock
+    eval "$3"' -- "$sysd" "$etc/backup.env" "$1"
+}
+# shellcheck disable=SC2329 # used through check
+job() { # NAME SNIPPET: as_job; the output goes to $work/job-NAME.log
+  [ -n "$2" ] || return 1
+  as_job "$2" >"$work/job-$1.log" 2>&1 || { cat "$work/job-$1.log"; return 1; }
+}
+unit_cmd() { on_srv sed -n 's/^ExecStart=//p' "$sysd/$1.service"; } # what the unit runs
+# shellcheck disable=SC2329 # used through check
+job_images() { # CORE WEB: backup.env's Compose arguments name the deployed images
+  local imgs
+  # shellcheck disable=SC2016 # expanded by the job's shell
+  imgs=$(as_job 'docker compose $COMPOSE_FILES config --images') || return 1
+  grep -qxF "$1" <<<"$imgs" && grep -qxF "$2" <<<"$imgs"
+}
+# shellcheck disable=SC2329 # used through check
+same_containers() { # IDS: the stack's containers are still these
+  [ -n "$1" ] && [ "$1" = "$(stack_ids)" ] || { cat "$work/job-up.log"; return 1; }
+}
+# shellcheck disable=SC2329 # used through check
+dump_ok() { # DIR: an encrypted dump is there, and the test's key opens it
+  local f
+  f=$(on_srv find "$1" -name 'routevpn-*.dump.age' | head -n 1)
+  [ -n "$f" ] && on_srv grep -q '"encrypted": true' "${f%.dump.age}.json" &&
+    on_srv sh -c "age -d -i $work/age.key $f 2>/dev/null | head -c 5 | grep -q PGDMP"
+}
+# shellcheck disable=SC2329 # used through check
+gw_valid_397() { # the gateway certificate ends after 396 days and before 398
+  on_srv openssl x509 -in "$gw_crt" -noout -checkend $((396 * 86400)) >/dev/null &&
+    ! on_srv openssl x509 -in "$gw_crt" -noout -checkend $((398 * 86400)) >/dev/null
+}
+# shellcheck disable=SC2329 # used through check
+gw_pair_ok() { # it is for the gateway's name, chains to the root, fits its key
+  local pki=$etc/secrets/pki
+  on_srv openssl x509 -in "$gw_crt" -noout -checkhost nodegw.example.test | grep -q 'does match' &&
+    on_srv openssl verify -CAfile "$pki/root/root.crt" -untrusted "$pki/issuing/issuing.crt" "$gw_crt" >/dev/null &&
+    [ "$(on_srv openssl x509 -in "$gw_crt" -noout -pubkey)" = "$(on_srv openssl pkey -in "$gw_key" -pubout)" ]
+}
+nodegw_id() { docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$(docker compose -p routevpn ps -q nodegw)"; }
+# The last moment of the certificate nodegw presents: a second container in
+# nodegw's network namespace asks it, with the command the documentation
+# gives the operator.
+gw_served_until() {
+  docker run --rm --network "container:$(docker compose -p routevpn ps -q nodegw)" "$server_image" sh -c \
+    'openssl s_client -connect 127.0.0.1:9443 </dev/null 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null' |
+    sed 's/^notAfter=//' || true
+}
+# shellcheck disable=SC2329 # used through check
+pg_conf_present() { # the directory PostgreSQL mounts its configuration from still holds it
+  local src
+  src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/etc/routevpn/postgres"}}{{.Source}}{{end}}{{end}}' \
+    "$(docker compose -p routevpn ps -q postgres)") || return 1
+  [ -n "$src" ] && on_srv test -f "$src/archive-wal.sh"
 }
 
 # The checks below run some steps in "bash -c".
@@ -239,12 +453,100 @@ edge_get() { # Host header: prints "<curl exit> <http code>"
 check "the edge answers a Cloudflare peer for the app host" [ "$(edge_get app.example.test)" = "0 308" ]
 check "the edge answers a Cloudflare peer for the api host" [ "$(edge_get api.example.test)" = "0 308" ]
 check "the edge closes another name" [ "$(edge_get other.example.test)" = "52 000" ]
-check "first deploy: no backup" bash -c "[ -z \"\$(docker exec $srv find $backups -name '*.dump')\" ]"
+check "first deploy: no backup" bash -c "[ -z \"\$(docker exec $srv find $backups -name 'routevpn-*')\" ]"
+check "the deploy says that nothing is copied off the host" grep -q 'WARNING: no off-host copies of the backups' "$work/first.log"
+check "it finds the recipient in backup.env" bash -c "! grep -q 'the backups are not encrypted' $work/first.log"
+check "the deploy says that nothing evaluates the alerts (this stack has no observability profile)" grep -q 'WARNING: no alert rule is evaluated and nobody is told about a failure' "$work/first.log"
+check "/etc/routevpn is still 0755 root:root" [ "$(mode "$etc")" = "755 root:root" ]
 
 echo "deploy-test: upgrade (v0.0.2)"
 deploy second v0.0.2 "$core2" "$web2" || cat "$work/second.log"
 check "the stack runs v0.0.2's images" stack_runs "$core2" "$web2"
-check "the upgrade made a backup" bash -c "docker exec $srv find $backups -name '*.dump' | grep -q ."
+check "the upgrade made a backup, encrypted to backup.env's recipient" dump_ok "$backups"
+check "no dump was written unencrypted" bash -c "[ -z \"\$(docker exec $srv find $backups -name '*.dump')\" ]"
+
+echo "deploy-test: the backup jobs, and what a restore starts, with backup.env"
+ids_before=$(stack_ids) || true
+check "backup.env names the deployed images" job_images "$core2" "$web2"
+# The three commands scripts/restore.sh ends with. No restore is run here.
+# shellcheck disable=SC2016 # expanded by the job's shell
+check "migrate runs with it" job migrate 'docker compose $COMPOSE_FILES run --rm -T migrate'
+# shellcheck disable=SC2016 # expanded by the job's shell
+check "up runs with it" job up 'docker compose $COMPOSE_FILES up -d --wait'
+check "and finds the deployed stack up to date: no container was made again" same_containers "$ids_before"
+# shellcheck disable=SC2016 # expanded by the job's shell
+check "the admin CLI runs with it" job audit 'docker compose $COMPOSE_FILES run --rm -T admin audit-verify'
+check "it finds the audit log intact" grep -q 'audit log intact' "$work/job-audit.log"
+# The units' own commands.
+check "the dump job runs" job dump "$(unit_cmd routevpn-backup)"
+check "it wrote an encrypted dump" dump_ok /var/backups/routevpn
+check "the nightly base backup job runs" job base "$(unit_cmd routevpn-pitr-incremental)"
+check "with no backup to build on, it takes a full one" grep -q 'no previous backup to build on; taking a full backup instead' "$work/job-base.log"
+check "the full backup is complete" grep -q 'pitr-backup: wrote /archive/base/[0-9TZ]*-full ' "$work/job-base.log"
+check "the prune job runs" job prune "$(unit_cmd routevpn-pitr-prune)"
+check "/etc/routevpn is still 0755 root:root" [ "$(mode "$etc")" = "755 root:root" ]
+
+echo "deploy-test: renewing the gateway certificate"
+gw_files=$(on_srv stat -c '%i %a %u:%g' "$gw_crt" "$gw_key") || true
+gw_serial=$(on_srv openssl x509 -in "$gw_crt" -noout -serial) || true
+nodegw_before=$(nodegw_id) || true
+if docker exec -e ROUTEVPN_ETC_DIR="$etc" -e ROUTEVPN_BASE_DIR="$base" "$srv" \
+  "$base/current/scripts/bootstrap-server.sh" --renew-gateway-cert >"$work/renew.log" 2>&1; then
+  check "the renewal runs from the running release" true
+else
+  check "the renewal runs from the running release" false
+  cat "$work/renew.log"
+fi
+check "the certificate is a new one" [ "$gw_serial" != "$(on_srv openssl x509 -in "$gw_crt" -noout -serial)" ]
+check "it is valid for 397 days" gw_valid_397
+check "it is for the gateway's name, chains to the root and fits its key" gw_pair_ok
+check "both files were written in place (same inodes, modes, owners)" [ "$gw_files" = "$(on_srv stat -c '%i %a %u:%g' "$gw_crt" "$gw_key")" ]
+check "nothing else is left beside them" [ "$(on_srv ls -A "$etc/secrets/pki/nodegw" | tr '\n' ' ')" = "server.crt server.key " ]
+# nodegw looks at the files when a client connects, at most every 30 s.
+gw_want=$(gw_until) || true
+gw_served=''
+for _ in $(seq 1 20); do
+  gw_served=$(gw_served_until)
+  [ "$gw_served" != "$gw_want" ] || break
+  sleep 2
+done
+check "nodegw serves the new certificate" [ "$gw_served" = "$gw_want" ]
+check "nodegw was not restarted for it" [ "$nodegw_before" = "$(nodegw_id)" ]
+
+echo "deploy-test: an expired gateway certificate stops the deploy"
+releases_before=$(releases)
+# A certificate that ended in 2020 ("openssl req" makes none in the past),
+# written into the file that is there, as the renewal does.
+docker exec -i "$srv" bash -euo pipefail -s <<EOF || { echo "deploy-test: could not put an expired certificate in place" >&2; exit 1; }
+d=$work/gwtest
+mkdir "\$d"
+cd "\$d"
+printf '%s\n' '[ca]' 'default_ca=c' '[c]' "database=\$d/index" "new_certs_dir=\$d" 'default_md=sha256' \
+  'policy=p' 'serial=serial' '[p]' 'commonName=supplied' >ca.cnf
+: >index
+echo 01 >serial
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj /CN=expired -keyout k.pem -out csr.pem 2>/dev/null
+openssl ca -batch -selfsign -notext -config ca.cnf -keyfile k.pem -in csr.pem -out expired.crt \
+  -startdate 20200101000000Z -enddate 20200102000000Z 2>/dev/null
+cp -p $gw_crt good.crt
+cat expired.crt >$gw_crt
+EOF
+check "the deploy is refused" bash -c "! deploy expired v0.0.2 $core2 $web2 && grep -q 'the node gateway certificate expired on .* 2020 GMT; nothing was changed' $work/expired.log"
+on_srv sh -c "cat $work/gwtest/good.crt >$gw_crt"
+check "nothing was unpacked for it" [ "$(releases)" = "$releases_before" ]
+check "the stack still runs v0.0.2" stack_runs "$core2" "$web2"
+
+echo "deploy-test: Alertmanager without the relay's password stops the deploy"
+# With the observability profile, an address for the alerts and a relay
+# user, Alertmanager needs its copy of the password to start. This test's
+# stack runs without the profile, so both are set for one request only.
+on_srv cp -p "$etc/deploy.conf" "$work/deploy.conf.keep"
+on_srv sh -c "sed \"s/^SMTP_USERNAME=.*/SMTP_USERNAME='relay'/\" $work/env.keep >$etc/.env"
+on_srv sh -c "sed 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=observability/' $work/deploy.conf.keep >$etc/deploy.conf"
+check "the deploy is refused" bash -c "! deploy nopass v0.0.2 $core2 $web2 && grep -q 'Alertmanager would not start: .*/alertmanager/smtp_password; nothing was changed' $work/nopass.log"
+on_srv sh -c "cat $work/env.keep >$etc/.env && cat $work/deploy.conf.keep >$etc/deploy.conf && rm -f $work/env.keep $work/deploy.conf.keep"
+check "nothing was unpacked for it" [ "$(releases)" = "$releases_before" ]
+check "the stack still runs v0.0.2" stack_runs "$core2" "$web2"
 
 echo "deploy-test: lock"
 docker exec -d "$srv" flock "$base/state/deploy.lock" sleep 60
@@ -259,6 +561,13 @@ check "the stack runs v0.0.2 again" stack_runs "$core2" "$web2"
 check "status still reports v0.0.2" bash -c "ssh_srv status </dev/null | grep -qx 'tag v0.0.2'"
 check "the log records it" on_srv grep -q ' v0.0.3 rolled-back ' "$base/state/deploys.log"
 
+echo "deploy-test: a failed migration changes no service (v0.0.4)"
+check "the deploy of v0.0.4 stops at migrate" bash -c "! deploy nomigrate v0.0.4 $core4 $web2 && grep -q 'migrate up failed; api, worker, nodegw and nginx were not changed' $work/nomigrate.log"
+check "the stack still runs v0.0.2" stack_runs "$core2" "$web2"
+check "status still reports v0.0.2" bash -c "ssh_srv status </dev/null | grep -qx 'tag v0.0.2'"
+check "the log records it" on_srv grep -q ' v0.0.4 failed ' "$base/state/deploys.log"
+check "the release PostgreSQL was started from is still there" pg_conf_present
+
 echo "deploy-test: redeploy and pruning"
 deploy again v0.0.2 "$core2" "$web2" || cat "$work/again.log"
 check "the redeploy works" grep -q 'deployed v0.0.2' "$work/again.log"
@@ -266,7 +575,7 @@ check "two releases are kept" [ "$(releases)" = 2 ]
 
 echo "deploy-test: the registry token"
 check "the token is in no output" bash -c "! grep -rqF -- '$token' $work/*.log"
-check "the token is in no file of the server" bash -c "! docker exec $srv grep -rqsF -- '$token' $etc $base $backups /var/lib/routevpn-deploy /root"
+check "the token is in no file of the server" bash -c "! docker exec $srv grep -rqsF -- '$token' $etc $base $backups $sysd /var/backups /var/lib/routevpn-deploy /root"
 
 echo "deploy-test: $results checks, $([ "$fail" = 0 ] && echo all passed || echo FAILED)"
 exit "$fail"

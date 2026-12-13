@@ -2,7 +2,7 @@
 #
 #   ./scripts/gen-dev-env.sh        # create .env and secrets/ with random local secrets
 #   docker compose up --build -d    # postgres, valkey, migrate, api, worker, nodegw, nginx, mailpit
-#   docker compose --profile observability up -d   # + prometheus, grafana
+#   docker compose --profile observability up -d   # + prometheus, alertmanager, grafana
 #   printf '%s' "$PASSWORD" | docker compose run --rm -T admin create-superadmin --email you@example.com
 #
 # Production overrides: deployments/compose.production.yaml.
@@ -10,15 +10,20 @@
 
 name: routevpn
 
+# Every service's container log is bounded: at most 5 files of 20 MB each
+# (docs/operations/monitoring.md#container-logs). `make compose-config`
+# fails when a service has no such limit.
+x-logging: &default-logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }
+
 x-app-hardening: &app-hardening
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
   user: "65532:65532"
   init: true
-  logging:
-    driver: json-file
-    options: { max-size: "20m", max-file: "5" }
+  logging: *default-logging
 
 x-app-image: &app-image
   image: ${ROUTEVPN_IMAGE:-routevpn-core:dev}
@@ -45,6 +50,16 @@ x-argon2-env: &argon2-env
   AUTH_ARGON2_MEMORY_KIB: ${AUTH_ARGON2_MEMORY_KIB:-65536}
   AUTH_ARGON2_ITERATIONS: ${AUTH_ARGON2_ITERATIONS:-3}
   AUTH_ARGON2_PARALLELISM: ${AUTH_ARGON2_PARALLELISM:-2}
+
+# The SMTP relay. The worker sends the service's mail through it and
+# Alertmanager the alerts, so both read the same settings. Development
+# default: Mailpit (web UI on http://127.0.0.1:8025).
+x-smtp-env: &smtp-env
+  SMTP_HOST: ${SMTP_HOST:-mailpit}
+  SMTP_PORT: ${SMTP_PORT:-1025}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_FROM: ${SMTP_FROM:-RouteVPN <no-reply@routevpn.localhost>}
+  SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
 
 services:
   postgres:
@@ -95,6 +110,7 @@ services:
     tmpfs: ["/var/run/postgresql", "/tmp"]
     security_opt: ["no-new-privileges:true"]
     shm_size: 256m
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
@@ -134,6 +150,7 @@ services:
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, CHOWN]
     security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
     healthcheck:
       # The password goes through the environment, not the command line.
       test: ["CMD-SHELL", "VALKEYCLI_AUTH=\"$${VALKEY_PASSWORD}\" valkey-cli ping | grep -q PONG"]
@@ -216,15 +233,13 @@ services:
     command: ["/app/worker"]
     restart: unless-stopped
     environment:
-      <<: *app-env
+      <<: [*app-env, *smtp-env]
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-8}
-      # Development default: Mailpit (web UI on http://127.0.0.1:8025).
-      SMTP_HOST: ${SMTP_HOST:-mailpit}
-      SMTP_PORT: ${SMTP_PORT:-1025}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      # A peer with neither a connect nor a reported handshake for this long
+      # is removed; a configuration the customer saved then stops working
+      # (ADR-0028, ADR-0034; docs/operations/configuration.md#worker-cmdworker).
+      VPN_PEER_IDLE_TTL: ${VPN_PEER_IDLE_TTL:-24h}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_FROM: ${SMTP_FROM:-RouteVPN <no-reply@routevpn.localhost>}
-      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
       AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:-http://localhost:3000}
       # The connection probe (ADR-0030) fetches NODE_PROBE_URL (default
       # PUBLIC_URL/healthz) through a real tunnel to each new node.
@@ -310,7 +325,9 @@ services:
       MP_UI_BIND_ADDR: 0.0.0.0:8025
       MP_MAX_MESSAGES: "500"
       MP_DISABLE_VERSION_CHECK: "true"
-    networks: [egress]
+    # "egress": the worker's mail. "alert-egress": Alertmanager's mail (the
+    # only service besides Prometheus that shares a network with it).
+    networks: [egress, alert-egress]
     ports:
       - "127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025"
       # SMTP for processes run outside Docker (go run ./cmd/worker).
@@ -319,6 +336,7 @@ services:
     tmpfs: ["/tmp"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 10s
@@ -347,6 +365,8 @@ services:
     tmpfs: ["/tmp", "/var/cache/nginx"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    # One JSON line per request goes to stdout (configs/nginx/nginx.conf).
+    logging: *default-logging
     healthcheck:
       test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/healthz || exit 1"]
       interval: 10s
@@ -367,12 +387,66 @@ services:
     volumes:
       - ./configs/prometheus:/etc/prometheus:ro
       - promdata:/prometheus
-    networks: [backend]
+    # "backend": the scrape targets (api, worker, nodegw). "alerting":
+    # Alertmanager, which no other service reaches.
+    networks: [backend, alerting]
     ports:
       - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
+
+  alertmanager:
+    # Sends the alerts Prometheus raises (configs/prometheus/alerts.yml) to
+    # the operator: by e-mail to ALERT_EMAIL_TO through the SMTP relay, and to
+    # a webhook when one is set (docs/operations/monitoring.md#alert-delivery).
+    # Alertmanager does not read environment variables, so entrypoint.sh
+    # writes its configuration at every start; secrets stay in files that the
+    # configuration only names.
+    profiles: [observability]
+    image: prom/alertmanager:v0.35.1
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/alertmanager/entrypoint.sh"]
+    command:
+      - --storage.path=/alertmanager
+      # One instance: no cluster port.
+      - --cluster.listen-address=
+    environment:
+      <<: *smtp-env
+      # Development default: Mailpit receives it, like all mail of this stack.
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO:-alerts@routevpn.localhost}
+    volumes:
+      - ./configs/alertmanager:/etc/alertmanager:ro
+      # So that `docker compose exec alertmanager amtool ...` needs no URL.
+      - ./configs/alertmanager/amtool.yml:/etc/amtool/config.yml:ro
+      # Secret files, each optional: smtp_password, webhook_url,
+      # heartbeat_url (readable by UID 65534, the image's user). A directory
+      # and not Compose secrets, which must all exist before a container can
+      # be created.
+      - ${SECRETS_DIR:-./secrets}/alertmanager:/run/secrets:ro
+      # Silences and the notification log.
+      - alertmanagerdata:/alertmanager
+    # Alertmanager's API has no login: whoever reaches port 9093 can silence
+    # every alert or send made-up ones. So it is on no network of the
+    # application. "alerting": Prometheus hands the alerts over, and nobody
+    # else is there. "alert-egress": its own way out to the SMTP relay
+    # (Mailpit in development) and to webhooks. `make compose-config` fails
+    # when another service joins one of the two.
+    networks: [alerting, alert-egress]
+    ports:
+      - "127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"
+    read_only: true
+    # entrypoint.sh writes the configuration here.
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9093/-/ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 
   grafana:
     profiles: [observability]
@@ -393,17 +467,27 @@ services:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
     depends_on: [prometheus]
 
 networks:
-  # Data tier: PostgreSQL, Valkey, application processes, monitoring.
+  # Data tier: PostgreSQL, Valkey, application processes, Prometheus and
+  # Grafana.
   backend: {}
   # Edge tier: Nginx and the API only.
   edge: {}
-  # Outbound mail: the worker and its SMTP relay.
+  # Outbound: the worker (SMTP relay, the nodes' VPN ports). Mailpit is on
+  # it in development.
   egress: {}
   # RouteVPN Agents -> node gateway (published gRPC port only).
   agents: {}
+  # Prometheus -> Alertmanager, and nothing else (see the alertmanager
+  # service). Internal in production.
+  alerting: {}
+  # Alertmanager's way out: the SMTP relay and webhooks. Its own network, so
+  # that the worker on "egress" does not reach Alertmanager. Mailpit is on
+  # it in development.
+  alert-egress: {}
 
 secrets:
   # Created by scripts/gen-dev-env.sh; see docs/operations/configuration.md.
@@ -427,4 +511,5 @@ volumes:
   pgdata: {}
   pgarchive: {}
   promdata: {}
+  alertmanagerdata: {}
   grafanadata: {}

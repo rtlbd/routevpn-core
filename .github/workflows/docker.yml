@@ -35,8 +35,10 @@ jobs:
           persist-credentials: false
       - name: Validate compose files
         run: make compose-config
-      - name: Alert rules and their unit tests
+      - name: Prometheus configuration, alert rules and the alert delivery tests
         run: make prom-check
+      - name: An alert reaches a mailbox (Prometheus, Alertmanager, Mailpit)
+        run: make test-alerting
       - name: Build image
         run: |
           docker build \

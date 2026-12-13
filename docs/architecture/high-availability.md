@@ -25,7 +25,7 @@
 | **PostgreSQL** | All business state | A managed service, or a primary with a standby, plus WAL archiving for PITR. The compose overlay: an asynchronous streaming standby, promoted by `scripts/ha-failover.sh`; the services use a multi-host URL with `target_session_attrs=read-write` | Logical restore drilled (Phase 7). PITR, crash failover, switchover, standby rebuild and PITR with HA drilled with no acknowledged write lost (Phase 8). Automatic failover not implemented. |
 | **Valkey** | Rate-limit counters and coordination only; losing it is safe | Sentinel or a managed service. While it is down, rate-limited endpoints fail closed (`503`). | Fail-closed behaviour tested. Primary, replica and 3 Sentinels: primary killed under load, failover in 6.4–7.0 s with no failed request (Phase 8) |
 | **nginx / edge** | None | Two or more instances behind DNS or a cloud load balancer, or replaced by a managed load balancer that passes `X-Forwarded-For` (set `HTTP_TRUSTED_PROXIES`) | Single instance only (also `nodegw-lb`) |
-| **Prometheus, Grafana** | Metrics and dashboards | Not on the request path. Run two Prometheus instances, or remote-write, for alerting availability. | Single instance |
+| **Prometheus, Alertmanager, Grafana** | Metrics, alert delivery (silences and the notification log) and dashboards | Not on the request path. Run two Prometheus instances, or remote-write, for alerting availability; Alertmanager would then need a cluster of its own. | Single instance each |
 
 ## Target topology
 

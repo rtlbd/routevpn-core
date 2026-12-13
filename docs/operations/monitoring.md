@@ -11,7 +11,8 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 | Worker readiness / metrics | `http://worker:9091/readyz`, `/metrics` |
 | Node gateway readiness / metrics | `http://nodegw:9091/readyz`, `/metrics` (Prometheus job `routevpn-nodegw`) |
 | Node gateway gRPC (Agents only) | `NODEGW_BIND:NODEGW_PORT`, default `9443`; TLS 1.3 with mutual TLS, not behind the HTTP Nginx. With the HA overlay it is published by `nodegw-lb`, a TCP balancer ([configuration.md](configuration.md#nginx)). |
-| Prometheus | `docker compose --profile observability up -d` → `127.0.0.1:9090` |
+| Prometheus | `docker compose --profile observability up -d` → `127.0.0.1:9090` in development; production publishes no port |
+| Alertmanager | the same profile → `127.0.0.1:9093` in development; production publishes no port: use `amtool` in the container ([Alert delivery](#alert-delivery)) |
 | Grafana | `127.0.0.1:3000`, Prometheus datasource pre-provisioned |
 
 ### Replicas (Phase 8)
@@ -31,6 +32,216 @@ replica stopped has no target at all, which `RouteVPNTargetsMissing` reports
 (verified on the HA stack: with both API replicas stopped, `up` for
 `routevpn-api` disappeared and the alert expression fired).
 
+## Alert delivery
+
+Prometheus evaluates the rules in `configs/prometheus/alerts.yml` every 15 s
+and hands each firing alert to **Alertmanager** (service `alertmanager`, in
+the `observability` profile like Prometheus). Alertmanager groups the alerts
+and sends them to the operator:
+
+```text
+api, worker, nodegw ──metrics──▶ Prometheus ──firing alerts──▶ Alertmanager ──▶ e-mail to ALERT_EMAIL_TO, through the SMTP relay
+                                 (rules, every 15 s)           (grouping,    ──▶ webhook_url, when that file exists
+                                                                repeats)     ──▶ heartbeat_url, when that file exists
+```
+
+Without the `observability` profile nothing evaluates the rules, so there
+are no alerts at all. A host made by `scripts/bootstrap-server.sh` starts
+the profile (`COMPOSE_PROFILES` in `deploy.conf`,
+[ci-deploy.md](ci-deploy.md#deployconf)).
+
+This is notification, not paging. Nothing calls a phone, waits for an
+acknowledgement or passes an unanswered alert on to a second person: a mail
+that arrives at night is read when the operator next looks. To be woken,
+put the address of a paging service in `webhook_url`, or let the phone's
+mail program ring for subjects that contain `critical`.
+
+### What is sent, and when
+
+Every alert goes to one receiver, the operator. The rules use two
+severities: `critical` (8 rules: the service is down, data is at risk, or
+alerts cannot be delivered; act now) and `warning` (29 rules: look at it
+the same day).
+
+| | |
+|---|---|
+| Grouping | By alert name. One message names the alert and lists every instance of it (job, node, replica): ten unhealthy nodes are one message, not ten. |
+| First message | 30 s after the alert starts firing, so that instances that start together arrive together. |
+| Changes | A new instance, or the end of one, in a group that was already reported: at most one message every 5 minutes. |
+| Repeats | While the alert fires: every hour for `critical`, every 12 hours for the rest. |
+| End | One "resolved" message when the last instance has ended. |
+
+The subject of a mail reads like `[FIRING:2] RouteVPNTargetDown (critical)`:
+the state, the number of firing instances, the alert and, in brackets, the
+labels all its instances share (the severity, often more). The body lists
+each instance with its labels and summary. Its links lead into the Docker
+network and do not open from outside; use the commands below. The webhook
+gets Alertmanager's JSON by `POST`
+([format](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config))
+and has to answer with a 2xx status.
+
+The routing is the same on every host and changes only with a release.
+Alertmanager does not expand environment variables in its configuration, so
+`configs/alertmanager/entrypoint.sh` writes the file at every start from the
+settings below. A secret never gets into that file or into the environment:
+the file names the secret file, and Alertmanager reads it when it sends.
+
+### Configuring the receiver
+
+On a production host everything is in `/etc/routevpn`, which a deploy does
+not touch: settings in `.env`, secrets as files in `secrets/alertmanager/`.
+Nothing is edited in the release directory. In development it is `.env` and
+`./secrets/alertmanager/` in the checkout; as `scripts/gen-dev-env.sh`
+leaves them, the alerts go to Mailpit (`http://127.0.0.1:8025`).
+
+`scripts/bootstrap-server.sh` writes `ALERT_EMAIL_TO` (`--alert-email`) into
+a new `.env` and, when the relay has a user and a password is given,
+`secrets/alertmanager/smtp_password`. When `.env` exists it writes neither;
+its closing list names what is missing, with the command for each.
+
+| What | Where | Meaning |
+|---|---|---|
+| `ALERT_EMAIL_TO` | `.env` | The address that gets every alert; several are separated by commas. Production refuses a `.env` without this line: `docker compose config` fails, and a deploy stops there, before it changes anything. An empty value (`ALERT_EMAIL_TO=`) means no e-mail. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_FROM`, `SMTP_TLS_MODE` | `.env` | The relay the worker uses ([configuration.md](configuration.md#e-mail-worker)). The alerts go through the same one. |
+| `smtp_password` | `secrets/alertmanager/` | The relay's password; required when `SMTP_USERNAME` is set. The worker has its own copy, `SMTP_PASSWORD` in `.env`: when the password changes, change both. |
+| `webhook_url` | `secrets/alertmanager/` | One `http://` or `https://` URL that also gets every alert. Such a URL usually carries a token, which is why it is a file. |
+| `heartbeat_url` | `secrets/alertmanager/` | One URL for the [heartbeat](#heartbeat). |
+
+Each of the three files is optional. They belong to UID 65534, the user
+Alertmanager runs as, with mode 0400 (the application's secrets belong to
+UID 65532). The directory only has to let that user in; `secrets/` above it
+keeps everyone else out. To add a file:
+
+```bash
+sudo install -d -m 0755 /etc/routevpn/secrets/alertmanager
+# paste the URL, Enter, then Ctrl-D
+sudo install -m 0400 -o 65534 -g 65534 /dev/stdin /etc/routevpn/secrets/alertmanager/webhook_url
+```
+
+Then create the service again, which reads `.env` and looks for the files,
+and read what it found:
+
+```bash
+$COMPOSE up -d --force-recreate alertmanager
+$COMPOSE logs --tail 20 alertmanager
+```
+
+`$COMPOSE` is the Compose command of the deployed stack
+([ci-deploy.md](ci-deploy.md#operating-the-deployed-stack)); run
+`export COMPOSE_PROFILES=observability` in the same shell, as the deploy
+does, so that Compose knows the service. In development `$COMPOSE` is
+`docker compose --profile observability`. New content in a file that was
+already there needs no restart: Alertmanager reads the files whenever it
+sends.
+
+The first lines of the log (`alertmanager-entrypoint:`) say where alerts
+go. With no receiver at all the service runs and logs `WARNING: no receiver
+is configured, so every alert is dropped`. With settings that cannot work
+it does not start and logs the reason as `ERROR:`: `SMTP_USERNAME` without
+`smtp_password`, a secret file its user cannot read, a URL file that does
+not hold exactly one URL, an unknown `SMTP_TLS_MODE`. `$COMPOSE ps` then
+shows it restarting, and a deploy waits for its health check in vain and
+puts the previous release back
+([ci-deploy.md](ci-deploy.md#when-a-deploy-fails)). The deploy command
+checks the commonest case first: with the `observability` profile, an
+address in `ALERT_EMAIL_TO`, `SMTP_USERNAME` set and no `smtp_password` (or
+an empty one), it refuses to deploy before it changes anything, and prints
+the `install` command for the file. A password that is readable but wrong
+is found only by the test below. Alertmanager's own line
+`Experimental receiver name in metrics enabled` is expected at every start:
+the test and `RouteVPNAlertNotificationsFailing` need that option to tell
+the operator's webhook from the heartbeat's.
+
+### Testing the delivery
+
+Run this after the first deploy, after every change to the SMTP settings,
+the password or the secret files, and from time to time (a relay account
+can lapse):
+
+```bash
+$COMPOSE exec alertmanager sh /etc/alertmanager/test-delivery.sh
+```
+
+It sends an alert named `RouteVPNDeliveryTest` through Alertmanager the way
+Prometheus does, to the receiver every real alert goes to, and reports each
+channel within seconds. (Unlike a real alert it is not held back for 30 s,
+and every run is a new alert, so the test can be repeated at once.)
+
+```text
+test-delivery: sent the test alert RouteVPNDeliveryTest 2026-12-13T14:47:10Z to: email webhook
+test-delivery: email: the SMTP relay accepted the message
+test-delivery: webhook: answered with success
+test-delivery: Prometheus hands its alerts to this Alertmanager (RouteVPNHeartbeat is here)
+test-delivery: heartbeat: the URL answered 1 of 1 request(s) since Alertmanager started with success
+test-delivery: OK. Check that the message arrived; a second one ("resolved") follows in five to ten minutes.
+```
+
+`OK` means that the relay accepted the mail, the webhook answered 2xx,
+Prometheus reaches Alertmanager and, when there is a heartbeat URL, it
+answers with success. The mail's subject is
+`[FIRING:1] RouteVPNDeliveryTest <time> (warning)`. Whether it is in the
+mailbox, and not in its spam folder, only its reader can say: look.
+
+Anything else ends with `FAILED:` and a non-zero exit status, for example
+`no receiver is configured`, `not delivered by: webhook` after
+`webhook: 4 request(s) failed`, or `the heartbeat URL does not answer with
+success`. The reason (refused connection, rejected password, TLS, status
+code) is then in `$COMPOSE logs --since 10m alertmanager`, in the `err=` of
+the lines `Notify attempt failed`. After a restart of Prometheus or
+Alertmanager the heartbeat can take a minute to be there; the test waits
+for it, 90 s at most.
+
+`make test-alerting` runs the same script, twice, against Prometheus,
+Alertmanager and Mailpit in Docker, started from the production files. It
+looks for the mail of each run in Mailpit and checks that `amtool` finds
+Alertmanager as in the commands below; CI runs it in
+`.github/workflows/docker.yml`.
+
+### Silencing an alert
+
+During planned work, or while a known problem is being repaired:
+
+```bash
+$COMPOSE exec alertmanager amtool alert query                 # what fires now
+$COMPOSE exec alertmanager amtool silence add alertname=RouteVPNBackupStale --duration=4h --author="$USER" --comment="backup disk is being replaced"
+$COMPOSE exec alertmanager amtool silence query               # the silences and their IDs
+$COMPOSE exec alertmanager amtool silence expire <ID>         # end one early
+```
+
+A silence ends by itself and survives restarts and deploys (volume
+`alertmanagerdata`). In development Alertmanager's own page does the same:
+`http://127.0.0.1:9093`.
+
+Alertmanager's API has no login, like Prometheus's. In production neither
+publishes a port. Alertmanager is reached only by the host's administrators
+(through `docker compose exec`) and by Prometheus, the one service on its
+network `alerting`; its other network, `alert-egress`, leads to the SMTP
+relay and the webhooks, and in development Mailpit is on it too. No
+application container (api, worker, nodegw, postgres, valkey, grafana) can
+reach it, and `make compose-config` fails when one is put on either network
+([deployment architecture](../architecture/deployment-architecture.md#single-host-topology-v1-implemented)).
+Prometheus's API is still reachable from every container on `backend`: it
+shows the metrics and which alerts fire, but cannot silence or change
+anything (its admin and lifecycle APIs are off). Do not publish port 9093
+or 9090 beyond `127.0.0.1`: whoever reaches Alertmanager can silence every
+alert or send made-up ones.
+
+### Heartbeat
+
+Every alert above needs the host, Docker, Prometheus and Alertmanager to
+work, so none of them can report that one of these is down. The rule
+`RouteVPNHeartbeat` therefore always fires, and Alertmanager sends it to one
+place only: the URL in `secrets/alertmanager/heartbeat_url`, one `POST`
+every 5 minutes for as long as all four work. Put there the address of a
+check at a service outside the host that tells you when the requests stop
+(a "heartbeat" or "dead man's switch" check; let it expect a request every
+5 minutes and wait 10 more before it alarms).
+
+Without that file the heartbeat goes nowhere, and nothing tells the
+operator that the host or the monitoring itself is down.
+`test-delivery.sh` uses the same alert to see that Prometheus reaches
+Alertmanager.
+
 ## Alerts and first response
 
 | Alert | Likely causes | First steps |
@@ -49,7 +260,7 @@ replica stopped has no target at all, which `RouteVPNTargetsMissing` reports
 | `RouteVPNPeriodicTaskFailing` | DB errors in `auth_cleanup`, `node_health_sweep`, `node_heartbeat_prune` or another worker task | worker logs `msg="periodic task failed"`. A failing `node_health_sweep` means silent nodes are **not** being marked unhealthy and `routevpn_nodes` is stale. |
 | `RouteVPNNodeUnhealthy` | An enabled node is `unhealthy` for 2 minutes: no heartbeat for 45 s (`heartbeat_missed`: node or Agent down, network or firewall between node and Core, node certificate revoked or expired, gateway down), or the Agent reported its VPN engine `degraded`/`down` (`engine_degraded`, `engine_down`) | `GET /api/v1/admin/nodes?health=unhealthy` shows `health_reason`, `last_heartbeat_at` and the latest heartbeat. All nodes at once: check the `nodegw` target and the gateway port/firewall first. One node: the Agent's logs on that node, then gateway logs for its `node_id` (`msg="agent call"`, `msg="node certificate rejected"`). Recovery is automatic after 3 good heartbeats and enqueues a reconcile. Take a node out of rotation with `/disable`, `/maintenance` or `/drain` meanwhile. |
 | `RouteVPNNodeNeverReported` | An enabled node has been `unknown` for 5 minutes: it enrolled (or re-enrolled) but never sent a heartbeat, so the health sweep cannot mark it unhealthy | The Agent on that node: did it store the new certificate and start heartbeating? Gateway logs for its `node_id`. Disable the node until it reports. |
-| `RouteVPNNodeGatewayCertificateExpiring` | A certificate the gateway uses expires in under 14 days (for 1 h); the `certificate` label says which: `server` (gateway TLS certificate), `issuing_ca`, `trust_anchor` (root CA) | `server`: issue a new one and overwrite the files in place ([deployment.md](deployment.md#rotating-the-gateway-tls-certificate)); it is reloaded within 30 s. `issuing_ca`: rotate it per [pki.md](pki.md) and restart `nodegw`; until then node certificates are issued with ever shorter lifetimes (capped at the CA's expiry), and with less than 1 h left enrolment and renewal fail with `Unavailable`. `trust_anchor`: plan the root CA renewal ([pki.md](pki.md)); every Agent's trust bundle changes. |
+| `RouteVPNNodeGatewayCertificateExpiring` | A certificate the gateway uses expires in under 14 days (for 1 h); the `certificate` label says which: `server` (gateway TLS certificate), `issuing_ca`, `trust_anchor` (root CA) | `server`: on a host that CI deploys to, `sudo /opt/routevpn/current/scripts/bootstrap-server.sh --renew-gateway-cert` ([pki.md](pki.md#renewing-the-gateway-certificate)); elsewhere issue a new one and overwrite the files in place ([deployment.md](deployment.md#rotating-the-gateway-tls-certificate)). It is reloaded within 30 s. After its last day nodegw does not start again and deploys are refused. `issuing_ca`: rotate it per [pki.md](pki.md) and restart `nodegw`; until then node certificates are issued with ever shorter lifetimes (capped at the CA's expiry), and with less than 1 h left enrolment and renewal fail with `Unavailable`. `trust_anchor`: plan the root CA renewal ([pki.md](pki.md)); every Agent's trust bundle changes. |
 | `RouteVPNNodeAuthenticationFailures` | More than 5 rejected node certificates in 15 minutes: a node still dialing with a revoked certificate (revoked by an admin, superseded by a renewal or re-enrolment), a certificate unknown to this database (decommissioned node, database restored from an older backup), or an identity mismatch | Gateway logs `msg="node certificate rejected"` grouped by `reason` (`revoked`, `unknown_certificate`, `expired`, `identity_mismatch`, `no_node_identity`), `serial` and `remote`. Legitimate node: issue an enrolment token and re-enrol it. Unknown source: block it at the firewall. **`identity_mismatch` is a security incident** (a certificate signed outside the Core; audit `nodes.identity_mismatch`): follow the issuing CA compromise response in [certificate-management.md](../security/certificate-management.md#compromise-response). |
 | `RouteVPNNodeEnrolmentRejected` | More than 3 rejected enrolments in 15 minutes: an enrolment token reused (an Agent retrying after it already enrolled, or a leaked token), expired (tokens live 1 h), revoked, malformed or guessed | Gateway logs `msg="node enrolment rejected"` (`reason`: `unknown`, `used`, `revoked`, `expired`) and `msg="agent call"` with `method="RegisterNode"` and `remote`; audit `nodes.enrolment_rejected` for known tokens. Issue a fresh token for a legitimate node. Attempts beyond 10 per minute per address are refused by the rate limiter (`ResourceExhausted`) and are counted in `routevpn_ratelimit_decisions_total{rule="nodegw.register.ip",result="limited"}`, not in this alert. |
 | `RouteVPNPeerProvisioningFailures` | More than 3 peers failed to provision in 15 minutes: Agents reject `EnsurePeer` (`INVALID_ARGUMENT`), or a node stayed unreachable until the attempts ran out | `GET /api/v1/admin/peers/{id}` shows `last_error` and the events; `SELECT node_id, last_error, count(*) FROM vpn_peers WHERE status = 'failed' AND updated_at > now() - interval '1 hour' GROUP BY 1, 2`. One node: its Agent's logs. |
@@ -64,11 +275,13 @@ replica stopped has no target at all, which `RouteVPNTargetsMissing` reports
 | `RouteVPNCardGuessing` | Someone is trying random card numbers, or a printed batch has a typo | Activation is limited to 10 per hour per address, redemption to 10 per account and 30 per address, and all failures together to a fleet-wide budget (next row). Look for the source IPs in the edge logs. If a whole batch fails, check the printout's numbers against the batch hints in the Card Manager, and suspend the batch if it leaked. |
 | `RouteVPNCardGlobalLimitReached` (warning) | The fleet-wide budget of failed card attempts is used up (250 failures in 15 minutes refuse activation, 1000 refuse redemption, `endpoint` label): guessing from many addresses. **Every** card activation is answered `429` until the 15-minute window ends, so new customers cannot activate cards; signed-in renewal continues unless `endpoint="redeem"` fires too. | `routevpn_cards_failed_attempts_total` by endpoint and `routevpn_cards_rejected_total` show the guessing; the edge logs show the sources of `POST /api/v1/cards/activate` with `422`. Block the sources at the edge (Nginx, firewall, upstream provider); the budget then recovers within 15 minutes. A printed batch with wrong numbers looks the same: check it as for `RouteVPNCardGuessing`. Do not flush Valkey to lift the refusal while the guessing continues. |
 | `RouteVPNUsageSamplesRejected` | An Agent reports peers that are not on its node, or invalid counters: an Agent bug, or a misbehaving node | Gateway logs for the node; compare the Agent's version. Samples are dropped, and accounting for valid peers continues. |
-| `RouteVPNWALArchiveFailing` (critical) | For 10 minutes the last WAL archive failure is newer than the last success: the `pgarchive` volume is full, a permission problem, or `archive-wal.sh` found an archive file with the same name and different content (it never overwrites one). WAL accumulates in `pg_wal` and point-in-time recovery stops at the last archived file. | On the primary: `SELECT * FROM pg_stat_archiver`; the primary's logs (`docker compose logs postgres`, or `postgres-standby` after a failover; lines from `archive-wal:`); free space of the archive volume. Fix the cause; PostgreSQL retries the same file by itself ([backup-restore.md](backup-restore.md#point-in-time-recovery)). |
+| `RouteVPNWALArchiveFailing` (critical) | For 10 minutes the last WAL archive failure is newer than the last success: the `pgarchive` volume is full, a permission problem, or `archive-wal.sh` found an archive file with the same name and different content (it never overwrites one). WAL accumulates in `pg_wal` and point-in-time recovery stops at the last archived file. | On the primary: `SELECT * FROM pg_stat_archiver`; the primary's logs (`docker compose logs postgres`, or `postgres-standby` after a failover; lines from `archive-wal:`); free space of the archive volume. Fix the cause; PostgreSQL retries the same file by itself ([backup-restore.md](backup-restore.md#point-in-time-recovery)). Expected during a host rebuild, between the first deploy and the restore ([disaster-recovery.md](disaster-recovery.md#host-rebuild-on-a-host-that-ci-deploys-to)). |
 | `RouteVPNWALArchiveStale` (warning) | Archiving is on, but no WAL file was archived for over 30 minutes (for 10 minutes). With `POSTGRES_ARCHIVE_TIMEOUT` (default 300 s) and constant background writes a file is archived every few minutes, so archiving has stalled and the recovery point is getting older. Also fires when the worker stops refreshing the metrics. | `pg_stat_archiver` (`last_archived_time`, `failed_count`) and the PostgreSQL logs; `routevpn_periodic_runs_total{task="backup_status"}` and `RouteVPNPeriodicTaskFailing` for the worker side. |
-| `RouteVPNBackupStale` (warning) | Archiving is on, but the newest full or incremental base backup finished more than 26 hours ago (for 1 hour). Logical dumps (`scripts/backup.sh`) do not count. A deployment that never recorded a base backup fires too. | `SELECT kind, label, finished_at FROM backup_runs ORDER BY finished_at DESC LIMIT 5`; the schedule and output of `scripts/pitr-backup.sh` (it records a run only after `pg_verifybackup` passed). Take one now: `scripts/pitr-backup.sh full`. Recovery replays WAL from the newest base backup, so recovery takes longer the older it is. |
-| `RouteVPNOffsiteWALStale` (warning) | Archiving is on, but no `scripts/offsite-copy.sh wal` run succeeded for over 30 minutes (for 10 minutes). The RPO for the loss of the host is growing. | `systemctl status routevpn-offsite-wal.service` and `journalctl -u routevpn-offsite-wal`: credentials, bucket, network, `BACKUP_AGE_RECIPIENT`. `SELECT label, finished_at FROM backup_runs WHERE kind = 'offsite_wal' ORDER BY finished_at DESC LIMIT 3`. Run it by hand: `scripts/offsite-copy.sh wal` ([backup-restore.md](backup-restore.md#off-host-copies)). |
-| `RouteVPNOffsiteBackupStale` (warning) | Archiving is on, but no `scripts/offsite-copy.sh all` run succeeded for over 26 hours (for 1 hour). Also fires on a deployment that never set up off-host copies. | `journalctl -u routevpn-offsite`; the same checks as above. A base backup removed by the prune while it was copied fails the run; the next one copies the rest. |
+| `RouteVPNBackupStale` (warning) | Archiving is on, but the newest full or incremental base backup finished more than 26 hours ago (for 1 hour). Logical dumps (`scripts/backup.sh`) do not count. A deployment that never recorded a base backup fires too. | `SELECT kind, label, finished_at FROM backup_runs ORDER BY finished_at DESC LIMIT 5`; the schedule and output of `scripts/pitr-backup.sh` (it records a run only after `pg_verifybackup` passed). Take one now: `scripts/pitr-backup.sh full` (on a host that CI deploys to: `sudo systemctl start routevpn-pitr-full.service`). A new host fires until its first base backup. Recovery replays WAL from the newest base backup, so recovery takes longer the older it is. |
+| `RouteVPNOffsiteWALStale` (warning) | Archiving is on, but no WAL copy by `scripts/offsite-copy.sh` succeeded for over 30 minutes (for 10 minutes). The RPO for the loss of the host is growing. | `journalctl -u routevpn-offsite-wal -n 50` (and `systemctl status routevpn-offsite-wal.service`). The last line of a failed run starts with `offsite-copy: FAILED (wal): WAL`; the cause is in the lines above it: credentials, bucket, network, `BACKUP_AGE_RECIPIENT`, no running PostgreSQL primary, or a full disk (`/var/tmp` for staging, `/var/lib/routevpn/offsite` for the state). Fix the cause and start it: `systemctl start routevpn-offsite-wal.service` (or wait for the timer). Nothing has to be cleaned up after a run that stopped half-way: the next run asks the bucket which of the waiting files it already holds, records those (`WAL: N files were already in the bucket`) and uploads the rest. Never delete objects in the bucket for this, and there is no need to delete `/var/lib/routevpn/offsite/wal-copied` (doing so is harmless: it is rebuilt from one listing). `immutable file modified` in the journal means two copies ran at the same time (a second host writing to the same bucket and prefix, or a run started by hand on a host without `flock`): stop the other one; the next run repairs it. `SELECT label, finished_at FROM backup_runs WHERE kind = 'offsite_wal' ORDER BY finished_at DESC LIMIT 3` shows the last success ([backup-restore.md](backup-restore.md#off-host-copies)). A host fresh from `bootstrap-server.sh` fires this alert and the next one until `offsite.env` is written and the two timers are enabled ([ci-deploy.md](ci-deploy.md#backups)). |
+| `RouteVPNOffsiteBackupStale` (warning) | Archiving is on, but no daily run of `scripts/offsite-copy.sh all` copied the base backups and the dumps for over 26 hours (for 1 hour). A failing WAL copy alone does not fire it (that is the alert above). Also fires on a deployment that never set up off-host copies. | `journalctl -u routevpn-offsite -n 100`. Each copy reports for itself (`base: FAILED`, `logical: FAILED`), and the last line names all that failed (`offsite-copy: FAILED (all): base logical`). Besides the causes above: `logical: <user> cannot read <directory>` (the units run as root; do not change the owner or mode of `/var/backups/routevpn`); `ERROR: <dump> does not match its checksum`, `is missing` or `cannot read` (that dump is skipped and the others are copied: remove or replace it together with its `.json`); a base backup removed by the prune while it was copied. Then `systemctl start routevpn-offsite.service`: it uploads only what the bucket lacks. A base backup whose copy was interrupted goes up again as `<id>.2.tar.age`; the archive that was left is not used and stays until the bucket's lifecycle removes it. |
+| `RouteVPNAlertNotificationsFailing` (critical) | Alertmanager gave up on a notification in the last 15 minutes. The labels say which: `receiver_name` is `operator` (the alerts) or `heartbeat`, `integration` is `email` or `webhook`. The relay refuses the connection, the password or the recipient; the webhook or the heartbeat service is down or answers with an error. A failing notification is retried for up to 5 minutes (the heartbeat: 1 minute) before Alertmanager gives up and counts it, so this fires up to that long after the trouble starts. **A channel cannot report its own failure:** the alert reaches the operator only through a channel that still works. With e-mail alone, a broken relay stays silent. | `$COMPOSE logs --since 30m alertmanager` (lines `Notify attempt failed` and `Notify for alerts failed`, with the reason in `err=`); then [test the delivery](#testing-the-delivery). After a change of the relay's password: `secrets/alertmanager/smtp_password` has to change with `SMTP_PASSWORD`. |
+| `RouteVPNHeartbeat` (severity `none`) | Nothing is wrong: it always fires and is sent to the [heartbeat](#heartbeat) URL only, never to the operator. | When the external check alarms because the requests stopped: is the host up, does Docker run, `$COMPOSE ps prometheus alertmanager`. |
 
 The recovery alerts (group `routevpn-recovery`) read metrics the worker's
 `backup_status` task sets every minute from `pg_stat_archiver` and the
@@ -80,15 +293,70 @@ backup catalogue (`backup_runs`, migration 00022)
 
 `configs/prometheus/alerts_test.yml` holds `promtool` unit tests: they feed
 synthetic series and state which alerts must fire. They cover the three
-recovery alerts, `RouteVPNTargetsMissing` and `RouteVPNAuditChainBroken`. `make prom-check` runs
-`promtool check rules` on `alerts.yml` and `promtool test rules` on the
-tests (in the Prometheus image); CI runs it in `.github/workflows/docker.yml`.
-Change a threshold together with its test.
+recovery alerts, `RouteVPNTargetsMissing`, `RouteVPNAuditChainBroken` and the
+two alerts about the delivery itself. `make prom-check` runs
+`promtool check config` on `prometheus.yml`, `promtool check rules` on
+`alerts.yml` and `promtool test rules` on the tests (in the Prometheus
+image), and then `configs/alertmanager/entrypoint_test.sh` in the
+Alertmanager image, run like the service (its user, a read-only root): the
+configuration `entrypoint.sh` writes for each way to set the receiver must
+pass `amtool check-config` and route alerts as described above, mistakes
+must be refused, Alertmanager must start with it, and `test-delivery.sh`
+must report a missing receiver, a failing webhook, a failing heartbeat URL
+and a delivery that works (to a second Alertmanager that stands in for the
+webhook), also when it is repeated and after a secret file changed without
+a restart. CI runs it in `.github/workflows/docker.yml`. Change a threshold
+together with its test.
 
 Dead `payments.process` jobs whose error says *invalid amount or currency*
 mean the provider adapter returned unusable data. Nothing was recorded, and
 the event is still unprocessed (`payment_events.processed_at IS NULL`).
 Fix the adapter, then re-run the job.
+
+## What is not measured
+
+Prometheus scrapes the three application processes and Alertmanager, from
+inside the Docker networks. No exporter for the host, the databases or the
+edge is part of the stack, so these have no metric and no alert:
+
+| Not measured | What that means |
+|---|---|
+| The host's disk (the Docker volumes `pgdata`, `pgarchive`, `promdata`, the backups in `/var/backups/routevpn`, the container logs) | A full disk stops PostgreSQL and the WAL archive. The first alert is then `RouteVPNWALArchiveFailing` or `RouteVPNDependencyDown`: after the fact. Look at `df -h` and `docker system df`, or use the hosting provider's disk alarm. |
+| The host's memory, CPU and load; containers killed for lack of memory | Only the effects show: `RouteVPNTargetDown`, `RouteVPNJobLeaseExpiries`. |
+| PostgreSQL itself: connections, locks, slow queries, table growth, replication lag of the standby | Only what the application sees is measured: `routevpn_dependency_up`, the connection pool (`RouteVPNDBPoolSaturated`), the WAL archive and the backups. |
+| Valkey itself: memory, evictions, replication | Only `routevpn_dependency_up{dependency="valkey"}` and `RouteVPNRateLimiterErrors`. |
+| Nginx: its own errors, rejected requests, the Origin Certificate's expiry | It writes a JSON access log and has no metrics. |
+| Reachability from outside: DNS, Cloudflare, the public names, the gateway port as the nodes see it | Everything is measured from inside. When the site cannot be reached from the internet while the containers run, no alert fires (nodes that cannot reach the gateway do show: `RouteVPNNodeUnhealthy`). Use an external check on `https://<API_HOST>/healthz`. |
+| The host, Docker, Prometheus or Alertmanager being down | No alert can be sent. Only the [heartbeat](#heartbeat) covers this, and only when `heartbeat_url` is set. |
+| One of two replicas stopped | See [Replicas](#replicas-phase-8). |
+
+The container logs are not collected anywhere either: see the next section.
+
+## Container logs
+
+Every service logs to its container's standard output, which Docker stores
+with the `json-file` driver. Each service has the same limit, `x-logging`
+in `compose.yaml` (repeated in `compose.ha.yaml` for the services that file
+adds): at most 5 files of 20 MB, so **at most 100 MB per container**; the
+oldest file is deleted when a sixth would start. `make compose-config`
+fails when a service of any combination of the files has no such limit or
+another one.
+
+Worst case on the host's disk (under `/var/lib/docker/containers`):
+
+| Stack | Containers | Logs at most |
+|---|---|---|
+| Production, one host, `observability` profile | 10 (postgres, valkey, migrate, api, worker, nodegw, nginx, prometheus, alertmanager, grafana) | 1 GB |
+| The same without the profile | 7 | 700 MB |
+| HA overlay on one host, `observability` profile | 19 (two each of api, worker and nodegw, the standby, the replica, three Sentinels, `nodegw-lb`); 20 with Mailpit in development | 1.9 GB (2 GB) |
+
+A log lives and dies with its container: Docker deletes it when the
+container is removed or created again, which a deploy does for every
+service whose image or configuration changed. Nothing ships the logs off
+the host, so what was logged before the last deploy is gone, and so is
+everything older than the 100 MB (Nginx writes one JSON line per request
+into its log). Copy `docker compose logs` out first when an incident needs
+the evidence ([incident-response.md](incident-response.md#every-incident)).
 
 ## Useful log queries (jq)
 

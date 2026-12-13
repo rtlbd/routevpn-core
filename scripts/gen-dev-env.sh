@@ -9,6 +9,7 @@
 #     root/root.crt, root/root.key      root CA (key stays here, never mounted)
 #     issuing/issuing.{crt,key}         issuing CA used by the node gateway
 #     nodegw/server.{crt,key}           gateway TLS certificate (nodegw, localhost, 127.0.0.1)
+#   secrets/alertmanager/             empty: optional secret files of Alertmanager
 #
 # The PKI is created with the admin CLI (go run ./cmd/admin pki ...), so Go
 # is required. Production PKI: docs/operations/pki.md.
@@ -76,6 +77,11 @@ fi
 
 mkdir -p secrets
 chmod 700 secrets
+# Alertmanager (observability profile) looks here for its optional secret
+# files (docs/operations/monitoring.md#configuring-the-receiver). The
+# directory is made now, empty, so that Docker does not create it as root at
+# the first start.
+mkdir -p secrets/alertmanager
 
 if [ -e secrets/jwt_private_key.pem ]; then
   echo "gen-dev-env: secrets/jwt_private_key.pem already exists; leaving it unchanged"

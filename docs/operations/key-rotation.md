@@ -101,17 +101,36 @@ e-mails wait. They catch up when it starts again.
 
 ## Procedure (Docker Compose)
 
-`$COMPOSE` is your compose command ([deployment.md](deployment.md):
-`docker compose --env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml`
-in production). `$SECRETS_DIR` is the directory of the compose secrets
-(`/etc/routevpn/secrets` in production, `./secrets` in development). The
-`admin` service does not mount the TOTP key, so the commands below mount the
-current key and the new key file for this run only. Both files must be
+`$COMPOSE` is your compose command, and `$SECRETS_DIR` the directory of the
+compose secrets (`./secrets` in development):
+
+- **On a host that CI deploys to** ([ci-deploy.md](ci-deploy.md#operating-the-deployed-stack)),
+  as root, from the running release and with the deployed images:
+
+  ```sh
+  cd -P /opt/routevpn/current
+  export COMPOSE="docker compose --env-file /etc/routevpn/.env --env-file /opt/routevpn/state/images.env -f compose.yaml -f deployments/compose.production.yaml"
+  export SECRETS_DIR=/etc/routevpn/secrets
+  ```
+
+  Without `images.env` the `admin` service would look for
+  `routevpn-core:dev`. Without `cd -P` Compose would see another project
+  directory, take PostgreSQL's configuration as changed and make its
+  container again in step 7. No deploy may run meanwhile: it would start
+  the API and the worker. Do not push a tag until step 7 is done.
+- **On a manual checkout** ([deployment.md](deployment.md)): from the
+  checkout,
+  `docker compose --env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml`
+  and `SECRETS_DIR=/etc/routevpn/secrets`.
+
+The `admin` service does not mount the TOTP key, so the commands below mount
+the current key and the new key file for this run only. Both files must be
 readable by the container user (uid 65532), like the existing secret.
 
 1. **Back up first.** Take a fresh backup
    ([backup-restore.md](backup-restore.md)) and make sure you have a copy of
-   the current key that is not in `$SECRETS_DIR`.
+   the current key that is not in `$SECRETS_DIR`: on a host that CI deploys
+   to, a current [copy of the secrets](ci-deploy.md#the-copy-of-the-secrets).
 
 2. **Create the new key** next to the current one, and store a copy in your
    secret store **before** going on (once the rotation commits, the data is
@@ -119,6 +138,8 @@ readable by the container user (uid 65532), like the existing secret.
 
    ```sh
    (umask 077; openssl rand -base64 32 > "$SECRETS_DIR/totp_encryption_key.new")
+   # In production, the owner and mode of the current key:
+   chown 65532:65532 "$SECRETS_DIR/totp_encryption_key.new" && chmod 0400 "$SECRETS_DIR/totp_encryption_key.new"
    ```
 
 3. **Dry run** (services may keep running):
@@ -182,6 +203,12 @@ readable by the container user (uid 65532), like the existing secret.
    ([backup-restore.md](backup-restore.md), [disaster-recovery.md](disaster-recovery.md))
    needs the old key in `AUTH_TOTP_ENCRYPTION_KEY`, after which you can
    rotate again. Then destroy it.
+
+9. **Make a new copy of the secrets** on a host that CI deploys to
+   (`sudo scripts/secrets-backup.sh --out ...`,
+   [ci-deploy.md](ci-deploy.md#the-copy-of-the-secrets)). The previous copy
+   holds the old key: it fits only the backups taken before the rotation.
+   Keep it as long as you keep those, and no longer.
 
 From a source checkout or a binary (`bin/admin`, `make build`) set the
 usual database variables and run

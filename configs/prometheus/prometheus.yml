@@ -6,8 +6,17 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
 
+# Relative to this file, so that promtool can check the configuration in a
+# checkout too (make prom-check).
 rule_files:
-  - /etc/prometheus/alerts.yml
+  - alerts.yml
+
+# Firing alerts go to Alertmanager, which sends them to the operator
+# (docs/operations/monitoring.md#alert-delivery).
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
 
 scrape_configs:
   - job_name: routevpn-api
@@ -40,3 +49,9 @@ scrape_configs:
     relabel_configs:
       - target_label: component
         replacement: nodegw
+  # Alertmanager's own metrics, for RouteVPNAlertNotificationsFailing. The
+  # job is not named routevpn-*: alerts and dashboards select the
+  # application's jobs by that prefix.
+  - job_name: alertmanager
+    static_configs:
+      - targets: ["alertmanager:9093"]

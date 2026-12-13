@@ -245,10 +245,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   Still missing:
   - a way to generate fresh random values. An administrator types them,
     or copies a running engine's;
-  - a release of the Agent side. It is implemented in `routevpn-agent`
-    (branch `claude/routevpn-core-setup-y7u893`), and its end-to-end test
-    ran it with this Core (see below). Until nodes run a release of it,
-    every engine is `unmanaged` and behaves as before.
+  - a release of the Agent side. It is on `main` of `routevpn-agent`,
+    but the latest Agent release (v0.1.0) is older and does not contain
+    it; its end-to-end test ran it with this Core (see below). Until
+    nodes run a release of it, every engine is `unmanaged` and behaves as
+    before.
 
   Further limits:
   - The server keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`, which the
@@ -280,10 +281,43 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     (external API) is enforced by Nginx only; the API serves every route
     on whichever name reaches it. The reseller API stays on both names.
 - **CI deploy (ADR-0037).** A release tag deploys the Core over SSH.
-  - Tested in Docker (`make test-deploy`: bootstrap, forced command, first
-    deploy, upgrade with backup, lock, rollback, pruning). Not yet run from
-    GitHub against a real host, and the GitHub Environment, its secret and
-    the tag ruleset must be set up by hand (`ci-deploy.md`).
+  - Covered by a Docker test that CI runs (`make test-deploy`: bootstrap
+    with its backup units and `backup.env`, forced command, first deploy,
+    upgrade with an encrypted backup, the backup jobs' commands and what a
+    restore ends with, renewal of the gateway certificate, the refusals,
+    lock, rollback, a failed migration, pruning). Not yet run from GitHub
+    against a real host, and the GitHub Environment, its secret and the tag
+    ruleset must be set up by hand (`ci-deploy.md`).
+  - `bootstrap-server.sh` installs the backup timers and enables each one
+    in the run that installs its unit file; a later run changes no timer
+    and lists their state. They have not run under a real systemd. The
+    deploy does not install units: after a release that changes one, run
+    the bootstrap again.
+  - Root runs scripts and reads state that the deploy user owns (the
+    backup timers, the gateway-certificate renewal, `sudo` on release
+    scripts). Nothing new while that user is in the `docker` group;
+    narrowing Docker access must include this (ADR-0037, amendment).
+  - The copy of the secrets is encrypted, not signed: compare its SHA-256
+    with the one recorded when it was made before restoring it.
+  - Off-host copies need the operator (a bucket, its credentials,
+    `offsite.env`). Until then every backup is on the database's host; the
+    bootstrap, each deploy and two alerts say so.
+  - The copy of the secrets (`scripts/secrets-backup.sh`) is made by hand,
+    and nothing checks that one exists or is current. Without it the loss
+    of the host loses the TOTP key and all it seals: unused scratch cards,
+    authenticators, Core-held device configurations, engine keys.
+  - The gateway certificate is renewed by hand
+    (`bootstrap-server.sh --renew-gateway-cert`, 397 days at most). After
+    its last day nodegw does not start and deploys are refused. The issuing
+    CA ends after 730 days by default; replacing it needs the offline root
+    key. `--generate-pki` is not exercised by the test.
+  - Restore and host rebuild on this layout are written from the scripts
+    and the test, not drilled
+    ([disaster-recovery.md](../operations/disaster-recovery.md#host-rebuild-on-a-host-that-ci-deploys-to)).
+  - The deploy command on a host changes only when the bootstrap is run
+    again from a newer checkout. A host prepared by an earlier release has
+    none of its checks until then
+    ([ci-deploy.md](../operations/ci-deploy.md#a-host-prepared-by-an-earlier-release)).
   - One host only; the HA overlay is not deployed by it.
   - A rollback restarts the previous images but does not undo migrations.
   - The deploy user is in the `docker` group (root-equivalent); whoever can
@@ -325,6 +359,73 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   that never returns is retired with `POST /admin/nodes/{id}/decommission`
   ([nodes.md](../modules/nodes.md#decommissioning)), which marks its live
   peers `revoked` without the Agent's confirmation.
+- **Idle peers: an outage is not disuse, within limits.** The idle sweep
+  removes a peer only after a full `VPN_PEER_IDLE_TTL` in which its node
+  could have reported a handshake (ADR-0028, amendment of 2026-12-13): it
+  skips nodes that are not reporting (not healthy, or no heartbeat or
+  stream confirmation in the last 90 s), and the heartbeat that ends a gap
+  of more than 5 minutes starts the idle clocks of the node's peers again
+  ([vpn-provisioning.md](../modules/vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep)).
+  Not covered:
+  - a Connect stream that is away while heartbeats stay healthy (the sweep
+    waits, but no clock restarts when the stream returns);
+  - an Agent that reports a working engine while it cannot read handshakes;
+  - a node whose clock is more than 10 minutes behind or 2 minutes ahead
+    (its handshakes are ignored);
+  - a handshake report the Core failed to store (the Agent sends it once);
+  - gaps of at most 5 minutes that follow each other: they are measured one
+    by one and not added up. A silence of up to 5 minutes on a node still
+    recorded as healthy, ended by a heartbeat that makes it unhealthy, then
+    up to 5 minutes unhealthy, restarts nothing, although the node could not
+    report for up to about 10 minutes; nor does an unhealthy node whose
+    reason changes more often than every 5 minutes;
+  - a restore or outage whose last stored heartbeats are less than 90
+    seconds old when the worker starts: it is not seen as an outage, and
+    the first sweep runs as usual.
+
+  Ended VPN sessions are the sweep's evidence of use: the worker refuses to
+  start when `RETENTION_VPN_SESSIONS_DAYS` is on (greater than 0) and
+  shorter than `VPN_PEER_IDLE_TTL`.
+
+  In these cases a configuration that is in use can still be removed as
+  idle.
+- **Idle peers hold capacity longer after outages.** Every gap of more than
+  5 minutes gives all peers of the node a full TTL again. A node with one
+  such gap per TTL never has an idle peer swept; with
+  `VPN_PEER_IDLE_TTL=720h` that is one gap a month. Size address pools and
+  `max_peers` for every entitled device that may connect to a node, not for
+  the devices in use.
+- **Cost of handshake reports and idle-clock restarts.** A handshake report
+  locks each peer's user and device (`FOR KEY SHARE`) before the peer and
+  holds them for the rest of the batch: six statements per reported peer
+  instead of three. A 1000-peer report took 2.6–3.1 s against 1.6–1.9 s
+  before (local test database). The gateway handles a stream's messages one
+  at a time, so command results wait behind handshake batches; about seven
+  full batches reach the 20 s command timeout, and the job retries.
+  Follow-up: lock per class per batch (users in ID order, then devices,
+  then peers). A heartbeat that restarts idle clocks updates every
+  provisioning and active peer of its node: 1.4–1.7 s at 20 000 peers
+  (local test database), during which connects and handshake reports of
+  those peers wait. The node's status row is held only for the status
+  update, so stream marker refreshes and command dispatch are not held up.
+  After an outage of the Core or a gateway, every node restarts in the same
+  round, and one TTL later the truly idle peers of a node come due in the
+  same sweep (a burst of revocations; each 3x-ui peer change resets the
+  inbound's sessions).
+- **After a restore, peers removed as idle since the restore point are
+  `active` again in the Core while their node does not have them.** The
+  Agent keeps a tombstone for a revoked peer for 30 days and skips a
+  desired peer whose generation is not above it, so reconciliation does
+  not put them back, and the Core does not notice: the dashboard shows the
+  device as connected, the configuration does not work, and connecting
+  again returns the same peer. Since the amendment of 2026-12-13 the sweep
+  at worker start no longer revokes them again (their idle clocks restart
+  with all others), so they stay like this for up to 30 days unless the
+  connection is replaced: another region, a key rotation or a new device
+  by the customer, or a revoke by staff. Nothing lists them and nothing
+  repairs them in bulk. With point-in-time recovery to the end of the WAL
+  these are a few minutes of sweeps; with a day-old dump, a day
+  ([backup-restore.md](../operations/backup-restore.md#idle-peers-after-a-restore)).
 - **Decommissioning does not touch the server.** The Core never connects
   to nodes, and decommissioning revokes the node's certificates, so a
   server that is still running keeps the peers 3x-ui had configured:
@@ -521,8 +622,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Backups.** `deployments/systemd/` schedules the base backups, the
   retention and the logical backup
   ([backup-restore.md](../operations/backup-restore.md#scheduling-with-systemd));
-  installing them is part of deployment. Their commands were run against a
-  Compose stack; the timers have not run on a systemd host yet.
+  on a host that CI deploys to `bootstrap-server.sh` installs them and
+  enables each timer when it installs it; on a manual checkout installing them is part of
+  deployment. The deploy test runs their commands the way systemd starts
+  them; the timers have not run on a systemd host yet. On a bootstrapped
+  host dumps are kept 14 days (`BACKUP_KEEP_DAYS`); without that setting
+  nothing removes them.
   `scripts/offsite-copy.sh` copies the WAL every 5 minutes and the base
   backups and dumps daily to S3-compatible storage, encrypted
   ([off-host copies](../operations/backup-restore.md#off-host-copies)).
@@ -530,8 +635,70 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   against an S3-compatible test server, not against a cloud provider.
   Object lock, write-only credentials and lifecycle rules are set on the
   bucket by the operator.
-- **Alert thresholds** are initial guesses; tune them with production
-  data.
+  Limits of the off-host copy:
+  - It trusts object names. A WAL file whose name is in the bucket counts
+    as copied, so one prefix holds one database cluster. A new cluster
+    (after a restore from a logical dump, or any `initdb`) starts again at
+    the first WAL file name and needs a new `OFFSITE_S3_PREFIX`; nothing
+    detects a prefix that another cluster used. A point-in-time recovery
+    continues on a new timeline and keeps its prefix.
+  - An interrupted copy of a base backup leaves its archive in the bucket
+    without metadata. It is never used and never overwritten: the backup
+    is uploaded again as `<id>.2.tar.age`, and the leftover is stored
+    until the lifecycle rule removes it. Fetching such a copy needs
+    `scripts/offsite-fetch.sh` of the release that made it, or newer.
+  - The archive of a base backup is uploaded as a stream, which S3 cannot
+    refuse to overwrite. The script writes only to a name the bucket does
+    not list and runs one copy at a time on a host (a lock in
+    `OFFSITE_STATE_DIR`). Two hosts writing to one prefix, or a run
+    started in the moments after another was killed (its rclone container
+    may still be finishing), can still write the same name twice.
+  - The handling of unfinished runs is tested in CI as the runner's user.
+    The capability rclone keeps when the scripts run as root (to read the
+    dump directory of a host made by `scripts/bootstrap-server.sh`) has
+    been checked at the kernel level only, not through Docker on such a
+    host.
+- **Alerts notify, they do not page.** Alertmanager (in the
+  `observability` profile) mails every alert to `ALERT_EMAIL_TO` and posts
+  it to an optional webhook
+  ([monitoring.md](../operations/monitoring.md#alert-delivery)). There is
+  no acknowledgement, escalation or rota: a `critical` alert at night is a
+  mail repeated every hour. Waking someone needs a paging service behind
+  the webhook.
+- **Alerts and customer mail share one SMTP relay.** When it is down
+  neither arrives, and `RouteVPNAlertNotificationsFailing` reaches the
+  operator only through a webhook, if one is set. The relay's password is
+  kept twice (`SMTP_PASSWORD` in `.env`,
+  `secrets/alertmanager/smtp_password`) and must be changed in both.
+- **Nothing outside the host watches it by default.** The heartbeat needs
+  an external dead man's switch and is off until
+  `secrets/alertmanager/heartbeat_url` exists; without it a dead host,
+  Docker, Prometheus or Alertmanager is silent. Reachability from the
+  internet is not measured.
+- **No host or database metrics.** There is no exporter for the host
+  (disk, memory, CPU), PostgreSQL, Valkey or Nginx; a full disk shows only
+  through `RouteVPNWALArchiveFailing` or `RouteVPNDependencyDown`, after
+  the fact
+  ([what is not measured](../operations/monitoring.md#what-is-not-measured)).
+- **Container logs are bounded, not kept.** 5 x 20 MB per container (about
+  1 GB on one host with the `observability` profile). They are deleted
+  with the container, which a deploy creates again, and nothing ships them
+  off the host
+  ([container logs](../operations/monitoring.md#container-logs)).
+- **Alert delivery has not run against real services.** The configuration,
+  the routing and the delivery test were run with the Alertmanager v0.35.1
+  binaries on loopback, and in containers by CI (`make prom-check`,
+  `make test-alerting`, with Mailpit as the relay). TLS to a real relay, a
+  real mailbox and a real webhook are untested: run `test-delivery.sh` on
+  the host
+  ([testing the delivery](../operations/monitoring.md#testing-the-delivery)).
+- **One Alertmanager, with an experimental option.** It is a single
+  instance in every overlay and runs with
+  `--enable-feature=receiver-name-in-metrics`; an image that drops the
+  option stops the service at start.
+- **Alert thresholds** are initial guesses, and so are the grouping and
+  repeat intervals (30 s, 5 minutes, 1 hour, 12 hours); tune them with
+  production data.
 - **Plaintext inside Docker.** PostgreSQL and Valkey traffic inside the
   Docker network is plaintext. Production requires the explicit
   `DATABASE_ALLOW_INSECURE=true` waiver for this topology; a remote
@@ -543,9 +710,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Owner needs CREATEROLE.** The migration owner needs CREATEROLE to
   provision the application role. On a managed database without it, a DBA
   creates `routevpn_app` and the login role.
-- **No automated deployment.** The release workflow builds, scans, pushes
-  and attests images, but deploying is manual. `release.yml` has published
-  releases since v0.0.4; `dast.yml` runs daily (first run 2026-11-30).
+- **Releases and deployment.** `release.yml` builds, scans, pushes and
+  attests images and has published releases since v0.0.4. Its deploy job
+  can then deploy the tag to one host (ADR-0037; see "CI deploy" above for
+  what was and was not tested); it is off until `DEPLOY_ENABLED` is set.
+  `dast.yml` runs daily (first run 2026-11-30).
 - Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
 - GitHub Actions are pinned to commit SHAs (Phase 7). Docker images in workflows and compose are pinned by tag, not digest.
 - **OpenAPI 3.2 features are not usable yet.** The contract is OpenAPI

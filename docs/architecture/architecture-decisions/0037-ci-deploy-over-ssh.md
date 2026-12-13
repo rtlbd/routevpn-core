@@ -84,3 +84,82 @@ credential can do more than necessary.
   command, bad requests, first deploy, upgrade with backup, lock, rollback,
   pruning, and that the registry token is never written or printed. Not yet
   run from GitHub against a real host.
+
+## Amendment (2026-12-13): backups, the copy of the secrets, the gateway certificate
+
+A review of the host this ADR creates found that it backed nothing up on a
+schedule, that its secrets existed nowhere else, and that the gateway
+certificate ended after 90 days with nothing to renew it. Points 3 and 5 of
+the decision are extended:
+
+- **Bootstrap schedules the backups.** It installs the units of
+  `deployments/systemd` unchanged, gives each job a drop-in that runs it in
+  `/opt/routevpn/current`, writes `/etc/routevpn/backup.env` with the Compose
+  arguments the deploy uses (`.env` and `state/images.env`), and enables
+  each timer in the run that installs its unit file. A later run changes no
+  timer, so one the operator turned off (the pruning one, to keep older base
+  backups) stays off; it prints each timer's state and the command for those
+  that are not enabled. The backup and restore scripts enter the release
+  with `cd -P`, so Compose sees the project directory the deploy used and a
+  restore starts `migrate` and the stack with the deployed images. Rejected:
+  a project directory through the `current` link (Compose would then take
+  PostgreSQL and Nginx as changed and make them again), and units changed
+  to run as the deploy user (they are installed as they are and run as
+  root; the off-host credentials are root's).
+- **Root runs what the deploy user owns.** On a manual checkout the scripts
+  that root's units and an operator's `sudo` run are root's. On this host
+  they are not: the timers run the release's scripts from
+  `/opt/routevpn/current`, whose content comes from the CI bundle and whose
+  directories belong to the deploy user; root's Compose reads
+  `state/images.env`, which the deploy command writes; the gateway
+  certificate renewal (`--renew-gateway-cert`) takes the Core image from
+  that file and mounts the issuing CA directory into it; `backup.sh` as root
+  writes into the deploy user's dump directory; and the procedures tell
+  operators to run release scripts with `sudo`. While the deploy user is in
+  the `docker` group this gives it nothing it does not already have (that
+  group is root on the host). It must be narrowed together with any
+  narrowing of Docker access, or the deploy user keeps a way to root.
+  Not done, and needed then: root-owned copies of the job scripts (as the
+  bootstrap already makes for `/usr/local/bin/routevpn-deploy`), a
+  root-owned directory for the scheduled dumps, and a check that the image
+  the renewal runs is `IMAGE_REPO@sha256:...`.
+- **"Secrets stay on the host" becomes: they leave it only as an encrypted
+  copy that the operator makes** (`scripts/secrets-backup.sh`: a tar stream
+  into `age`, to a recipient whose private key is not on the host). CI still
+  never sees them. Without the copy, the loss of the host loses the TOTP key
+  and everything it seals (ADR-0031, ADR-0034, ADR-0035). Making the copy is
+  a manual step.
+- **The gateway certificate** is issued by bootstrap for 397 days, the
+  longest the admin CLI allows (its default stays 90), and
+  `bootstrap-server.sh --renew-gateway-cert` renews it in place, without a
+  restart. Renewing stays a manual step. The deploy command refuses to
+  deploy with an expired certificate, before it changes anything: nodegw
+  would not start, and the rollback would fail in the same way.
+- **Alerts.** Bootstrap writes who receives them (`ALERT_EMAIL_TO`) and,
+  when the relay has a user, Alertmanager's copy of its password. The
+  deploy command refuses to deploy when Alertmanager could not start for
+  lack of that copy, again before it changes anything: otherwise the deploy
+  would fail after the migration and roll back.
+- **A failed `migrate up` keeps its release directory.** Compose may have
+  made PostgreSQL again from it by then, and that container needs the
+  directory's configuration files.
+- `/etc/routevpn` stays mode 0755 and `/var/backups/routevpn` stays with the
+  deploy user: the deploy command reads the one and writes its dump to the
+  other. Nothing in the procedures changes them.
+
+What stays manual is said in bootstrap's closing list: off-host copies of
+the backups (a bucket and its credentials), the copy of the secrets, the
+renewal of the gateway certificate, the test of the alert delivery and the
+heartbeat. The deploy command warns at every deploy while there are no
+off-host copies, while no alert rule is evaluated or no alert has a
+receiver, and, from 30 days ahead, about the certificate.
+
+The Docker test (`make test-deploy`) also covers the installed units,
+drop-ins and `backup.env`, the modes above, the backup jobs' own commands
+and what a restore ends with (`migrate`, `up`, `admin audit-verify`) against
+the deployed stack, the renewal, the refusals (an expired certificate,
+Alertmanager without the relay's password) and a failed migration. Not
+covered: the timers under a real systemd, the delivery of an alert (`make
+test-alerting` covers that, without this host layout), and a restore on
+this layout
+([disaster-recovery.md](../../operations/disaster-recovery.md)).

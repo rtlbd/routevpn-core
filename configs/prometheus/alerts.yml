@@ -286,3 +286,29 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "No backups copied off the host in over 26 hours"
+
+  - name: routevpn-alerting
+    rules:
+      # Always firing, on purpose. Alertmanager sends it to the heartbeat
+      # receiver only (configs/alertmanager/entrypoint.sh): one request every
+      # five minutes to the URL in ${SECRETS_DIR}/alertmanager/heartbeat_url,
+      # a service that tells the operator when the requests stop, which they
+      # do when the host, Prometheus or Alertmanager stops. Without that
+      # file nobody receives it. configs/alertmanager/test-delivery.sh looks
+      # for it to see that Prometheus reaches Alertmanager.
+      - alert: RouteVPNHeartbeat
+        expr: vector(1)
+        labels: { severity: none }
+        annotations:
+          summary: "Heartbeat: Prometheus evaluates its rules and reaches Alertmanager"
+
+      # Alertmanager gave up on a notification. receiver_name is "operator"
+      # or "heartbeat" (configs/alertmanager/entrypoint.sh turns that label
+      # on), integration is "email" or "webhook". A channel cannot report
+      # its own failure: this reaches the operator only through a channel
+      # that still works (e-mail or webhook, when both are configured).
+      - alert: RouteVPNAlertNotificationsFailing
+        expr: sum by (receiver_name, integration) (increase(alertmanager_notifications_failed_total[15m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Alertmanager could not deliver notifications to its receiver {{ $labels.receiver_name }} by {{ $labels.integration }}; see its log"

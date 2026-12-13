@@ -499,6 +499,39 @@ func TestRetentionSettings(t *testing.T) {
 	}
 }
 
+// TestSessionRetentionCoversIdleTTL: the idle sweep reads handshakes from
+// vpn_sessions, so a session retention that is on and shorter than the idle
+// TTL is refused.
+func TestSessionRetentionCoversIdleTTL(t *testing.T) {
+	load := func(extra map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, nil), ComponentWorker)
+	}
+	for name, extra := range map[string]map[string]string{
+		"defaults":                  nil,
+		"retention off":             {"RETENTION_VPN_SESSIONS_DAYS": "0", "VPN_PEER_IDLE_TTL": "2160h"},
+		"equal":                     {"RETENTION_VPN_SESSIONS_DAYS": "30", "VPN_PEER_IDLE_TTL": "720h"},
+		"bootstrap TTL, default":    {"VPN_PEER_IDLE_TTL": "720h"},
+		"minimum retention, 7 days": {"RETENTION_VPN_SESSIONS_DAYS": "7", "VPN_PEER_IDLE_TTL": "168h"},
+	} {
+		if _, err := load(extra); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, extra := range map[string]map[string]string{
+		"7 days with 720h": {"RETENTION_VPN_SESSIONS_DAYS": "7", "VPN_PEER_IDLE_TTL": "720h"},
+		"one hour short":   {"RETENTION_VPN_SESSIONS_DAYS": "30", "VPN_PEER_IDLE_TTL": "721h"},
+	} {
+		_, err := load(extra)
+		if err == nil || !strings.Contains(err.Error(), "RETENTION_VPN_SESSIONS_DAYS") || !strings.Contains(err.Error(), "VPN_PEER_IDLE_TTL") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestValkeySentinelSettings(t *testing.T) {
 	load := func(extra map[string]string) (Config, error) {
 		env := baseEnv()

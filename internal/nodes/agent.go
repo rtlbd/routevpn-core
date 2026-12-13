@@ -655,7 +655,10 @@ func nextHealth(cur Health, curReason *string, okCount int, engine EngineStatus)
 	}
 }
 
-// Heartbeat records a heartbeat and updates the node's health.
+// Heartbeat records a heartbeat and updates the node's health. A heartbeat
+// that ends a time in which the node could not report handshakes for longer
+// than provisioning.MaxReportingGap also starts the idle clocks of the
+// node's peers again, in the same transaction (reporting.go).
 func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput) (*HeartbeatResult, error) {
 	row, err := in.validate()
 	if err != nil {
@@ -680,19 +683,51 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 	var changed, recovered bool
 	var newHealth Health
 	var newReason *string
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var cur Health
+	// What the heartbeat restarted (nothing, for nearly every heartbeat).
+	var restarted struct {
+		gap   time.Duration
+		cause string
+		peers int
+	}
+	// lockPeers makes the transaction lock the node's provisioning and
+	// active peers and restart their idle clocks before it locks the status
+	// row. Only a heartbeat that ends a long gap needs that, and that is
+	// known once the status row is read; see below.
+	lockPeers := false
+	record := func(tx pgx.Tx) error {
+		restarted.gap, restarted.cause, restarted.peers = 0, "", 0
+		// restartedNow is the number of clocks this run restarted before it
+		// locked the status row (second run only).
+		restartedNow := 0
+		if lockPeers {
+			clocks, err := provisioning.LockIdleClocks(ctx, tx, id.NodeID)
+			if err != nil {
+				return err
+			}
+			// Restart here, before the status row is locked: the update of
+			// up to MaxPeers rows (about a second at 20 000) then holds the
+			// peers only, not the status row, which the gateway's stream
+			// marker refresh and the node's other heartbeats need. It stays
+			// in this transaction, so the sweep sees the new clocks exactly
+			// when it sees the heartbeat that makes the node reporting.
+			if restartedNow, err = provisioning.RestartIdleClocks(ctx, tx, clocks); err != nil {
+				return err
+			}
+		}
+		var before reportingBefore
 		var curReason *string
 		var okCount int
 		if err := tx.QueryRow(ctx, `
-			SELECT s.health, s.health_reason, s.consecutive_ok, n.admin_state
+			SELECT s.health, s.health_reason, s.consecutive_ok, s.health_changed_at, s.last_heartbeat_at, n.admin_state
 			FROM vpn_node_status s JOIN vpn_nodes n ON n.id = s.node_id
-			WHERE s.node_id = $1 FOR UPDATE OF s`, id.NodeID).Scan(&cur, &curReason, &okCount, &res.AdminState); err != nil {
+			WHERE s.node_id = $1 FOR UPDATE OF s`, id.NodeID).Scan(&before.health, &curReason, &okCount,
+			&before.changedAt, &before.lastBeat, &res.AdminState); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
 			return err
 		}
+		cur := before.health
 		// Authenticate ran before this transaction. Re-check the certificate
 		// now that the status row is locked (a new statement sees changes
 		// committed meanwhile): a revocation or re-enrolment that won the
@@ -720,6 +755,25 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 		var count int
 		newHealth, newReason, count, recovered = nextHealth(cur, curReason, okCount, in.EngineStatus)
 		changed = newHealth != cur || !equalPtr(newReason, curReason)
+		// This heartbeat overwrites the record of how long the node could
+		// not report. If that was long, the idle clocks of its peers start
+		// again in the transaction that makes the node count as reporting,
+		// so the idle sweep never sees a reporting node with clocks from
+		// before the gap. The first run only decides; the second run has
+		// already restarted them above and decides again here.
+		//
+		// If the second run finds nothing due (another heartbeat of the
+		// node committed between the two runs), it has moved the clocks a
+		// second time anyway. That is harmless: the first run saw a gap
+		// longer than MaxReportingGap in a committed status row, the clocks
+		// only move forward (GREATEST), and that move is neither counted
+		// nor logged.
+		if gap, cause, due := idleClockRestart(before, res.ServerTime, newHealth, changed); due {
+			if !lockPeers {
+				return errPeerLocksNeeded
+			}
+			restarted.gap, restarted.cause, restarted.peers = gap, cause, restartedNow
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE vpn_node_status SET health = $2, health_reason = $3, consecutive_ok = $4, last_heartbeat_at = $5,
 			       agent_version = $6, capabilities = $7,
@@ -740,7 +794,23 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			})
 		}
 		return nil
-	})
+	}
+	// Two transactions hold peer rows and a node's status row: Decommission
+	// (peers in ID order, the node row, tokens and certificates, the status
+	// row) and the heartbeat that restarts idle clocks. Both take the peers
+	// first. A heartbeat holds the status row when it learns that it must
+	// restart, so it is rolled back and run once more in this order: the
+	// node's provisioning and active peers FOR NO KEY UPDATE in ID order,
+	// the update of their clocks, then the status row FOR UPDATE, the
+	// certificate re-check, the heartbeat sample (FOR KEY SHARE on the node
+	// row through its foreign key), the status update, engines and the
+	// reconcile job. The second run decides again under the status lock and
+	// never asks for a third.
+	err = pgx.BeginFunc(ctx, s.pool, record)
+	if errors.Is(err, errPeerLocksNeeded) {
+		lockPeers = true
+		err = pgx.BeginFunc(ctx, s.pool, record)
+	}
 	if err != nil {
 		var ae *AuthError
 		if errors.As(err, &ae) {
@@ -751,6 +821,12 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 	}
 	if changed {
 		s.recordTransition(ctx, id.NodeID, newHealth, newReason)
+	}
+	if restarted.peers > 0 {
+		s.events.WithLabelValues("idle_clocks_restarted").Inc()
+		s.log.InfoContext(ctx, "idle clocks restarted: the node could not report handshakes",
+			slog.String("node_id", id.NodeID.String()), slog.Duration("gap", restarted.gap),
+			slog.Int("peers", restarted.peers), slog.String("cause", restarted.cause))
 	}
 	res.Health = newHealth
 	res.RenewAfter = id.RenewAfter()

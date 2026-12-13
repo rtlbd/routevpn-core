@@ -1,7 +1,9 @@
 # RouteVPN off-host copy of the base backups and logical dumps
 # (docs/operations/backup-restore.md#off-host-copies).
-# Runs from the RouteVPN checkout in /opt/routevpn; to use another path,
-# add a drop-in (systemctl edit routevpn-offsite.service) with
+# Runs from the RouteVPN checkout in /opt/routevpn. On a host that CI deploys
+# to, scripts/bootstrap-server.sh installs this unit with a drop-in that sets
+# WorkingDirectory=/opt/routevpn/current (the running release). For another
+# path, add a drop-in (systemctl edit routevpn-offsite.service) with
 # [Service] WorkingDirectory=<path>. The settings come from
 # /etc/routevpn/backup.env (BACKUP_AGE_RECIPIENT, COMPOSE_FILES, ...) and
 # /etc/routevpn/offsite.env (OFFSITE_S3_*).

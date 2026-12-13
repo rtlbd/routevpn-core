@@ -44,10 +44,31 @@ row is open per peer (partial unique index).
   `last_seen_at`. That update runs in its own transaction after the session
   transaction, in device-ID order, so no peer lock is held while device
   rows are locked.
-- **Revocation race.** Reported peers are locked `FOR SHARE` in ID order. A
-  concurrent revocation either commits first, and the handshake is ignored,
-  or waits until the session exists and then closes it. A handshake can
-  never open a session for a peer that was just revoked.
+- **Revocation race.** Reported peers are locked `FOR SHARE` in ID order,
+  each after its user and its device (`FOR KEY SHARE`): the order user,
+  device, peer that a connect uses. Without that, opening a session locked
+  the device after the peer, through the session row's foreign key, and
+  could deadlock with a connect of the same device. A concurrent revocation
+  either commits first, and the handshake is ignored, or waits until the
+  session exists and then closes it. A handshake can never open a session
+  for a peer that was just revoked.
+- **Cost of a report (known, not yet addressed).** Locking each reported
+  peer after its user and device takes six statements per reported peer
+  instead of three, and `FOR KEY SHARE` on the user and the device is taken
+  for every reported peer (before, only when a session opened) and held
+  for the rest of the batch.
+  - A full report of 1000 peers took 2.6 to 3.1 s, against 1.6 to 1.9 s
+    with the earlier order (measured in the architecture review of
+    2026-12-13 on the local test database, not on production hardware).
+  - The gateway's receive loop for a stream (`internal/app/nodegw/stream.go`)
+    handles one message at a time, so command results of that node wait
+    behind handshake batches. About seven full batches in a row reach the
+    20 s command timeout (`provisioning.CommandTimeout`); the command then
+    fails as timed out and its job retries.
+  - Follow-up: lock per class per batch instead of per peer: the batch's
+    users in ID order, then its devices in ID order, then its peers. That
+    keeps the order user, device, peer and takes the parent locks with
+    one statement per class and batch instead of two per peer.
 
 ## API
 

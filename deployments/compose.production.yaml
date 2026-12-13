@@ -16,6 +16,14 @@
 # ROUTEVPN_WEB_IMAGE (the edge: nginx with the dashboard) rather than built on
 # the production host.
 
+# A real SMTP relay is required; the worker refuses TLS mode "none" in
+# production. Alertmanager sends the alerts through the same relay.
+x-smtp-production: &smtp-production
+  SMTP_HOST: ${SMTP_HOST:?set SMTP_HOST to your SMTP relay}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_TLS_MODE: ${SMTP_TLS_MODE:-starttls}
+  SMTP_FROM: ${SMTP_FROM:?set SMTP_FROM, e.g. "RouteVPN <no-reply@example.com>"}
+
 services:
   postgres:
     ports: !reset []
@@ -46,12 +54,8 @@ services:
 
   worker:
     environment:
+      <<: *smtp-production
       APP_ENV: production
-      # A real SMTP relay is required; TLS mode "none" is refused in production.
-      SMTP_HOST: ${SMTP_HOST:?set SMTP_HOST to your SMTP relay}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-starttls}
-      SMTP_FROM: ${SMTP_FROM:?set SMTP_FROM, e.g. "RouteVPN <no-reply@example.com>"}
       AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:?set AUTH_EMAIL_LINK_BASE_URL to the https URL of the client app}
     deploy:
       resources:
@@ -105,6 +109,17 @@ services:
   prometheus:
     ports: !reset []
 
+  alertmanager:
+    environment:
+      <<: *smtp-production
+      # Who receives the alerts. A .env without this line is refused, so that
+      # no host runs by oversight with alerts that reach nobody. An empty
+      # value means no e-mail: then put a webhook in
+      # ${SECRETS_DIR}/alertmanager/webhook_url.
+      ALERT_EMAIL_TO: ${ALERT_EMAIL_TO?add ALERT_EMAIL_TO=you@example.com to .env (who receives the alerts; ALERT_EMAIL_TO= for no e-mail) and, when SMTP_USERNAME is set, the relay's password to SECRETS_DIR/alertmanager/smtp_password, see docs/operations/monitoring.md#alert-delivery}
+    # Reach it with `docker compose exec alertmanager amtool ...`.
+    ports: !reset []
+
   grafana:
     # Reach Grafana through an SSH tunnel or a separately secured proxy.
     ports: !override
@@ -113,9 +128,14 @@ services:
 networks:
   # No direct egress for the data tier. The API reaches the outside only via
   # the edge network, the worker via the egress network (SMTP, and the nodes'
-  # VPN ports for the connection probe, ADR-0030) and the node
+  # VPN ports for the connection probe, ADR-0030), Alertmanager via its own
+  # alert-egress network (SMTP, webhooks) and the node
   # gateway via the agents network (its published gRPC port).
   backend:
+    internal: true
+  # Prometheus hands the alerts to Alertmanager here; nothing else is on it,
+  # and it leads nowhere else.
+  alerting:
     internal: true
   # A fixed subnet, so the API can trust exactly it for X-Forwarded-For.
   # Only Nginx and the API are on it. Change EDGE_SUBNET if it overlaps a

@@ -25,7 +25,8 @@ Phases 1–8 are implemented; production readiness is **not** claimed
   v4, TanStack Router + Query, Radix, openapi-fetch/openapi-typescript,
   react-hook-form + zod, i18next (en, bn), Recharts, Vitest, Playwright.
 - **Edge/ops:** Nginx (TLS, CSP, rate limits, serves the SPA), Docker Compose
-  (base, production, HA overlays), Prometheus + Grafana, Mailpit (dev).
+  (base, production, HA overlays), Prometheus + Alertmanager + Grafana,
+  Mailpit (dev).
 - **CI:** GitHub Actions on GitHub-hosted runners (`ubuntu-latest`; the
   `RUNS_ON` variables can select others), one workflow per check
   (`.github/workflows/`).

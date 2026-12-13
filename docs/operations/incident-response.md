@@ -4,12 +4,36 @@ The first hour of an incident, for operators. Per-alert first steps:
 [monitoring.md](monitoring.md#alerts-and-first-response). Recovery from data
 loss: [disaster-recovery.md](disaster-recovery.md).
 
+## How an incident reaches you
+
+Alertmanager sends every alert to the operator: by e-mail to
+`ALERT_EMAIL_TO` and, when that file exists, to the webhook in
+`secrets/alertmanager/webhook_url`
+([monitoring.md](monitoring.md#alert-delivery)). An alert with severity
+`critical` is repeated every hour while it fires, the others every 12 hours.
+
+**Nothing pages anyone.** The stack has no on-call rota, no acknowledgement
+and no escalation: a mail that arrives at night waits until someone reads
+it. Whoever must be woken for a `critical` alert has to arrange that
+outside the stack: a paging service behind the webhook, or a phone that
+rings for these mails.
+
+Not every incident raises an alert. A compromise, a site that cannot be
+reached from outside, a full disk and a dead host are noticed through
+customers, a provider or a look at the host
+([what is not measured](monitoring.md#what-is-not-measured)); a host or a
+monitoring stack that is down is reported only by an external heartbeat
+check, when one is set up ([monitoring.md](monitoring.md#heartbeat)).
+
 ## Severity
+
+The level is the operator's decision, not a label of the alert: a
+`critical` alert says "act now" and is SEV1 or SEV2 here.
 
 | Level | Examples | Response |
 |---|---|---|
-| **SEV1** | Data breach or suspected compromise; audit chain broken (`RouteVPNAuditChainBroken`); all customers unable to connect; database lost | Page on-call immediately; incident lead; status updates every 30 minutes |
-| **SEV2** | One region down; payments held for review in bulk; notification delivery failing; API 5xx above 5 % | On-call within 30 minutes |
+| **SEV1** | Data breach or suspected compromise; audit chain broken (`RouteVPNAuditChainBroken`); all customers unable to connect; database lost | Start at once, at any hour, whoever sees it first: that person is the incident lead until someone else takes over. Status updates every 30 minutes. |
+| **SEV2** | One region down; payments held for review in bulk; notification delivery failing; API 5xx above 5 % | Start within 30 minutes of seeing it. Most of these arrive as `warning` mails, which nobody is woken for. |
 | **SEV3** | A single node unhealthy; elevated latency; one dead-letter job kind | Next working day |
 
 ## Every incident
@@ -42,7 +66,11 @@ loss: [disaster-recovery.md](disaster-recovery.md).
        also have staff re-enrol 2FA, suspend the batches of unused cards,
        and have customers create a new configuration for their devices
        (rotation of the key alone does not change the device keys);
-     - SMTP credentials;
+     - SMTP credentials: the worker's `SMTP_PASSWORD` in `.env` **and**
+       Alertmanager's copy in `secrets/alertmanager/smtp_password`, then
+       [test the delivery](monitoring.md#testing-the-delivery);
+     - the URLs in `secrets/alertmanager/webhook_url` and `heartbeat_url`,
+       which carry tokens: get new ones from their services;
    - revoke sessions (`DELETE /api/v1/admin/users/{userID}/sessions` per
      account);
    - revoke affected node certificates
@@ -82,6 +110,12 @@ re-apply revocations made after the backup.
 
 ## Contacts and on-call
 
-Keep the rota, escalation contacts and provider support numbers (hosting,
-DNS, SMTP, payment provider) outside this repository, where operators can
-reach them during an outage.
+The stack knows one contact: the address in `ALERT_EMAIL_TO` (and the
+webhook). With more than one operator, make that a shared mailbox or a
+paging service that knows the rota; who is on call, and who is asked next
+when that person does not answer, is not something this repository
+provides. Keep the rota, escalation contacts and provider support numbers
+(hosting, DNS, SMTP, payment provider) outside this repository, where
+operators can reach them during an outage. The alerts come through the
+same SMTP relay as the customers' mail: when the relay is down, neither
+arrives (`RouteVPNAlertNotificationsFailing` then reaches a webhook only).
