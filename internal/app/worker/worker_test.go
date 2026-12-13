@@ -101,7 +101,8 @@ func TestRegisterHandlers(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(reg.Kinds(), ",")
-	want := "auth.send_account_exists_notice,auth.send_login_code,auth.send_password_reset,auth.send_verification_email,notifications.send,payments.process," +
+	want := "auth.send_account_exists_notice,auth.send_login_code,auth.send_password_removed_notice,auth.send_password_reset," +
+		"auth.send_verification_email,notifications.send,payments.process," +
 		"subscriptions.expire,vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers,vpn.sync_engine"
 	if got != want {
 		t.Fatalf("registered kinds = %s, want %s", got, want)

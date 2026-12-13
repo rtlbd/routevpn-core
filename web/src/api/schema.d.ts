@@ -184,8 +184,11 @@ export interface paths {
         /**
          * Confirm an e-mail address
          * @description Consumes the token from the verification e-mail; a
-         *     `pending_verification` account becomes `active`. Rate limit: 10 per
-         *     minute per client IP.
+         *     `pending_verification` account becomes `active`. It signs nobody
+         *     in and leaves the password and the open sessions as they are. The
+         *     code of the same e-mail stops working: a code is accepted only
+         *     while the address is not confirmed (see `verify-email/code`). Rate
+         *     limit: 10 per minute per client IP.
          */
         post: operations["verifyEmail"];
         delete?: never;
@@ -205,8 +208,11 @@ export interface paths {
         put?: never;
         /**
          * Send a new verification e-mail
-         * @description Invalidates the previous link. Does nothing for verified accounts.
-         *     Rate limit: 3 per hour per account.
+         * @description Invalidates the previous link and code. Does nothing for verified
+         *     accounts. The e-mail goes to the account's address, whoever is
+         *     signed in: confirming with its code makes the person who reads the
+         *     mailbox the account's owner (see `verify-email/code`). Rate limit:
+         *     3 per hour per account.
          */
         post: operations["resendVerification"];
         delete?: never;
@@ -283,10 +289,12 @@ export interface paths {
          *     address. If the address can sign in with a code, a 6-digit code
          *     (valid 10 minutes, single use, 5 attempts) is e-mailed; a new code
          *     replaces the previous one. An address without an account gets a
-         *     customer account when its code is verified. Accounts that hold any
-         *     permission or use two-factor authentication sign in with their
-         *     password and receive no code. Rate limits: 10 per hour per client
-         *     IP, 5 per hour per address.
+         *     customer account when its code is verified; an account whose
+         *     address was never confirmed then belongs to whoever verifies the
+         *     code (see `email-code/verify`). Accounts that hold any permission
+         *     or use two-factor authentication sign in with their password and
+         *     receive no code. Rate limits: 10 per hour per client IP, 5 per hour
+         *     per address.
          */
         post: operations["requestLoginCode"];
         delete?: never;
@@ -307,10 +315,21 @@ export interface paths {
         /**
          * Sign in with an e-mail code
          * @description Exchanges the address and its code for tokens. A new address gets a
-         *     customer account (verified by the code); an unverified account is
-         *     verified. Every code that cannot be used is `401
-         *     invalid_login_code`. Rate limits: 20 per minute per client IP, 10
-         *     failed codes per hour per address.
+         *     customer account (verified by the code). An account with a
+         *     confirmed address is signed in and keeps its password and its
+         *     other sessions.
+         *
+         *     An account whose address was **not confirmed yet** is confirmed
+         *     and, as with `verify-email/code` without a `password`, the caller
+         *     becomes its owner (ADR-0031, amendment of 2026-12-13): a password
+         *     set at registration is removed (a notice is e-mailed; a new one is
+         *     set with `forgot-password`), every session opened before ends, and
+         *     anything else set up before is removed. The code shows who reads
+         *     the mailbox, not who registered the account.
+         *
+         *     Every code that cannot be used is `401 invalid_login_code`. Rate
+         *     limits: 20 per minute per client IP, 10 failed codes per hour per
+         *     address.
          */
         post: operations["verifyLoginCode"];
         delete?: never;
@@ -355,13 +374,42 @@ export interface paths {
          * @description For the mobile app: confirms the address with the six-digit code
          *     from the verification e-mail (the same e-mail carries the link).
          *     A code is valid for 10 minutes, allows 5 attempts and works once;
-         *     a new e-mail replaces it. When the account may sign in with an
-         *     e-mail code (no role permissions, no two-factor authentication) the
-         *     answer is `200` with tokens; otherwise `204`, and the account signs
-         *     in with its password. Every code that cannot be used, and every
-         *     address without an e-mail account, is `401 invalid_login_code`.
-         *     Rate limits: 20 per minute per client IP, 10 failed codes per hour
-         *     per address (shared with the reset code).
+         *     a new e-mail replaces it.
+         *
+         *     A code shows that the caller can read the mailbox, and nothing
+         *     else: not who registered the account. So whoever confirms an
+         *     address with a code becomes the account's owner (ADR-0031,
+         *     amendment of 2026-12-13):
+         *
+         *     - the password becomes `password` when the request carries one,
+         *       and is **removed** when it does not: the account then has no
+         *       password until one is set with `forgot-password`. The address
+         *       is told by e-mail when a password was removed, and when it was
+         *       replaced by a different one (the e-mail of a password change);
+         *       sending the password the account already has sends nothing;
+         *     - every session opened before ends (access and refresh tokens);
+         *     - anything else set up before is removed: a two-factor setup,
+         *       sign-in challenges waiting for a second factor, and the link of
+         *       the verification e-mail.
+         *
+         *     A client that wants the user to keep the password typed at
+         *     registration sends it again as `password`. It is checked against
+         *     the password policy before the code: a rejected password is `422`,
+         *     uses none of the code's five attempts and leaves the code valid,
+         *     but counts towards the address's 10 requests an hour.
+         *
+         *     A code is accepted only while the address is not confirmed. Once
+         *     it is confirmed (by a code, by the link, or by a password reset)
+         *     the answer is the one for a wrong code, and a code that was still
+         *     valid stops working.
+         *
+         *     When the account may then sign in with an e-mail code (it holds no
+         *     role permissions) the answer is `200` with tokens; otherwise `204`,
+         *     and the account signs in with its password. Every code that cannot
+         *     be used, and every address without an e-mail account, is `401
+         *     invalid_login_code`. Rate limits: 20 per minute per client IP, and
+         *     10 requests per hour per address whatever their outcome (shared
+         *     with the reset code; a right code resets the count).
          */
         post: operations["verifyEmailCode"];
         delete?: never;
@@ -410,6 +458,12 @@ export interface paths {
          *     verification e-mail (link and code) to an account that is not
          *     verified yet; `reset_password` behaves exactly like
          *     `forgot-password`. The previous code and link stop working.
+         *
+         *     Anyone who knows an address can ask for its verification e-mail;
+         *     the code reaches only the mailbox. Whoever then confirms with that
+         *     code becomes the account's owner, whoever registered it (see
+         *     `verify-email/code`).
+         *
          *     Rate limits for `verify_email`: 10 per hour per client IP, 3 per 10
          *     minutes per address; `reset_password` uses the `forgot-password`
          *     limits.
@@ -6416,12 +6470,22 @@ export interface operations {
                     email: string;
                     /** @example 123456 */
                     code: string;
+                    /**
+                     * @description Optional. The account's password from now on; the
+                     *     policy of `Password` applies. When it is left out, the
+                     *     account's password is removed.
+                     */
+                    password?: string;
                 };
             };
         };
         responses: {
             200: components["responses"]["Tokens"];
-            /** @description Address confirmed; sign in with the password. */
+            /**
+             * @description Address confirmed, no tokens: the account holds role
+             *     permissions and signs in with its password (the one sent as
+             *     `password`; without it, set one with `forgot-password`).
+             */
             204: {
                 headers: {
                     [name: string]: unknown;

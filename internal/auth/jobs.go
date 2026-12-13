@@ -62,10 +62,11 @@ func NewMailer(pool *pgxpool.Pool, sender mail.Sender, linkBase string, log *slo
 // Register adds the e-mail job handlers to reg.
 func (m *Mailer) Register(reg *queue.Registry) error {
 	for kind, h := range map[string]queue.HandlerFunc{
-		KindSendVerificationEmail:   m.sendVerification,
-		KindSendResetEmail:          m.sendReset,
-		KindSendAccountExistsNotice: m.sendAccountExists,
-		KindSendLoginCode:           m.sendLoginCode,
+		KindSendVerificationEmail:     m.sendVerification,
+		KindSendResetEmail:            m.sendReset,
+		KindSendAccountExistsNotice:   m.sendAccountExists,
+		KindSendLoginCode:             m.sendLoginCode,
+		KindSendPasswordRemovedNotice: m.sendPasswordRemoved,
 	} {
 		if err := reg.Register(kind, h); err != nil {
 			return err
@@ -108,39 +109,82 @@ func (m *Mailer) send(ctx context.Context, msg mail.Message) error {
 	return err
 }
 
+// sendVerification makes a verification link and code and e-mails them. Both
+// are made under the users row lock, like every credential change
+// (claim.go): an account that was confirmed, suspended or deleted since the
+// job was queued gets neither, so a confirmation cannot be followed by a
+// new link or code for the same address.
+//
+// The two do different things, and the e-mail says so (verificationText): the
+// code makes its user the account's owner, the link confirms the address and
+// keeps the password of whoever registered it.
 func (m *Mailer) sendVerification(ctx context.Context, job *queue.Job) error {
 	var p userPayload
 	if err := job.DecodePayload(&p); err != nil {
-		return err
-	}
-	u, err := m.loadRecipient(ctx, p.UserID)
-	if err != nil || u == nil || u.EmailVerified() {
 		return err
 	}
 	plain, hash, err := NewOpaqueToken()
 	if err != nil {
 		return err
 	}
-	var code string
+	var to, code string
 	if err := pgx.BeginFunc(ctx, m.pool, func(tx pgx.Tx) error {
+		u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
+		if errors.Is(err, users.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !claimable(u) || !users.Mailable(u.Email) {
+			return nil
+		}
 		if err := m.repo.replaceVerificationToken(ctx, tx, u.ID, hash, verificationTTL); err != nil {
 			return err
 		}
-		code, err = newAccountCode(ctx, tx, u.ID, CodePurposeVerifyEmail)
-		return err
+		if code, err = newAccountCode(ctx, tx, u.ID, CodePurposeVerifyEmail); err != nil {
+			return err
+		}
+		to = u.Email
+		return nil
 	}); err != nil {
 		return err
 	}
+	if to == "" {
+		return nil // nothing to confirm any more
+	}
 	return m.send(ctx, mail.Message{
-		To:      u.Email,
+		To:      to,
 		Subject: "Confirm your RouteVPN e-mail address",
-		Text: "Confirm your e-mail address by opening this link:\n\n" +
-			m.link("/verify-email", plain) + "\n\n" +
-			fmt.Sprintf("The link expires in %s and can be used once.\n\n", humanDuration(verificationTTL)) +
-			"In the RouteVPN app, enter this code instead:\n\n    " + code + "\n\n" +
-			fmt.Sprintf("The code expires in %s and works once.\n\n", humanDuration(accountCodeTTL)) +
-			"If you did not create a RouteVPN account, ignore this message.\n",
+		Text:    m.verificationText(code, plain),
 	})
+}
+
+// verificationText is the body of the verification e-mail. The same e-mail
+// goes to whoever registered the address and to whoever reads its mailbox,
+// who need not be the same person (claim.go), and it is also what
+// resend-code sends when the app asks for a new code. So the code comes
+// first, and the link says whom it is for: it keeps the password of the
+// person who registered, which is right for that person and wrong for
+// everybody else.
+//
+// Each sentence describes what this package does. Check the text when one of
+// these changes: VerifyEmailCode and claim (the code), VerifyEmail (the
+// link), ResetPassword (where "Forgot password" leads), the two lifetimes.
+// The link stays on a line of its own: tests and the dashboard's end-to-end
+// tests read the token from it.
+func (m *Mailer) verificationText(code, token string) string {
+	return "Enter this code in the RouteVPN app to confirm your e-mail address:\n\n    " + code + "\n\n" +
+		fmt.Sprintf("The code expires in %s and works once.\n\n", humanDuration(accountCodeTTL)) +
+		"If you registered this account yourself, for example on the website, you can open this link instead:\n\n" +
+		m.link("/verify-email", token) + "\n\n" +
+		fmt.Sprintf("The link expires in %s and can be used once. ", humanDuration(verificationTTL)) +
+		"It keeps the password chosen by the person who registered the account.\n\n" +
+		"If you did not register this account yourself, do not open the link. " +
+		"Use the code above, or \"Forgot password\":\n\n" +
+		m.link("/forgot-password", "") + "\n\n" +
+		"With either, a password that someone else chose stops working, and you can set your own.\n\n" +
+		"If you do not want a RouteVPN account, ignore this message.\n"
 }
 
 func (m *Mailer) sendReset(ctx context.Context, job *queue.Job) error {
@@ -171,6 +215,11 @@ func (m *Mailer) sendReset(ctx context.Context, job *queue.Job) error {
 	}
 	var code string
 	if err := pgx.BeginFunc(ctx, m.pool, func(tx pgx.Tx) error {
+		// The users row first: the lock order of every transaction that
+		// writes an account's credentials (claim.go).
+		if _, err := users.GetByIDForUpdate(ctx, tx, u.ID); err != nil {
+			return err
+		}
 		if err := m.repo.replaceResetToken(ctx, tx, u.ID, p.Purpose, hash, ttl); err != nil {
 			return err
 		}

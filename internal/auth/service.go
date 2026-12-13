@@ -258,6 +258,45 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 		s.loginFailed(ctx, norm, nil, "unknown_account")
 		return nil, ErrInvalidCredentials
 	}
+	return s.passwordLogin(ctx, norm, key, u, password)
+}
+
+// errCredentialsChanged reports that the hash a sign-in verified its password
+// against is no longer the account's, or that the account stopped being
+// usable, by the time the session was to be started.
+var errCredentialsChanged = errors.New("auth: credentials changed during sign-in")
+
+// passwordLogin signs in with password. u is the account as it was read,
+// without a lock; the password is checked against that snapshot, and the
+// session is started only if the account still has the hash that was checked
+// (completeLogin).
+//
+// A hash that changed in between is either a new credential (a claim, a
+// reset, a password change) or the same password hashed again by another
+// sign-in after the parameters changed. The password is therefore checked
+// once more against what is stored now, so that the second case signs in and
+// the first gets the answer for a wrong password.
+func (s *Service) passwordLogin(ctx context.Context, norm, key string, u *users.User, password string) (*LoginResult, error) {
+	res, err := s.tryPasswordLogin(ctx, norm, key, u, password)
+	if errors.Is(err, errCredentialsChanged) {
+		fresh, gerr := users.GetByID(ctx, s.pool, u.ID)
+		if gerr != nil {
+			return nil, gerr
+		}
+		res, err = s.tryPasswordLogin(ctx, norm, key, fresh, password)
+	}
+	if errors.Is(err, errCredentialsChanged) {
+		s.loginFailed(ctx, norm, u, "credentials_changed")
+		return nil, ErrInvalidCredentials
+	}
+	return res, err
+}
+
+// tryPasswordLogin checks password against the snapshot u and signs in. It
+// returns errCredentialsChanged, and records no failure, when the account's
+// hash was replaced after u was read. The count of failed attempts for the
+// address (key) is cleared only by a sign-in that completeLogin accepted.
+func (s *Service) tryPasswordLogin(ctx context.Context, norm, key string, u *users.User, password string) (*LoginResult, error) {
 	ok, rehash, verr := s.hasher.Verify(ctx, u.PasswordHash, password)
 	if verr != nil {
 		s.log.ErrorContext(ctx, "stored password hash is unusable", slog.String("user_id", u.ID.String()), slog.String("error", verr.Error()))
@@ -267,61 +306,147 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResu
 		return nil, ErrInvalidCredentials
 	}
 	if u.Status == users.StatusSuspended {
-		s.observe("login", "suspended")
-		_ = s.recordStandalone(ctx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.login_blocked"}.
-			Target("user", u.ID.String()).With("reason", "account_suspended"))
+		s.loginBlocked(ctx, u.ID)
 		return nil, ErrAccountSuspended
 	}
+	// A stronger hash of the same password (the parameters changed) is
+	// computed here, outside the transaction, and stored by completeLogin
+	// under the row lock.
+	var upgraded string
+	if rehash {
+		if h, err := s.hasher.Hash(ctx, password); err == nil {
+			upgraded = h
+		}
+	}
+	res, err := s.completeLogin(ctx, u.ID, u.PasswordHash, upgraded)
+	var rl *RateLimitError
+	switch {
+	case errors.Is(err, ErrAccountSuspended):
+		s.loginBlocked(ctx, u.ID)
+		return nil, err
+	case errors.As(err, &rl):
+		s.observe("login", "rate_limited")
+		return nil, err
+	case err != nil:
+		return nil, err
+	}
+	// Only now is the count of failed attempts cleared: the password is the
+	// account's, as the account is under the lock. A sign-in that
+	// completeLogin refused (the credential was replaced or the account
+	// suspended after u was read) is no success, although its password
+	// matched the snapshot.
 	if err := s.limiter.Reset(ctx, ruleLoginFailures, key); err != nil {
 		s.log.WarnContext(ctx, "could not reset login failure counter", slog.String("error", err.Error()))
 	}
-	if rehash {
-		if h, err := s.hasher.Hash(ctx, password); err == nil {
-			if err := users.SetPasswordHash(ctx, s.pool, u.ID, h); err != nil {
-				s.log.WarnContext(ctx, "password rehash failed", slog.String("error", err.Error()))
-			}
-		}
+	if res.MFARequired {
+		s.observe("login", "mfa_required")
+	} else {
+		s.observe("login", "succeeded")
 	}
+	return res, nil
+}
 
-	mfa, err := s.mfaEnabled(ctx, s.pool, u.ID)
+// completeLogin starts the session, or the second-factor challenge, of a
+// sign-in whose password was verified against verifiedHash. It does so under
+// the users row lock and only if the account still has that very hash and
+// may still sign in. A claim, a reset or a password change that committed
+// after the hash was read revoked the sessions that existed then; a session
+// started from the old password afterwards would outlive it.
+//
+// upgraded, when not empty, is a stronger hash of the same password. It
+// replaces verifiedHash under the same lock, so it can never overwrite a
+// credential that was set in the meantime.
+//
+// It returns errCredentialsChanged when the hash is not verifiedHash any
+// more or the account is gone, and ErrAccountSuspended when the account was
+// suspended in the meantime.
+func (s *Service) completeLogin(ctx context.Context, userID uuid.UUID, verifiedHash, upgraded string) (*LoginResult, error) {
+	// The limit on second-factor guesses lives in the limiter, which must
+	// not be called while a row lock is held. It is consulted for an account
+	// that has a second factor now; whether a challenge or a session is
+	// created is decided under the lock.
+	mfa, err := s.mfaEnabled(ctx, s.pool, userID)
 	if err != nil {
 		return nil, err
 	}
 	if mfa {
 		// No new challenge while the account's second-factor guesses are
 		// exhausted (the password was right, so this reveals nothing new).
-		d, err := s.limiter.Exceeded(ctx, ruleMFAFailuresUser, "user:"+u.ID.String())
+		d, err := s.limiter.Exceeded(ctx, ruleMFAFailuresUser, "user:"+userID.String())
 		if err != nil {
 			return nil, ErrUnavailable
 		}
 		if !d.Allowed {
-			s.observe("login", "rate_limited")
 			return nil, &RateLimitError{RetryAfter: d.RetryAfter}
 		}
-		plain, hash, err := NewOpaqueToken()
-		if err != nil {
-			return nil, err
-		}
-		ip, _ := reqctx.ClientIP(ctx)
-		if err := s.repo.createChallenge(ctx, s.pool, u.ID, hash, challengeTTL, reqctx.UserAgent(ctx), ip); err != nil {
-			return nil, err
-		}
-		s.observe("login", "mfa_required")
-		return &LoginResult{MFARequired: true, MFAToken: plain, MFAExpiresAt: s.now().Add(challengeTTL)}, nil
 	}
-	var pair *TokenPair
+	var (
+		res  *LoginResult
+		pair *TokenPair
+	)
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		pair, err = s.startSession(ctx, tx, u.ID, "password")
+		locked, err := users.GetByIDForUpdate(ctx, tx, userID)
+		if errors.Is(err, users.ErrNotFound) {
+			return errCredentialsChanged
+		}
+		if err != nil {
+			return err
+		}
+		if locked.PasswordHash != verifiedHash {
+			return errCredentialsChanged
+		}
+		switch locked.Status {
+		case users.StatusActive, users.StatusPendingVerification:
+		case users.StatusSuspended:
+			return ErrAccountSuspended
+		default:
+			return errCredentialsChanged
+		}
+		if upgraded != "" {
+			if err := users.SetPasswordHash(ctx, tx, userID, upgraded); err != nil {
+				return err
+			}
+		}
+		// Decided under the lock: enabling a second factor revokes the other
+		// sessions under the same lock, so no session can be started from
+		// the password alone after that.
+		enabled, err := s.mfaEnabled(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if enabled {
+			plain, hash, err := NewOpaqueToken()
+			if err != nil {
+				return err
+			}
+			ip, _ := reqctx.ClientIP(ctx)
+			if err := s.repo.createChallenge(ctx, tx, userID, hash, challengeTTL, reqctx.UserAgent(ctx), ip); err != nil {
+				return err
+			}
+			res = &LoginResult{MFARequired: true, MFAToken: plain, MFAExpiresAt: s.now().Add(challengeTTL)}
+			return nil
+		}
+		pair, err = s.startSession(ctx, tx, userID, "password")
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := s.issueAccess(pair, u.ID); err != nil {
+	if res != nil {
+		return res, nil
+	}
+	if err := s.issueAccess(pair, userID); err != nil {
 		return nil, err
 	}
-	s.observe("login", "succeeded")
 	return &LoginResult{Tokens: pair}, nil
+}
+
+// loginBlocked records a sign-in with the right password to a suspended
+// account.
+func (s *Service) loginBlocked(ctx context.Context, userID uuid.UUID) {
+	s.observe("login", "suspended")
+	_ = s.recordStandalone(ctx, audit.Event{ActorType: audit.ActorAnonymous, Action: "auth.login_blocked"}.
+		Target("user", userID.String()).With("reason", "account_suspended"))
 }
 
 // loginFailed records a failed attempt. It was already counted against the
@@ -447,6 +572,19 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string) (*TokenP
 	var userID uuid.UUID
 	var outcome error
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The users row first, then the challenge (the lock order of
+		// claim.go). A claim, a reset or a password change deletes the
+		// account's challenges under that lock: the password this challenge
+		// stands for is not the account's any more, and a challenge that is
+		// gone is an invalid one.
+		u, err := users.GetByIDForUpdate(ctx, tx, owner)
+		if errors.Is(err, users.ErrNotFound) {
+			outcome = ErrInvalidMFAToken
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		c, err := s.repo.lockChallenge(ctx, tx, hash)
 		if err != nil {
 			return err
@@ -454,10 +592,6 @@ func (s *Service) VerifyMFA(ctx context.Context, mfaToken, code string) (*TokenP
 		if c == nil || !c.Valid || c.UserID != owner {
 			outcome = ErrInvalidMFAToken
 			return nil
-		}
-		u, err := users.GetByIDForUpdate(ctx, tx, c.UserID)
-		if err != nil {
-			return err
 		}
 		if u.Status == users.StatusSuspended || u.Status == users.StatusDeleted {
 			outcome = ErrInvalidMFAToken
@@ -680,7 +814,11 @@ func (s *Service) Logout(ctx context.Context, p *authctx.Principal) error {
 	})
 }
 
-// VerifyEmail consumes an e-mail verification token.
+// VerifyEmail consumes an e-mail verification token (the link). It confirms
+// the address and nothing else: nobody is signed in, and the password and
+// the sessions stay as they are (ADR-0031, amendment of 2026-12-13, says
+// why the link does not claim the account as a code does). The code that
+// came with the link stops working.
 func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 	if err := s.hit(ctx, ruleTokenIP, ipKey(ctx)); err != nil {
 		return err
@@ -689,13 +827,29 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 	if err != nil {
 		return ErrInvalidToken
 	}
+	// Read first, so that the transaction can take the users row before the
+	// token (the lock order of claim.go).
+	uid, ok, err := s.repo.peekVerificationToken(ctx, s.pool, hash)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInvalidToken
+	}
 	var outcome error
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		uid, ok, err := s.repo.consumeVerificationToken(ctx, tx, hash)
+		if _, err := users.GetByIDForUpdate(ctx, tx, uid); err != nil {
+			if errors.Is(err, users.ErrNotFound) {
+				outcome = ErrInvalidToken
+				return nil
+			}
+			return err
+		}
+		got, ok, err := s.repo.consumeVerificationToken(ctx, tx, hash)
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if !ok || got != uid {
 			outcome = ErrInvalidToken
 			return nil
 		}
@@ -704,6 +858,11 @@ func (s *Service) VerifyEmail(ctx context.Context, token string) error {
 				outcome = ErrInvalidToken
 				return nil
 			}
+			return err
+		}
+		// The code of the same e-mail has nothing left to confirm. Left
+		// live, it would sign in whoever reads the mailbox afterwards.
+		if _, err := consumeAccountCodes(ctx, tx, uid, CodePurposeVerifyEmail); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(uid, "auth.email_verified").Target("user", uid.String()))
@@ -797,6 +956,11 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 	}
 	var outcome error
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The users row first, then the token (the lock order of claim.go).
+		locked, err := users.GetByIDForUpdate(ctx, tx, uid)
+		if err != nil {
+			return err
+		}
 		got, purpose, ok, err := s.repo.consumeResetToken(ctx, tx, hash)
 		if err != nil {
 			return err
@@ -804,10 +968,6 @@ func (s *Service) ResetPassword(ctx context.Context, token, newPassword string) 
 		if !ok || got != uid {
 			outcome = ErrInvalidToken
 			return nil
-		}
-		locked, err := users.GetByIDForUpdate(ctx, tx, uid)
-		if err != nil {
-			return err
 		}
 		if locked.Status != users.StatusActive && locked.Status != users.StatusPendingVerification {
 			outcome = ErrInvalidToken
@@ -845,6 +1005,11 @@ func (s *Service) applyPasswordReset(ctx context.Context, tx pgx.Tx, locked *use
 			return err
 		}
 	}
+	// A sign-in that passed the old password and waits for its second
+	// factor must not be completed after the reset.
+	if err := s.repo.deleteChallenges(ctx, tx, uid); err != nil {
+		return err
+	}
 	if err := users.MarkEmailVerified(ctx, tx, uid); err != nil {
 		return err
 	}
@@ -868,11 +1033,10 @@ func (s *Service) ChangePassword(ctx context.Context, p *authctx.Principal, curr
 	if err := s.hit(ctx, rulePasswordUser, "user:"+p.UserID.String()); err != nil {
 		return err
 	}
-	if err := s.checkPassword(ctx, p, current); err != nil {
+	verified, err := s.verifyPassword(ctx, p, current)
+	if err != nil {
 		if errors.Is(err, ErrInvalidCredentials) {
-			if aerr := s.recordStandalone(ctx, audit.User(p.UserID, "auth.password_change_failed").Target("user", p.UserID.String())); aerr != nil {
-				s.log.ErrorContext(ctx, "audit of failed password change failed", slog.String("error", aerr.Error()))
-			}
+			s.passwordChangeFailed(ctx, p, "wrong_password")
 		}
 		return err
 	}
@@ -886,11 +1050,39 @@ func (s *Service) ChangePassword(ctx context.Context, p *authctx.Principal, curr
 	if err != nil {
 		return err
 	}
+	err = s.applyPasswordChange(ctx, p, verified, hash)
+	if errors.Is(err, ErrInvalidCredentials) {
+		s.passwordChangeFailed(ctx, p, "credentials_changed")
+	}
+	return err
+}
+
+// applyPasswordChange stores newHash as the caller's password and signs out
+// the other sessions. verifiedHash is the stored hash the current password
+// was checked against, before the transaction. Under the users row lock the
+// caller's session must still be active (else ErrInvalidAccessToken) and the
+// account must still have verifiedHash (else ErrInvalidCredentials): after a
+// claim or a reset by someone else, a request that was authenticated just
+// before must not put the old holder's password back and sign the new owner
+// out.
+func (s *Service) applyPasswordChange(ctx context.Context, p *authctx.Principal, verifiedHash, newHash string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+		locked, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
+		if err != nil {
 			return err
 		}
-		if err := users.SetPasswordHash(ctx, tx, p.UserID, hash); err != nil {
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
+			return err
+		}
+		if locked.PasswordHash != verifiedHash {
+			return ErrInvalidCredentials
+		}
+		if err := users.SetPasswordHash(ctx, tx, p.UserID, newHash); err != nil {
+			return err
+		}
+		// A sign-in that passed the old password and waits for its second
+		// factor must not be completed after the change.
+		if err := s.repo.deleteChallenges(ctx, tx, p.UserID); err != nil {
 			return err
 		}
 		n, err := s.repo.RevokeOtherSessions(ctx, tx, p.UserID, p.SessionID, ReasonPasswordChanged)
@@ -903,6 +1095,33 @@ func (s *Service) ChangePassword(ctx context.Context, p *authctx.Principal, curr
 		return audit.Record(ctx, tx, audit.User(p.UserID, "auth.password_changed").Target("user", p.UserID.String()).
 			With("sessions_revoked", n))
 	})
+}
+
+// requireLiveSession returns ErrInvalidAccessToken when the caller's session
+// ended after the request was authenticated. Every operation in which a
+// signed-in caller writes the account's credentials (password, second
+// factor, the account itself) calls it under the users row lock. A claim or
+// a reset by someone else revokes the sessions under that lock, so a request
+// that was authenticated just before cannot write afterwards.
+func (s *Service) requireLiveSession(ctx context.Context, tx pgx.Tx, p *authctx.Principal) error {
+	active, err := s.repo.sessionActive(ctx, tx, p.UserID, p.SessionID)
+	if err != nil {
+		return err
+	}
+	if !active {
+		return ErrInvalidAccessToken
+	}
+	return nil
+}
+
+// passwordChangeFailed records a refused password change: the current
+// password was wrong, or it stopped being the account's password while the
+// request was running.
+func (s *Service) passwordChangeFailed(ctx context.Context, p *authctx.Principal, reason string) {
+	e := audit.User(p.UserID, "auth.password_change_failed").Target("user", p.UserID.String()).With("reason", reason)
+	if err := s.recordStandalone(ctx, e); err != nil {
+		s.log.ErrorContext(ctx, "audit of failed password change failed", slog.String("error", err.Error()))
+	}
 }
 
 // ListOwnSessions returns the caller's active sessions.
@@ -1026,6 +1245,16 @@ func (s *Service) DeleteOwnAccount(ctx context.Context, p *authctx.Principal, pa
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The users row first (the lock order of claim.go). A request that
+		// was authenticated just before the account was claimed or reset by
+		// someone else must not delete it for its new owner: the caller's
+		// session has to be active still.
+		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
+			return err
+		}
 		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
 		if err != nil {
 			return err

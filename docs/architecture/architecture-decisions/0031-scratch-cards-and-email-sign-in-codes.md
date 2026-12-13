@@ -1,6 +1,6 @@
 # ADR-0031: Scratch cards bound to one device, and e-mail sign-in codes
 
-- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager) and by the amendment of 2026-12-12 below (the mobile app)
+- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager), by the amendment of 2026-12-12 below (the mobile app) and by the amendment of 2026-12-13 below (a code makes its user the owner of an unconfirmed account)
 - **Date:** 2026-12-11
 
 ## Context
@@ -191,3 +191,176 @@ The product owner approved these changes:
 Not changed: refresh tokens are not bound to a device (a later change),
 and the app removes a device's peer by deleting the device before it signs
 out.
+
+## Amendment (2026-12-13): a code makes its user the owner of an unconfirmed account
+
+Audit finding SEC-1. Registration stores the caller's password on a
+`pending_verification` account, and anyone can register any address. The
+sign-in code (2026-12-11) and the verification code (2026-12-12) confirmed
+such an account and signed the caller in, but left the registrant's
+password and sessions in place. So A could register O's address with a
+password of A's choice; when O later installed the app, saw "exists, not
+verified", asked for a code and entered it, O was signed in to an account
+that A could still sign in to: A could read the configuration of O's
+devices (ADR-0034), use the subscription, change the password, delete the
+account, or enrol an authenticator and lock O out.
+
+### The rule
+
+A verification code proves control of the mailbox and nothing else.
+**Whoever confirms an address with a code becomes the account's owner: the
+password becomes the one sent with the code, or none; every earlier
+session ends; anything else set up before is removed.**
+
+1. `POST /api/v1/auth/verify-email/code` accepts an optional `password`
+   (the registration policy; checked before the code, so a rejected
+   password is `422`, uses none of the code's five attempts and leaves the
+   code valid; it still counts towards the address's ten requests an hour,
+   which every request to the code endpoints does). A right
+   code for an account that is not confirmed yet **claims** it: the
+   password hash becomes the hash of `password`, or the no-password
+   marker; every authenticator row (also a setup that was only started)
+   and every open second-factor challenge is deleted; every session is
+   revoked; the unused verification link is used up; the address is marked
+   verified; the event is audited (`auth.email_verified` with `method`,
+   `pw_set`, `had_pw`, `pw_replaced`, `sessions_revoked`). Then the caller is signed in
+   when the account may use sign-in codes, otherwise the answer is `204`.
+2. A code is accepted only while the address is not confirmed. For a
+   confirmed account the answer is the same `401 invalid_login_code`, and
+   a code that was still live is used up. Before, a verification code that
+   was still live signed in to a confirmed account.
+3. `POST /api/v1/auth/email-code/verify` claims an unconfirmed account the
+   same way, with no password. A new address and a confirmed account
+   behave as before.
+4. When a claim removes a password, the address is told by e-mail (job
+   `auth.send_password_removed_notice`, queued in the claim's
+   transaction): the registrant and the owner are usually the same person,
+   whose client did not send the password again. When a claim replaces a
+   password with a **different** one, the address gets the security
+   notice `password_changed` that a reset sends, in the claim's
+   transaction (no new job kind). The password counts as the same only if
+   it was verified, between the code check and the claim, against the
+   hash the account had, and the locked row still holds that hash;
+   anything else counts as different. `pw_replaced` in the audit event
+   records it.
+5. The link (`POST /api/v1/auth/verify-email`) is unchanged for its
+   caller, and now also ends the code of the same e-mail. The worker makes
+   the link and the code under the account's row lock and sends nothing to
+   an account that was confirmed in the meantime.
+6. A password sign-in and a change of credentials are atomic with each
+   other, for a claim and for a reset: the sign-in starts its session (or
+   its second-factor challenge) under the account's row lock and only if
+   the hash it verified is still stored; completing a second factor takes
+   the same lock first, and a claim, a reset and a password change delete
+   the open challenges; a password change, a self-deletion and the
+   two-factor operations require under that lock that the caller's session
+   is still active, and the password change also that the hash it checked
+   is still stored. Without this, a sign-in that had verified the old
+   password could start its session just after the claim had revoked the
+   others.
+
+No migration and no new error code. The request field is additive.
+
+### Rejected: remembering where the code came from
+
+The first design kept the password when the code was the one of the
+registration's own e-mail (an "origin" mark in the job payload or on the
+code) and removed it only for a code that somebody asked for later
+(`resend-code`). The security review rejected it: the mark describes the
+e-mail, not the person who enters the code. Every code is delivered to the
+mailbox. In the attack above the registration e-mail, with its code, goes
+to O; O enters exactly that code in the app; the mark would say
+"registration" and A's password would be kept. Nothing the Core can store
+at registration tells it later who is reading the mailbox. Only the
+request that carries the code can say which password its sender knows,
+which is what the optional `password` does.
+
+### Why the link is unchanged
+
+- The link signs nobody in. Opening it gives no session to anyone; it
+  tells the Core only that someone who reads the mailbox opened it.
+- The dashboard registers with a password, confirms with the link and
+  then signs in with that password. The link is often opened on another
+  device or in another browser, without a session, and its page has no
+  password to send. Removing the password there would make every web
+  registration end in "set a password again".
+- What remains is a known limitation
+  ([known-limitations.md](../../roadmap/known-limitations.md#identity-phase-2),
+  threat model T58 and A20): if O opens the link, the account is
+  confirmed and A still knows its password. Every verification e-mail for
+  the address carries the link, also the one `resend-code` sends when O
+  asks the app for a new code; the link's page confirms as soon as it
+  loads, so anything that opens it in a browser confirms. A can keep a
+  live "Confirm" e-mail in O's mailbox with `resend-verification`, and
+  anyone, without the mailbox, can make `verify-email/code` and
+  `reset-password/code` answer `429` for the address with ten requests an
+  hour, which pushes O towards the link. The link also confirms the
+  address of a suspended account that was never confirmed (unchanged;
+  after reactivation the account is active with A's password).
+- The e-mail therefore gives the code first and the link second. It says
+  that the link is for someone who registered the account themselves, for
+  example on the website, and keeps the password chosen by the person who
+  registered the account; that a reader who did not register it should not
+  open the link but use the code or "Forgot password" (it gives that
+  page), with which a password someone else chose stops working; and, last,
+  that someone who wants no account can ignore the message.
+- Not built: a link page that asks for the password (a match confirms,
+  anything else claims the account as a code does), a staff action that
+  removes an account's second factor, and an e-mail with the code only for
+  `resend-code` (it needs a new job kind, because job payloads are decoded
+  strictly).
+
+### What clients must do
+
+- **Web dashboard:** nothing. It registers, confirms with the link and
+  signs in with the password; it uses no codes.
+- **Android app:** it registers and then posts `verify-email/code {email,
+  code}`, and does not keep the password for the second step (v1.0.7 to
+  v1.1.0, the latest release on 2026-12-13). Until it sends `password`
+  with the code, **an account confirmed in the app has no password
+  afterwards**: the user is signed in by the code, gets the notice e-mail,
+  and later signs in with an e-mail code or sets a password with "Forgot
+  password". The follow-up in `routevpn-android`: keep the password typed
+  at registration for the code step and send it as `password`. Deploy
+  this change to a Core that the released app uses together with that app
+  update, or accept the notice e-mails until then.
+- No first-party client calls `auth/email-code` today.
+- Any client: after a `200` from either code endpoint, do not assume that
+  a password typed earlier still works.
+
+### Accounts confirmed by a code before this change
+
+They are not repaired in code: the Core cannot tell afterwards who chose
+the password. The exposure is short: the sign-in code is in the Core's
+releases since v0.1.1 (2026-12-11), the verification code is in no Core
+release yet (it is on `main` since 2026-12-12), and the Android app uses
+codes since its v1.0.7 (2026-12-12). The audit log names every such account. Events written before this change
+have `method` and no `pw_set`:
+
+```sql
+SELECT u.id, u.email, a.occurred_at, a.metadata->>'method' AS method
+FROM audit_logs a
+JOIN users u ON u.id::text = a.target_id
+WHERE a.action = 'auth.email_verified'
+  AND a.metadata->>'method' IN ('code', 'email_code')
+  AND NOT a.metadata ? 'pw_set'
+  AND u.password_hash <> '!'
+  AND u.status <> 'deleted'
+  AND NOT EXISTS (
+        SELECT 1 FROM audit_logs r
+        WHERE r.action = 'auth.password_reset_completed'
+          AND r.target_id = a.target_id AND r.id > a.id)
+ORDER BY a.occurred_at;
+```
+
+Each row is an account that was confirmed by a code while it had a
+password, and whose password has not been reset since (a reset replaces
+the password and ends every session). The query cannot tell whether the
+person who entered the code is the one who chose the password; usually it
+is. For those accounts an administrator ends the sessions (`DELETE
+/api/v1/admin/users/{userID}/sessions`) and the customer sets a new
+password with "Forgot password". A reset does not remove two-factor
+authentication from a confirmed account: if such an account has an
+authenticator that its owner did not set up, see accepted risk A20 in the
+threat model. `internal/auth` runs this query in a test
+(`TestADRQueryFindsAccountsConfirmedBeforeClaims`), so it stays valid.

@@ -54,6 +54,7 @@ sequenceDiagram
   C->>API: POST /api/v1/auth/login {email, password}
   API->>V: per-IP limit, per-address failure counter
   API->>DB: load account, verify Argon2id (dummy hash if unknown)
+  API->>DB: lock the account, require the verified hash is still stored
   alt no 2FA
     API->>DB: create session + refresh token, audit auth.login_succeeded
     API-->>C: 200 {mfa_required:false, tokens:{...}}
@@ -61,10 +62,18 @@ sequenceDiagram
     API->>DB: create MFA challenge (5 min, 5 attempts)
     API-->>C: 200 {mfa_required:true, mfa:{token, expires_at}}
     C->>API: POST /api/v1/auth/mfa/verify {mfa_token, code}
-    API->>DB: lock challenge, check TOTP (replay-safe) or recovery code, create session
+    API->>DB: lock account, then challenge, check TOTP (replay-safe) or recovery code, create session
     API-->>C: 200 {access_token, refresh_token, ...}
   end
 ```
+
+The session (or the challenge) is created under a lock on the account, and
+only if the password that was checked is still the account's password. A
+sign-in therefore cannot overlap a password reset, a password change or an
+e-mail code that claims the account: either its session existed before and
+was revoked, or it gets `401 invalid_credentials`. A challenge that was
+waiting for its second factor when the password changed is `400
+invalid_token`: sign in again.
 
 ## Refresh
 
@@ -113,6 +122,7 @@ expire):
 | `DELETE /profile/sessions/{id}` | that session |
 | password change | all except the current one |
 | password reset | all |
+| an **unconfirmed** address confirmed with an e-mail code (`auth/verify-email/code`, or `auth/email-code/verify`) | all that existed; the caller gets a new one (see below) |
 | 2FA enabled or disabled | all except the current one |
 | refresh token reuse | the affected session |
 | suspension or deletion by an administrator | all |
@@ -133,13 +143,63 @@ strings and should send `Referrer-Policy: no-referrer` on those pages.
 
 The verification and reset e-mails also carry a six-digit code (10
 minutes, 5 attempts, once), which the app sends instead of the token:
-`POST /api/v1/auth/verify-email/code {email, code}` (`200` with tokens for
-an account that may use sign-in codes, otherwise `204`), `POST
+`POST /api/v1/auth/verify-email/code {email, code, password?}` (`200` with
+tokens for an account that may use sign-in codes, otherwise `204`), `POST
 /api/v1/auth/reset-password/code {email, code, new_password}` (`204`), and
 `POST /api/v1/auth/resend-code {email, purpose}` for a new e-mail. Every
 unusable code is `401 invalid_login_code`. `POST /api/v1/auth/identify
 {email}` tells the app whether the address has an account
 ([auth module](../modules/auth.md#e-mail-codes)).
+
+### A code makes its user the account's owner
+
+Anyone can register any address with a password of their choice, and
+anyone can ask for a verification e-mail to be sent to an address. A code
+therefore shows one thing: the caller can read the mailbox. It does not
+show who registered the account
+([ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md),
+amendment of 2026-12-13). When a code confirms an address that was **not
+confirmed yet**:
+
+- the password becomes the `password` sent with the code
+  (`verify-email/code`), or is **removed** when none is sent (always with
+  `email-code/verify`);
+- every session opened before ends, with its access and refresh tokens;
+- a two-factor setup, sign-ins waiting for a second factor and the link of
+  the verification e-mail stop working;
+- if a password was removed, the address gets an e-mail that says so; if
+  a password was replaced by a different one, it gets the e-mail a
+  password change sends ("Your RouteVPN password was changed"). Sending
+  the password the account already has sends nothing.
+
+What a client does:
+
+- **To keep the password the user typed at registration, send it again**
+  as `password` with the code. It is checked against the password policy
+  before the code (`422 validation_failed`, field `password`). A rejected
+  password uses none of the code's five attempts and leaves the code
+  valid, but it counts towards the address's ten requests an hour to the
+  code endpoints (every request does; only a right code resets the
+  count). `password: null` is refused; leave the field out to set no
+  password.
+- Without `password` the account has no password afterwards: `auth/login`
+  answers `401 invalid_credentials` for any password. The user signs in
+  with `auth/email-code`, or sets a password with `auth/forgot-password`.
+- A verification code is accepted only while the address is not confirmed.
+  After that (confirmed by a code, by the link or by a password reset) it
+  is `401 invalid_login_code` even if it was the right code, and it is
+  used up. Ask for a sign-in code (`auth/email-code`) instead.
+- The **link** of the verification e-mail (`auth/verify-email`) confirms
+  the address and changes nothing else: no sign-in, same password, same
+  sessions. It ends the code of the same e-mail. The e-mail gives the code
+  first and says that the link is for someone who registered the account
+  themselves and keeps the password chosen by the person who registered
+  the account (a known
+  limitation:
+  [known-limitations.md](../roadmap/known-limitations.md#identity-phase-2)).
+- An account that already has a confirmed address is never changed by a
+  code: `email-code/verify` signs it in and keeps its password and its
+  other sessions.
 
 ## Administrative access
 

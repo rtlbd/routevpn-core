@@ -2,8 +2,11 @@
 
 # Devices
 
-The caller's devices and their public keys. The client generates its key
-pair; the private key never leaves the device and is never accepted.
+The caller's devices and their keys. A device either brings its own
+public key (its private key never reaches the Core) or sends none, and
+the Core generates the pair and keeps the private key sealed so the
+owner can read the configuration again (ADR-0034). A private key is
+never accepted from a client.
 
 Conventions, authentication and how to run the examples: [the reference index](README.md).
 

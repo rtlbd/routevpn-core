@@ -309,6 +309,33 @@ func (Repository) replaceVerificationToken(ctx context.Context, tx pgx.Tx, userI
 	return nil
 }
 
+// peekVerificationToken returns the user of a valid unused verification
+// token without consuming it, so that the caller can lock the account before
+// the token (the lock order of claim.go).
+func (Repository) peekVerificationToken(ctx context.Context, db database.DBTX, hash []byte) (uuid.UUID, bool, error) {
+	var userID uuid.UUID
+	err := db.QueryRow(ctx, `
+		SELECT user_id FROM email_verification_tokens
+		WHERE token_hash = $1 AND used_at IS NULL AND expires_at > now()`, hash).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, fmt.Errorf("auth: read verification token: %w", err)
+	}
+	return userID, true, nil
+}
+
+// consumeVerificationTokens ends every unused verification link of an
+// account (there is at most one).
+func (Repository) consumeVerificationTokens(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `UPDATE email_verification_tokens SET used_at = now()
+		WHERE user_id = $1 AND used_at IS NULL`, userID); err != nil {
+		return fmt.Errorf("auth: consume verification tokens: %w", err)
+	}
+	return nil
+}
+
 // consumeVerificationToken marks a valid token used and returns its user.
 func (Repository) consumeVerificationToken(ctx context.Context, tx pgx.Tx, hash []byte) (uuid.UUID, bool, error) {
 	var userID uuid.UUID
@@ -524,6 +551,28 @@ func (Repository) completeChallenge(ctx context.Context, tx pgx.Tx, id uuid.UUID
 		return fmt.Errorf("auth: complete mfa challenge: %w", err)
 	}
 	return nil
+}
+
+// deleteChallenges removes every second-factor challenge of an account. A
+// challenge stands for a password that was checked; when the password
+// changes, a challenge from before must not complete a sign-in. The caller
+// holds the users row lock, as VerifyMFA does before it reads a challenge.
+func (Repository) deleteChallenges(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM mfa_challenges WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("auth: delete mfa challenges: %w", err)
+	}
+	return nil
+}
+
+// sessionActive reports whether a session of the account can still be used.
+func (Repository) sessionActive(ctx context.Context, db database.DBTX, userID, sessionID uuid.UUID) (bool, error) {
+	var active bool
+	err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_sessions
+		WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now())`, sessionID, userID).Scan(&active)
+	if err != nil {
+		return false, fmt.Errorf("auth: check session: %w", err)
+	}
+	return active, nil
 }
 
 // Cleanup deletes expired single-use tokens and old sessions. Sessions are

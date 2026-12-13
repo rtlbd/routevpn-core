@@ -11,6 +11,7 @@ Use this for every pull request, and fully before each release. Items marked
 - [ ] SQL is parameterised. Dynamic identifiers use `pgx.Identifier`.
 - [ ] Input is validated (strict JSON decoding, field validation, limits)
 - [ ] Every new endpoint declares auth and permission requirements in OpenAPI and code, with a negative (forbidden) test
+- [ ] Code that confirms an e-mail address, signs in or writes credentials keeps the rules of `internal/auth/claim.go` (ADR-0031, amendment of 2026-12-13): proof of the mailbox (a code, a link) is not proof of who set the account up; the `users` row is locked first; and what was verified before the transaction (the password hash, the caller's session) is checked again under that lock
 - [ ] Errors returned to clients are `httpx.Error` values with safe messages
 - [ ] New background work is idempotent and uses the durable queue
 - [ ] New dependencies are justified, maintained and pinned. govulncheck is clean.
