@@ -445,8 +445,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   provision the application role. On a managed database without it, a DBA
   creates `routevpn_app` and the login role.
 - **No automated deployment.** The release workflow builds, scans, pushes
-  and attests images, but deploying is manual. Neither `release.yml` nor
-  `dast.yml` has run yet.
+  and attests images, but deploying is manual. `release.yml` has published
+  releases since v0.0.4; `dast.yml` runs daily (first run 2026-11-30).
 - Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
 - GitHub Actions are pinned to commit SHAs (Phase 7). Docker images in workflows and compose are pinned by tag, not digest.
 - **OpenAPI 3.2 features are not usable yet.** The contract is OpenAPI
@@ -536,5 +536,6 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - Real SMTP relays have not been tested; delivery was verified against
   Mailpit (plain SMTP) and the STARTTLS refusal path with a fake server.
 - **No external security review or penetration test.** Phase 7 ran an
-  internal review. The OWASP ZAP workflow has not run yet.
+  internal review. The OWASP ZAP baseline (`dast.yml`) runs daily; it is
+  passive and unauthenticated.
 - **Production readiness is not claimed.**

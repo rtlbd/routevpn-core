@@ -41,8 +41,8 @@ are open.
 - [ ] **Penetration test or external review.** Not done: it needs a third
   party. Phase 7 ran an independent **internal** white-box review
   ([security-testing.md](../testing/security-testing.md#phase-7-hardening))
-  and added a weekly OWASP ZAP baseline workflow (`dast.yml`), which has
-  not run yet.
+  and added an OWASP ZAP baseline workflow (`dast.yml`), which runs daily
+  (first run 2026-11-30).
 - [x] **Separate database roles.** A migration owner and an application
   role (no DDL, append-only tables INSERT/SELECT only). Refused in
   production otherwise

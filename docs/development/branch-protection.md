@@ -107,7 +107,7 @@ GitHub matches them exactly. All come from the GitHub Actions app
 - `Off-host backup round trip` (`backups.yml`) runs on pull requests only
   when backup files change. A required check that never starts blocks the
   merge for ever.
-- `dast.yml` (weekly) and `release.yml` (tags) do not run on pull requests.
+- `dast.yml` (daily) and `release.yml` (tags) do not run on pull requests.
 - `update-go_modules-graph` is GitHub's dependency graph, not a check.
 
 `End-to-end with the Agent` checks out `routevpn-agent` at `main`. A break

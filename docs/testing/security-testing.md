@@ -126,7 +126,7 @@
 | Staff roles on a password-only account | `admin` `TestAssignRolesGuards`; HTTP `TestAdminHTTPRequiresMFAAndPermissions` (`409` until 2FA is enabled) |
 | Backups altered or inconsistent | Drill: a tampered backup was refused; counts come from the dump's own snapshot ([backup-restore.md](../operations/backup-restore.md#testing)). The checksum detects corruption only; see the integrity note there. |
 | Supply chain | Actions pinned to commit SHAs; the release image is Trivy-gated with signed provenance and SBOM (`release.yml`, not run yet) |
-| Web vulnerabilities through the edge | `dast.yml`: OWASP ZAP API scan seeded with the OpenAPI document, weekly; high-risk alerts fail the run. **Not run yet** (ZAP's image cannot be pulled in the development environment). |
+| Web vulnerabilities through the edge | `dast.yml`: OWASP ZAP API scan seeded with the OpenAPI document, daily at 03:17 UTC and on demand; high-risk alerts fail the run. Runs in CI only (ZAP's image cannot be pulled in the development environment); first run 2026-11-30. |
 
 ### Internal review (Phase 7)
 
