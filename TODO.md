@@ -48,6 +48,7 @@ proposal হলে সেখানেও আপডেট করুন।
 - [x] Entitlement snapshot, মেয়াদ শেষ হওয়া, revocation outbox (ADR-0016)
 - [x] মেয়াদ শেষের ৭ দিন আর ১ দিন আগে রিমাইন্ডার ইমেইল
 - [x] Device: client নিজে key বানায়, private key সার্ভারে আসে না (ADR-0007)
+- [x] Device: Core key বানিয়ে এনক্রিপ্ট করে রাখে, QR/.conf যেকোনো সময় আবার দেখা যায় (ADR-0034)
 
 ### VPN control plane
 - [x] Node inventory, enrolment token, node PKI, mTLS gateway (ADR-0017)

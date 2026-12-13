@@ -18,7 +18,8 @@ when the test passes.
 ## Once per Core
 
 1. **Set `PUBLIC_URL`** in `.env` to the Core's public https URL, for
-   example `https://vpn.example.com`. The API and the worker both read it.
+   example `https://api.rtlbd.com`: behind Cloudflare that is the external
+   API's name, `API_HOST` (ADR-0036). The API and the worker both read it.
    The command downloads its script from there, and the worker's
    connection test fetches `PUBLIC_URL/healthz` through each new node.
 2. **Check the gateway address.** Agents dial `NODE_SETUP_GATEWAY`, by
@@ -68,7 +69,7 @@ nodes or clients use ([configuration.md](configuration.md#one-command-node-setup
 4. **Copy the command** and run it on the server as root:
 
    ```sh
-   curl -fsSL https://vpn.example.com/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_…
+   curl -fsSL https://api.rtlbd.com/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_…
    ```
 
    It works once, for one hour. If you lose it or it expires, open the

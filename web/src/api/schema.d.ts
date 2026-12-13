@@ -870,9 +870,16 @@ export interface paths {
         put?: never;
         /**
          * Register a device
-         * @description Registers a device with its **client-generated public key** (the
-         *     private key never leaves the device; a request containing a
-         *     `private_key` field is rejected). Requires an active subscription
+         * @description Registers a device in one of two ways (ADR-0034):
+         *
+         *     - **Without `public_key`:** the Core generates the key pair and keeps
+         *       the private key encrypted, so the complete configuration (QR code,
+         *       `.conf` file) can be shown again at any time with
+         *       `GET /api/v1/devices/{deviceID}/config` (`private_key_stored: true`).
+         *     - **With `public_key`:** a key the device generated itself; its
+         *       private key never reaches the Core.
+         *
+         *     A request containing a `private_key` field is rejected. Requires an active subscription
          *     (`403 subscription_required`) and enforces its device limit
          *     (`409 device_limit_reached`), also under concurrent requests. A public
          *     key can be registered only once, ever (`409 conflict`). Accepts
@@ -925,12 +932,47 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Replace the device's public key
-         * @description The previous key is revoked and its peers are queued for removal. No
-         *     active subscription is required. Keys are never reused (`409`).
-         *     Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+         * Replace the device's key
+         * @description Replaces the device's key with `public_key`, or, without it, with a
+         *     key pair the Core generates and keeps (ADR-0034). The previous key is
+         *     revoked (a private key the Core held for it is erased) and its peers
+         *     are queued for removal, so the old configuration stops working; call
+         *     `POST /api/v1/vpn/connect` again for a new connection. No active
+         *     subscription is required. Keys are never reused (`409`). Accepts
+         *     `Idempotency-Key`. Rate limit: 10 per hour per account.
          */
         post: operations["rotateDeviceKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{deviceID}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the device's complete configuration
+         * @description The device's AmneziaWG / wg-quick configuration file **with its
+         *     private key**, ready to import into the official AmneziaWG app or
+         *     render as a QR code. Available at any time while the device has an
+         *     active connection and the Core holds its key (`private_key_stored`,
+         *     ADR-0034): `409 config_unavailable` when the device is not connected
+         *     (or its connection is still provisioning) or holds its own key
+         *     (create a new configuration with `POST /api/v1/devices/{deviceID}/keys`
+         *     without `public_key`). Another user's device is `404`. Every
+         *     response is audited (`devices.config_viewed`) and is never cached
+         *     (`Cache-Control: no-store`).
+         */
+        get: operations["getDeviceConfig"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1949,6 +1991,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/vpn/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * VPN engine settings and the sync state of every engine
+         * @description Permission: `nodes:read`. The AmneziaWG settings the Core pushes to
+         *     every managed engine (ADR-0035), `null` until an administrator saves
+         *     the first set, and the state of every reported engine of every
+         *     enrolled node. An engine is managed when its Agent advertises
+         *     `engine_settings.v1`; others are `unmanaged` and keep the values
+         *     they report.
+         */
+        get: operations["adminGetVPNSettings"];
+        /**
+         * Save the VPN engine settings
+         * @description Permission: `nodes:write`. Saves the settings every managed engine
+         *     runs and queues a sync of every managed engine in the same
+         *     transaction. The parameters are validated like reported ones: a full
+         *     set `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`; `I1`–`I5` and the
+         *     AmneziaWG 3.1 fields optional.
+         *
+         *     **Every live connection on a managed engine whose values change
+         *     stops working** once its engine applies the settings, and each
+         *     affected customer is sent an e-mail asking them to download their
+         *     configuration again. So the request must state:
+         *     - `base_generation`: the generation it was edited from (`0` when no
+         *       settings exist yet);
+         *     - `confirm_affected_peers`: the number of affected connections, as
+         *       `POST /admin/vpn/settings/preview` reported it.
+         *
+         *     Either one out of date: `409`. Saving the same values again changes
+         *     nothing (no new generation, no e-mail). Audited as
+         *     `admin.vpn_settings_changed`.
+         */
+        put: operations["adminSaveVPNSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/vpn/settings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What saving these VPN engine settings would affect
+         * @description Permission: `nodes:read`. Validates the parameters and counts the
+         *     live connections and customers on managed engines whose values
+         *     would change. Writes nothing. Pass `affected_peers` as
+         *     `confirm_affected_peers` when saving.
+         */
+        post: operations["adminPreviewVPNSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/peers": {
         parameters: {
             query?: never;
@@ -2193,7 +2304,8 @@ export interface paths {
          * Activate a scratch card on this device
          * @description No account is needed (ADR-0031). The app sends the card number
          *     (exactly 12 digits, no separators) and its device, with the public
-         *     key it generated (the private key never leaves the device).
+         *     key it generated (the private key never leaves the device), or
+         *     without one to have the Core generate the key pair (ADR-0034).
          *
          *     - An unused card creates a card account (no e-mail, no password),
          *       starts one term of the card's plan **now**, registers the device
@@ -3674,7 +3786,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -3725,7 +3837,7 @@ export interface components {
          * @description Stable machine-readable error code. See docs/api/error-codes.md.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code";
+        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
         FieldError: {
             /** @example email */
             field: string;
@@ -4205,17 +4317,19 @@ export interface components {
          * @description The device's X25519 (WireGuard/AmneziaWG) **public** key: 32 bytes in
          *     standard base64 with padding, generated on the device. Low-order and
          *     non-canonical points are rejected, and a key can be registered only
-         *     once. Never send the private key.
+         *     once. Never send the private key. Leave it out to have the Core
+         *     generate the key pair (ADR-0034).
          * @example t2x9OKzjpoJ+n+tUtzK1d7dzXi1BBtnVV6gNDV5D9no=
          */
         PublicKey: string;
         /** @enum {string} */
         DevicePlatform: "android" | "ios" | "windows" | "macos" | "linux";
+        /** @description Without `public_key` the Core generates the device's key pair and keeps the private key (ADR-0034). */
         DeviceCreate: {
             name: string;
             platform: components["schemas"]["DevicePlatform"];
             app_version?: string;
-            public_key: components["schemas"]["PublicKey"];
+            public_key?: components["schemas"]["PublicKey"];
         };
         DevicePatch: {
             name?: string;
@@ -4235,6 +4349,11 @@ export interface components {
             key_id: string | null;
             /** Format: date-time */
             key_created_at: string | null;
+            /**
+             * @description The Core generated the current key and holds its private key, so `GET /api/v1/devices/{deviceID}/config` can show the complete configuration (ADR-0034). False for a key the device generated, and once revoked.
+             * @example true
+             */
+            private_key_stored: boolean;
             /**
              * Format: date-time
              * @description Not tracked yet (null until Phase 5 session telemetry).
@@ -4262,6 +4381,8 @@ export interface components {
             key_id: string | null;
             /** Format: date-time */
             key_created_at: string | null;
+            /** @description The Core holds the current key's private key (ADR-0034). Staff cannot read it. */
+            private_key_stored: boolean;
             /** Format: date-time */
             last_seen_at: string | null;
             /** Format: date-time */
@@ -4275,6 +4396,40 @@ export interface components {
             user_id: string;
             /** Format: uuid */
             revoked_by: string | null;
+        };
+        /** @description A device's complete configuration. It contains the device's private key; treat it like a password. */
+        DeviceConfig: {
+            /** Format: uuid */
+            device_id: string;
+            /**
+             * Format: uuid
+             * @description The active connection the configuration belongs to.
+             */
+            connection_id: string;
+            /**
+             * @description The AmneziaWG / wg-quick configuration file, with the PrivateKey line. Render it as a QR code or save it as a `.conf` file.
+             * @example [Interface]
+             *     PrivateKey = <the device private key, base64>
+             *     Address = 10.8.0.2/32, fd86:ea04:1115::2/128
+             *     DNS = 1.1.1.1, 1.0.0.1
+             *     MTU = 1280
+             *     Jc = 4
+             *     Jmin = 40
+             *     Jmax = 70
+             *     S1 = 52
+             *     S2 = 88
+             *     H1 = 1418453081
+             *     H2 = 2063118270
+             *     H3 = 947662530
+             *     H4 = 1730015821
+             *
+             *     [Peer]
+             *     PublicKey = gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=
+             *     Endpoint = sg-1.vpn.example.net:51820
+             *     AllowedIPs = 0.0.0.0/0, ::/0
+             *     PersistentKeepalive = 25
+             */
+            text: string;
         };
         DeviceEnvelope: {
             data: components["schemas"]["Device"];
@@ -4477,6 +4632,138 @@ export interface components {
              */
             command: string;
         };
+        EngineParam: {
+            /** @example Jc */
+            key: string;
+            /** @example 4 */
+            value: string;
+        };
+        /**
+         * @description AmneziaWG parameters as configuration-file keys and values (each key
+         *     once). Responses list them in configuration-file order and canonical
+         *     form: `S3`/`S4` of 0 and switches that are `off` are left out, as
+         *     engines report them.
+         * @example [
+         *       {
+         *         "key": "Jc",
+         *         "value": "4"
+         *       },
+         *       {
+         *         "key": "Jmin",
+         *         "value": "40"
+         *       },
+         *       {
+         *         "key": "Jmax",
+         *         "value": "70"
+         *       },
+         *       {
+         *         "key": "S1",
+         *         "value": "52"
+         *       },
+         *       {
+         *         "key": "S2",
+         *         "value": "88"
+         *       },
+         *       {
+         *         "key": "S3",
+         *         "value": "20"
+         *       },
+         *       {
+         *         "key": "S4",
+         *         "value": "12"
+         *       },
+         *       {
+         *         "key": "H1",
+         *         "value": "1418453081"
+         *       },
+         *       {
+         *         "key": "H2",
+         *         "value": "2063118270"
+         *       },
+         *       {
+         *         "key": "H3",
+         *         "value": "947662530"
+         *       },
+         *       {
+         *         "key": "H4",
+         *         "value": "1730015821"
+         *       }
+         *     ]
+         */
+        EngineParamList: components["schemas"]["EngineParam"][];
+        VPNSettings: {
+            params: components["schemas"]["EngineParamList"];
+            /**
+             * Format: int64
+             * @description Grows by one with every change.
+             * @example 3
+             */
+            generation: number;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: uuid
+             * @description The administrator who saved them; null once that account is deleted.
+             */
+            updated_by: string | null;
+        };
+        VPNEngineStatus: {
+            /** Format: uuid */
+            node_id: string;
+            /** @example sg-1 */
+            node_name: string;
+            /** @example default */
+            engine_id: string;
+            /**
+             * @description `unmanaged`: the Agent lacks `engine_settings.v1`. `adopting`: the
+             *     Core does not hold the server key yet. `key_mismatch`: the engine
+             *     runs another key and no settings exist to push. `pending`: being
+             *     brought in line. `failed`: as pending, after repeated errors.
+             *     `in_sync`: runs the Core's key and settings. Engines in
+             *     `key_mismatch`, `pending` or `failed` get no new connections.
+             * @enum {string}
+             */
+            state: "unmanaged" | "adopting" | "key_mismatch" | "pending" | "failed" | "in_sync";
+            /** @description The Agent advertises `engine_settings.v1`. */
+            managed: boolean;
+            /** @description The node's Agent stream is open. */
+            connected: boolean;
+            /**
+             * @description Where the Core's copy of the server key came from; null while none is held.
+             * @enum {string|null}
+             */
+            key_source: "adopted" | "generated" | null;
+            /**
+             * Format: int64
+             * @description The settings generation the Agent last confirmed.
+             */
+            applied_generation: number;
+            /** Format: date-time */
+            applied_at: string | null;
+            /** @description Failed or pending attempts since the last success. */
+            sync_attempts: number;
+            /** Format: date-time */
+            last_attempt_at: string | null;
+            /** @example ensure: the Agent answered UNAVAILABLE: inbound busy */
+            last_error: string | null;
+            live_peers: number;
+            params: components["schemas"]["EngineParamList"];
+        };
+        VPNSettingsOverview: {
+            settings: components["schemas"]["VPNSettings"] | null;
+            engines: components["schemas"]["VPNEngineStatus"][];
+        };
+        VPNSettingsImpact: {
+            params: components["schemas"]["EngineParamList"];
+            /** @description The parameters equal the saved settings; saving them changes nothing. */
+            unchanged: boolean;
+            /** @description Managed engines whose values would change. */
+            affected_engines: number;
+            /** @description Live connections on those engines. */
+            affected_peers: number;
+            /** @description Customers who would be e-mailed. */
+            affected_users: number;
+        };
         NodeEngine: {
             /** @description `default` for an Agent with one engine. */
             engine_id: string;
@@ -4497,7 +4784,8 @@ export interface components {
              */
             ipv6_subnet: string | null;
             /**
-             * @description Client-relevant engine parameters in configuration-file order.
+             * @description Client-relevant engine parameters in configuration-file order,
+             *     including the AmneziaWG 3.1 fields when the engine uses them.
              * @example [
              *       {
              *         "key": "Jc",
@@ -4600,7 +4888,7 @@ export interface components {
          * @enum {string}
          */
         PeerStatus: "provisioning" | "active" | "revoking" | "revoked" | "failed";
-        /** @description The tunnel configuration without the private key (the app adds the device's own key). */
+        /** @description The tunnel configuration without the private key (the app adds the device's own key). For a key the Core holds, `GET /api/v1/devices/{deviceID}/config` returns the complete file (ADR-0034). */
         ClientConfig: {
             /**
              * @description The interface addresses, comma-separated (IPv4 first, then IPv6 on a dual-stack server).
@@ -4617,7 +4905,12 @@ export interface components {
             /** @example 1280 */
             mtu: number;
             /**
-             * @description AmneziaWG obfuscation parameters of the server, in configuration-file order.
+             * @description AmneziaWG obfuscation parameters of the server, in configuration-file
+             *     order: Jc, Jmin, Jmax, S1-S4, H1-H4, I1-I5, then the AmneziaWG 3.1
+             *     fields the server uses (HeaderProtectionKey, ContentPaddingAddition,
+             *     RekeyAfterTime, RekeyTimeout, RejectAfterTime, KeepaliveTimeout,
+             *     MaxHandshakeAttempts, RandomTrailers and DisableCookies, the last two
+             *     only as "on"). Clients must use exactly these values.
              * @example [
              *       {
              *         "key": "Jc",
@@ -4926,6 +5219,18 @@ export interface components {
             };
             content: {
                 "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description The settings and the state of every engine. */
+        VPNSettingsOverview: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["VPNSettingsOverview"];
+                    meta?: components["schemas"]["Meta"];
+                };
             };
         };
         /** @description The request conflicts with the current state (`conflict`). */
@@ -6734,7 +7039,7 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    public_key: components["schemas"]["PublicKey"];
+                    public_key?: components["schemas"]["PublicKey"];
                 };
             };
         };
@@ -6748,6 +7053,43 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getDeviceConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The complete configuration. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["DeviceConfig"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            /** @description `config_unavailable`: the device has no active connection, or holds its own private key. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     adminListPlans: {
@@ -8080,6 +8422,85 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    adminGetVPNSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["VPNSettingsOverview"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminSaveVPNSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    params: components["schemas"]["EngineParamList"];
+                    /**
+                     * Format: int64
+                     * @example 3
+                     */
+                    base_generation: number;
+                    /** @example 120 */
+                    confirm_affected_peers: number;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["VPNSettingsOverview"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminPreviewVPNSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    params: components["schemas"]["EngineParamList"];
+                };
+            };
+        };
+        responses: {
+            /** @description The canonical parameters and what they would affect. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["VPNSettingsImpact"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     adminListPeers: {

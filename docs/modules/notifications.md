@@ -29,6 +29,7 @@
 | `mfa_enabled`, `mfa_disabled` | 2FA turned on or off |
 | `new_sign_in` | a session starts from a device or network the account has not used in 90 days (00026; [auth.md](auth.md#security-notices)) |
 | `refresh_token_reused` | a rotated refresh token is presented again and its session is revoked (00026) |
+| `vpn_configuration_changed` | an administrator saves new VPN engine settings and the customer has a live connection on a managed engine whose values change (00035, [engine-settings.md](engine-settings.md#saving-the-settings)); once per settings generation |
 
 ## Delivery
 

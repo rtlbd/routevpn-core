@@ -604,6 +604,8 @@ a regression test unless noted.
   fits one message.
 - **Only the AmneziaWG 1.x/2.x parameters are accepted.** The 3x-ui 3.1
   fields are rejected until a 3.1-capable official client is verified.
+  (Changed on 2026-12-12: the Core accepts them, see the ADR-0006
+  amendment.)
 - **A node needs its IP pool to equal the engine's reported subnet.** This
   was added after the gate showed 3x-ui silently rewriting addresses.
 - **Plan tiers are not used for node selection**: nodes have no tier.

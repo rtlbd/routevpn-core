@@ -276,6 +276,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadWorker(l, &c)
 		loadEmail(l, &c)
 		loadNodeProbe(l, &c)
+		loadTOTPKey(l, &c)
 	}
 	if component == ComponentNodeGateway {
 		loadValkey(l, &c)

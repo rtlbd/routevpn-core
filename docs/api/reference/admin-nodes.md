@@ -2,7 +2,7 @@
 
 # Admin: nodes
 
-The node fleet: adding, enrolling, engines and address pools, state changes, certificates, heartbeats, probes and decommissioning.
+The node fleet: adding, enrolling, engines and address pools, the VPN engine settings every managed engine runs, state changes, certificates, heartbeats, probes and decommissioning.
 
 Conventions, authentication and how to run the examples: [the reference index](README.md).
 
@@ -30,6 +30,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `PUT` | `/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | [Set an engine's tunnel address pool](#set-an-engines-tunnel-address-pool) |
 | `DELETE` | `/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | [Remove an engine's tunnel address pool](#remove-an-engines-tunnel-address-pool) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/reconcile` | [Reconcile a node now](#reconcile-a-node-now) |
+| `GET` | `/api/v1/admin/vpn/settings` | [VPN engine settings and the sync state of every engine](#vpn-engine-settings-and-the-sync-state-of-every-engine) |
+| `PUT` | `/api/v1/admin/vpn/settings` | [Save the VPN engine settings](#save-the-vpn-engine-settings) |
+| `POST` | `/api/v1/admin/vpn/settings/preview` | [What saving these VPN engine settings would affect](#what-saving-these-vpn-engine-settings-would-affect) |
 
 ## List VPN nodes
 
@@ -3428,5 +3431,567 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/r
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## VPN engine settings and the sync state of every engine
+
+`GET /api/v1/admin/vpn/settings`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminGetVPNSettings` |
+
+Permission: `nodes:read`. The AmneziaWG settings the Core pushes to
+every managed engine (ADR-0035), `null` until an administrator saves
+the first set, and the state of every reported engine of every
+enrolled node. An engine is managed when its Agent advertises
+`engine_settings.v1`; others are `unmanaged` and keep the values
+they report.
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/vpn/settings" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The settings and the state of every engine.
+
+```json
+{
+  "data": {
+    "settings": {
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "S3",
+          "value": "20"
+        },
+        {
+          "key": "S4",
+          "value": "12"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "generation": 3,
+      "updated_at": "2026-12-11T09:30:00Z",
+      "updated_by": "019348eb-d0f3-7b77-8316-a4a1330328f6"
+    },
+    "engines": [
+      {
+        "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+        "node_name": "sg-1",
+        "engine_id": "default",
+        "state": "unmanaged",
+        "managed": false,
+        "connected": false,
+        "key_source": "adopted",
+        "applied_generation": 0,
+        "applied_at": "2026-12-11T09:30:00Z",
+        "sync_attempts": 0,
+        "last_attempt_at": "2026-12-11T09:28:41Z",
+        "last_error": "ensure: the Agent answered UNAVAILABLE: inbound busy",
+        "live_peers": 0,
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "S3",
+            "value": "20"
+          },
+          {
+            "key": "S4",
+            "value": "12"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ]
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Save the VPN engine settings
+
+`PUT /api/v1/admin/vpn/settings`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminSaveVPNSettings` |
+
+Permission: `nodes:write`. Saves the settings every managed engine
+runs and queues a sync of every managed engine in the same
+transaction. The parameters are validated like reported ones: a full
+set `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`; `I1`–`I5` and the
+AmneziaWG 3.1 fields optional.
+
+**Every live connection on a managed engine whose values change
+stops working** once its engine applies the settings, and each
+affected customer is sent an e-mail asking them to download their
+configuration again. So the request must state:
+- `base_generation`: the generation it was edited from (`0` when no
+  settings exist yet);
+- `confirm_affected_peers`: the number of affected connections, as
+  `POST /admin/vpn/settings/preview` reported it.
+
+Either one out of date: `409`. Saving the same values again changes
+nothing (no new generation, no e-mail). Audited as
+`admin.vpn_settings_changed`.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `params` | EngineParamList | yes | AmneziaWG parameters as configuration-file keys and values (each key once). Responses list them in configuration-file order and canonical form: `S3`/`S4` of 0 and switches that are `off` are left out, as engines report them. |
+| `base_generation` | integer (int64) | yes |  |
+| `confirm_affected_peers` | integer | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/admin/vpn/settings" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "params": [
+    {
+      "key": "Jc",
+      "value": "4"
+    },
+    {
+      "key": "Jmin",
+      "value": "40"
+    },
+    {
+      "key": "Jmax",
+      "value": "70"
+    },
+    {
+      "key": "S1",
+      "value": "52"
+    },
+    {
+      "key": "S2",
+      "value": "88"
+    },
+    {
+      "key": "S3",
+      "value": "20"
+    },
+    {
+      "key": "S4",
+      "value": "12"
+    },
+    {
+      "key": "H1",
+      "value": "1418453081"
+    },
+    {
+      "key": "H2",
+      "value": "2063118270"
+    },
+    {
+      "key": "H3",
+      "value": "947662530"
+    },
+    {
+      "key": "H4",
+      "value": "1730015821"
+    }
+  ],
+  "base_generation": 3,
+  "confirm_affected_peers": 120
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The settings and the state of every engine.
+
+```json
+{
+  "data": {
+    "settings": {
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "S3",
+          "value": "20"
+        },
+        {
+          "key": "S4",
+          "value": "12"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "generation": 3,
+      "updated_at": "2026-12-11T09:30:00Z",
+      "updated_by": "019348eb-d0f3-7b77-8316-a4a1330328f6"
+    },
+    "engines": [
+      {
+        "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+        "node_name": "sg-1",
+        "engine_id": "default",
+        "state": "unmanaged",
+        "managed": false,
+        "connected": false,
+        "key_source": "adopted",
+        "applied_generation": 0,
+        "applied_at": "2026-12-11T09:30:00Z",
+        "sync_attempts": 0,
+        "last_attempt_at": "2026-12-11T09:28:41Z",
+        "last_error": "ensure: the Agent answered UNAVAILABLE: inbound busy",
+        "live_peers": 0,
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "S3",
+            "value": "20"
+          },
+          {
+            "key": "S4",
+            "value": "12"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ]
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## What saving these VPN engine settings would affect
+
+`POST /api/v1/admin/vpn/settings/preview`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminPreviewVPNSettings` |
+
+Permission: `nodes:read`. Validates the parameters and counts the
+live connections and customers on managed engines whose values
+would change. Writes nothing. Pass `affected_peers` as
+`confirm_affected_peers` when saving.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `params` | EngineParamList | yes | AmneziaWG parameters as configuration-file keys and values (each key once). Responses list them in configuration-file order and canonical form: `S3`/`S4` of 0 and switches that are `off` are left out, as engines report them. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/vpn/settings/preview" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "params": [
+    {
+      "key": "Jc",
+      "value": "4"
+    },
+    {
+      "key": "Jmin",
+      "value": "40"
+    },
+    {
+      "key": "Jmax",
+      "value": "70"
+    },
+    {
+      "key": "S1",
+      "value": "52"
+    },
+    {
+      "key": "S2",
+      "value": "88"
+    },
+    {
+      "key": "S3",
+      "value": "20"
+    },
+    {
+      "key": "S4",
+      "value": "12"
+    },
+    {
+      "key": "H1",
+      "value": "1418453081"
+    },
+    {
+      "key": "H2",
+      "value": "2063118270"
+    },
+    {
+      "key": "H3",
+      "value": "947662530"
+    },
+    {
+      "key": "H4",
+      "value": "1730015821"
+    }
+  ]
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The canonical parameters and what they would affect.
+
+```json
+{
+  "data": {
+    "params": [
+      {
+        "key": "Jc",
+        "value": "4"
+      },
+      {
+        "key": "Jmin",
+        "value": "40"
+      },
+      {
+        "key": "Jmax",
+        "value": "70"
+      },
+      {
+        "key": "S1",
+        "value": "52"
+      },
+      {
+        "key": "S2",
+        "value": "88"
+      },
+      {
+        "key": "S3",
+        "value": "20"
+      },
+      {
+        "key": "S4",
+        "value": "12"
+      },
+      {
+        "key": "H1",
+        "value": "1418453081"
+      },
+      {
+        "key": "H2",
+        "value": "2063118270"
+      },
+      {
+        "key": "H3",
+        "value": "947662530"
+      },
+      {
+        "key": "H4",
+        "value": "1730015821"
+      }
+    ],
+    "unchanged": false,
+    "affected_engines": 0,
+    "affected_peers": 0,
+    "affected_users": 0
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

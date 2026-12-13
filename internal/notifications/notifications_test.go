@@ -241,16 +241,17 @@ func TestEveryTemplateRenders(t *testing.T) {
 	s := newSender(t, pool, &outbox{})
 	at := "2026-12-01T10:00:00Z"
 	for tmpl, data := range map[notifications.Template]map[string]string{
-		notifications.SubscriptionExpiring:  {"plan_name": "Gold", "ends_at": at},
-		notifications.PaymentReceipt:        {"invoice_number": "17", "amount_minor": "30000", "currency": "BDT", "plan_name": "Gold", "ends_at": at},
-		notifications.PaymentRefunded:       {"invoice_number": "17", "amount_minor": "1500", "currency": "JPY"},
-		notifications.CardRedeemed:          {"plan_name": "Gold", "ends_at": at},
-		notifications.BandwidthLimitReached: {"plan_name": "Gold", "term_ends_at": at},
-		notifications.PasswordChanged:       {"occurred_at": at},
-		notifications.MFAEnabled:            {"occurred_at": at},
-		notifications.MFADisabled:           {"occurred_at": at},
-		notifications.NewSignIn:             {"occurred_at": at, "ip": "203.0.113.9", "device": "Mozilla/5.0 (Android 16)"},
-		notifications.RefreshTokenReused:    {"occurred_at": at},
+		notifications.SubscriptionExpiring:    {"plan_name": "Gold", "ends_at": at},
+		notifications.PaymentReceipt:          {"invoice_number": "17", "amount_minor": "30000", "currency": "BDT", "plan_name": "Gold", "ends_at": at},
+		notifications.PaymentRefunded:         {"invoice_number": "17", "amount_minor": "1500", "currency": "JPY"},
+		notifications.CardRedeemed:            {"plan_name": "Gold", "ends_at": at},
+		notifications.BandwidthLimitReached:   {"plan_name": "Gold", "term_ends_at": at},
+		notifications.PasswordChanged:         {"occurred_at": at},
+		notifications.MFAEnabled:              {"occurred_at": at},
+		notifications.MFADisabled:             {"occurred_at": at},
+		notifications.NewSignIn:               {"occurred_at": at, "ip": "203.0.113.9", "device": "Mozilla/5.0 (Android 16)"},
+		notifications.RefreshTokenReused:      {"occurred_at": at},
+		notifications.VPNConfigurationChanged: {"occurred_at": at},
 	} {
 		m, err := s.Render(&notifications.Notification{Template: tmpl, Data: data})
 		if err != nil || m.Subject == "" || m.Text == "" {
@@ -277,6 +278,10 @@ func TestEveryTemplateRenders(t *testing.T) {
 			if !strings.Contains(m.Text, "Address: 203.0.113.9") || !strings.Contains(m.Text, "Device: Mozilla/5.0 (Android 16)") ||
 				!strings.Contains(m.Text, "/forgot-password") {
 				t.Fatalf("new sign-in: %q", m.Text)
+			}
+		case notifications.VPNConfigurationChanged:
+			if !strings.Contains(m.Text, "https://app.example.test/app/devices") || !strings.Contains(m.Text, "1 December 2026") {
+				t.Fatalf("configuration changed: %q", m.Text)
 			}
 		default:
 			// The remaining templates are covered by the checks above.

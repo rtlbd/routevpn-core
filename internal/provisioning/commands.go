@@ -39,6 +39,9 @@ const (
 	CommandEnsurePeer = "ensure_peer"
 	CommandRevokePeer = "revoke_peer"
 	CommandReconcile  = "reconcile"
+	// Engine settings and server keys (ADR-0035, internal/engines).
+	CommandEnsureEngine    = "ensure_engine"
+	CommandExportEngineKey = "export_engine_key"
 )
 
 // Errors.

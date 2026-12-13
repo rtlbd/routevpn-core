@@ -37,7 +37,8 @@ func DefaultClientSettings() ClientSettings {
 }
 
 // ClientConfig is what the client needs to bring the tunnel up, except its
-// private key, which never leaves the device (ADR-0007).
+// private key: the device's own (ADR-0007), or the one the Core holds,
+// which only DeviceConfig adds (ADR-0034).
 type ClientConfig struct {
 	// Address is the interface address list: the IPv4 /32 and, on a
 	// dual-stack engine, the IPv6 /128 ("10.8.1.2/32, fd86::2/128").
@@ -106,4 +107,10 @@ func (c ClientSettings) Build(peer *provisioning.Peer, host string, port int, en
 	}
 	cfg.Text = b.String()
 	return cfg, nil
+}
+
+// WithPrivateKey inserts the PrivateKey line as the first line of the
+// [Interface] section of a rendered configuration.
+func WithPrivateKey(text, private string) string {
+	return strings.Replace(text, "[Interface]\n", "[Interface]\nPrivateKey = "+private+"\n", 1)
 }

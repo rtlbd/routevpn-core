@@ -3,9 +3,15 @@
 # artifact attestations, Sigstore-signed). Two images:
 #   ghcr.io/<owner>/<repo>:<tag>      the Core (api, worker, nodegw, migrate, admin)
 #   ghcr.io/<owner>/<repo>-web:<tag>  the edge: nginx with the dashboard (web/)
-# Both are built and scanned before either is pushed. Deployment pulls
-# the image by digest and stays a manual, documented step
-# (docs/operations/deployment.md).
+# Both are built and scanned before either is pushed.
+#
+# Then the deploy job (ADR-0037, docs/operations/ci-deploy.md) deploys
+# exactly those digests to the production host over SSH, when the repository
+# variable DEPLOY_ENABLED is "true". It runs in the GitHub Environment
+# "production" (secret DEPLOY_SSH_KEY; variables DEPLOY_HOST, DEPLOY_PORT,
+# DEPLOY_USER, DEPLOY_KNOWN_HOSTS, PUBLIC_URL, APP_URL). The key can only run the
+# host's deploy command (scripts/deploy-remote.sh), which pulls by digest,
+# backs up, migrates, rolls out and rolls back on failure.
 #
 # The attestations run only when the repository variable ATTESTATIONS is
 # "true". GitHub offers them for private repositories only on some plans;
@@ -21,8 +27,9 @@
 # cache, and a shared tool cache, between jobs, so a pull request could leave
 # a poisoned base image or tool behind for the release. Set RELEASE_RUNS_ON to
 # ["ubuntu-latest"] for a fresh GitHub-hosted VM per release
-# (docs/operations/deployment.md#releases). Only the workflow's GITHUB_TOKEN
-# is used (packages: write, attestations: write, id-token: write).
+# (docs/operations/deployment.md#releases). The release job uses only the
+# workflow's GITHUB_TOKEN (packages: write, attestations: write, id-token:
+# write); the deploy job hands the host a packages: read token for the pull.
 
 name: release
 
@@ -49,6 +56,9 @@ jobs:
       attestations: write
     env:
       TAG: ${{ github.ref_name }}
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+      web_image: ${{ steps.push.outputs.web_image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -116,6 +126,7 @@ jobs:
             "$WEB_IMAGE:$TAG" > sbom-web.spdx.json
           test -s sbom.spdx.json && test -s sbom-web.spdx.json
       - name: Push
+        id: push
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -123,15 +134,16 @@ jobs:
           [ "$(docker image inspect "$IMAGE:$TAG" --format '{{.Id}}')" = "$IMAGE_ID" ] || { echo "image changed after the scan"; exit 1; }
           [ "$(docker image inspect "$WEB_IMAGE:$TAG" --format '{{.Id}}')" = "$WEB_IMAGE_ID" ] || { echo "edge image changed after the scan"; exit 1; }
           printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          push() { # image, env var for its digest
+          push() { # image, env var for its digest, output for the reference
             docker push "$1:$TAG"
             local digest
             digest=$(docker image inspect "$1:$TAG" --format '{{join .RepoDigests "\n"}}' | grep "^$1@" | cut -d@ -f2)
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no digest for $1"; exit 1; }
             echo "$2=$digest" >> "$GITHUB_ENV"
+            echo "$3=$1@$digest" >> "$GITHUB_OUTPUT"
           }
-          push "$IMAGE" DIGEST
-          push "$WEB_IMAGE" WEB_DIGEST
+          push "$IMAGE" DIGEST image
+          push "$WEB_IMAGE" WEB_DIGEST web_image
       - name: Attest build provenance
         if: vars.ATTESTATIONS == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
@@ -189,10 +201,126 @@ jobs:
               echo "Attestations: skipped (repository variable ATTESTATIONS is not \"true\"); the SBOMs are this run's artifact."
             fi
             echo
-            echo "Deploy by digest: set \`ROUTEVPN_IMAGE=$IMAGE@$DIGEST\` and \`ROUTEVPN_WEB_IMAGE=$WEB_IMAGE@$WEB_DIGEST\` (docs/operations/deployment.md)."
+            echo "Deploy by digest: \`ROUTEVPN_IMAGE=$IMAGE@$DIGEST\`, \`ROUTEVPN_WEB_IMAGE=$WEB_IMAGE@$WEB_DIGEST\` (the deploy job does this when DEPLOY_ENABLED is \"true\"; docs/operations/ci-deploy.md)."
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Clean up
         if: always()
         run: |
           rm -rf "$RUNNER_TEMP/docker-config"
           docker rmi "$IMAGE:$TAG" "$WEB_IMAGE:$TAG" >/dev/null 2>&1 || true
+
+  deploy:
+    name: Deploy to production
+    needs: release
+    if: vars.DEPLOY_ENABLED == 'true'
+    runs-on: ${{ fromJSON(vars.DEPLOY_RUNS_ON || vars.RELEASE_RUNS_ON || vars.RUNS_ON || '["self-hosted","docker-runner"]') }}
+    timeout-minutes: 30
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TAG: ${{ github.ref_name }}
+      CORE_IMAGE: ${{ needs.release.outputs.image }}
+      WEB_IMAGE: ${{ needs.release.outputs.web_image }}
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DEPLOY_USER: ${{ vars.DEPLOY_USER || 'deploy' }}
+      DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+      # The external API (API_HOST) and the dashboard (APP_HOST).
+      PUBLIC_URL: ${{ vars.PUBLIC_URL }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check the settings
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          [[ "$CORE_IMAGE" =~ @sha256:[0-9a-f]{64}$ && "$WEB_IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "the release job gave no image digests"; exit 1; }
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "set the environment variable DEPLOY_HOST"; exit 1; }
+          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "DEPLOY_PORT is not a port"; exit 1; }
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "DEPLOY_USER is not a user name"; exit 1; }
+          [ -n "$DEPLOY_KNOWN_HOSTS" ] || { echo "set DEPLOY_KNOWN_HOSTS (the host's SSH key, pinned)"; exit 1; }
+          [[ "$PUBLIC_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "set PUBLIC_URL to https://<API_HOST>"; exit 1; }
+          [[ "$APP_URL" =~ ^https://[A-Za-z0-9.-]+$ ]] || { echo "set APP_URL to https://<APP_HOST>"; exit 1; }
+          [ "$PUBLIC_URL" != "$APP_URL" ] || { echo "PUBLIC_URL (the API) and APP_URL (the dashboard) are different names"; exit 1; }
+      - name: Bundle the deployment files
+        # Only what the host needs: Compose files, configuration, scripts and
+        # certs/ (the origin-pull CA, which the host keeps in step; the key is
+        # a placeholder and never used there: TLS_CERT_DIR points at the
+        # host's certificate and key).
+        run: |
+          git archive --format=tar.gz -o "$RUNNER_TEMP/bundle.tgz" "$GITHUB_SHA" \
+            compose.yaml deployments configs scripts certs
+          echo "BUNDLE_SIZE=$(stat -c %s "$RUNNER_TEMP/bundle.tgz")" >> "$GITHUB_ENV"
+          echo "BUNDLE_SHA=$(sha256sum "$RUNNER_TEMP/bundle.tgz" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Deploy over SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ssh_dir="$RUNNER_TEMP/ssh"
+          install -d -m 0700 "$ssh_dir"
+          (umask 077 && printf '%s\n' "$DEPLOY_SSH_KEY" > "$ssh_dir/key")
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          # The host key is pinned: an unknown or changed key fails the job.
+          {
+            printf 'routevpn-deploy 1\n'
+            printf 'tag %s\n' "$TAG"
+            printf 'core %s\n' "$CORE_IMAGE"
+            printf 'web %s\n' "$WEB_IMAGE"
+            printf 'registry-user %s\n' "$GITHUB_ACTOR"
+            printf 'registry-token %s\n' "$GHCR_TOKEN"
+            printf 'bundle %s %s\n' "$BUNDLE_SIZE" "$BUNDLE_SHA"
+            cat "$RUNNER_TEMP/bundle.tgz"
+          } | ssh -T -p "$DEPLOY_PORT" -i "$ssh_dir/key" \
+                -o IdentitiesOnly=yes -o BatchMode=yes \
+                -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+                -o ServerAliveInterval=30 -o ServerAliveCountMax=10 \
+                "$DEPLOY_USER@$DEPLOY_HOST" deploy
+      - name: Smoke test through Cloudflare
+        run: |
+          ok=
+          for i in 1 2 3 4 5 6; do
+            if body=$(curl -fsS --max-time 10 "$PUBLIC_URL/healthz") && grep -q '"ok"' <<<"$body"; then
+              echo "API healthz: $body"
+              ok=1
+              break
+            fi
+            sleep 10
+          done
+          [ -n "$ok" ] || { echo "$PUBLIC_URL/healthz did not answer ok"; exit 1; }
+          # The dashboard is on APP_URL only; the API name has no dashboard
+          # and no admin API (ADR-0036).
+          curl -fsS --max-time 10 -o /dev/null "$APP_URL/"
+          echo "dashboard: $APP_URL/ answers"
+          for path in / /api/v1/admin/nodes; do
+            code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$PUBLIC_URL$path")
+            [ "$code" = 404 ] || { echo "$PUBLIC_URL$path answered $code, not 404"; exit 1; }
+          done
+          echo "API: no dashboard and no admin API, as intended"
+      - name: Summary
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "### Deploy $TAG: $JOB_STATUS"
+            echo
+            echo "Core: \`$CORE_IMAGE\`"
+            echo
+            echo "Edge: \`$WEB_IMAGE\`"
+            echo
+            echo "Dashboard: $APP_URL"
+            echo
+            echo "API: $PUBLIC_URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Clean up
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/ssh" "$RUNNER_TEMP/bundle.tgz"

@@ -8,6 +8,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/backups"
+	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/payments"
@@ -84,12 +85,24 @@ func TestRegisterHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov, Payments: pay, Notifications: notifier}); err != nil {
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov, Payments: pay, Notifications: notifier}); err == nil {
+		t.Fatal("missing engine syncer must be rejected")
+	}
+	keys, err := engines.NewKeys(workerConfig(t, dsn).Auth.TOTPEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncer, err := engines.NewSyncer(pool, provisioning.NewMailbox(pool), keys, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov, Payments: pay, Notifications: notifier,
+		Engines: syncer}); err != nil {
 		t.Fatal(err)
 	}
 	got := strings.Join(reg.Kinds(), ",")
 	want := "auth.send_account_exists_notice,auth.send_login_code,auth.send_password_reset,auth.send_verification_email,notifications.send,payments.process," +
-		"subscriptions.expire,vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers"
+		"subscriptions.expire,vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers,vpn.sync_engine"
 	if got != want {
 		t.Fatalf("registered kinds = %s, want %s", got, want)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
@@ -39,10 +40,12 @@ type Deps struct {
 	Devices       *devices.Service
 	Nodes         *nodes.Service
 	VPN           *vpn.Service
-	Payments      *payments.Service
-	Cards         *cards.Service
-	Reseller      *reseller.Service
-	Usage         *usage.Service
+	// Engines serves the Core-managed engine settings (ADR-0035).
+	Engines  *engines.Service
+	Payments *payments.Service
+	Cards    *cards.Service
+	Reseller *reseller.Service
+	Usage    *usage.Service
 	// Pool serves the notification inbox.
 	Pool database.DBTX
 	// Idempotency stores Idempotency-Key records for the POST endpoints
@@ -145,6 +148,9 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPost, "/nodes/setup", admin.PermNodesEnrol, h.adminSetupNode},
 		{http.MethodPost, "/nodes/{nodeID}/setup-command", admin.PermNodesEnrol, h.adminNodeSetupCommand},
 		{http.MethodPost, "/nodes/{nodeID}/probe", admin.PermNodesWrite, h.adminProbeNode},
+		{http.MethodGet, "/vpn/settings", admin.PermNodesRead, h.adminGetVPNSettings},
+		{http.MethodPut, "/vpn/settings", admin.PermNodesWrite, h.adminSaveVPNSettings},
+		{http.MethodPost, "/vpn/settings/preview", admin.PermNodesRead, h.adminPreviewVPNSettings},
 
 		{http.MethodGet, "/peers", admin.PermPeersRead, h.adminListPeers},
 		{http.MethodGet, "/peers/{peerID}", admin.PermPeersRead, h.adminGetPeer},
@@ -296,6 +302,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Patch("/devices/{deviceID}", h.wrap(h.updateDevice))
 			r.Delete("/devices/{deviceID}", h.wrap(h.revokeDevice))
 			r.Method(http.MethodPost, "/devices/{deviceID}/keys", idem(http.MethodPost, "/api/v1/devices/{deviceID}/keys", h.wrap(h.rotateDeviceKey)))
+			r.Get("/devices/{deviceID}/config", h.wrap(h.getDeviceConfig))
 
 			r.Get("/vpn/servers", h.wrap(h.vpnServers))
 			r.Method(http.MethodPost, "/vpn/connect", idem(http.MethodPost, "/api/v1/vpn/connect", h.wrap(h.vpnConnect)))

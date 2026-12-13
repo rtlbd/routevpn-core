@@ -74,7 +74,8 @@ func newFakeNode(t *testing.T, serverParams []nodes.EngineParam) *fakeNode {
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\nlisten_port=%d\n", hex.EncodeToString(key.Bytes()), port)
 	for _, p := range serverParams {
-		fmt.Fprintf(&b, "%s=%s\n", strings.ToLower(p.Key), p.Value)
+		k, v := uapiParam(p)
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
 	}
 	if err := dev.IpcSet(b.String()); err != nil {
 		t.Fatal(err)
@@ -125,10 +126,36 @@ func (n *fakeNode) Execute(_ context.Context, _ uuid.UUID, _ string, msg *agentv
 	return ok, nil
 }
 
-func (n *fakeNode) target() Target {
+func (n *fakeNode) target() Target { return n.targetWith(params) }
+
+// targetWith is the node as the Core knows it, with the given parameters.
+func (n *fakeNode) targetWith(ps []nodes.EngineParam) Target {
 	return Target{NodeID: uuid.New(), Host: "127.0.0.1", Port: n.port, Address: netip.MustParseAddr("10.64.255.254"),
 		Engine: &nodes.Engine{ID: nodes.DefaultEngineID, Kind: nodes.EngineAmneziaWG, ServerPublicKey: n.pub,
-			ListenPort: n.port, IPv4Subnet: netip.MustParsePrefix("10.64.0.0/16"), Params: params}}
+			ListenPort: n.port, IPv4Subnet: netip.MustParsePrefix("10.64.0.0/16"), Params: ps}}
+}
+
+// params31 is an AmneziaWG 3.1 set shaped like the one 3x-ui v3.12.0
+// generates: every padding at least 12, a header protection key (random,
+// so that no key is checked in), padding and timing ranges, both switches.
+func params31(t *testing.T) []nodes.EngineParam {
+	t.Helper()
+	hpk := make([]byte, 32)
+	if _, err := rand.Read(hpk); err != nil {
+		t.Fatal(err)
+	}
+	return []nodes.EngineParam{
+		{Key: "Jc", Value: "4"}, {Key: "Jmin", Value: "50"}, {Key: "Jmax", Value: "180"},
+		{Key: "S1", Value: "40"}, {Key: "S2", Value: "77"}, {Key: "S3", Value: "30"}, {Key: "S4", Value: "16"},
+		{Key: "H1", Value: "123456789"}, {Key: "H2", Value: "623456789"}, {Key: "H3", Value: "1123456789"}, {Key: "H4", Value: "1623456789"},
+		{Key: "I1", Value: "<r 64>"},
+		{Key: "HeaderProtectionKey", Value: base64.StdEncoding.EncodeToString(hpk)},
+		{Key: "ContentPaddingAddition", Value: "12-40"},
+		{Key: "RekeyAfterTime", Value: "110-130"}, {Key: "RekeyTimeout", Value: "4-6"},
+		{Key: "RejectAfterTime", Value: "170-220"}, {Key: "KeepaliveTimeout", Value: "9-14"},
+		{Key: "MaxHandshakeAttempts", Value: "18-30"},
+		{Key: "RandomTrailers", Value: "on"}, {Key: "DisableCookies", Value: "on"},
+	}
 }
 
 func TestProbeConnectsThroughARealTunnel(t *testing.T) {
@@ -140,6 +167,36 @@ func TestProbeConnectsThroughARealTunnel(t *testing.T) {
 	}
 	if len(n.ensured) != 1 || len(n.revoked) != 1 || n.ensured[0] != n.revoked[0] {
 		t.Fatalf("the probe peer was not added and removed once: ensured %v revoked %v", n.ensured, n.revoked)
+	}
+}
+
+func TestProbeConnectsWithAmneziaWG31Params(t *testing.T) {
+	// The 3.1 fields reach the device in its own form (hex key, booleans)
+	// and a real handshake and request complete with them.
+	ps := params31(t)
+	n := newFakeNode(t, ps)
+	p := &Prober{Commands: n, URL: "http://10.64.0.1/check", HandshakeTimeout: 15 * time.Second, TrafficTimeout: 10 * time.Second}
+	res := p.Run(t.Context(), n.targetWith(ps))
+	if !res.OK || res.Stage != StageDone || res.HTTPStatus != http.StatusNoContent {
+		t.Fatalf("probe: %+v", res)
+	}
+}
+
+func TestProbeFailsOnAnotherHeaderProtectionKey(t *testing.T) {
+	// Clients with another header protection key than the node's never
+	// complete a handshake.
+	server := params31(t)
+	client := append([]nodes.EngineParam(nil), server...)
+	for i, p := range params31(t) {
+		if p.Key == "HeaderProtectionKey" {
+			client[i] = p
+		}
+	}
+	n := newFakeNode(t, server)
+	p := &Prober{Commands: n, URL: "http://10.64.0.1/", HandshakeTimeout: 3 * time.Second}
+	res := p.Run(t.Context(), n.targetWith(client))
+	if res.OK || res.Stage != StageHandshake || !strings.Contains(res.Error, "no handshake") {
+		t.Fatalf("probe: %+v", res)
 	}
 }
 
@@ -206,6 +263,16 @@ func TestUAPIConfig(t *testing.T) {
 	got := uapiConfig(key, &nodes.Engine{ServerPublicKey: pub, Params: params[:2]}, netip.MustParseAddrPort("203.0.113.7:51820"))
 	for _, want := range []string{"jc=4\n", "jmin=40\n", "public_key=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n",
 		"endpoint=203.0.113.7:51820\n", "allowed_ip=0.0.0.0/0\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
+		}
+	}
+	ps := params31(t)
+	got = uapiConfig(key, &nodes.Engine{ServerPublicKey: pub, Params: ps}, netip.MustParseAddrPort("203.0.113.7:51820"))
+	hpk, _ := base64.StdEncoding.DecodeString(ps[12].Value)
+	for _, want := range []string{"header_protection_key=" + hex.EncodeToString(hpk) + "\n", "content_padding_addition=12-40\n",
+		"rekey_after_time=110-130\n", "rekey_timeout=4-6\n", "reject_after_time=170-220\n", "keepalive_timeout=9-14\n",
+		"max_handshake_attempts=18-30\n", "random_trailers=true\n", "disable_cookies=true\n", "i1=<r 64>\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in\n%s", want, got)
 		}

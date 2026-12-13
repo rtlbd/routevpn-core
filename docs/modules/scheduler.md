@@ -27,6 +27,7 @@ may receive a new peer. **Every** condition is required:
 | The Agent advertises `peers.v1` | heartbeat capabilities |
 | The engine is `default`, or the Agent advertises `engines.v1` | heartbeat capabilities |
 | The engine is reported and not withdrawn | `vpn_node_engines.withdrawn_at` |
+| If the Core manages the engine (`engine_settings.v1`, ADR-0035), it runs the Core's server key and, once settings exist, the current settings and generation | `vpn_managed_engines`, `vpn_engine_settings`, `vpn_node_engines` ([engine-settings.md](engine-settings.md#states)) |
 | The engine's IPv4 pool exists and equals its IPv4 subnet | `ip_pools`, `vpn_node_engines` |
 | No IPv6 mismatch: if the engine has an IPv6 pool, the engine reports exactly that IPv6 subnet | `ip_pools`, `vpn_node_engines.ipv6_subnet` |
 | The node's live peers (all engines) below `max_peers` | `vpn_peers` |

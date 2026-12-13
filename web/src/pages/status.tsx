@@ -39,6 +39,11 @@ const tones: Record<string, Tone> = {
   disabled: "neutral",
   maintenance: "warn",
   draining: "warn",
+  // VPN engines (ADR-0035)
+  in_sync: "ok",
+  adopting: "info",
+  key_mismatch: "danger",
+  unmanaged: "neutral",
   // cards
   redeemed: "ok",
   available: "info",

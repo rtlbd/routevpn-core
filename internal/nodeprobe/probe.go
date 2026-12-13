@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -239,14 +240,50 @@ func uapiConfig(key *ecdh.PrivateKey, e *nodes.Engine, endpoint netip.AddrPort) 
 	var b strings.Builder
 	fmt.Fprintf(&b, "private_key=%s\n", hex.EncodeToString(key.Bytes()))
 	for _, prm := range e.Params {
-		// Jc, Jmin, ..., I5 are the device keys in lower case.
-		fmt.Fprintf(&b, "%s=%s\n", strings.ToLower(prm.Key), prm.Value)
+		k, v := uapiParam(prm)
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
 	}
 	fmt.Fprintf(&b, "public_key=%s\n", hex.EncodeToString(e.ServerPublicKey))
 	fmt.Fprintf(&b, "endpoint=%s\n", endpoint)
 	fmt.Fprintf(&b, "persistent_keepalive_interval=%d\n", keepalive)
 	b.WriteString("allowed_ip=0.0.0.0/0\n")
 	return b.String()
+}
+
+// uapiParams are the device keys of the AmneziaWG 3.1 parameters; Jc,
+// Jmin, ..., I5 are their configuration keys in lower case.
+var uapiParams = map[string]string{
+	"HeaderProtectionKey":    "header_protection_key",
+	"ContentPaddingAddition": "content_padding_addition",
+	"RekeyAfterTime":         "rekey_after_time",
+	"RekeyTimeout":           "rekey_timeout",
+	"RejectAfterTime":        "reject_after_time",
+	"KeepaliveTimeout":       "keepalive_timeout",
+	"MaxHandshakeAttempts":   "max_handshake_attempts",
+	"RandomTrailers":         "random_trailers",
+	"DisableCookies":         "disable_cookies",
+}
+
+// uapiParam translates a configuration parameter into its device form. The
+// device takes the header protection key in hex and the switches as
+// booleans. Values are the Core's validated canonical ones (nodes).
+func uapiParam(p nodes.EngineParam) (key, value string) {
+	key, ok := uapiParams[p.Key]
+	if !ok {
+		return strings.ToLower(p.Key), p.Value
+	}
+	switch p.Key {
+	case "HeaderProtectionKey":
+		raw, err := base64.StdEncoding.DecodeString(p.Value)
+		if err != nil {
+			// Unreachable for a validated engine; the device refuses it.
+			return key, p.Value
+		}
+		return key, hex.EncodeToString(raw)
+	case "RandomTrailers", "DisableCookies":
+		return key, strconv.FormatBool(p.Value == "on")
+	}
+	return key, p.Value
 }
 
 // waitHandshake waits until the device has completed a handshake.

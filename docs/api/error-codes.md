@@ -50,6 +50,7 @@ token in the body) is not 400 `invalid_request` (a malformed request).
 | `bandwidth_limit_reached` | 403 | Phase 6. `POST /api/v1/vpn/connect` when the plan's data limit for the current term is used up. | Show `GET /api/v1/usage` (the term's `ends_at`). Connecting works again from the next term. |
 | `card_in_use` | 409 | ADR-0031. `POST /api/v1/cards/activate` with a scratch card that is already bound to a device. | Tell the user the card works on one device; the seller (reseller) or support can reset it for a new device. |
 | `invalid_login_code` | 401 | ADR-0031. `POST /api/v1/auth/email-code/verify` with a code that cannot be used: wrong, expired, used, replaced by a newer code, or out of attempts (5 per code), or for an address that signs in with a password. | Let the user retype the code, or ask for a new one (`POST /api/v1/auth/email-code`). |
+| `config_unavailable` | 409 | ADR-0034. `GET /api/v1/devices/{deviceID}/config` for a device that has no active connection yet (not connected, or still provisioning), or whose key the device generated itself, so the Core cannot include the private key. | Connect the device and retry once the connection is `active`; for a device-held key, create a new configuration (`POST /api/v1/devices/{deviceID}/keys` without `public_key`). |
 | `payload_too_large` | 413 | Body over the limit (API or Nginx) | Reduce the payload |
 | `unsupported_media_type` | 415 | `Content-Type` is not `application/json` | Fix the client |
 | `rate_limited` | 429 | Too many requests (Nginx or API). Has `Retry-After` in whole seconds: the API rounds up and sends at least 1; Nginx sends 1. See the limits in [endpoint-reference.md](endpoint-reference.md#common-rules). | Back off for `Retry-After` seconds |
@@ -66,4 +67,5 @@ Phase 8 added none; it returns `service_unavailable` for an unreachable
 database (previously 500 `internal_error`). Scratch cards and e-mail
 sign-in codes (ADR-0031) added `card_in_use` and `invalid_login_code`;
 ADR-0032 renamed `invalid_voucher` to `invalid_card` when scratch cards
-replaced vouchers.
+replaced vouchers. Core-held device keys (ADR-0034) added
+`config_unavailable`.

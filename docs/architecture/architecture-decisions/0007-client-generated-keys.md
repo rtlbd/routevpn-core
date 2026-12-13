@@ -1,6 +1,8 @@
 # ADR-0007: Client-generated WireGuard/AWG keys
 
-- **Status:** Accepted
+- **Status:** Superseded in part by [ADR-0034](0034-core-held-device-keys.md)
+  (2026-12-12): the Core may generate a device's key and keep it sealed;
+  devices that bring their own key still follow this ADR.
 - **Date:** 2026-11-24
 
 ## Context

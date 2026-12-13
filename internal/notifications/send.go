@@ -209,6 +209,11 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 			Text: fmt.Sprintf("On %s an old sign-in token of your RouteVPN account was used again. That can mean it was copied "+
 				"from one of your devices, so we signed that session out. Sign in again on the devices you use.\n", when(d["occurred_at"])) +
 				security + signature}, nil
+	case VPNConfigurationChanged:
+		return mail.Message{Subject: "Download your RouteVPN configuration again",
+			Text: fmt.Sprintf("On %s we changed the connection settings of our VPN servers. The configuration in your VPN app "+
+				"stops working within a few minutes.\n\nSign in at %s/app/devices, open each of your devices and import its "+
+				"configuration again (scan the new QR code or download the file).\n", when(d["occurred_at"]), s.linkBase) + signature}, nil
 	}
 	return mail.Message{}, fmt.Errorf("%w: unknown template %q", ErrInvalid, n.Template)
 }

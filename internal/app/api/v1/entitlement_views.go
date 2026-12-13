@@ -162,19 +162,22 @@ func newHistoryViews(h []subscriptions.HistoryEntry) []historyView {
 
 // deviceView is a device as shown to its owner.
 type deviceView struct {
-	ID            uuid.UUID        `json:"id"`
-	Name          string           `json:"name"`
-	Platform      devices.Platform `json:"platform"`
-	AppVersion    *string          `json:"app_version"`
-	Status        devices.Status   `json:"status"`
-	PublicKey     *string          `json:"public_key"`
-	KeyID         *uuid.UUID       `json:"key_id"`
-	KeyCreatedAt  *time.Time       `json:"key_created_at"`
-	LastSeenAt    *time.Time       `json:"last_seen_at"`
-	RevokedAt     *time.Time       `json:"revoked_at"`
-	RevokedReason *string          `json:"revoked_reason"`
-	CreatedAt     time.Time        `json:"created_at"`
-	UpdatedAt     time.Time        `json:"updated_at"`
+	ID           uuid.UUID        `json:"id"`
+	Name         string           `json:"name"`
+	Platform     devices.Platform `json:"platform"`
+	AppVersion   *string          `json:"app_version"`
+	Status       devices.Status   `json:"status"`
+	PublicKey    *string          `json:"public_key"`
+	KeyID        *uuid.UUID       `json:"key_id"`
+	KeyCreatedAt *time.Time       `json:"key_created_at"`
+	// PrivateKeyStored: the Core holds the key's private key, so the
+	// complete configuration can be shown again (ADR-0034).
+	PrivateKeyStored bool       `json:"private_key_stored"`
+	LastSeenAt       *time.Time `json:"last_seen_at"`
+	RevokedAt        *time.Time `json:"revoked_at"`
+	RevokedReason    *string    `json:"revoked_reason"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
 }
 
 func newDeviceView(d *devices.Device) deviceView {
@@ -184,8 +187,17 @@ func newDeviceView(d *devices.Device) deviceView {
 		pk = &s
 	}
 	return deviceView{ID: d.ID, Name: d.Name, Platform: d.Platform, AppVersion: d.AppVersion, Status: d.Status,
-		PublicKey: pk, KeyID: d.KeyID, KeyCreatedAt: utcPtr(d.KeyCreatedAt), LastSeenAt: utcPtr(d.LastSeenAt),
-		RevokedAt: utcPtr(d.RevokedAt), RevokedReason: d.RevokedReason, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
+		PublicKey: pk, KeyID: d.KeyID, KeyCreatedAt: utcPtr(d.KeyCreatedAt), PrivateKeyStored: d.PrivateKeyStored,
+		LastSeenAt: utcPtr(d.LastSeenAt),
+		RevokedAt:  utcPtr(d.RevokedAt), RevokedReason: d.RevokedReason, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
+}
+
+// deviceConfigView is a device's complete configuration file. It contains
+// the device's private key: never log it.
+type deviceConfigView struct {
+	DeviceID     uuid.UUID `json:"device_id"`
+	ConnectionID uuid.UUID `json:"connection_id"`
+	Text         string    `json:"text"`
 }
 
 type adminDeviceView struct {

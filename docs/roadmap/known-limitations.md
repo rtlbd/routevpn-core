@@ -186,9 +186,85 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   still cost one reset of its inbound (shared with whatever arrives in the
   same window). More inbounds per node spread the effect: a change resets
   only its own inbound's sessions.
-- **Only the AmneziaWG 1.x/2.x obfuscation parameters are accepted.** The
-  3x-ui 3.1 fields are rejected until the official clients are verified
-  with them.
+- **The Core holds device private keys (ADR-0034).** Devices added from the
+  dashboard get a Core-generated key so their QR code and `.conf` file can be
+  shown again. The keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`: a
+  database copy together with that secret exposes the tunnels of active
+  devices, and a stolen customer session can read its devices'
+  configurations (each view is audited). There is no separate secret for
+  device keys yet, no rate limit on configuration views, and no way for an
+  administrator to see a customer's configuration. Devices registered
+  before the change keep device-held keys until their next "New
+  configuration". The dashboard flow (QR code shown again) was checked by
+  unit and API tests, not against a real node.
+- **AmneziaWG 3.1 fields are accepted on the operator's report.** The Core
+  accepts and hands out `HeaderProtectionKey` and the other 3.1 fields
+  (ADR-0006 amendment, 2026-12-12). They work in the official apps by the
+  operator's report; no test here or in the Agent has run them with an
+  official client yet. The Agent now reports them and writes them to the
+  inbound like the other parameters (a real 3x-ui v3.12.0 panel stored and
+  ran them without a device failure); no tunnel has been tested with them. Changing them on an inbound invalidates every
+  existing configuration of that inbound, and the Core does not warn about
+  it. A Core older than this change refuses heartbeats with them.
+- **Core-managed engine settings and server keys (ADR-0035) are not
+  finished.** In place in the Core:
+  - the worker side: it adopts and seals server keys, the HPKE
+    transport, the `vpn.sync_engine` job, the scheduling gate, and the
+    sealing key in heartbeats;
+  - the admin API (`/api/v1/admin/vpn/settings`), the customer e-mail and
+    the dashboard page `/admin/vpn-settings`. The page was checked against
+    a mocked API at desktop and phone sizes, not against a running stack:
+    no Playwright test covers it yet.
+
+  Still missing:
+  - a way to generate fresh random values. An administrator types them,
+    or copies a running engine's;
+  - a release of the Agent side. It is implemented in `routevpn-agent`
+    (branch `claude/routevpn-core-setup-y7u893`), and its end-to-end test
+    ran it with this Core (see below). Until nodes run a release of it,
+    every engine is `unmanaged` and behaves as before.
+
+  Further limits:
+  - The server keys are sealed under `AUTH_TOTP_ENCRYPTION_KEY`, which the
+    worker now also holds. A database copy together with that secret
+    exposes every managed node's VPN identity.
+  - Listen port, tunnel subnet, DNS and MTU stay Agent-reported or fixed;
+    they are not part of the settings.
+  - Core and Agent ran together once, in the Agent's end-to-end test
+    (2026-12-12, Docker, one node with a real 3x-ui v3.12.0 and the
+    official Linux client; 65/65 checks, both the adopted and the
+    generated key). Not covered: several nodes, a node offline during a
+    change, Agent and Core of different versions, and the official mobile
+    and desktop apps. The run found that settings saved with `S3`/`S4` = 0
+    never matched what the engine reports; fixed (the canonical form drops
+    them).
+- **Cloudflare edge (ADR-0036).** The site and the API are served only
+  through Cloudflare, and Cloudflare sees their traffic in plaintext,
+  device configurations with private keys included (threat model A17).
+  - The origin trusts Cloudflare's shared origin-pull CA, which every
+    Cloudflare zone presents; a per-hostname origin-pull certificate of our
+    own is not set up yet.
+  - Cloudflare's ranges are refreshed on each deploy (ADR-0037) or when
+    someone runs `scripts/cloudflare-ips.sh`; nothing alerts when they go
+    stale between deploys.
+  - The Origin Certificate's expiry is not monitored.
+  - Tested with the real Nginx image and a stand-in CA and ranges
+    (`make test-edge`), not through Cloudflare itself.
+  - The split into `APP_HOST` (dashboard, admin API) and `API_HOST`
+    (external API) is enforced by Nginx only; the API serves every route
+    on whichever name reaches it. The reseller API stays on both names.
+- **CI deploy (ADR-0037).** A release tag deploys the Core over SSH.
+  - Tested in Docker (`make test-deploy`: bootstrap, forced command, first
+    deploy, upgrade with backup, lock, rollback, pruning). Not yet run from
+    GitHub against a real host, and the GitHub Environment, its secret and
+    the tag ruleset must be set up by hand (`ci-deploy.md`).
+  - One host only; the HA overlay is not deployed by it.
+  - A rollback restarts the previous images but does not undo migrations.
+  - The deploy user is in the `docker` group (root-equivalent); whoever can
+    push a `v*` tag can deploy (threat model T51).
+  - The first administrator, the Agent release for node setup and the
+    Cloudflare settings stay manual. Old images are not removed from the
+    host.
 - **Official clients.** The official Linux client (amneziawg-go v3.1.20261116
   with awg-quick from amneziawg-tools v3.1.20260812) brings the issued
   configuration up, with only the private key added, and moves traffic, in

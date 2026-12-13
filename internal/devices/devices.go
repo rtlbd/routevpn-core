@@ -1,7 +1,10 @@
 // Package devices owns client devices and their public keys: registration
 // within the subscription's device limit, key rotation, revocation and
-// listing. The Core never receives or stores client private keys (ADR-0007);
-// only validated X25519 public keys. Design: docs/modules/devices.md.
+// listing. A device either registers its own X25519 public key (its private
+// key never reaches the Core), or registers without one and the Core
+// generates the key pair and keeps the private key sealed (ADR-0034,
+// sealed.go), so its configuration can be shown again at any time.
+// Design: docs/modules/devices.md.
 //
 // Locking order (to stay deadlock-free with other modules): the owning user
 // row first (FOR SHARE for the user's own requests, FOR UPDATE through
@@ -112,6 +115,9 @@ type Device struct {
 	KeyID         *uuid.UUID
 	PublicKey     []byte
 	KeyCreatedAt  *time.Time
+	// PrivateKeyStored reports that the Core holds the current key's private
+	// key (a Core-generated key, ADR-0034).
+	PrivateKeyStored bool
 }
 
 // Manager authorises administrative actions (implemented by *users.Service).
@@ -125,11 +131,14 @@ type Service struct {
 	manager Manager
 	limiter ratelimit.Hitter
 	events  *prometheus.CounterVec
+	// sealer seals Core-generated private keys; nil means a device must
+	// bring its own public key (ErrKeyGeneration).
+	sealer *KeySealer
 }
 
-// NewService returns the service. reg may be nil.
-func NewService(pool *pgxpool.Pool, manager Manager, limiter ratelimit.Hitter, reg prometheus.Registerer) *Service {
-	s := &Service{pool: pool, manager: manager, limiter: limiter}
+// NewService returns the service. reg and sealer may be nil.
+func NewService(pool *pgxpool.Pool, manager Manager, limiter ratelimit.Hitter, reg prometheus.Registerer, sealer *KeySealer) *Service {
+	s := &Service{pool: pool, manager: manager, limiter: limiter, sealer: sealer}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "device", Name: "events_total",
 		Help: "Device registrations, key rotations and revocations.",
@@ -141,7 +150,8 @@ func NewService(pool *pgxpool.Pool, manager Manager, limiter ratelimit.Hitter, r
 }
 
 const deviceColumns = `d.id, d.user_id, d.name, d.platform, d.app_version, d.status, d.revoked_at, d.revoked_reason,
-	d.revoked_by, d.last_seen_at, d.created_at, d.updated_at, k.id, k.public_key, k.created_at`
+	d.revoked_by, d.last_seen_at, d.created_at, d.updated_at, k.id, k.public_key, k.created_at,
+	k.private_key_sealed IS NOT NULL`
 
 const deviceFrom = ` FROM devices d LEFT JOIN device_keys k ON k.device_id = d.id AND k.revoked_at IS NULL`
 
@@ -149,7 +159,7 @@ func scanDevice(row pgx.Row) (*Device, error) {
 	var d Device
 	var platform, status string
 	err := row.Scan(&d.ID, &d.UserID, &d.Name, &platform, &d.AppVersion, &status, &d.RevokedAt, &d.RevokedReason,
-		&d.RevokedBy, &d.LastSeenAt, &d.CreatedAt, &d.UpdatedAt, &d.KeyID, &d.PublicKey, &d.KeyCreatedAt)
+		&d.RevokedBy, &d.LastSeenAt, &d.CreatedAt, &d.UpdatedAt, &d.KeyID, &d.PublicKey, &d.KeyCreatedAt, &d.PrivateKeyStored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -178,12 +188,24 @@ func lockOwned(ctx context.Context, tx pgx.Tx, userID, id uuid.UUID) (Status, er
 	return Status(status), err
 }
 
-// Input is a registration request.
+// Input is a registration request. An empty PublicKey asks the Core to
+// generate the key pair and keep the private key (ADR-0034).
 type Input struct {
 	Name       string
 	Platform   Platform
 	AppVersion string
 	PublicKey  string
+}
+
+const publicKeyReason = "must be a 32-byte X25519 public key in standard base64 (not a low-order or non-canonical point)"
+
+// parseOptionalKey parses a client's public key; "" means a Core-generated
+// key and returns nil.
+func parseOptionalKey(s string) ([]byte, error) {
+	if s == "" {
+		return nil, nil
+	}
+	return ParsePublicKey(s)
 }
 
 var appVersionPattern = regexp.MustCompile(`^[0-9A-Za-z.+_-]{1,32}$`)
@@ -206,12 +228,12 @@ func (in *Input) validate() ([]byte, error) {
 	if in.AppVersion != "" && !appVersionPattern.MatchString(in.AppVersion) {
 		fe = append(fe, users.FieldError{Field: "app_version", Reason: "must be 1-32 characters: letters, digits, '.', '+', '_' or '-'"})
 	}
-	key, err := ParsePublicKey(in.PublicKey)
+	key, err := parseOptionalKey(in.PublicKey)
 	if err != nil {
 		if !errors.Is(err, ErrInvalidPublicKey) {
 			return nil, err
 		}
-		fe = append(fe, users.FieldError{Field: "public_key", Reason: "must be a 32-byte X25519 public key in standard base64 (not a low-order or non-canonical point)"})
+		fe = append(fe, users.FieldError{Field: "public_key", Reason: publicKeyReason})
 	}
 	if len(fe) > 0 {
 		return nil, &users.ValidationError{Fields: fe}
@@ -231,12 +253,31 @@ func keyInUse(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.ConstraintName == "device_keys_public_key_uq"
 }
 
-func insertKey(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, key []byte) (uuid.UUID, error) {
+// insertKey adds the device's active key. A nil key makes the Core generate
+// the key pair and store the private key sealed (ADR-0034).
+func (s *Service) insertKey(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, key []byte) (uuid.UUID, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO device_keys (id, device_id, public_key) VALUES ($1, $2, $3)`, id, deviceID, key); err != nil {
+	var sealed []byte
+	if key == nil {
+		if s.sealer == nil {
+			return uuid.Nil, ErrKeyGeneration
+		}
+		private, public, err := GenerateKeyPair()
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("devices: generate key: %w", err)
+		}
+		sealed, err = s.sealer.Seal(id, private)
+		clear(private)
+		if err != nil {
+			return uuid.Nil, fmt.Errorf("devices: seal key: %w", err)
+		}
+		key = public
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO device_keys (id, device_id, public_key, private_key_sealed) VALUES ($1, $2, $3, $4)`,
+		id, deviceID, key, sealed); err != nil {
 		if keyInUse(err) {
 			return uuid.Nil, ErrKeyInUse
 		}
@@ -332,7 +373,7 @@ func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in 
 		id, userID, in.Name, string(in.Platform), nullable(in.AppVersion)); err != nil {
 		return nil, fmt.Errorf("devices: insert: %w", err)
 	}
-	if _, err := insertKey(ctx, tx, id, key); err != nil {
+	if _, err := s.insertKey(ctx, tx, id, key); err != nil {
 		return nil, err
 	}
 	out, err := get(ctx, tx, id)
@@ -340,7 +381,7 @@ func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in 
 		return nil, err
 	}
 	return out, audit.Record(ctx, tx, audit.User(userID, "devices.registered").Target("device", id.String()).
-		With("platform", string(in.Platform)).With("subscription_id", sub.ID.String()))
+		With("platform", string(in.Platform)).With("subscription_id", sub.ID.String()).With("key_custody", custody(key)))
 }
 
 // RevokeAllTx revokes every active device of userID inside tx and queues
@@ -457,15 +498,24 @@ func (s *Service) Update(ctx context.Context, p *authctx.Principal, id uuid.UUID
 	return out, err
 }
 
-// RotateKey replaces the device's public key. The old key is revoked and its
-// peers are queued for removal. An active subscription is not required:
-// rotating a key must always be possible.
+// custody names who holds a new key's private key, for the audit log.
+func custody(key []byte) string {
+	if key == nil {
+		return "core"
+	}
+	return "device"
+}
+
+// RotateKey replaces the device's key: with publicKey, or with a key pair the
+// Core generates when publicKey is "" (ADR-0034). The old key is revoked
+// (its stored private key, if any, is wiped by the database) and its peers
+// are queued for removal. An active subscription is not required: rotating
+// a key must always be possible.
 func (s *Service) RotateKey(ctx context.Context, p *authctx.Principal, id uuid.UUID, publicKey string) (*Device, error) {
-	key, err := ParsePublicKey(publicKey)
+	key, err := parseOptionalKey(publicKey)
 	if err != nil {
 		if errors.Is(err, ErrInvalidPublicKey) {
-			return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "public_key",
-				Reason: "must be a 32-byte X25519 public key in standard base64 (not a low-order or non-canonical point)"}}}
+			return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "public_key", Reason: publicKeyReason}}}
 		}
 		return nil, err
 	}
@@ -488,7 +538,7 @@ func (s *Service) RotateKey(ctx context.Context, p *authctx.Principal, id uuid.U
 		if err != nil {
 			return fmt.Errorf("devices: revoke old key: %w", err)
 		}
-		newKey, err := insertKey(ctx, tx, id, key)
+		newKey, err := s.insertKey(ctx, tx, id, key)
 		if err != nil {
 			return err
 		}
@@ -502,7 +552,7 @@ func (s *Service) RotateKey(ctx context.Context, p *authctx.Principal, id uuid.U
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(p.UserID, "devices.key_rotated").Target("device", id.String()).
-			With("old_key_id", oldKey.String()).With("new_key_id", newKey.String()))
+			With("old_key_id", oldKey.String()).With("new_key_id", newKey.String()).With("key_custody", custody(key)))
 	})
 	if err != nil {
 		return nil, err
@@ -649,4 +699,27 @@ func (s *Service) AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUI
 		return fmt.Errorf("devices: anonymise: %w", err)
 	}
 	return provisioning.EnqueueRevokePeers(ctx, tx, provisioning.RevokePeers{UserID: &userID, Reason: provisioning.ReasonAccountDeleted})
+}
+
+// PrivateKey returns the private key the Core holds for an active device
+// key, in WireGuard base64. stored is false for a key the device generated
+// itself, and for a revoked key (its private key is wiped).
+func (s *Service) PrivateKey(ctx context.Context, db database.DBTX, keyID uuid.UUID) (private string, stored bool, err error) {
+	var sealed []byte
+	err = db.QueryRow(ctx, `SELECT private_key_sealed FROM device_keys WHERE id = $1 AND revoked_at IS NULL`, keyID).Scan(&sealed)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && sealed == nil) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if s.sealer == nil {
+		return "", false, ErrKeyGeneration
+	}
+	raw, err := s.sealer.Open(keyID, sealed)
+	if err != nil {
+		return "", false, err
+	}
+	defer clear(raw)
+	return EncodePrivateKey(raw), true, nil
 }

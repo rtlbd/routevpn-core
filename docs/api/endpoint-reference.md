@@ -7,6 +7,14 @@ example responses and errors, is generated from the spec into
 contract is [openapi.yaml](openapi.yaml). `TestOpenAPICoversRoutes` fails
 if the router and the spec disagree.
 
+**Hostnames in production** (ADR-0036): the external API is on
+`API_HOST` (`https://api.rtlbd.com`): node setup, payment webhooks, the
+customer and reseller API, scratch-card activation and `/healthz`. The
+admin API (`/api/v1/admin/...`) and the dashboard's cookie sign-in
+(`X-Token-Transport: cookie`) are only on the dashboard's `APP_HOST`
+(`https://app.rtlbd.com`); on `API_HOST` the edge answers them with `404`
+and `400 invalid_request`. The examples below use a placeholder host.
+
 ## Implemented (Phase 1)
 
 ### `GET /healthz` — liveness
@@ -785,11 +793,13 @@ Everything in the Phase 2 [common rules](#common-rules) applies (auth
 column, bearer checks, JSON bodies, `204` for actions without a result,
 `Cache-Control: no-store`). In addition:
 
-- **The API never accepts a private key.** A device is registered with its
-  **public** key only; the key pair is generated on the device and the
-  private key never leaves it. There is no field for a private key, so a
-  body that contains `private_key` (or any other unknown field) is rejected
-  with 422 `validation_failed` (`details[].field` is `private_key`, reason
+- **The API never accepts a private key.** A device either sends its
+  **public** key (the key pair was generated on the device and the private
+  key never leaves it), or sends no key and the Core generates the pair and
+  keeps the private key encrypted ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md)).
+  There is no request field for a private key, so a body that contains
+  `private_key` (or any other unknown field) is rejected with 422
+  `validation_failed` (`details[].field` is `private_key`, reason
   `is not a recognised field`) and nothing is stored.
 - **Public key format.** `public_key` is a 32-byte X25519
   (WireGuard/AmneziaWG) key in standard base64 with padding: exactly 44
@@ -958,12 +968,15 @@ devices. Another account's device returns 404 `not_found`.
 | `PATCH /api/v1/devices/{deviceID}` | 200 device | — | — |
 | `DELETE /api/v1/devices/{deviceID}` | 204 | — | — |
 | `POST /api/v1/devices/{deviceID}/keys` | 200 device | yes | 10/hour/account |
+| `GET /api/v1/devices/{deviceID}/config` | 200 complete configuration | — | — |
 
 **Device object**: `id`, `name`, `platform` (`android`, `ios`, `windows`,
 `macos`, `linux`), `app_version` (string or `null`), `status` (`active`,
 `revoked`), `public_key` (the current key in base64; `null` once the device
 is revoked), `key_id` and `key_created_at` (the current key; `null` once
-revoked), `last_seen_at` (always `null` until Phase 5 session telemetry),
+revoked), `private_key_stored` (`true` when the Core generated the current
+key and holds its private key, so the configuration can be shown again),
+`last_seen_at` (always `null` until Phase 5 session telemetry),
 `revoked_at`, `revoked_reason` (`user`, `admin`, `account_deleted`, or
 `null`), `created_at`, `updated_at`.
 
@@ -978,8 +991,10 @@ most 500, not paginated. Works without a subscription. Errors: 401, 422
 Body: `name` (required, 1–64 characters after trimming, no control
 characters), `platform` (required, one of the platforms above),
 `app_version` (optional, 1–32 characters: letters, digits, `.`, `+`, `_`,
-`-`), `public_key` (required, see [public key
-format](#common-rules-phase-3)). No other field is accepted; in particular
+`-`), `public_key` (optional, see [public key
+format](#common-rules-phase-3)). Without `public_key` the Core generates the
+key pair and keeps the private key (`private_key_stored: true`); the
+dashboard always does this. No other field is accepted; in particular
 **never send the private key** (422).
 
 Requires an **active** subscription whose period has not ended: no
@@ -1104,11 +1119,14 @@ device limit. The revoked key can never be registered again. Revoking an
 already revoked device also returns 204. No subscription is required.
 Success: 204. Errors: 400, 401, 404.
 
-#### `POST /api/v1/devices/{deviceID}/keys` — rotate the public key
+#### `POST /api/v1/devices/{deviceID}/keys` — rotate the key
 
-Body: `public_key` (required, a **new** client-generated public key; never
-the private key). The previous key is revoked and its VPN peers are queued
-for removal; the device keeps its ID, name and slot. No subscription is
+Body: `public_key` (optional, a **new** client-generated public key; never
+the private key). An empty body (`{}`) makes the Core generate the new key
+pair and keep its private key. The previous key is revoked (a private key
+the Core held for it is erased) and its VPN peers are queued for removal,
+so the old configuration stops working; the device keeps its ID, name and
+slot. Connect again (`POST /api/v1/vpn/connect`) for a new configuration. No subscription is
 required, so a client can always replace a compromised key. Accepts
 `Idempotency-Key`. Rate limit: 10 per hour per account.
 
@@ -1162,6 +1180,27 @@ need only the permission. Of these endpoints, `POST /plans`, `POST
 
 **Admin device object**: the device object plus `user_id` and `revoked_by`.
 
+
+#### `GET /api/v1/devices/{deviceID}/config` — the complete configuration
+
+The device's AmneziaWG / wg-quick file **with its private key**, for a
+device whose key the Core generated and holds ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md)).
+It can be fetched any number of times while the device has an active
+connection: the dashboard's "Show configuration" turns it into a QR code
+and a `.conf` file. Each response is audited (`devices.config_viewed`).
+
+Success: 200 `{device_id, connection_id, text}`. Errors: 400 (not a
+UUID), 401, 404 (not the caller's device), 409 `config_unavailable` (the
+device has no active connection yet, or holds its own key: create a new
+configuration with an empty `POST /api/v1/devices/{deviceID}/keys`).
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"device_id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","connection_id":"0193b8c9-5d1e-7f20-8a4b-1c2d3e4f5a6b","text":"[Interface]\nPrivateKey = <the device's private key>\nAddress = 10.8.0.2/32\n..."},"meta":{"request_id":"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"}}
+```
 #### Plans
 
 - `GET /plans`: every plan, including archived and non-public ones, in
@@ -1930,11 +1969,14 @@ account's connection is `404`.
   - `config`: `null` unless `active`. Otherwise `address` (the interface
     addresses, comma-separated: IPv4 first, then IPv6 on a dual-stack
     server, e.g. `10.8.1.2/32, fd86:ea04:1115::2/128`), `dns`, `mtu`,
-    `obfuscation` (`key`/`value` pairs in configuration-file order),
+    `obfuscation` (`key`/`value` pairs in configuration-file order:
+    `Jc` … `I5`, then any AmneziaWG 3.1 fields the server uses, such as
+    `HeaderProtectionKey` or `RandomTrailers`),
     `server_public_key`, `endpoint` (`host:port`), `allowed_ips`,
     `persistent_keepalive`, and `text`, the rendered configuration file.
     **The configuration has no `PrivateKey` line:** the app adds the
-    device's own key.
+    device's own key. For a key the Core holds, the complete file is
+    `GET /api/v1/devices/{deviceID}/config`.
 
 **Session object**:
 - `id`, `connection_id`, `device_id`;
@@ -2577,6 +2619,95 @@ Errors:
 - 404 (another file name);
 - 409 (the node has no IPv4 pool);
 - 503 (not configured).
+
+## VPN engine settings (ADR-0035)
+
+The AmneziaWG settings the Core pushes to every managed engine, and the
+state of every engine
+([engine-settings.md](../modules/engine-settings.md)). An engine is
+managed when its Agent advertises `engine_settings.v1`.
+
+| Method and path | Permission | Success | Idempotency-Key |
+|---|---|---|---|
+| `GET /api/v1/admin/vpn/settings` | `nodes:read` | 200 overview | — |
+| `POST /api/v1/admin/vpn/settings/preview` | `nodes:read` | 200 impact | — (writes nothing) |
+| `PUT /api/v1/admin/vpn/settings` | `nodes:write` | 200 overview | — (naturally idempotent) |
+
+**Overview**:
+- `settings`: `params` (as below), `generation`, `updated_at` and
+  `updated_by`; `null` until the first save.
+- `engines`: one entry per reported engine of every enrolled node, by node
+  name. Each has `node_id`, `node_name`, `engine_id` and `state`:
+  - `unmanaged`: the Agent lacks `engine_settings.v1`;
+  - `adopting`: the Core holds no server key yet;
+  - `key_mismatch`: another key, and no settings to push;
+  - `pending`;
+  - `failed`: 3 or more errors;
+  - `in_sync`.
+
+  Engines in `key_mismatch`, `pending` and `failed` get no new
+  connections. The entry also has `managed`, `connected`, `key_source`
+  (`adopted`, `generated` or `null`), `applied_generation`, `applied_at`,
+  `sync_attempts`, `last_attempt_at`, `last_error`, `live_peers`, and
+  `params` (what the engine reports).
+
+**Parameters** are a list of `{"key","value"}`, each key once, at most 32.
+They are validated like reported ones:
+- a full `Jc`, `Jmin`, `Jmax`, `S1`–`S4`, `H1`–`H4`;
+- `I1`–`I5` and the AmneziaWG 3.1 fields optional.
+
+Responses list them in configuration-file order and canonical form. An
+invalid set: 422, with `details[0].field` `params` and the reason.
+
+### POST /api/v1/admin/vpn/settings/preview
+
+Body `{"params":[...]}`. It returns:
+- `params` (canonical);
+- `unchanged` (equal to the saved settings);
+- `affected_engines`: managed engines whose reported values differ;
+- `affected_peers`: their `provisioning` and `active` connections;
+- `affected_users`: the owners of those connections, who would be e-mailed.
+
+```http
+POST /api/v1/admin/vpn/settings/preview HTTP/1.1
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"params":[{"key":"Jc","value":"4"},{"key":"Jmin","value":"40"},{"key":"Jmax","value":"70"},
+ {"key":"S1","value":"52"},{"key":"S2","value":"88"},{"key":"S3","value":"20"},{"key":"S4","value":"12"},
+ {"key":"H1","value":"1418453081"},{"key":"H2","value":"2063118270"},{"key":"H3","value":"947662530"},
+ {"key":"H4","value":"1730015821"}]}
+```
+
+```json
+{"data":{"params":[{"key":"Jc","value":"4"}, "..."],"unchanged":false,
+ "affected_engines":3,"affected_peers":120,"affected_users":97},
+ "meta":{"request_id":"01J..."}}
+```
+
+### PUT /api/v1/admin/vpn/settings
+
+Body: `{"params":[...],"base_generation":0,"confirm_affected_peers":120}`.
+- `base_generation` is the generation the form was loaded with: `0` when
+  `settings` is `null`.
+- `confirm_affected_peers` is the preview's `affected_peers`.
+- If either is out of date, the answer is 409 `conflict` and nothing is
+  written: reload, or preview again.
+
+In one transaction it:
+1. stores the settings with the next generation;
+2. queues a `vpn.sync_engine` job for every managed engine;
+3. records a `vpn_configuration_changed` notification (e-mail and inbox)
+   for every affected customer;
+4. audits `admin.vpn_settings_changed`. The entry holds the generation,
+   the changed keys and the counts, never the values.
+
+Saving the saved values again changes nothing: no new generation, no
+e-mail, no audit entry.
+
+Success: 200 overview. Errors: 401, 403 (no `nodes:write`), 409, 415, 422
+(invalid parameters, missing `base_generation` or `confirm_affected_peers`,
+unknown fields).
 
 ## Planned endpoints
 

@@ -15,6 +15,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
@@ -162,6 +163,12 @@ func apiError(err error) error {
 		return conflict("this public key is already registered; generate a new key pair")
 	case errors.Is(err, devices.ErrRevoked):
 		return conflict("the device is revoked")
+	case errors.Is(err, engines.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, engines.ErrStaleSettings):
+		return conflict("the VPN settings were changed meanwhile; reload them and try again")
+	case errors.Is(err, engines.ErrStaleImpact):
+		return conflict("the number of affected connections changed; preview the settings again and confirm the new number")
 	case errors.Is(err, nodes.ErrNotFound), errors.Is(err, nodes.ErrCertificateNotFound):
 		return httpx.ErrNotFound()
 	case errors.Is(err, nodes.ErrForbidden):
@@ -176,6 +183,12 @@ func apiError(err error) error {
 		return conflict("disable the node, or put it into maintenance or draining, before decommissioning it")
 	case errors.Is(err, vpn.ErrSubscriptionRequired):
 		return httpx.NewError(http.StatusForbidden, httpx.CodeSubscriptionRequired, "an active subscription is required")
+	case errors.Is(err, vpn.ErrNotConnected):
+		return httpx.NewError(http.StatusConflict, httpx.CodeConfigUnavailable,
+			"the device has no active connection yet; connect it, then retry once the connection is active")
+	case errors.Is(err, vpn.ErrKeyNotStored):
+		return httpx.NewError(http.StatusConflict, httpx.CodeConfigUnavailable,
+			"the device holds its own private key; create a new configuration for it")
 	case errors.Is(err, vpn.ErrDeviceNotFound), errors.Is(err, vpn.ErrPeerNotFound), errors.Is(err, vpn.ErrNodeNotFound),
 		errors.Is(err, ipam.ErrNoPool):
 		return httpx.ErrNotFound()

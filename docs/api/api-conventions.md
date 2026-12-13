@@ -20,7 +20,8 @@ The contract is in [openapi.yaml](openapi.yaml) (canonical:
 - Unknown fields return 422 `validation_failed` (prevents silent client
   typos and mass assignment). This is also why a `private_key` field on the
   device endpoints is rejected: the API never accepts a private key, only
-  client-generated public keys.
+  client-generated public keys (or none, and the Core generates the pair,
+  ADR-0034).
 - Bodies are limited by `HTTP_MAX_BODY_BYTES` (default 1 MiB, Nginx 1 MiB)
   and return 413 `payload_too_large`.
 - Each request has a server deadline (`HTTP_REQUEST_TIMEOUT`, default 20s).

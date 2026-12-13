@@ -105,8 +105,8 @@ place.
 
 | Variable | Default | Range | Description |
 |---|---|---|---|
-| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. |
-| `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. |
+| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. In production, the external API: `https://API_HOST` (ADR-0036). |
+| `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. **Behind Cloudflare (ADR-0036) set it**: `PUBLIC_URL`'s host is proxied, and the gateway's mTLS on 9443 cannot pass Cloudflare; use a DNS-only (grey cloud) name. |
 | `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
 | `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |
 | `NODE_SETUP_CA_FILE` | *(empty)* | file | The RouteVPN root CA certificate (public). Only its `CERTIFICATE` blocks reach the script. Compose: the `node_ca_bundle` secret. |
@@ -115,14 +115,15 @@ place.
 
 ## Authentication (API)
 
-Loaded by `cmd/api` only. There are no production-only rules in this section;
-the two keys are required in every environment.
+Loaded by `cmd/api`; `cmd/worker` also loads `AUTH_TOTP_ENCRYPTION_KEY`
+(ADR-0035). There are no production-only rules in this section; the two keys
+are required in every environment.
 
 | Variable | Default | Range / format | Description |
 |---|---|---|---|
 | `AUTH_JWT_PRIVATE_KEY` 🔑 | — (**required**) | One PEM `PRIVATE KEY` block (PKCS#8), Ed25519, nothing after it | Signs access tokens (JWT, EdDSA). Its `kid` is derived from the public key. Compose sets `AUTH_JWT_PRIVATE_KEY_FILE=/run/secrets/jwt_private_key`. |
 | `AUTH_JWT_PREVIOUS_PUBLIC_KEYS` | *(empty)* | One or more concatenated PEM `PUBLIC KEY` blocks (PKIX / SubjectPublicKeyInfo), each Ed25519. Any other block type or trailing data is rejected. | Public keys that still **verify** (never sign) access tokens after a key rotation. Also accepts `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` (not secret, but read like one). Not set by `compose.yaml`. |
-| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | Standard base64 (with padding) of exactly 32 bytes | AES-256-GCM key for TOTP secrets at rest. Since ADR-0031 it also keys the stored hashes of scratch card numbers (through HKDF): losing it makes every unused card unusable. Compose sets `AUTH_TOTP_ENCRYPTION_KEY_FILE=/run/secrets/totp_encryption_key`. Rotate it with `admin rotate-totp-key` ([key-rotation.md](key-rotation.md)). |
+| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | Standard base64 (with padding) of exactly 32 bytes | AES-256-GCM key for TOTP secrets at rest. Since ADR-0031 it also keys the stored hashes of scratch card numbers (through HKDF): losing it makes every unused card unusable. Since ADR-0034 it also seals the private keys the Core generates for devices: losing it means those devices need a new configuration. Since ADR-0035 it also seals the server private keys of Core-managed VPN engines, so the **worker** needs it too (same value): losing it means a reinstalled node can no longer get its old key back. Compose sets `AUTH_TOTP_ENCRYPTION_KEY_FILE=/run/secrets/totp_encryption_key` for the API and the worker. Rotate it with `admin rotate-totp-key` ([key-rotation.md](key-rotation.md)). |
 | `AUTH_JWT_ISSUER` | `routevpn-core` | ≤ 100 bytes | `iss` of access tokens |
 | `AUTH_ACCESS_TOKEN_TTL` | `15m` | 1m–1h | Access-token lifetime |
 | `AUTH_REFRESH_TOKEN_TTL` | `720h` (30 days) | 1h–2160h (90 days) | Refresh-token lifetime (each rotation issues a new one) |
@@ -190,6 +191,7 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_JOB_RETENTION` | `720h` (30 days) | 1h–87600h | Prune succeeded/cancelled jobs older than this. Dead jobs are kept. |
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
+| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | as for the API | The same key as the API's: seals the server keys of Core-managed engines and derives the engine-key export key (ADR-0035, [engine-settings.md](../modules/engine-settings.md)). |
 | `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | A peer with neither a connect nor a handshake for this long is revoked (reason `idle`) by `vpn_idle_peer_sweep`. A disconnect does not remove peers (ADR-0028). |
 
 ### Connection probe (worker, ADR-0030)
@@ -329,7 +331,12 @@ URL-safe, ≥ 16 characters; `scripts/gen-dev-env.sh` adds both to an existing
 `.env`), `POSTGRES_DB`,
 `POSTGRES_HOST_PORT`, `DATABASE_SSLMODE`, `VALKEY_HOST_PORT`,
 `VALKEY_MAXMEMORY`, `HTTP_BIND`, `HTTP_PORT`, `PUBLIC_BIND` (production
-override), `TLS_CERT_DIR` (production), `ROUTEVPN_IMAGE`, `VERSION`,
+override), `APP_HOST` and `API_HOST` (production, required: the dashboard's
+hostname, which serves its whole API including admin, and the external
+API's hostname, which serves no dashboard, no admin API and no cookie
+sign-in; both behind Cloudflare, ADR-0036), `TLS_CERT_DIR` (production: the directory holding the edge's
+`fullchain.pem`, `privkey.pem` and `origin-pull-ca.pem`, default the
+repository's `certs/`, ADR-0036), `ROUTEVPN_IMAGE`, `VERSION`,
 `COMMIT`, `BUILD_TIME`, `PROMETHEUS_PORT`, `PROMETHEUS_RETENTION`,
 `GRAFANA_PORT`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` 🔑,
 `SECRETS_DIR` (directory holding `jwt_private_key.pem` and
@@ -448,14 +455,21 @@ Files in `configs/nginx/`:
 |---|---|---|
 | `nginx.conf` | `/etc/nginx/nginx.conf` | Main config: JSON access log (no query strings), rate-limit zones (20 r/s per IP, 5 r/s per IP for `/api/v1/auth/`, 50 conns per IP), body limit 1 MiB, timeouts, upstream `api:8080`. Since Phase 8 the upstream has a shared `zone` and `server api:8080 resolve`: Nginx re-resolves `api` through Docker's DNS (`resolver 127.0.0.11`, answers cached 5 s), so every replica is used and replicas that restart with a new address or are added are found without a reload. A replica that fails is skipped for 10 s (`max_fails=1 fail_timeout=10s`). |
 | `site-http.conf` | `/etc/nginx/conf.d/default.conf` (dev) | HTTP server on 8080 |
-| `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | 8080 → HTTPS redirect, TLS server on 8443, HSTS |
+| `site-https.conf` | `/etc/nginx/conf.d/default.conf` (prod) | Includes `/tmp/routevpn-site.conf`, rendered from the template below at start |
+| `site-https.conf.template` | `/etc/nginx/templates/routevpn-site.conf.template` (prod) | Rendered by the image's entrypoint with `ROUTEVPN_APP_HOST` and `ROUTEVPN_API_HOST` (from `APP_HOST`, `API_HOST`). Cloudflare only (ADR-0036): a TCP peer outside Cloudflare's ranges is closed (444); 8080 → HTTPS redirect for the two names (and the container's own `/healthz`, from 127.0.0.1 only; any other name closed); TLS on 8443 with the Origin Certificate from `/etc/nginx/certs`, Authenticated Origin Pulls (`ssl_verify_client on`, `origin-pull-ca.pem`), HSTS; `APP_HOST` with `locations.conf`, `API_HOST` with `api-locations.conf`, any other name's handshake rejected; the client's address from `CF-Connecting-IP` |
+| `api-locations.conf` | `/etc/nginx/snippets/routevpn-api-locations.conf` (prod) | `API_HOST`: the API with the same limits as `locations.conf`, but the admin API (`/api/v1/admin`) and every path outside `/api/` and `/healthz` are a JSON 404, and a request with `X-Token-Transport` (cookie sign-in) is `400 invalid_request` |
+| `cloudflare-realip.conf` | `/etc/nginx/snippets/cloudflare-realip.conf` (prod) | `set_real_ip_from` Cloudflare's ranges. Written by `scripts/cloudflare-ips.sh`; as committed, none |
+| `cloudflare-geo.conf` | `/etc/nginx/snippets/cloudflare-geo.conf` (prod) | The same ranges as `geo` entries: the peers allowed to connect. Written by `scripts/cloudflare-ips.sh`; as committed none, so the production edge refuses everything (fails closed) |
 | `locations.conf` | `/etc/nginx/snippets/routevpn-locations.conf` | Hides `/readyz` and `/metrics`. Rate limits. JSON 429/413/503 errors. `/api/` is proxied to the API; every other path serves the dashboard (a file, or `index.html` for client routes; ADR-0029). |
 | `web-headers.conf` | `/etc/nginx/snippets/routevpn-web-headers.conf` | Dashboard response headers: Content-Security-Policy, `Referrer-Policy: no-referrer`, `X-Frame-Options`, `Permissions-Policy`, and HSTS from `$routevpn_hsts`, which only `site-https.conf` sets. |
 | `proxy.conf` | `/etc/nginx/snippets/routevpn-proxy.conf` | Proxy headers (overwrites `X-Forwarded-For`, sets `X-Request-ID`), timeouts (connect 2 s, send and read 35 s), retries on another replica (below) |
 | `nodegw-lb.conf` | `/etc/nginx/nginx.conf` of `nodegw-lb` (HA overlay only) | Phase 8. Layer-4 (`stream`) balancer in front of the gateway replicas on port 9443. TLS is not terminated: mutual TLS stays end to end between Agent and gateway. Each connection starts with a PROXY protocol v1 header (`NODEGW_PROXY_PROTOCOL_FROM`). Resolves `nodegw:9443` like the API upstream; connect timeout 2 s, idle timeout 10 m, a failed connect goes to the next replica (2 tries within 10 s). Health check on `127.0.0.1:9444`, never forwarded. JSON access log per connection. |
 
-If a CDN or load balancer sits in front of Nginx, switch to the `realip`
-module with that LB's address ranges. Otherwise every client appears as the LB.
+In production Cloudflare sits in front of Nginx (ADR-0036): the `realip`
+module takes the client's address from `CF-Connecting-IP`, from Cloudflare's
+ranges only, so the per-IP limits, the access log and the API see the
+client. Refresh the ranges with `scripts/cloudflare-ips.sh` when Cloudflare
+changes them, then `docker compose exec nginx nginx -s reload`.
 
 ### Retries across API replicas (Phase 8)
 

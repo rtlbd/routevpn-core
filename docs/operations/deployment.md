@@ -33,7 +33,8 @@
     failed the `v0.0.2` release after its push. Set `ATTESTATIONS=true`
     once the plan allows them (or the repository is public). Until then the
     SBOM is an artifact of the release run.
-  - The run's summary shows both digests to deploy.
+  - The run's summary shows both digests to deploy. With `DEPLOY_ENABLED`
+    set, the deploy job then deploys them ([ci-deploy.md](ci-deploy.md)).
   - Before deploying, with attestations on, verify the image:
     `gh attestation verify oci://ghcr.io/<owner>/<repo>@sha256:… --repo <owner>/<repo>`,
     and the same for `ghcr.io/<owner>/<repo>-web@sha256:…`.
@@ -53,26 +54,36 @@
 
 ## CI vs. deployment
 
-The workflows in `.github/workflows/` (one file per check) run checks.
-`release.yml` builds, scans, pushes and attests images using only the
-workflow's `GITHUB_TOKEN`, and `dast.yml` runs a weekly OWASP ZAP baseline.
-None of them deploys. A deployment workflow, added when the target
-environment exists, must:
+The workflows in `.github/workflows/` (one file per check) run checks, and
+`dast.yml` runs a weekly OWASP ZAP baseline. `release.yml` builds, scans,
+pushes and attests the images, and then its **deploy job** deploys them to
+the production host over SSH when the repository variable `DEPLOY_ENABLED`
+is `true` ([ci-deploy.md](ci-deploy.md),
+[ADR-0037](../architecture/architecture-decisions/0037-ci-deploy-over-ssh.md)):
 
-- run on `workflow_dispatch` or a release tag, using a GitHub Environment
-  with required reviewers
-- take the image digest produced and scanned by CI
-- read secrets from the environment, never from the repository
-- run `migrate up` as its own step, then roll out api, worker and nodegw,
-  then run smoke tests (`make e2e E2E_BASE_URL=https://…`)
+- it runs in the GitHub Environment `production` (tags `v*`, optional
+  required reviewers), whose secret is the SSH key; the host's own secrets
+  never pass through CI;
+- it deploys the digests the release job scanned and pushed;
+- on the host, `migrate up` runs as its own step after a backup, then api,
+  worker, nodegw and the edge roll out; a failed rollout starts the previous
+  release again;
+- it then checks `/healthz` through Cloudflare.
+
+`scripts/bootstrap-server.sh` prepares the host once (steps 1 to 3 below,
+except the firewall and Cloudflare). The manual procedure below is what the
+deploy automates; it stays valid for hosts without CI access.
 
 ## Single-host production procedure
 
 1. Prepare the host: Docker plus the Compose plugin, a firewall allowing only
-   80 and 443 (plus SSH from admin networks, and the node gateway port from
-   the VPN nodes only, see [Node gateway](#node-gateway)), NTP.
-2. Create `/etc/routevpn/` with `.env` (production values, `APP_ENV` is set
-   by the override), `PUBLIC_BIND=0.0.0.0`, `TLS_CERT_DIR=/etc/routevpn/tls`,
+   80 and 443 (from Cloudflare's ranges: Nginx refuses everyone else anyway,
+   ADR-0036), SSH from admin networks, and the node gateway port from the
+   VPN nodes only (see [Node gateway](#node-gateway)), NTP.
+2. Create `/etc/routevpn/` (`scripts/bootstrap-server.sh` does this step
+   and the certificate and PKI parts of step 3, [ci-deploy.md](ci-deploy.md))
+   with `.env` (production values, `APP_ENV` is set
+   by the override), `PUBLIC_BIND=0.0.0.0`,
    `ROUTEVPN_IMAGE=<digest>`, `ROUTEVPN_WEB_IMAGE=<edge image digest>`, and `DATABASE_ALLOW_INSECURE=true` (only
    because PostgreSQL is co-located on the internal Docker network).
    Set `POSTGRES_APP_PASSWORD` (`openssl rand -hex 24`): the services
@@ -87,10 +98,28 @@ environment exists, must:
    `SMTP_FROM`, `SMTP_TLS_MODE` (`starttls` or `tls`; `none` is refused) and
    `AUTH_EMAIL_LINK_BASE_URL` (https URL of the client app). The production
    override refuses to start without them, and it disables Mailpit.
-3. Install the TLS certificate ([certificate-management.md](../security/certificate-management.md)).
+3. The site and the API are served only through Cloudflare
+   ([ADR-0036](../architecture/architecture-decisions/0036-cloudflare-edge.md),
+   [certificate-management.md](../security/certificate-management.md#edge-tls-cloudflare)):
+   - the Cloudflare Origin Certificate is committed in `certs/fullchain.pem`;
+     put its key in the checkout's `certs/privkey.pem` (mode `0640`, group
+     101; it replaces the placeholder, never commit it), or both files in
+     `TLS_CERT_DIR`; `certs/origin-pull-ca.pem` is already there;
+   - write Cloudflare's ranges: `scripts/cloudflare-ips.sh` (without it
+     Nginx refuses every connection);
+   - set `APP_HOST` (the dashboard and its whole API, admin included) and
+     `API_HOST` (the external API; `PUBLIC_URL=https://API_HOST`) in
+     `.env` (ADR-0036); the production Compose file refuses to start
+     without them;
+   - in Cloudflare: proxied records for both names, SSL mode
+     Full (strict), Authenticated Origin Pulls on, and the other settings in
+     the table there;
+   - a **DNS-only** record for the node gateway, set as
+     `NODE_SETUP_GATEWAY` in `.env`.
+
    Create the node PKI under `${SECRETS_DIR}/pki` and restrict the gateway
    port ([Node gateway](#node-gateway)).
-4. Deploy:
+4. Deploy (with CI: push the tag, [ci-deploy.md](ci-deploy.md)):
 
 ```bash
 export COMPOSE="docker compose --env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml"
@@ -218,6 +247,18 @@ startup: after replacing them, restart `nodegw`. Rotating the issuing CA or
 the root is described in [pki.md](pki.md).
 
 ## Upgrades
+
+### Upgrading to the Cloudflare edge (ADR-0036)
+
+From this release the production edge accepts only Cloudflare. Before
+rolling it out: do step 3 of the procedure above (Origin Certificate in
+`certs/`, `scripts/cloudflare-ips.sh`, the Cloudflare settings, a DNS-only
+`NODE_SETUP_GATEWAY`). `TLS_CERT_DIR` is optional now (default `certs/`);
+an existing value keeps working if that directory also holds
+`origin-pull-ca.pem`. Two faults of earlier production files are fixed with
+it: their `../configs/...` mounts pointed outside the checkout, and the
+Nginx healthcheck could never pass. Agents are not affected: they dial the
+gateway, not the site.
 
 1. Check the release notes for migrations. They must follow expand/contract
    ([migration-policy.md](../database/migration-policy.md)).

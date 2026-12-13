@@ -22,6 +22,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
+	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/payments"
@@ -186,7 +187,13 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		slog.Int("previous_keys", len(cfg.Auth.PreviousPublicKeys)))
 	plansSvc := plans.NewService(pool)
 	subsSvc := subscriptions.NewService(pool, usersSvc, log, reg)
-	devicesSvc := devices.NewService(pool, usersSvc, limiter, reg)
+	// Core-generated device keys are sealed under a key derived from the
+	// same server secret (ADR-0034; re-sealed by admin rotate-totp-key).
+	keySealer, err := devices.NewKeySealer(cfg.Auth.TOTPEncryptionKey)
+	if err != nil {
+		return v1.Deps{}, fmt.Errorf("device key sealer: %w", err)
+	}
+	devicesSvc := devices.NewService(pool, usersSvc, limiter, reg, keySealer)
 	// Account suspension and deletion revoke VPN access and end the
 	// subscription in the same transaction.
 	usersSvc.AddLifecycleHook(subsSvc)
@@ -202,7 +209,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	}
 	vpnSvc := vpn.NewService(pool, scheduler.New(), limiter, usersSvc, vpn.ClientSettings{
 		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
-	})
+	}, devicesSvc)
 	// No payment provider is integrated yet (ADR-0020): customer checkout
 	// answers payment_provider_unavailable; administrators record payments.
 	providers, err := payments.NewRegistry()
@@ -234,6 +241,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	}
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
+		Engines:  engines.NewService(pool, log),
 		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idempotency.NewStore(pool),
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,

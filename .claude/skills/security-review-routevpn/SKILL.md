@@ -53,8 +53,9 @@ config/secrets, logging, `configs/nginx`, or `web/src/api|auth`.
 **Data & secrets**
 - Secrets via `config.Secret` + `_FILE`; never in code, tests, fixtures,
   logs, audit metadata, error messages or the SPA bundle.
-- No private VPN keys accepted or stored (ADR-0007); enrolment tokens and
-  card numbers only hashed/sealed at rest.
+- No private VPN keys accepted from clients; Core-generated device keys
+  only sealed at rest, wiped on revocation, readable only by their owner
+  (ADR-0034); enrolment tokens and card numbers only hashed/sealed at rest.
 - Money changes go through ledgers (append-only) in a transaction with audit.
 
 **Input & output**

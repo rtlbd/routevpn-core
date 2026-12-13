@@ -558,7 +558,8 @@ func (h *handlers) registerDevice(w http.ResponseWriter, r *http.Request) error 
 	var fc fieldCheck
 	fc.required("name", req.Name, 256)
 	fc.required("platform", req.Platform, 16)
-	fc.required("public_key", req.PublicKey, 64)
+	// No public key: the Core generates the key pair (ADR-0034).
+	fc.optional("public_key", req.PublicKey, 64)
 	fc.optional("app_version", req.AppVersion, 64)
 	if err := fc.err(); err != nil {
 		return err
@@ -654,7 +655,8 @@ func (h *handlers) rotateDeviceKey(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	var fc fieldCheck
-	fc.required("public_key", req.PublicKey, 64)
+	// No public key: the Core generates the new key pair (ADR-0034).
+	fc.optional("public_key", req.PublicKey, 64)
 	if err := fc.err(); err != nil {
 		return err
 	}
@@ -663,6 +665,24 @@ func (h *handlers) rotateDeviceKey(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	return writeData(w, r, http.StatusOK, newDeviceView(d))
+}
+
+// getDeviceConfig returns the device's complete configuration file, private
+// key included, for a key the Core generated (ADR-0034).
+func (h *handlers) getDeviceConfig(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "deviceID", "device ID")
+	if err != nil {
+		return err
+	}
+	c, err := h.VPN.DeviceConfig(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, deviceConfigView{DeviceID: id, ConnectionID: c.Connection.Peer.ID, Text: c.Text})
 }
 
 func (h *handlers) adminListUserDevices(w http.ResponseWriter, r *http.Request) error {

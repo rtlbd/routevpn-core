@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -160,6 +162,79 @@ func TestVPNHTTPFlow(t *testing.T) {
 	}
 	_, other, _ := s.signUp("other")
 	s.expect(s.do("GET", "/api/v1/vpn/connections/"+connID, other, nil), 404, "not_found")
+
+	// Complete configuration (ADR-0034). The first device holds its own key:
+	// the Core cannot include it.
+	s.expect(s.do("GET", "/api/v1/devices/"+devID+"/config", cust, nil), 409, "config_unavailable")
+	s.expect(s.do("GET", "/api/v1/devices/"+devID+"/config", "", nil), 401, "unauthenticated")
+	s.expect(s.do("GET", "/api/v1/devices/"+devID+"/config", other, nil), 404, "not_found")
+	s.expect(s.do("GET", "/api/v1/devices/"+uuid.NewString()+"/config", cust, nil), 404, "not_found")
+	// A device registered without a public key: the Core generates the pair.
+	core := s.do("POST", "/api/v1/devices", cust, map[string]string{"name": "Tablet", "platform": "android"})
+	s.expect(core, 201, "")
+	coreID, corePublic := core.data()["id"].(string), core.data()["public_key"].(string)
+	if core.data()["private_key_stored"] != true || strings.Contains(core.raw, "PrivateKey") || strings.Contains(core.raw, "private_key\"") {
+		t.Fatalf("Core-generated device: %s", core.raw)
+	}
+	if first := s.do("GET", "/api/v1/devices/"+devID, cust, nil); first.data()["private_key_stored"] != false {
+		t.Fatalf("device-held key: %s", first.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/devices/"+coreID+"/config", cust, nil), 409, "config_unavailable") // not connected yet
+	r = s.do("POST", "/api/v1/vpn/connect", cust, map[string]string{"device_id": coreID})
+	s.expect(r, 201, "")
+	coreConn := r.data()["id"].(string)
+	deadline = time.Now().Add(10 * time.Second)
+	for s.do("GET", "/api/v1/vpn/connections/"+coreConn, cust, nil).data()["status"] != "active" {
+		if time.Now().After(deadline) {
+			t.Fatal("the Core-key device did not become active")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for range 2 { // shown again at any time
+		r = s.do("GET", "/api/v1/devices/"+coreID+"/config", cust, nil)
+		s.expect(r, 200, "")
+		text := r.data()["text"].(string)
+		if r.data()["connection_id"] != coreConn || r.data()["device_id"] != coreID ||
+			!strings.HasPrefix(text, "[Interface]\nPrivateKey = ") || !strings.Contains(text, "Address = 10.50.0.3/32") {
+			t.Fatalf("config: %s", r.raw)
+		}
+		private := strings.TrimPrefix(strings.SplitN(text, "\n", 3)[1], "PrivateKey = ")
+		raw, err := base64.StdEncoding.DecodeString(private)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, err := ecdh.X25519().NewPrivateKey(raw)
+		if err != nil || base64.StdEncoding.EncodeToString(k.PublicKey().Bytes()) != corePublic {
+			t.Fatalf("the private key does not match the device's public key: %v", err)
+		}
+	}
+	s.expect(s.do("GET", "/api/v1/devices/"+coreID+"/config", other, nil), 404, "not_found")
+	var views int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_logs WHERE action = 'devices.config_viewed' AND target_id = $1`, coreID).
+		Scan(&views); err != nil || views != 2 {
+		t.Fatalf("config views audited: %d %v", views, err)
+	}
+	// A new Core-generated key: the old configuration stops working, the
+	// new one is shown once the device is connected again.
+	r = s.do("POST", "/api/v1/devices/"+coreID+"/keys", cust, map[string]string{})
+	if s.expect(r, 200, ""); r.data()["private_key_stored"] != true || r.data()["public_key"] == corePublic {
+		t.Fatalf("rotate to a Core key: %s", r.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/devices/"+coreID+"/config", cust, nil), 409, "config_unavailable")
+	var wiped int
+	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM device_keys WHERE device_id = $1 AND revoked_at IS NOT NULL AND private_key_sealed IS NULL`,
+		coreID).Scan(&wiped); err != nil || wiped != 1 {
+		t.Fatalf("revoked private key wiped: %d %v", wiped, err)
+	}
+	// Remove the device again; the rest of the flow expects one connection.
+	s.expect(s.do("DELETE", "/api/v1/devices/"+coreID, cust, nil), 204, "")
+	deadline = time.Now().Add(10 * time.Second)
+	for len(s.do("GET", "/api/v1/vpn/connections", cust, nil).body["data"].([]any)) != 1 {
+		if time.Now().After(deadline) {
+			t.Fatal("the removed device's connection was not revoked")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if l := s.do("GET", "/api/v1/vpn/connections", cust, nil); l.code != 200 || len(l.body["data"].([]any)) != 1 {
 		t.Fatalf("connections: %s", l.raw)
 	}

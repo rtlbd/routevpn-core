@@ -1,6 +1,7 @@
 # Agent Command Reference
 
-- **Status:** Implemented on the Core side (Phase 5).
+- **Status:** Implemented on the Core side (Phase 5; engine commands
+  ADR-0035).
 - **Transport.** Commands are sent on the `Connect` stream
   ([agent-protocol.md](agent-protocol.md#connection-model)) as
   `ConnectResponse` messages, each with:
@@ -20,6 +21,8 @@
 | `EnsurePeer` | `Peer{peer_id, public_key (32 bytes), allowed_ips, generation, engine_id}` (see below) | If `generation` is below the last applied, or not above a tombstone: no-op, report the current state. Otherwise create the peer in the engine, or update it if it differs. With 3x-ui: read back the assigned address and fail if it differs ([ADR-0006](../architecture/architecture-decisions/0006-vpn-engine-abstraction-and-3x-ui.md#peer-findings-that-bind-the-agent-design)). | `applied_generation` |
 | `RevokePeer` | `peer_id`, `generation` | Remove the peer if present. Record a tombstone with `generation`, so a late `EnsurePeer` or `Reconcile` with a lower generation cannot re-add it. Removing an absent peer succeeds. | `removed` (false = already absent) |
 | `Reconcile` | `desired` (the node's full set: `provisioning` and `active` peers) and `snapshot_id` | Make the RouteVPN-managed peers equal to `desired`: create missing, update changed, remove extras. Skip desired peers whose generation is not above a tombstone. Never touch peers RouteVPN does not manage. | `created`, `updated`, `removed`, `applied[]` (every applied peer with its generation) |
+| `EnsureEngine` (ADR-0035, `engine_settings.v1`) | `engine_id`, `sealed_private_key` (HPKE to the Agent's sealing key), `params` (configuration-file key → value), `settings_generation` | Open the key; write it and exactly `params` to the engine's inbound (absent optional fields blank or off); restart it only if something changed; cache the command (still sealed) on disk, mode 0600. Repeating it changes nothing. Then report the key and `params` in `EngineInfo`. | `settings_generation` (the one applied) |
+| `ExportEngineKey` (ADR-0035, `engine_settings.v1`) | `engine_id`, `recipient_public_key` (the Core's X25519 export key) | Read the inbound's current server private key and seal it to `recipient_public_key` (HPKE, `agent-to-core`). Never send it in clear. Changes nothing. | `sealed_private_key` |
 
 **`Peer` fields** (also used in `Reconcile.desired`):
 - `allowed_ips`: one IPv4 `/32`, then one IPv6 `/128` when the peer's
@@ -55,7 +58,9 @@ They can be added later as additive commands.
 | `INTERNAL` | Agent error | Retry with backoff |
 
 `message` carries a short detail for non-`OK` results: at most 500
-characters and no secrets. It is stored in `vpn_peers.last_error`.
+characters and no secrets. It is stored in `vpn_peers.last_error` (in
+`vpn_managed_engines.last_error` for the engine commands, where every
+non-`OK` status is retried by the next scan, with backoff).
 
 ## Events (Agent → Core)
 

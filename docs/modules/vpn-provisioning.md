@@ -172,8 +172,12 @@ Built on read from:
 The `Address` line lists the IPv4 `/32` and, on a dual-stack engine, the
 IPv6 `/128`: `Address = 10.8.1.2/32, fd86:ea04:1115::2/128`. The rendered
 `text` is a wg-quick/AmneziaWG file with `AllowedIPs = 0.0.0.0/0, ::/0`.
-**It never contains a private key.** The app inserts the device's own key,
-which the Core never sees ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)).
+**It never contains a private key.** For a device-held key the app inserts
+its own key, which the Core never sees ([ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md)).
+For a Core-held key, `GET /api/v1/devices/{deviceID}/config`
+(`vpn.Service.DeviceConfig`) returns the same text with the `PrivateKey`
+line ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md),
+[devices.md](devices.md#core-held-keys)).
 
 ### Admin operations
 
@@ -256,8 +260,9 @@ permanently (`ErrMessageTooLarge`).
 - **The domain change and its job commit together** (outbox). A peer is
   never created without its provisioning job, and a revocation never
   without its removal job.
-- **No private keys** are received, stored, logged or rendered. Device
-  public keys are globally unique (Phase 3).
+- **No private keys** are received or logged, and none is sent to a node.
+  A Core-held device key is stored sealed and rendered only for its owner
+  (ADR-0034). Device public keys are globally unique (Phase 3).
 - **Commands carry only what the Agent needs:** the peer ID, public key,
   addresses (`allowed_ips`: the IPv4 `/32`, then the IPv6 `/128` on a
   dual-stack engine), generation and, for an engine other than `default`,

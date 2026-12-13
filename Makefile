@@ -160,13 +160,33 @@ prom-check: ## Validate the Prometheus alert rules and run their unit tests (pro
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) check rules alerts.yml
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml
 
+EDGE_IMAGE ?= routevpn-web:dev
+
+.PHONY: test-edge
+test-edge: ## The production edge serves only Cloudflare: real Nginx with the production site configuration in Docker (EDGE_IMAGE, default routevpn-web:dev)
+	EDGE_IMAGE="$(EDGE_IMAGE)" tests/edge/cloudflare-edge-test.sh
+
+DEPLOY_TEST_CORE ?= routevpn-core:dev
+DEPLOY_TEST_WEB ?= routevpn-web:dev
+
+.PHONY: test-deploy
+test-deploy: ## The CI deploy end to end: bootstrap, SSH forced command, deploy, upgrade, rollback, in Docker (DEPLOY_TEST_CORE, DEPLOY_TEST_WEB)
+	DEPLOY_TEST_CORE="$(DEPLOY_TEST_CORE)" DEPLOY_TEST_WEB="$(DEPLOY_TEST_WEB)" tests/deploy/deploy-test.sh
+
+.PHONY: certs-check
+certs-check: ## Fail if certs/ holds a private key or anything but the key placeholder, certificates and Cloudflare's origin-pull CA
+	scripts/check-certs.sh
+
 .PHONY: compose-config
 compose-config: ## Validate compose files (base, observability, production, HA)
 	docker compose --env-file .env.example config --quiet
 	docker compose --env-file .env.example --profile observability config --quiet
-	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
+	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
 	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
-	TLS_CERT_DIR=/tmp docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
+	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml config --quiet
+	@# Every file the production files bind-mount from this checkout must
+	@# exist (relative paths resolve from the project directory, the root).
+	scripts/check-compose-mounts.sh
 	@echo "compose configuration valid"
 
 .PHONY: deps-up

@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (167)
+## All endpoints (171)
 
 ### [Operations](operations.md)
 
@@ -110,7 +110,8 @@ item.
 | `GET` | `/api/v1/devices/{deviceID}` | [Get one of the caller's devices](devices.md#get-one-of-the-callers-devices) | signed in |
 | `PATCH` | `/api/v1/devices/{deviceID}` | [Rename a device or update its reported app version](devices.md#rename-a-device-or-update-its-reported-app-version) | signed in |
 | `DELETE` | `/api/v1/devices/{deviceID}` | [Revoke a device](devices.md#revoke-a-device) | signed in |
-| `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's public key](devices.md#replace-the-devices-public-key) | signed in |
+| `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's key](devices.md#replace-the-devices-key) | signed in |
+| `GET` | `/api/v1/devices/{deviceID}/config` | [Get the device's complete configuration](devices.md#get-the-devices-complete-configuration) | signed in |
 
 ### [VPN](vpn.md)
 
@@ -255,6 +256,9 @@ item.
 | `PUT` | `/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | [Set an engine's tunnel address pool](admin-nodes.md#set-an-engines-tunnel-address-pool) | `nodes:write` |
 | `DELETE` | `/api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | [Remove an engine's tunnel address pool](admin-nodes.md#remove-an-engines-tunnel-address-pool) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/reconcile` | [Reconcile a node now](admin-nodes.md#reconcile-a-node-now) | `nodes:write` |
+| `GET` | `/api/v1/admin/vpn/settings` | [VPN engine settings and the sync state of every engine](admin-nodes.md#vpn-engine-settings-and-the-sync-state-of-every-engine) | `nodes:read` |
+| `PUT` | `/api/v1/admin/vpn/settings` | [Save the VPN engine settings](admin-nodes.md#save-the-vpn-engine-settings) | `nodes:write` |
+| `POST` | `/api/v1/admin/vpn/settings/preview` | [What saving these VPN engine settings would affect](admin-nodes.md#what-saving-these-vpn-engine-settings-would-affect) | `nodes:read` |
 
 ### [Admin: devices, connections and sessions](admin-vpn.md)
 

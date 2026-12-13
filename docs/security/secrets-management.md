@@ -9,11 +9,12 @@
 | `VALKEY_PASSWORD` | api, nodegw, valkey | env or `VALKEY_PASSWORD_FILE` | Change it in `.env` and recreate valkey (its ACL file is rewritten at start), then the clients |
 | `GRAFANA_ADMIN_PASSWORD` | grafana | env | On staff change |
 | JWT signing key (Ed25519, PKCS#8 PEM) | api | `AUTH_JWT_PRIVATE_KEY_FILE`; compose secret `jwt_private_key` | Every 90 days, overlapping via `AUTH_JWT_PREVIOUS_PUBLIC_KEYS_FILE` ([token-security.md](token-security.md#rotation)) |
-| TOTP encryption key (32 bytes, base64) | api | `AUTH_TOTP_ENCRYPTION_KEY_FILE`; compose secret `totp_encryption_key` | Offline rotation with `admin rotate-totp-key` while the API is stopped ([key-rotation.md](../operations/key-rotation.md)); back it up with the DB credentials. Also keys scratch card hashes (ADR-0031): without it, unused cards cannot be activated |
+| TOTP encryption key (32 bytes, base64) | api, worker | `AUTH_TOTP_ENCRYPTION_KEY_FILE`; compose secret `totp_encryption_key` | Offline rotation with `admin rotate-totp-key` while the API and the worker are stopped ([key-rotation.md](../operations/key-rotation.md)); back it up with the DB credentials. Also keys scratch card hashes (ADR-0031): without it, unused cards cannot be activated; and seals Core-generated device private keys (ADR-0034): without it, those devices need a new configuration, and with it plus a database copy an attacker can use their tunnels; and seals the server private keys of Core-managed VPN engines (ADR-0035): with it plus a database copy an attacker holds every managed node's VPN identity |
 | Internal CA key + Core certs (Phase 4) | api/worker | files | [certificate-management.md](certificate-management.md) |
 | Payment provider keys and webhook secrets (Phase 6) | api, worker | `_FILE` | Per provider policy |
 | SMTP credentials | worker | `SMTP_PASSWORD` or `SMTP_PASSWORD_FILE` | Annually or on compromise |
-| TLS edge certificate | nginx | `TLS_CERT_DIR` mount | ACME or 90-day renewal |
+| TLS edge certificate (Cloudflare Origin Certificate) | nginx | `certs/privkey.pem` on the server (a placeholder in git; the certificate `certs/fullchain.pem` is public and committed; `TLS_CERT_DIR` overrides the directory), ADR-0036 | Up to 15 years; reissue in Cloudflare on compromise |
+| CI deploy SSH key | the release workflow's deploy job | GitHub Environment `production` secret `DEPLOY_SSH_KEY`; public half in the deploy user's `authorized_keys`, limited to the deploy command (ADR-0037, [ci-deploy.md](../operations/ci-deploy.md)) | On staff change or suspicion: new key with `bootstrap-server.sh --ci-pubkey`, remove the old line, update the secret |
 | 3x-ui credentials | Agent (node-local only) | node config | Per node, never sent to Core |
 
 ## Detection

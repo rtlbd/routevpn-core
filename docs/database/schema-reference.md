@@ -757,9 +757,10 @@ Down: drops `subscription_history` (with its triggers), the function
 File: `migrations/00009_devices.sql`. Design: [devices](../modules/devices.md),
 [ADR-0007](../architecture/architecture-decisions/0007-client-generated-keys.md).
 
-The Core stores only client-generated public keys: 32-byte canonical X25519
-u-coordinates, validated in `internal/devices` (the database checks only the
-length). A public key is never reused, not even after revocation. A device has
+The Core stores public keys: 32-byte canonical X25519 u-coordinates,
+validated in `internal/devices` (the database checks only the length). Since
+00034 it can also hold a Core-generated key's private key, sealed (see
+[00034](#00034_device_private_keys)). A public key is never reused, not even after revocation. A device has
 at most one active key.
 
 ### `devices`
@@ -1623,7 +1624,7 @@ File: `migrations/00018_notifications.sql`. Design:
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `user_id` | uuid | no | | FK **RESTRICT** |
-| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026) |
+| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026); `vpn_configuration_changed` (00035) |
 | `channel` | text | no | `'email'` | `email`, `push` |
 | `dedup_key` | text | no | | 1…200 characters. UNIQUE with `user_id` and `template` (`notifications_dedup_uq`). |
 | `data` | jsonb | no | `'{}'` | a JSON object, at most 4096 bytes as text |
@@ -2041,3 +2042,125 @@ revoked as `node_decommissioned` or a certificate revoked as
 `decommissioned` exists; the earlier schema could not keep such a node out
 of service. Otherwise it restores the earlier CHECKs and drops the columns,
 constraints and index.
+
+---
+
+## 00034_device_private_keys
+
+File: `migrations/00034_device_private_keys.sql`. Design:
+[devices.md](../modules/devices.md#core-held-keys),
+[ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md).
+
+### `device_keys` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `private_key_sealed` | bytea | yes | | The private key of a Core-generated key: nonce (12) ‖ AES-256-GCM ciphertext (32) ‖ tag (16), under HKDF-SHA-256(`AUTH_TOTP_ENCRYPTION_KEY`, `routevpn device private keys v1`), the row's `id` as additional data. NULL for a device-held key, and once the key is revoked. Never stored in clear or logged. |
+
+| Constraint | Rule |
+|---|---|
+| `device_keys_private_key_sealed_length` | NULL or exactly 60 bytes (`NOT VALID`: existing rows have none) |
+| `device_keys_revoked_private_key_wiped` | a revoked key has no sealed private key (`NOT VALID`, as above) |
+
+Trigger: `device_keys_wipe_revoked_private_key` (`BEFORE INSERT OR UPDATE
+… FOR EACH ROW EXECUTE FUNCTION device_keys_wipe_revoked_private_key()`)
+clears `private_key_sealed` whenever `revoked_at` is set, so every path
+that revokes a key wipes it, an older binary during a rolling deploy
+included.
+
+No new table: the column inherits `routevpn_app`'s row privileges on
+`device_keys` (00020).
+
+**Down** refuses (raises an exception) while any stored private key exists:
+dropping the column would destroy keys whose configurations customers can
+still show. Otherwise it drops the trigger, its function, the constraints
+and the column.
+
+## 00035_engine_settings
+
+File: `migrations/00035_engine_settings.sql`. Design:
+[engine-settings.md](../modules/engine-settings.md),
+[ADR-0035](../architecture/architecture-decisions/0035-core-managed-engine-settings.md).
+
+### `vpn_engine_settings`
+
+The AmneziaWG client parameters the Core pushes to every managed engine.
+Only the set `default` is used. No row exists until an administrator saves
+the first set; until then nothing is pushed.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `name` | text | no | | PK; the set's name (`default`) |
+| `params` | jsonb | no | | Configuration-file key → canonical value, validated by `nodes.ValidateEngineParams` (full `Jc`…`H4` set; `I1`–`I5` and the 3.1 fields optional). `HeaderProtectionKey` is in clear: it is in every customer configuration. |
+| `generation` | bigint | no | | Grows by one with every change; Agents confirm the generation they applied |
+| `updated_at` | timestamptz | no | `now()` | |
+| `updated_by` | uuid | yes | | FK `users` `ON DELETE SET NULL` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_engine_settings_name_valid` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `vpn_engine_settings_params_object` | `params` is a JSON object |
+| `vpn_engine_settings_generation_positive` | `generation >= 1` |
+
+### `vpn_managed_engines`
+
+One row per node and engine whose server key and settings the Core
+manages. A row without a key is being adopted. Rows outlive the engine's
+report, so a reinstalled node gets its key back; they go with the node
+(`ON DELETE CASCADE`).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK; additional data of the sealed key |
+| `node_id` | uuid | no | | FK `vpn_nodes` `ON DELETE CASCADE` |
+| `engine_id` | text | no | | |
+| `private_key_sealed` | bytea | yes | | The server's X25519 private key: nonce (12) ‖ AES-256-GCM ciphertext (32) ‖ tag (16), under HKDF-SHA-256(`AUTH_TOTP_ENCRYPTION_KEY`, `routevpn engine private keys v1`). Never stored in clear or logged; re-sealed by `admin rotate-totp-key`. |
+| `public_key` | bytea | yes | | Its public key (32 bytes) |
+| `key_source` | text | yes | | `adopted` (exported from the engine) or `generated` (by the Core) |
+| `applied_generation` | bigint | no | `0` | The settings generation the Agent last confirmed |
+| `applied_at` | timestamptz | yes | | |
+| `sync_attempts` | integer | no | `0` | Attempts since the last success; reset when in sync |
+| `last_attempt_at` | timestamptz | yes | | Drives the per-engine backoff of the scan |
+| `last_error` | text | yes | | At most 500 characters; never holds key material |
+| `created_at`, `updated_at` | timestamptz | no | `now()` | |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_managed_engines_node_engine_uq` | UNIQUE (`node_id`, `engine_id`) |
+| `vpn_managed_engines_engine_id_valid` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `vpn_managed_engines_key_complete` | sealed key, public key and source are all NULL or all set |
+| `vpn_managed_engines_sealed_length` | NULL or exactly 60 bytes |
+| `vpn_managed_engines_public_key_length` | NULL or exactly 32 bytes |
+| `vpn_managed_engines_key_source_valid` | NULL, `adopted` or `generated` |
+| `vpn_managed_engines_applied_generation_valid` | `>= 0` |
+| `vpn_managed_engines_sync_attempts_valid` | `>= 0` |
+| `vpn_managed_engines_last_error_length` | NULL or at most 500 characters |
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `sealing_public_key` | bytea | yes | | The Agent's X25519 sealing key from its last heartbeat; the Core encrypts server keys to it (HPKE). NULL if not reported. |
+
+Constraint `vpn_node_status_sealing_key_length`: NULL or exactly 32 bytes
+(`NOT VALID`: existing rows have none).
+
+### `notifications` (changed)
+
+`notifications_template_valid` now also allows `vpn_configuration_changed`
+(`NOT VALID`, as above): customers are told when the settings change.
+
+### `agent_commands` (changed)
+
+`agent_commands_kind_valid` now also allows `ensure_engine` and
+`export_engine_key` (`NOT VALID`: existing rows use the older kinds). Their
+payloads and results carry server keys only HPKE-sealed.
+
+Both new tables get `routevpn_app`'s default row privileges (00020); neither
+is append-only.
+
+**Down** refuses (raises an exception) while any sealed server key exists:
+dropping the table would destroy keys a reinstalled node needs. Otherwise it
+drops the tables and the column, deletes commands of the new kinds (they
+live for a day) and `vpn_configuration_changed` notifications, and
+restores the original CHECKs.

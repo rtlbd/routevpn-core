@@ -1277,6 +1277,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/de
       "public_key": "gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=",
       "key_id": "01937cab-6fa3-76ff-86e1-0ccc3e8e8551",
       "key_created_at": "2026-12-11T09:30:00Z",
+      "private_key_stored": false,
       "last_seen_at": "2026-12-11T09:28:41Z",
       "revoked_at": null,
       "revoked_reason": null,

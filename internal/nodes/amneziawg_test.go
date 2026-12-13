@@ -1,7 +1,11 @@
 package nodes
 
 import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -89,6 +93,27 @@ func TestValidateAmneziaWGParamsCanonicalises(t *testing.T) {
 	if out[5].Key != "H1" || out[5].Value != "7" {
 		t.Fatalf("%v", out)
 	}
+	// S3/S4 = 0 is the same as absent, as Agents report it.
+	zero, err := validateAmneziaWGParams(with("S3", "0", "S4", "00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent, _ := validateAmneziaWGParams(with())
+	if !slices.Equal(zero, absent) {
+		t.Fatalf("S3/S4 = 0: %v, absent: %v", zero, absent)
+	}
+	kept, _ := validateAmneziaWGParams(with("S3", "1", "S4", "2"))
+	if got := paramValues(kept); got["S3"] != "1" || got["S4"] != "2" {
+		t.Fatalf("%v", kept)
+	}
+}
+
+func paramValues(ps []EngineParam) map[string]string {
+	m := map[string]string{}
+	for _, p := range ps {
+		m[p.Key] = p.Value
+	}
+	return m
 }
 
 func TestValidateAmneziaWGParamsRejects(t *testing.T) {
@@ -98,7 +123,7 @@ func TestValidateAmneziaWGParamsRejects(t *testing.T) {
 	}{
 		"missing Jc":           {with("Jc", "<delete>"), "Jc is required"},
 		"missing S2":           {with("S2", "<delete>"), "S2 is required"},
-		"3.1 field":            {with("headerProtectionKey", "x"), "unsupported parameters [headerProtectionKey]"},
+		"3x-ui JSON key":       {with("headerProtectionKey", "x"), "unsupported parameters [headerProtectionKey]"},
 		"lower-case key":       {with("jc", "4"), "unsupported"},
 		"negative":             {with("S1", "-1"), "S1 must be an integer"},
 		"sign":                 {with("Jc", "+4"), "Jc must be an integer"},
@@ -142,6 +167,148 @@ func TestValidateAmneziaWGParamsRejects(t *testing.T) {
 				t.Fatalf("error %q, want %q", err, c.want)
 			}
 		})
+	}
+}
+
+// testHPK is a random header protection key: no key is checked in.
+func testHPK(t *testing.T) string {
+	t.Helper()
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(k)
+}
+
+// set31 is base() with the paddings header protection needs and the AmneziaWG
+// 3.1 fields the way 3x-ui v3.12.0 generates them, plus kv.
+func set31(t *testing.T, kv ...string) map[string]string {
+	t.Helper()
+	m := with("S1", "40", "S2", "77", "S3", "30", "S4", "16", "I1", "<r 64>",
+		"HeaderProtectionKey", testHPK(t), "ContentPaddingAddition", "12-40",
+		"RekeyAfterTime", "110-130", "RekeyTimeout", "4-6", "RejectAfterTime", "170-220",
+		"KeepaliveTimeout", "9-14", "MaxHandshakeAttempts", "18-30",
+		"RandomTrailers", "on", "DisableCookies", "on")
+	for i := 0; i < len(kv); i += 2 {
+		if kv[i+1] == "<delete>" {
+			delete(m, kv[i])
+		} else {
+			m[kv[i]] = kv[i+1]
+		}
+	}
+	return m
+}
+
+func TestValidateAmneziaWG31Params(t *testing.T) {
+	in := set31(t)
+	out, err := validateAmneziaWGParams(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	for _, p := range out {
+		keys = append(keys, p.Key)
+		if p.Value != in[p.Key] {
+			t.Errorf("%s = %q, want %q", p.Key, p.Value, in[p.Key])
+		}
+	}
+	// The order 3x-ui v3.12.0 writes into a client configuration.
+	want := "Jc Jmin Jmax S1 S2 S3 S4 H1 H2 H3 H4 I1 HeaderProtectionKey ContentPaddingAddition " +
+		"RekeyAfterTime RekeyTimeout RejectAfterTime KeepaliveTimeout MaxHandshakeAttempts RandomTrailers DisableCookies"
+	if got := strings.Join(keys, " "); got != want {
+		t.Fatalf("order\n got %s\nwant %s", got, want)
+	}
+
+	accepts := map[string]map[string]string{
+		"single values":            set31(t, "RekeyAfterTime", "120", "RejectAfterTime", "180", "ContentPaddingAddition", "0"),
+		"switches off":             set31(t, "RandomTrailers", "off", "DisableCookies", "off"),
+		"no header protection":     set31(t, "HeaderProtectionKey", "<delete>", "S3", "<delete>", "S4", "<delete>"),
+		"timings only":             with("RekeyTimeout", "5", "KeepaliveTimeout", "10-20"),
+		"rekey below default 180":  with("RekeyAfterTime", "100-179"),
+		"reject above default":     with("RejectAfterTime", "121-300"),
+		"one switch":               with("DisableCookies", "on"),
+		"padding with paddings 12": set31(t, "S1", "12", "S2", "12", "S3", "12", "S4", "12"),
+	}
+	for name, in := range accepts {
+		if _, err := validateAmneziaWGParams(in); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	out, _ = validateAmneziaWGParams(set31(t, "RandomTrailers", "off", "RekeyTimeout", "05-5"))
+	for _, p := range out {
+		if p.Key == "RandomTrailers" {
+			t.Errorf("RandomTrailers off is written: %v", out)
+		}
+		if p.Key == "RekeyTimeout" && p.Value != "5" {
+			t.Errorf("RekeyTimeout %q, want 5", p.Value)
+		}
+	}
+
+	zero := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	short := base64.StdEncoding.EncodeToString(make([]byte, 16))
+	rejects := map[string]struct {
+		in   map[string]string
+		want string
+	}{
+		"key not base64":         {set31(t, "HeaderProtectionKey", "not a key!"), "HeaderProtectionKey must be a base64 32-byte key"},
+		"key 16 bytes":           {set31(t, "HeaderProtectionKey", short), "HeaderProtectionKey must be a base64 32-byte key"},
+		"key with newline":       {set31(t, "HeaderProtectionKey", testHPK(t)[:20]+"\n"+testHPK(t)[20:]), "HeaderProtectionKey must be"},
+		"key empty":              {set31(t, "HeaderProtectionKey", ""), "HeaderProtectionKey must be"},
+		"key all zeros":          {set31(t, "HeaderProtectionKey", zero), "must not be all zeros"},
+		"key with S4 11":         {set31(t, "S4", "11"), "S4 is 11"},
+		"key without S3":         {set31(t, "S3", "<delete>"), "S3 is 0"},
+		"key with base paddings": {with("HeaderProtectionKey", testHPK(t)), "S1, S2, S3 and S4 of at least 12"},
+		"padding reversed":       {set31(t, "ContentPaddingAddition", "40-12"), "ContentPaddingAddition must be"},
+		"padding negative":       {set31(t, "ContentPaddingAddition", "-1"), "ContentPaddingAddition must be"},
+		"padding spaces":         {set31(t, "ContentPaddingAddition", "12 - 40"), "ContentPaddingAddition must be"},
+		"padding over uint32":    {set31(t, "ContentPaddingAddition", "1-4294967296"), "ContentPaddingAddition must be"},
+		"rekey timeout 0":        {set31(t, "RekeyTimeout", "0-5"), "RekeyTimeout must be an integer or a low-high range within 1.."},
+		"keepalive 0":            {set31(t, "KeepaliveTimeout", "0"), "KeepaliveTimeout must be"},
+		"attempts empty":         {set31(t, "MaxHandshakeAttempts", ""), "MaxHandshakeAttempts must be"},
+		"rekey overlaps reject":  {set31(t, "RekeyAfterTime", "110-170"), "largest RekeyAfterTime (170) must be below the smallest RejectAfterTime (170)"},
+		"rekey vs default":       {with("RekeyAfterTime", "180"), "below the smallest RejectAfterTime (180)"},
+		"reject vs default":      {with("RejectAfterTime", "100-200"), "largest RekeyAfterTime (120)"},
+		"switch true":            {set31(t, "RandomTrailers", "true"), "RandomTrailers must be on or off"},
+		"switch empty":           {set31(t, "DisableCookies", ""), "DisableCookies must be on or off"},
+		"lower-case 3.1 key":     {set31(t, "randomTrailers", "on"), "unsupported parameters [randomTrailers]"},
+	}
+	for name, c := range rejects {
+		out, err := validateAmneziaWGParams(c.in)
+		if err == nil {
+			t.Errorf("%s: accepted %v", name, out)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: error %q, want %q", name, err, c.want)
+		}
+	}
+}
+
+func TestEngineReport31RoundTrip(t *testing.T) {
+	// The full 3.1 set fits the parameter bound and survives storage.
+	r := EngineReport{Kind: EngineAmneziaWG, ServerPublicKey: make([]byte, 32), ListenPort: 51820,
+		IPv4Subnet: "10.8.1.0/24", Params: set31(t, "I2", "<r 8>", "I3", "<r 8>", "I4", "<r 8>", "I5", "<r 8>")}
+	e, err := r.validate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Params) != len(engineParamOrder) {
+		t.Fatalf("%d params, want every one of %d", len(e.Params), len(engineParamOrder))
+	}
+	raw := map[string]string{}
+	for _, p := range e.Params {
+		raw[p.Key] = p.Value
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := DecodeEngineParams(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(back, e.Params) {
+		t.Fatalf("round trip\n got %v\nwant %v", back, e.Params)
 	}
 }
 

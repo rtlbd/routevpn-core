@@ -57,7 +57,9 @@ New or changed endpoint, field, enum value, error code, or pagination.
   Removing/renaming fields, changing types or semantics needs `/api/v2` and
   explicit approval. Deprecated operations: `deprecated: true` + `Deprecation`
   header.
-- Never accept private keys (device endpoints reject `private_key`).
+- Never accept private keys (device endpoints reject `private_key`). Only
+  `GET /api/v1/devices/{id}/config` returns one: the caller's own Core-held
+  key (ADR-0034).
 
 ## Security requirements
 - Every operation declares `security` in the spec and auth in code; admin
