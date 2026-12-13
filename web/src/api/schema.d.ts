@@ -238,6 +238,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/identify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Tell whether an e-mail address has an account
+         * @description For the mobile app's two-step sign-in (ADR-0031, amendment of
+         *     2026-12-12): `exists: true` leads to the password step,
+         *     `exists: false` to registration, and `email_verified: false` to
+         *     the e-mail code step. Only e-mail accounts that can sign in or
+         *     verify count (active, pending verification or suspended); card
+         *     accounts and deleted accounts do not exist here.
+         *
+         *     Unlike registration and the reset flow, this tells whether an
+         *     address is registered: an accepted trade-off, bounded by the rate
+         *     limits of 10 per minute per client IP and 5 per minute per
+         *     address.
+         */
+        post: operations["identify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/email-code": {
         parameters: {
             query?: never;
@@ -311,6 +341,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/verify-email/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm an e-mail address with a code
+         * @description For the mobile app: confirms the address with the six-digit code
+         *     from the verification e-mail (the same e-mail carries the link).
+         *     A code is valid for 10 minutes, allows 5 attempts and works once;
+         *     a new e-mail replaces it. When the account may sign in with an
+         *     e-mail code (no role permissions, no two-factor authentication) the
+         *     answer is `200` with tokens; otherwise `204`, and the account signs
+         *     in with its password. Every code that cannot be used, and every
+         *     address without an e-mail account, is `401 invalid_login_code`.
+         *     Rate limits: 20 per minute per client IP, 10 failed codes per hour
+         *     per address (shared with the reset code).
+         */
+        post: operations["verifyEmailCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/reset-password/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set a new password with a code
+         * @description For the mobile app: sets the password with the six-digit code from
+         *     the reset e-mail (requested with `forgot-password` or
+         *     `resend-code`). Like the link, it confirms the address and signs out
+         *     every session. A code is valid for 10 minutes, allows 5 attempts
+         *     and works once. A password rejected by the policy (`422`) does not
+         *     use an attempt. Rate limits as for `verify-email/code`.
+         */
+        post: operations["resetPasswordCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/resend-code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * E-mail a new verification or reset code
+         * @description Always `202` for a valid address. `verify_email` sends a new
+         *     verification e-mail (link and code) to an account that is not
+         *     verified yet; `reset_password` behaves exactly like
+         *     `forgot-password`. The previous code and link stop working.
+         *     Rate limits for `verify_email`: 10 per hour per client IP, 3 per 10
+         *     minutes per address; `reset_password` uses the `forgot-password`
+         *     limits.
+         */
+        post: operations["resendCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profile": {
         parameters: {
             query?: never;
@@ -369,6 +479,12 @@ export interface paths {
          *     anonymises personal data; the address can be registered again. When
          *     two-factor authentication is enabled, `code` (authenticator or
          *     recovery code) is required. Rate limit: 5 per 15 minutes per account.
+         *
+         *     A card account has no password: it sends `card_code`, the number
+         *     of any card the account activated or redeemed, and neither
+         *     `password` nor `code`. Another number is `422 invalid_card`;
+         *     `card_code` from an e-mail account is `422 validation_failed`.
+         *     Rate limit: 5 per hour per account.
          */
         post: operations["deleteOwnAccount"];
         delete?: never;
@@ -789,6 +905,31 @@ export interface paths {
          *     keys are redacted when written.
          */
         get: operations["adminListAuditLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/app/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Supported builds of a mobile app
+         * @description Public. A build older than `min_version_code` asks the user to
+         *     update; one older than `latest_version_code` may offer the update.
+         *     Version codes are the platform's build numbers (Android
+         *     `versionCode`); `0` means not set. Configured with
+         *     `APP_ANDROID_MIN_VERSION_CODE`, `APP_ANDROID_LATEST_VERSION_CODE` and
+         *     `APP_ANDROID_UPDATE_URL`.
+         */
+        get: operations["appConfig"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2313,7 +2454,17 @@ export interface paths {
          *     - A card that was reset by an administrator or its reseller is
          *       bound to the new device, on the same account and subscription:
          *       `200` with `rebound: true`.
-         *     - A card already bound to a device is `409 card_in_use`.
+         *     - Any other card the card account activated or redeemed signs that
+         *       account in on this device (the mobile app's sign-in after a
+         *       reinstall or on a new phone): the account's previous device is
+         *       revoked and its sessions end, so it keeps one device. `200` with
+         *       `rebound: true`. Limited to 5 per day per card (`429`). If the
+         *       account's term has ended, it is still signed in, but no device is
+         *       registered: `device` and `subscription` are `null`, and the app
+         *       renews with `POST /api/v1/cards/redeem` before it registers the
+         *       device (`POST /api/v1/devices`).
+         *     - A card redeemed by an e-mail account is `409 card_in_use`: sign
+         *       in to that account.
          *
          *     Every other number (malformed, unknown, in a suspended or removed
          *     batch) is `422 invalid_card`. A card account has at most one device.
@@ -3468,7 +3619,7 @@ export interface components {
             /** @enum {string} */
             status: "open" | "paid" | "void" | "refunded";
             currency: string;
-            /** @description Integer minor units (cents */
+            /** @description Integer minor units (cents, paisa). */
             total_minor: number;
             lines: components["schemas"]["InvoiceLine"][];
             /** Format: date-time */
@@ -3485,7 +3636,7 @@ export interface components {
             id: string;
             /** Format: uuid */
             invoice_id: string;
-            /** @description The provider */
+            /** @description The provider, or manual. */
             provider: string;
             amount_minor: number;
             currency: string;
@@ -3526,7 +3677,7 @@ export interface components {
             payment_id: string;
             /** @enum {string} */
             kind: "payment" | "refund";
-            /** @description Positive for money received */
+            /** @description Positive for money received, negative for refunds. */
             amount_minor: number;
             currency: string;
             description: string;
@@ -3541,13 +3692,13 @@ export interface components {
         CardCounts: {
             /** @description Not activated yet. */
             not_active: number;
-            /** @description Activated */
+            /** @description Activated, subscription current. */
             active: number;
-            /** @description Activated */
+            /** @description Activated, subscription ended. */
             expired: number;
-            /** @description Not activated */
+            /** @description Not activated, batch waiting for approval. */
             pending: number;
-            /** @description Not activated */
+            /** @description Not activated, batch suspended. */
             suspended: number;
         };
         CardBatch: {
@@ -3629,7 +3780,7 @@ export interface components {
             /** Format: date-time */
             subscription_ends_at: string | null;
             reset_count: number;
-            /** @description Reset */
+            /** @description Reset, waiting to be activated on a new device. */
             rebind_pending: boolean;
         };
         CardExport: {
@@ -3665,9 +3816,11 @@ export interface components {
         CardActivationResponse: {
             data: {
                 tokens: components["schemas"]["TokenPair"];
-                device: components["schemas"]["Device"];
-                subscription: components["schemas"]["Subscription"];
-                /** @description True when a reset card was bound to this new device. */
+                /** @description The registered device; null when a card account whose term has ended signs in again (renew with `POST /api/v1/cards/redeem`, then register the device). */
+                device: components["schemas"]["Device"] | null;
+                /** @description The current subscription; null in the same case. */
+                subscription: components["schemas"]["Subscription"] | null;
+                /** @description True when the card signed in an existing card account on this device (after a reset, or replacing its previous device). */
                 rebound: boolean;
             };
             meta?: components["schemas"]["Meta"];
@@ -3698,7 +3851,7 @@ export interface components {
             duration_days: number;
             /** @enum {string} */
             plan_status: "active" | "archived";
-            /** @description The effective price (the reseller's own */
+            /** @description The effective price (the reseller's own, else the plan's default). */
             wholesale_minor: number;
             retail_minor: number | null;
             /** @description The reseller has its own price for the plan. */
@@ -3714,7 +3867,7 @@ export interface components {
              * @enum {string}
              */
             kind: "credit" | "adjustment" | "subscription" | "card_batch" | "voucher_batch";
-            /** @description Credits positive */
+            /** @description Credits positive, purchases negative. */
             amount_minor: number;
             balance_after: number;
             currency: string;
@@ -3923,8 +4076,20 @@ export interface components {
         Profile: {
             /** Format: uuid */
             id: string;
+            /**
+             * @description `card` for an account created by activating a scratch card
+             *     (ADR-0031): it has no e-mail address (`email` is a placeholder
+             *     in the reserved `.invalid` domain) and no password.
+             * @enum {string}
+             */
+            kind: "email" | "card";
             email: string;
             email_verified: boolean;
+            /**
+             * @description Card accounts only, the last four digits of the card that created the account; `null` otherwise.
+             * @example 3456
+             */
+            card_last4: string | null;
             status: components["schemas"]["UserStatus"];
             display_name: string | null;
             /** @example en */
@@ -4065,7 +4230,7 @@ export interface components {
              */
             currency: string;
             /**
-             * @description Amount in the currency's minor unit (cents
+             * @description Amount in the currency's minor unit (cents, paisa). Never a float.
              * @example 499
              */
             amount_minor: number;
@@ -4076,7 +4241,7 @@ export interface components {
              * @example BDT
              */
             currency: string;
-            /** @description What a reseller pays */
+            /** @description What a reseller pays, in minor units. */
             wholesale_minor: number;
             /** @description Suggested retail price (at least the wholesale price). */
             retail_minor?: number | null;
@@ -4362,7 +4527,7 @@ export interface components {
             /** Format: date-time */
             revoked_at: string | null;
             /** @enum {string|null} */
-            revoked_reason: "user" | "admin" | "account_deleted" | "card_reset" | null;
+            revoked_reason: "user" | "admin" | "account_deleted" | "card_reset" | "card_signin" | null;
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -4771,7 +4936,7 @@ export interface components {
             kind: "amneziawg";
             /**
              * Format: byte
-             * @description The engine's public key (base64
+             * @description The engine's public key (base64, 32 bytes).
              */
             server_public_key: string;
             listen_port: number;
@@ -5943,6 +6108,45 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    identify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example rahim@example.com */
+                    email: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Whether the address has an account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            exists: boolean;
+                            /** @description Always `false` when `exists` is `false`. */
+                            email_verified: boolean;
+                        };
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     requestLoginCode: {
         parameters: {
             query?: never;
@@ -6040,6 +6244,123 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    verifyEmailCode: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description `cookie` selects the web token transport (ADR-0029). The refresh token
+                 *     is then set in an HttpOnly, SameSite=Strict cookie scoped to
+                 *     `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in
+                 *     development) and `refresh_token` in the body is empty. Refresh reads
+                 *     the cookie when the body has no `refresh_token`; a failed refresh and
+                 *     logout clear it. Without this header the cookie is ignored.
+                 */
+                "X-Token-Transport"?: components["parameters"]["TokenTransport"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                    /** @example 123456 */
+                    code: string;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["Tokens"];
+            /** @description Address confirmed; sign in with the password. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description `invalid_login_code`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resetPasswordCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                    /** @example 123456 */
+                    code: string;
+                    new_password: components["schemas"]["Password"];
+                };
+            };
+        };
+        responses: {
+            /** @description Password set. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            /** @description `invalid_login_code`. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resendCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    email: string;
+                    /** @enum {string} */
+                    purpose: "verify_email" | "reset_password";
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["Accepted"];
+            400: components["responses"]["BadRequest"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     getProfile: {
         parameters: {
             query?: never;
@@ -6115,8 +6436,10 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    password: string;
+                    password?: string;
                     code?: string;
+                    /** @example 482915036274 */
+                    card_code?: string;
                 };
             };
         };
@@ -6803,6 +7126,44 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    appConfig: {
+        parameters: {
+            query: {
+                platform: "android";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The supported builds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            /** @enum {string} */
+                            platform: "android";
+                            /** @example 17 */
+                            min_version_code: number;
+                            /** @example 18 */
+                            latest_version_code: number;
+                            /**
+                             * Format: uri
+                             * @example https://play.google.com/store/apps/details?id=com.routevpn.app
+                             */
+                            update_url: string | null;
+                        };
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
             422: components["responses"]["ValidationFailed"];
         };
     };
@@ -8883,7 +9244,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description A reset card bound to this new device. */
+            /** @description A card of an existing card account signed in on this device (after a reset, or replacing the account's device). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8902,7 +9263,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            /** @description `subscription_required`: a reset card whose subscription has ended (activate a new card). */
+            /** @description `subscription_required`: no longer returned for a used card (its account signs in without a device); kept for compatibility. */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -9533,7 +9894,7 @@ export interface operations {
                 batch_id?: string;
                 /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
                 status?: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
-                /** @description A full 12-digit card number */
+                /** @description A full 12-digit card number, or its last 1-4 digits. */
                 q?: string;
                 /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
                 serial?: number;
@@ -10300,7 +10661,7 @@ export interface operations {
                 batch_id?: string;
                 /** @description Default: every state; cards of removed batches only with batch_id or status=removed. */
                 status?: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
-                /** @description A full 12-digit card number */
+                /** @description A full 12-digit card number, or its last 1-4 digits. */
                 q?: string;
                 /** @description The serial printed on a card (#00042 is 42); with batch_id, one card. */
                 serial?: number;

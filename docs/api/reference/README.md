@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (171)
+## All endpoints (176)
 
 ### [Operations](operations.md)
 
@@ -67,9 +67,13 @@ item.
 | `POST` | `/api/v1/auth/verify-email` | [Confirm an e-mail address](auth.md#confirm-an-e-mail-address) | public |
 | `POST` | `/api/v1/auth/resend-verification` | [Send a new verification e-mail](auth.md#send-a-new-verification-e-mail) | signed in |
 | `POST` | `/api/v1/auth/forgot-password` | [Request a password reset e-mail](auth.md#request-a-password-reset-e-mail) | public |
+| `POST` | `/api/v1/auth/identify` | [Tell whether an e-mail address has an account](auth.md#tell-whether-an-e-mail-address-has-an-account) | public |
 | `POST` | `/api/v1/auth/email-code` | [E-mail a sign-in code](auth.md#e-mail-a-sign-in-code) | public |
 | `POST` | `/api/v1/auth/email-code/verify` | [Sign in with an e-mail code](auth.md#sign-in-with-an-e-mail-code) | public |
 | `POST` | `/api/v1/auth/reset-password` | [Set a new password with a reset or invitation token](auth.md#set-a-new-password-with-a-reset-or-invitation-token) | public |
+| `POST` | `/api/v1/auth/verify-email/code` | [Confirm an e-mail address with a code](auth.md#confirm-an-e-mail-address-with-a-code) | public |
+| `POST` | `/api/v1/auth/reset-password/code` | [Set a new password with a code](auth.md#set-a-new-password-with-a-code) | public |
+| `POST` | `/api/v1/auth/resend-code` | [E-mail a new verification or reset code](auth.md#e-mail-a-new-verification-or-reset-code) | public |
 
 ### [Profile](profile.md)
 
@@ -87,6 +91,12 @@ item.
 | `POST` | `/api/v1/profile/2fa/enable` | [Confirm two-factor enrolment](profile.md#confirm-two-factor-enrolment) | signed in |
 | `POST` | `/api/v1/profile/2fa/disable` | [Turn two-factor authentication off](profile.md#turn-two-factor-authentication-off) | signed in |
 | `POST` | `/api/v1/profile/2fa/recovery-codes` | [Replace the recovery codes](profile.md#replace-the-recovery-codes) | signed in |
+
+### [Mobile app](app.md)
+
+| Method | Path | Summary | Access |
+|---|---|---|---|
+| `GET` | `/api/v1/app/config` | [Supported builds of a mobile app](app.md#supported-builds-of-a-mobile-app) | public |
 
 ### [Plans](plans.md)
 

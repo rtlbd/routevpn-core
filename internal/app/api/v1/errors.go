@@ -96,6 +96,8 @@ func apiError(err error) error {
 		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidMFACode, "invalid authentication code")
 	case errors.Is(err, auth.ErrInvalidLoginCode):
 		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLoginCode, "the sign-in code is invalid or expired; ask for a new one")
+	case errors.Is(err, auth.ErrInvalidEmailCode):
+		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLoginCode, "the code is invalid or expired; ask for a new one")
 	case errors.Is(err, auth.ErrMFAAlreadyEnabled):
 		return conflict("two-factor authentication is already enabled")
 	case errors.Is(err, auth.ErrMFANotEnabled):
@@ -277,7 +279,9 @@ func apiError(err error) error {
 		return conflict("the plan is archived")
 	case errors.Is(err, cards.ErrCardInUse):
 		return httpx.NewError(http.StatusConflict, httpx.CodeCardInUse,
-			"this card is already in use on another device; ask the seller or support to reset it")
+			"this card was added to an e-mail account; sign in to that account instead")
+	case errors.Is(err, cards.ErrNotCardAccount):
+		return validation("card_code", "only a card account confirms with a card number; send the password")
 	case errors.Is(err, cards.ErrCardNotFound):
 		return httpx.ErrNotFound()
 	case errors.Is(err, cards.ErrCardNotBound):

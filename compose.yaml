@@ -180,6 +180,10 @@ services:
       VPN_CLIENT_DNS: ${VPN_CLIENT_DNS:-1.1.1.1,1.0.0.1}
       VPN_CLIENT_MTU: ${VPN_CLIENT_MTU:-1280}
       VPN_CLIENT_KEEPALIVE: ${VPN_CLIENT_KEEPALIVE:-25}
+      # Mobile app versions (GET /api/v1/app/config; 0 and empty: not set).
+      APP_ANDROID_MIN_VERSION_CODE: ${APP_ANDROID_MIN_VERSION_CODE:-0}
+      APP_ANDROID_LATEST_VERSION_CODE: ${APP_ANDROID_LATEST_VERSION_CODE:-0}
+      APP_ANDROID_UPDATE_URL: ${APP_ANDROID_UPDATE_URL:-}
       # One-command node setup (ADR-0030, docs/operations/node-setup.md).
       PUBLIC_URL: ${PUBLIC_URL:-}
       NODEGW_PORT: ${NODEGW_PORT:-9443}

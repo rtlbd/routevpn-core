@@ -96,6 +96,17 @@ Agent, not from here.
 | `VPN_CLIENT_MTU` | `1280` | 1280–1420 | Client interface MTU. 1280 is safe on every path; raise it only with measurements. |
 | `VPN_CLIENT_KEEPALIVE` | `25` | 0–120 seconds | `PersistentKeepalive`; 0 disables it. Keeps NAT mappings open on mobile networks. |
 
+### Mobile app (API, ADR-0031 amendment of 2026-12-12)
+
+Served by `GET /api/v1/app/config?platform=android` (public), so the app
+can ask the user to update. Unset values are `0` and `null`.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `APP_ANDROID_MIN_VERSION_CODE` | `0` | 0–2100000000 | The oldest Android `versionCode` that may still be used; older apps must update. 0: none. |
+| `APP_ANDROID_LATEST_VERSION_CODE` | `0` | 0–2100000000, and not below the minimum unless 0 | The newest released `versionCode`; older apps may offer an update. 0: not announced. |
+| `APP_ANDROID_UPDATE_URL` | *(empty)* | absolute `https` URL without credentials | Where the app sends the user to update (store page or APK). Empty: `null`. |
+
 ### One-command node setup (API, ADR-0030)
 
 The setup endpoints ([node-setup.md](node-setup.md),

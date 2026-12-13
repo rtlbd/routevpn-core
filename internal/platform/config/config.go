@@ -70,6 +70,8 @@ type Config struct {
 	VPNClient VPNClientConfig
 	// NodeSetup is loaded for ComponentAPI only.
 	NodeSetup NodeSetupConfig
+	// AppRelease is loaded for ComponentAPI only.
+	AppRelease AppReleaseConfig
 	// NodeProbe is loaded for ComponentWorker only.
 	NodeProbe NodeProbeConfig
 }
@@ -268,6 +270,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadAuth(l, &c)
 		loadVPNClient(l, &c)
 		loadNodeSetup(l, &c)
+		loadAppRelease(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)

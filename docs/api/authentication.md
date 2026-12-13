@@ -129,6 +129,18 @@ Verification, reset and invitation e-mails link to the client application at
 the token to the API in a JSON body. Its web server must not log query
 strings and should send `Referrer-Policy: no-referrer` on those pages.
 
+### Codes for the mobile app
+
+The verification and reset e-mails also carry a six-digit code (10
+minutes, 5 attempts, once), which the app sends instead of the token:
+`POST /api/v1/auth/verify-email/code {email, code}` (`200` with tokens for
+an account that may use sign-in codes, otherwise `204`), `POST
+/api/v1/auth/reset-password/code {email, code, new_password}` (`204`), and
+`POST /api/v1/auth/resend-code {email, purpose}` for a new e-mail. Every
+unusable code is `401 invalid_login_code`. `POST /api/v1/auth/identify
+{email}` tells the app whether the address has an account
+([auth module](../modules/auth.md#e-mail-codes)).
+
 ## Administrative access
 
 `/api/v1/admin/*` additionally requires two-factor authentication on the

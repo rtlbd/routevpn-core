@@ -68,6 +68,7 @@ var tagPages = []struct{ tag, file, title string }{
 	{"Operations", "operations.md", "Operations"},
 	{"Auth", "auth.md", "Authentication"},
 	{"Profile", "profile.md", "Profile"},
+	{"App", "app.md", "Mobile app"},
 	{"Plans", "plans.md", "Plans"},
 	{"Subscriptions", "subscriptions.md", "Subscriptions"},
 	{"Devices", "devices.md", "Devices"},

@@ -45,8 +45,10 @@ curl -sS -X GET "$API/api/v1/profile" \
 {
   "data": {
     "id": "019372be-492e-72cd-8149-9e6fff80e945",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified": false,
+    "card_last4": "3456",
     "status": "pending_verification",
     "display_name": "Rahim Uddin",
     "locale": "en",
@@ -119,8 +121,10 @@ curl -sS -X PATCH "$API/api/v1/profile" \
 {
   "data": {
     "id": "019372be-492e-72cd-8149-9e6fff80e945",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified": false,
+    "card_last4": "3456",
     "status": "pending_verification",
     "display_name": "Rahim Uddin",
     "locale": "en",
@@ -220,12 +224,19 @@ anonymises personal data; the address can be registered again. When
 two-factor authentication is enabled, `code` (authenticator or
 recovery code) is required. Rate limit: 5 per 15 minutes per account.
 
+A card account has no password: it sends `card_code`, the number
+of any card the account activated or redeemed, and neither
+`password` nor `code`. Another number is `422 invalid_card`;
+`card_code` from an e-mail account is `422 validation_failed`.
+Rate limit: 5 per hour per account.
+
 ### Request body
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `password` | string | yes |  |
+| `password` | string | no |  |
 | `code` | string | no |  |
+| `card_code` | string | no |  |
 
 ### Example request
 
@@ -235,7 +246,8 @@ curl -sS -X POST "$API/api/v1/profile/delete" \
   -H "Content-Type: application/json" \
   -d '{
   "password": "correct horse battery staple",
-  "code": "123456"
+  "code": "123456",
+  "card_code": "482915036274"
 }'
 ```
 

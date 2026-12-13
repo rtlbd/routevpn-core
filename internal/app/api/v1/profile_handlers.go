@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -19,7 +20,17 @@ func (h *handlers) profileResponse(w http.ResponseWriter, r *http.Request, u *us
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, status, newProfileView(u, p, roles))
+	view := newProfileView(u, p, roles)
+	if u.Kind == users.KindCard && h.Cards != nil {
+		hint, err := h.Cards.AccountCardHint(r.Context(), u.ID)
+		if err != nil {
+			return err
+		}
+		if hint != "" {
+			view.CardLast4 = &hint
+		}
+	}
+	return writeData(w, r, status, view)
 }
 
 func (h *handlers) getProfile(w http.ResponseWriter, r *http.Request) error {
@@ -123,11 +134,27 @@ func (h *handlers) deleteAccount(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Password string `json:"password"`
 		Code     string `json:"code"`
+		// CardCode confirms the deletion of a card account, which has no
+		// password: the number of a card it redeemed.
+		CardCode string `json:"card_code"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
 	var fc fieldCheck
+	if req.CardCode != "" {
+		fc.optional("card_code", req.CardCode, maxCardInput)
+		if req.Password != "" || req.Code != "" {
+			fc = append(fc, httpx.FieldError{Field: "card_code", Reason: "send either password (and code) or card_code"})
+		}
+		if err := fc.err(); err != nil {
+			return err
+		}
+		if err := h.Cards.DeleteOwnAccount(r.Context(), p, req.CardCode); err != nil {
+			return err
+		}
+		return noContent(w)
+	}
 	fc.required("password", req.Password, maxPasswordBytes)
 	fc.optional("code", req.Code, maxCodeLength)
 	if err := fc.err(); err != nil {

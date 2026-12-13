@@ -228,7 +228,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		return v1.Deps{}, err
 	}
 	cardsSvc, err := cards.NewService(cards.Config{Pool: pool, Subs: subsSvc, Limiter: limiter, Log: log, Registerer: reg,
-		Key: cardKey, Devices: devicesSvc, Sessions: authSvc, Roles: rbac, CustomerRole: admin.RoleCustomer})
+		Key: cardKey, Devices: devicesSvc, Sessions: authSvc, Roles: rbac, CustomerRole: admin.RoleCustomer, Accounts: usersSvc})
 	if err != nil {
 		return v1.Deps{}, err
 	}
@@ -247,6 +247,8 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
 			GatewayServerName: cfg.NodeSetup.GatewayServerName, CAFile: cfg.NodeSetup.CAFile, AgentDir: cfg.NodeSetup.AgentDir,
 			PoolSupernet: cfg.NodeSetup.PoolSupernet},
+		AppRelease: v1.AppRelease{AndroidMinVersionCode: cfg.AppRelease.AndroidMinVersionCode,
+			AndroidLatestVersionCode: cfg.AppRelease.AndroidLatestVersionCode, AndroidUpdateURL: cfg.AppRelease.AndroidUpdateURL},
 		WebCookieInsecure: cfg.Env == config.EnvDevelopment || cfg.Env == config.EnvTest}, nil
 }
 

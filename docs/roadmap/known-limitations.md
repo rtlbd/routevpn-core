@@ -123,14 +123,24 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   batch).
 - **Resets are unlimited per card** (60 an hour per reseller or
   administrator); `reset_count` and the audit log show them.
-- **A card account cannot add an e-mail address**, and has no way back in
-  if its device is lost except a reset by the seller or support.
-- **The mobile app is not in this repository.** Activation and code
-  sign-in are covered by service-level integration tests and by an e2e test
-  through Nginx (`tests/e2e/cards_test.go`). The web dashboard lets staff
-  and resellers create card batches and reset cards; it does not offer
-  card activation or code sign-in to customers.
-- Sign-in codes are e-mailed in English only, like the other e-mails.
+- **A card account cannot add an e-mail address.** Since the amendment of
+  2026-12-12 it signs in on a new phone with its card, which signs the old
+  phone out; whoever knows the number can do the same (threat model A19).
+- **`auth/identify` reveals registered e-mail addresses** to anyone, within
+  its limits (5 a minute per address, 10 per client address; threat model
+  A18).
+- **Refresh tokens are not bound to a device.** A card account's sessions
+  end when it signs in elsewhere, but an e-mail account's refresh token
+  works from any device until it is revoked.
+- **The mobile app is not in this repository** (`routevpn-android`). Its
+  endpoints are covered by integration tests
+  (`internal/app/api/mobile_integration_test.go`) and the card flow by an
+  e2e test through Nginx (`tests/e2e/cards_test.go`); the app has not been
+  tested against them. The web dashboard does not offer card activation,
+  code sign-in or the e-mail codes to customers (it uses the links).
+- **`GET /api/v1/app/config` knows only Android**, and its values are
+  settings, not read from a store.
+- Sign-in, verification and reset codes are e-mailed in English only, like the other e-mails.
 
 ## Nodes (Phase 4)
 

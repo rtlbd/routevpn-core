@@ -2164,3 +2164,46 @@ dropping the table would destroy keys a reinstalled node needs. Otherwise it
 drops the tables and the column, deletes commands of the new kinds (they
 live for a day) and `vpn_configuration_changed` notifications, and
 restores the original CHECKs.
+
+## 00036_account_email_codes
+
+File: `migrations/00036_account_email_codes.sql`. Design:
+[ADR-0031, amendment of 2026-12-12](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md#amendment-2026-12-12-what-the-mobile-app-needs),
+[auth](../modules/auth.md#e-mail-codes).
+
+### `account_email_codes`
+
+Six-digit codes for the mobile app, sent with the verification and reset
+links. Written by the worker when it sends the e-mail; consumed by the API.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | |
+| `user_id` | uuid | no | | FK `users` **CASCADE** |
+| `purpose` | text | no | | `verify_email` or `reset_password` |
+| `code_hash` | bytea | no | | `SHA-256(user_id, purpose, code)`, 32 bytes; never the code |
+| `attempts` | integer | no | `0` | wrong attempts; the 5th uses the code up |
+| `expires_at` | timestamptz | no | | 10 minutes after `created_at` |
+| `consumed_at` | timestamptz | yes | | used, replaced by a newer code, expired on use, or out of attempts |
+| `created_at` | timestamptz | no | `now()` | |
+
+| Constraint or index | Rule |
+|---|---|
+| `account_email_codes_purpose_valid` | `verify_email`, `reset_password` |
+| `account_email_codes_hash_length` | exactly 32 bytes |
+| `account_email_codes_attempts_range` | 0–100 |
+| `account_email_codes_expiry_valid` | `expires_at > created_at` |
+| `account_email_codes_live_uq` | UNIQUE (`user_id`, `purpose`) WHERE `consumed_at IS NULL`: one usable code |
+| `account_email_codes_expires_idx` | (`expires_at`), for the hourly `auth_cleanup` (rows a day past expiry) |
+
+`routevpn_app` gets the default row privileges (00020); the table is not
+append-only.
+
+### Revocation reasons (changed)
+
+`devices_revoked_reason_valid` and `user_sessions_revoked_reason_valid`
+also allow `card_signin`: a card account signed in on another device with
+its card, which revokes its previous device and sessions.
+
+**Down** rewrites `card_signin` to `card_reset`, restores the previous
+CHECKs and drops the table (live codes are lost; users ask for new ones).

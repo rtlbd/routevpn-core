@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -292,6 +293,38 @@ func TestOpenAPIErrorCodesMatchCatalogue(t *testing.T) {
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("ErrorCode enum mismatch:\n spec: %v\n code: %v", got, want)
 	}
+}
+
+// TestOpenAPIHasNoNullValues catches an unquoted text with a comma inside a
+// YAML flow mapping (`{ type: integer, description: Cents, paisa. }`): YAML
+// cuts the text at the comma and turns the rest into a key with no value. The
+// spec uses no null values on purpose, so any one is such a mistake.
+func TestOpenAPIHasNoNullValues(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "api", "openapi", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc any
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatalf("openapi.yaml is not valid YAML: %v", err)
+	}
+	var walk func(v any, path string)
+	walk = func(v any, path string) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, child := range x {
+				if child == nil {
+					t.Errorf("%s/%s has no value: quote the text before it if it contains a comma", path, k)
+				}
+				walk(child, path+"/"+k)
+			}
+		case []any:
+			for i, child := range x {
+				walk(child, fmt.Sprintf("%s[%d]", path, i))
+			}
+		}
+	}
+	walk(doc, "")
 }
 
 // TestDocsOpenAPICopyIsInSync enforces that docs/api/openapi.yaml is an exact

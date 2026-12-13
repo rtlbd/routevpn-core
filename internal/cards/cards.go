@@ -95,6 +95,12 @@ var (
 	// address (fail closed). Guessing shows in rejected_total.
 	ruleActivateIP = ratelimit.Rule{Name: "cards.activate.ip", Limit: 10, Window: time.Hour}
 	ruleResetActor = ratelimit.Rule{Name: "cards.reset.user", Limit: 60, Window: time.Hour}
+	// ruleSignInCard limits sign-ins with a used card on another device,
+	// per card.
+	ruleSignInCard = ratelimit.Rule{Name: "cards.signin.card", Limit: 5, Window: 24 * time.Hour}
+	// ruleDeleteUser limits attempts to delete a card account with a card
+	// number, per account.
+	ruleDeleteUser = ratelimit.Rule{Name: "cards.delete.user", Limit: 5, Window: time.Hour}
 	// ruleExportActor limits exports of unused card numbers per user.
 	ruleExportActor = ratelimit.Rule{Name: "cards.export.user", Limit: 30, Window: time.Hour}
 )
@@ -277,6 +283,12 @@ type Sessions interface {
 	RevokeSessionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) (int64, error)
 }
 
+// AccountDeleter deletes an account inside a transaction (implemented by
+// *users.Service).
+type AccountDeleter interface {
+	DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, event audit.Event) error
+}
+
 // RoleGranter grants a role by name (implemented by internal/admin).
 type RoleGranter interface {
 	GrantRole(ctx context.Context, db database.DBTX, userID uuid.UUID, role string, grantedBy *uuid.UUID) error
@@ -296,6 +308,9 @@ type Config struct {
 	Sessions     Sessions
 	Roles        RoleGranter
 	CustomerRole string
+	// Accounts deletes card accounts (DeleteOwnAccount); it may be nil
+	// where nothing deletes them (tools, tests).
+	Accounts AccountDeleter
 }
 
 // Service implements card use cases.
@@ -310,6 +325,7 @@ type Service struct {
 	sessions     Sessions
 	roles        RoleGranter
 	customerRole string
+	accounts     AccountDeleter
 	redeemed     prometheus.Counter
 	rejected     prometheus.Counter
 	events       *prometheus.CounterVec
@@ -329,13 +345,13 @@ func NewService(c Config) (*Service, error) {
 		return nil, ErrKey
 	}
 	s := &Service{pool: c.Pool, subs: c.Subs, limiter: c.Limiter, log: c.Log, key: c.Key,
-		devices: c.Devices, sessions: c.Sessions, roles: c.Roles, customerRole: c.CustomerRole,
+		devices: c.Devices, sessions: c.Sessions, roles: c.Roles, customerRole: c.CustomerRole, accounts: c.Accounts,
 		redeemed: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "redeemed_total",
 			Help: "Cards activated or redeemed."}),
 		rejected: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "rejected_total",
 			Help: "Activation and redemption attempts with a number that cannot be used (guessing shows here)."}),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "events_total",
-			Help: "Card events: activated, rebound, redeemed, reset, in_use, batch_created, batch_suspended, batch_reactivated, batch_removed, numbers_exported."},
+			Help: "Card events: activated, rebound, signed_in_again, redeemed, reset, in_use, batch_created, batch_suspended, batch_reactivated, batch_removed, numbers_exported."},
 			[]string{"event"}),
 		failed: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "failed_attempts_total",
 			Help: "Activations and redemptions that failed with invalid_card, counted against the fleet-wide budget, by endpoint."},

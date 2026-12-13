@@ -254,6 +254,32 @@ func (h *handlers) forgotPassword(w http.ResponseWriter, r *http.Request) error 
 	return writeData(w, r, http.StatusAccepted, acceptedView{Message: acceptedMessage})
 }
 
+// identify is POST /api/v1/auth/identify: whether an address has an
+// account, for the mobile app's two-step sign-in.
+func (h *handlers) identify(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("email", req.Email, maxEmailLength)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	id, err := h.Auth.Identify(r.Context(), req.Email)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, identityView{Exists: id.Exists, EmailVerified: id.EmailVerified})
+}
+
+type identityView struct {
+	Exists        bool `json:"exists"`
+	EmailVerified bool `json:"email_verified"`
+}
+
 func (h *handlers) resetPassword(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Token       string `json:"token"`

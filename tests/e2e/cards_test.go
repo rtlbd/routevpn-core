@@ -53,7 +53,14 @@ func TestScratchCardsAndEmailCodes(t *testing.T) {
 	// One device per card, whatever the plan allows.
 	must(t, call(t, "POST", "/api/v1/devices", access, map[string]string{"name": "Second", "platform": "ios",
 		"public_key": publicKey(t)}), 409, "device_limit_reached")
-	must(t, activate(t, card), 409, "card_in_use")
+	// The card on another phone signs the same account in there and signs
+	// the first phone out (one device per card account).
+	moved := must(t, activate(t, card), 200, "").data()
+	if moved["rebound"] != true || moved["subscription"].(map[string]any)["id"] != sub["id"] {
+		t.Fatalf("sign-in again %v", moved)
+	}
+	must(t, call(t, "GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+	access = moved["tokens"].(map[string]any)["access_token"].(string)
 	must(t, activate(t, "000000000000"), 422, "invalid_card")
 	must(t, activate(t, card[:4]+"-"+card[4:8]+"-"+card[8:]), 422, "invalid_card")
 

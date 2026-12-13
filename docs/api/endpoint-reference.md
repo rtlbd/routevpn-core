@@ -124,7 +124,11 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
 | `POST /auth/forgot-password` | 5 per hour, and 3 per hour | client IP, and e-mail address |
 | `POST /auth/resend-verification` | 3 per hour | account |
 | `POST /profile/password` | 5 per 15 minutes | account |
-| `POST /profile/delete` | 5 per 15 minutes | account |
+| `POST /profile/delete` | 5 per 15 minutes; with `card_code`, 5 per hour | account |
+| `POST /auth/identify` | 10 per minute, and 5 per minute | client IP, and e-mail address |
+| `POST /auth/verify-email/code`, `POST /auth/reset-password/code` | 20 per minute, and 10 wrong codes per hour (shared) | client IP, and e-mail address |
+| `POST /auth/resend-code` (`verify_email`) | 10 per hour, and 3 per 10 minutes | client IP, and e-mail address; `reset_password` uses the `forgot-password` limits |
+| `POST /cards/activate` (sign in again with a used card) | 5 per day | card |
 | `POST /profile/2fa/setup`, `/enable`, `/disable`, `/recovery-codes` | 10 per 15 minutes, **shared** by the four | account |
 
 Paths in this table omit the `/api/v1` prefix; every request uses the
@@ -2414,7 +2418,7 @@ the legacy vouchers. Rules: [cards.md](../modules/cards.md).
 
 | Endpoint | Who | Success | Idempotency-Key |
 |---|---|---|---|
-| `POST /api/v1/cards/activate` `{code, device}` | anyone (10/hour/IP) | 201 `{tokens, device, subscription, rebound: false}`; 200 with `rebound: true` after a reset | **no** (holds tokens) |
+| `POST /api/v1/cards/activate` `{code, device}` | anyone (10/hour/IP) | 201 `{tokens, device, subscription, rebound: false}`; 200 with `rebound: true` after a reset, or when a card of an existing card account signs it in on a new device (its previous device is revoked; 5/day/card) | **no** (holds tokens) |
 | `POST /api/v1/cards/redeem` `{code}` | signed in | 200 `{card_id, created, subscription}` | yes |
 | `GET /api/v1/admin/card-stats?reseller_id=` | `cards:read` | 200 `{batches, cards, not_active, active, expired, pending, suspended}` | — |
 | `GET /api/v1/admin/card-batches?reseller_id=&status=&q=` | `cards:read` | 200 batches with `counts` | — |

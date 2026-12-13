@@ -1,6 +1,6 @@
 # ADR-0031: Scratch cards bound to one device, and e-mail sign-in codes
 
-- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager)
+- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager) and by the amendment of 2026-12-12 below (the mobile app)
 - **Date:** 2026-12-11
 
 ## Context
@@ -135,3 +135,59 @@ Product decisions (2026-12-11):
   who is asking.
 - **E-mail magic links** instead of codes. A link opens the browser, not
   the app, on many phones; a code works everywhere.
+
+## Amendment (2026-12-12): what the mobile app needs
+
+The Android app (`routevpn-android`) signs customers in with an e-mail
+address or a card, on a phone, without the dashboard. Its account screens
+were not released yet, so no client depended on the earlier behaviour.
+The product owner approved these changes:
+
+1. **A card signs its account in again on another device.** Activating a
+   card that an active card account redeemed (the card that created it, or
+   one it renewed with) signs that account in on the calling device: the
+   account's devices are revoked (reason `card_signin`; their peers are
+   removed from the nodes) and its sessions end, so the account still has
+   one device. The answer is `200` with `rebound: true`, as after a reset.
+   This **reverses** two alternatives rejected above, "cards as passwords"
+   and "letting the customer move a card themselves": without it, a
+   customer who reinstalls the app or changes phone loses the account until
+   the seller resets the card. The number is the credential, as it already
+   was for the first activation. Limits: 5 sign-ins a day per card
+   (`cards.signin.card`), on top of the activation limits. A card on an
+   e-mail account stays `409 card_in_use`; one of a deleted or suspended
+   card account is `invalid_card`. Resets keep working as before. If the
+   account's term has ended, the card still signs it in but registers no
+   device (`device` and `subscription` are `null`): the customer renews
+   with a new card and then registers the phone, instead of losing the
+   account (this also applies to a reset card).
+2. **A card account deletes itself with a card number.** It has no
+   password, so `POST /api/v1/profile/delete` accepts `card_code`, the
+   number of any card the account redeemed, instead (5 an hour per
+   account).
+3. **Codes for e-mail verification and password reset.** A link in an
+   e-mail opens the browser, not the app. The verification and reset
+   e-mails now carry a six-digit code as well as the link (the dashboard
+   keeps the link): `POST /api/v1/auth/verify-email/code`, `POST
+   /api/v1/auth/reset-password/code` and `POST /api/v1/auth/resend-code`.
+   A code is valid 10 minutes, for 5 attempts, once; the next e-mail
+   replaces it. As with sign-in codes, only a hash is stored
+   (`account_email_codes`, migration 00036) and the worker makes the code
+   when it sends the e-mail. Verifying with a code also signs in when the
+   account may use sign-in codes (no permission, no second factor);
+   otherwise the answer is `204` and the account signs in with its
+   password.
+4. **`POST /api/v1/auth/identify`** tells the app whether an address has an
+   account (and whether it is verified), so it can show the password or the
+   registration screen. This reveals which addresses are registered, which
+   the other endpoints avoid (threat model T21): it is limited to 5 a
+   minute per address and 10 a minute per client address, fails closed, and
+   card and deleted accounts read as absent.
+5. **The profile** gains `kind` (`email` or `card`) and `card_last4` (the
+   last four digits of the card that created a card account), and **`GET
+   /api/v1/app/config?platform=android`** gives the minimum and latest app
+   versions and an update link (`APP_ANDROID_*` settings).
+
+Not changed: refresh tokens are not bound to a device (a later change),
+and the app removes a device's peer by deleting the device before it signs
+out.
