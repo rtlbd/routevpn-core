@@ -52,7 +52,7 @@
 ## CI vs. deployment
 
 The workflows in `.github/workflows/` (one file per check) run checks, and
-`dast.yml` runs a weekly OWASP ZAP baseline. `release.yml` builds, scans,
+`dast.yml` runs a daily OWASP ZAP baseline. `release.yml` builds, scans,
 pushes and attests the images, and then its **deploy job** deploys them to
 the production host over SSH when the repository variable `DEPLOY_ENABLED`
 is `true` ([ci-deploy.md](ci-deploy.md),

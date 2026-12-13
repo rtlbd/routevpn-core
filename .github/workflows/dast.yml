@@ -1,5 +1,5 @@
 # DAST: OWASP ZAP baseline scan (passive, unauthenticated) of the public API
-# through Nginx, on a throwaway compose stack. Weekly and on demand; not on
+# through Nginx, on a throwaway compose stack. Daily and on demand; not on
 # every pull request (it is slow and not a correctness gate).
 #
 # Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
@@ -10,7 +10,7 @@ name: dast
 
 on:
   schedule:
-    - cron: "17 3 * * 1"
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
