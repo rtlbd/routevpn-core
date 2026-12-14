@@ -88,7 +88,7 @@ export function SetupForm({ onClose, onCreated }: { onClose: () => void; onCreat
           <p className="mt-1 pl-6 text-[12.5px] text-muted">{t("nodeSetup.autoEnableHint")}</p>
         </div>
         <div className="sm:col-span-2">
-          {!Object.keys(fe).length && <ErrorNote error={m.error} />}
+          {!Object.keys(fe).length && <ErrorNote error={m.error} reason />}
           <DialogActions>
             <Button onClick={onClose}>{t("common.cancel")}</Button>
             <Button type="submit" variant="primary" busy={m.isPending}>{t("nodeSetup.create")}</Button>
@@ -190,7 +190,7 @@ export function SetupPanel({ node }: { node: Schemas["Node"] }) {
         <div className="mt-4">
           <p className="mb-2 text-sm text-ink-2">{t("nodeSetup.newCommandLead")}</p>
           <Button size="sm" busy={m.isPending} onClick={() => m.mutate()}>{t("nodeSetup.newCommand")}</Button>
-          <ErrorNote error={m.error} />
+          <ErrorNote error={m.error} reason />
         </div>
       )}
       {setup && <SetupCommand setup={setup} onClose={() => setSetup(null)} />}
@@ -237,7 +237,7 @@ export function ProbeDetails({ node }: { node: Schemas["Node"] }) {
       {last && !last.ok && last.error && <p className="mt-1 font-mono text-[12.5px] break-words text-danger">{last.error}</p>}
       <Dialog open={confirm} onOpenChange={setConfirm} title={t("nodeSetup.testTitle", { name: node.name })}>
         <p className="text-sm text-ink-2">{t("nodeSetup.testBody")}</p>
-        <ErrorNote error={m.error} />
+        <ErrorNote error={m.error} reason />
         <DialogActions>
           <Button onClick={() => setConfirm(false)}>{t("common.cancel")}</Button>
           <Button variant="primary" busy={m.isPending} onClick={() => m.mutate()}>{t("nodeSetup.testNow")}</Button>

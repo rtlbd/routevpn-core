@@ -958,6 +958,7 @@ const en = {
     rate_limited: "Too many attempts. Wait {{seconds}} seconds and try again.",
     internal_error: "Something went wrong on our side. Try again.",
     service_unavailable: "The service is busy. Try again in a moment.",
+    reason: "Reason: {{message}}",
     timeout: "The server took too long. Try again.",
     invalid_credentials: "Wrong email or password.",
     account_suspended: "This account is suspended. Contact support.",
