@@ -340,9 +340,14 @@ prod-check:
 
 .PHONY: up
 up: prod-check ## Production: pull the images, migrate, start and wait until healthy (PROD_ENV_FILE, PROD_PROFILES)
-	$(PROD_COMPOSE) pull --ignore-buildable --policy $(PROD_PULL)
-	$(PROD_COMPOSE) run --rm migrate /app/migrate up
-	$(PROD_COMPOSE) up -d --no-build --wait
+	$(PROD_COMPOSE) pull --policy $(PROD_PULL)
+	@# Compose only warns when it cannot pull an image that has a build
+	@# section (the Core and the edge), and run would then build it here.
+	@# Production runs released images only: stop unless every image is here.
+	@missing=$$(for i in $$($(PROD_COMPOSE) config --images | sort -u); do docker image inspect "$$i" >/dev/null 2>&1 || echo "$$i"; done); \
+	[ -z "$$missing" ] || { echo "make up could not pull (docker login ghcr.io for the private images?):" $$missing >&2; exit 1; }
+	$(PROD_COMPOSE) run --rm --pull never migrate /app/migrate up
+	$(PROD_COMPOSE) up -d --no-build --pull never --wait
 	$(PROD_COMPOSE) ps
 
 .PHONY: down

@@ -172,7 +172,7 @@ targets (`make dev-up`, `make dev-down`, `make dev-logs`;
 
 | Target | What it runs |
 |---|---|
-| `make up` | `pull` (policy `PROD_PULL`), `run --rm migrate /app/migrate up`, `up -d --no-build --wait`, `ps` |
+| `make up` | `pull` (policy `PROD_PULL`), a check that every image is now on the host, `run --rm --pull never migrate /app/migrate up`, `up -d --no-build --pull never --wait`, `ps` |
 | `make down` | `down` (volumes are kept) |
 | `make ps` | `ps` |
 | `make logs` | `logs -f api worker` |
@@ -209,6 +209,11 @@ check fails:
   `ghcr.io/<owner>/routevpn-core-web:<tag>`, or by digest; `docker login
   ghcr.io` first, they are private). On a host that CI deploys to they come
   from `PROD_IMAGES_FILE`.
+
+`make up` never builds an image on the host. Compose only warns when it
+cannot pull an image that has a build section (the Core and the edge, for
+example without `docker login ghcr.io`) and would then build it from the
+checkout; `make up` stops instead and names the images it could not pull.
 
 On a host that CI deploys to, prefer the deploy itself (it records the
 images and rolls back on failure); `make up` there restarts the recorded
