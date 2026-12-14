@@ -43,8 +43,10 @@ fetch "$v6_url" "$tmp/v6"
 check() { # file regex minimum family
   local n
   # Blank lines and a missing final newline are tolerated; anything else
-  # that is not a CIDR is not.
-  sed -e 's/[[:space:]]*$//' -e '/^$/d' "$1" > "$1.clean"
+  # that is not a CIDR is not. awk ends every line it prints with a newline:
+  # Cloudflare's lists have none after the last range, and sed would keep
+  # it missing, joining the last IPv4 range to the first IPv6 one below.
+  awk '{ sub(/[[:space:]]+$/, "") } $0 != ""' "$1" > "$1.clean"
   if grep -Evq "$2" "$1.clean"; then
     die "the $4 list holds a line that is not a CIDR: $(grep -Ev "$2" "$1.clean" | head -n 1 | cut -c1-60)"
   fi

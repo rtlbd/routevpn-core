@@ -63,9 +63,9 @@ cf_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddres
 out_ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$p-out")
 
 # "Cloudflare's" lists: the cf peer, documentation ranges, and nothing that
-# holds the outsider.
-printf '%s/32\n192.0.2.0/24\n198.51.100.0/24\n203.0.113.0/25\n100.64.0.0/29\n' "$cf_ip" > "$work/ips/v4"
-printf '2001:db8::/48\n2001:db8:1::/48\n2001:db8:2::/48\n' > "$work/ips/v6"
+# holds the outsider. Like Cloudflare's, they end without a final newline.
+printf '%s/32\n192.0.2.0/24\n198.51.100.0/24\n203.0.113.0/25\n100.64.0.0/29' "$cf_ip" > "$work/ips/v4"
+printf '2001:db8::/48\n2001:db8:1::/48\n2001:db8:2::/48' > "$work/ips/v6"
 for f in nginx.conf site-https.conf site-https.conf.template proxy.conf locations.conf api-locations.conf \
   web-headers.conf cloudflare-realip.conf cloudflare-geo.conf; do
   cp "configs/nginx/$f" "$work/nginx/$f"

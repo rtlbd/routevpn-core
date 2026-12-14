@@ -196,8 +196,12 @@ test-alerting: ## An alert travels from Prometheus through Alertmanager into Mai
 
 EDGE_IMAGE ?= routevpn-web:dev
 
+.PHONY: test-cloudflare-ips
+test-cloudflare-ips: ## scripts/cloudflare-ips.sh on lists shaped like Cloudflare's (no Docker)
+	tests/edge/cloudflare-ips-test.sh
+
 .PHONY: test-edge
-test-edge: ## The production edge serves only Cloudflare: real Nginx with the production site configuration in Docker (EDGE_IMAGE, default routevpn-web:dev)
+test-edge: test-cloudflare-ips ## The production edge serves only Cloudflare: real Nginx with the production site configuration in Docker (EDGE_IMAGE, default routevpn-web:dev)
 	EDGE_IMAGE="$(EDGE_IMAGE)" tests/edge/cloudflare-edge-test.sh
 
 DEPLOY_TEST_CORE ?= routevpn-core:dev
