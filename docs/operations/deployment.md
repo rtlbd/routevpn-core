@@ -133,7 +133,7 @@ deploy automates; it stays valid for hosts without CI access.
    checkout, `make up` does it ([Make targets](#make-targets)):
 
 ```bash
-make up                                        # pull, migrate up, up --wait, ps
+make up                                        # login, pull, Agent release, migrate up, up --wait, ps
 make e2e E2E_BASE_URL=https://api.example.com
 ```
 
@@ -173,7 +173,8 @@ targets (`make dev-up`, `make dev-down`, `make dev-logs`;
 
 | Target | What it runs |
 |---|---|
-| `make up` | `pull` (policy `PROD_PULL`), a check that every image is now on the host, `run --rm --pull never migrate /app/migrate up`, `up -d --no-build --pull never --wait`, `ps` |
+| `make up` | `docker login ghcr.io` when `GHCR_TOKEN` is set ([below](#registry-login)), `pull` (policy `PROD_PULL`), a check that every image is now on the host, the Agent release from `AGENT_RELEASE_IMAGE` when set ([below](#agent-release)), `run --rm --pull never migrate /app/migrate up`, `up -d --no-build --pull never --wait`, `ps` |
+| `make agent-release` | the login and the Agent release only; starts nothing |
 | `make down` | `down` (volumes are kept) |
 | `make ps` | `ps` |
 | `make logs` | `logs -f api worker` |
@@ -186,6 +187,13 @@ targets (`make dev-up`, `make dev-down`, `make dev-logs`;
 | `PROD_IMAGES_FILE` | `/opt/routevpn/state/images.env` | Images recorded by the last CI deploy, read when the file exists |
 | `PROD_PULL` | `missing` on a host that CI deploys to (its images are there, by digest; the pull token was the deploy's), else `always` | Pull policy |
 | `PROD_RELEASE_LINK` | `/opt/routevpn/current` | The release a CI-deployed host runs; when it exists, its files are used wherever make runs |
+
+Read from `PROD_ENV_FILE` (`.env.example`, "Production only"):
+
+| Setting | Meaning |
+|---|---|
+| `GHCR_USER`, `GHCR_TOKEN` | The registry login for the private images: the GitHub account and a **classic** token with only `read:packages` (a fine-grained token cannot read ghcr.io packages). `GHCR_TOKEN_FILE` may name a file holding the token instead. |
+| `AGENT_RELEASE_IMAGE` | The Agent's release-files image, e.g. `ghcr.io/rtlbd/routevpn-agent-release:v0.1.2` (or by digest) |
 
 Which files are used: on a host that CI deploys to (ADR-0037,
 `PROD_RELEASE_LINK` exists) those of the running release, wherever make runs,
@@ -217,6 +225,47 @@ cannot pull an image that has a build section (the Core and the edge, for
 example without `docker login ghcr.io`) and would then build it from the
 checkout; `make up` stops instead and names the images it could not pull.
 
+### Registry login
+
+The images are private. When `PROD_ENV_FILE` sets `GHCR_TOKEN` (and
+`GHCR_USER`), `make up` and `make agent-release` run `docker login ghcr.io`
+first, every time, so a renewed token takes effect without another step.
+The token reaches `docker login` on stdin only: it is in no argument, in
+none of make's output and not in `make -n`. No container gets it (the
+compose files do not use it, and Compose passes no variable a service does
+not name). `docker login` stores it in the host's Docker configuration
+(`~/.docker/config.json` of the user running make), as a manual login does.
+Without `GHCR_TOKEN`, the host's own `docker login` is used. `GHCR_TOKEN`
+set without `GHCR_USER`, or a login that fails, stops `make up` before it
+pulls.
+
+Create the token in GitHub → Settings → Developer settings → Personal
+access tokens → Tokens (classic), with only `read:packages` and an expiry.
+It reads every package the account can read and nothing else. Keep the env
+file `0600`, owned by root.
+
+### Agent release
+
+One-command node setup serves an Agent release from `AGENT_RELEASE_DIR`
+([node-setup.md](node-setup.md)). With `AGENT_RELEASE_IMAGE` set, `make up`
+copies it, before the migration, from that image (every Agent release
+publishes `ghcr.io/rtlbd/routevpn-agent-release:vX.Y.Z`) with
+`scripts/agent-release-from-image.sh`:
+
+- pulled with the same login (policy `PROD_PULL`);
+- every file checked against the image's `SHA256SUMS`; a mismatch stops
+  `make up` before anything changes or starts;
+- updated in place, file by file, only where a file changed: the API's
+  read-only bind mount keeps seeing the folder, so a running API serves the
+  new release at once. Nodes set up afterwards get it; running nodes keep
+  theirs.
+
+A relative `AGENT_RELEASE_DIR` is relative to the directory make uses (the
+checkout, or `PROD_RELEASE_LINK`). Without `AGENT_RELEASE_IMAGE`, `make up`
+says so and leaves the folder alone (fill it with
+`scripts/fetch-agent-release.sh`). To upgrade the Agent for new nodes only:
+change the tag and run `make agent-release`.
+
 On a host that CI deploys to, prefer the deploy itself (it records the
 images and rolls back on failure); `make up` there restarts the recorded
 images and does neither.
@@ -224,8 +273,9 @@ images and does neither.
 ## Node gateway
 
 To add nodes once the gateway is up, see [node-setup.md](node-setup.md)
-(one command per node, ADR-0030): set `PUBLIC_URL` and fetch an Agent
-release with `scripts/fetch-agent-release.sh`.
+(one command per node, ADR-0030): set `PUBLIC_URL` and `AGENT_RELEASE_IMAGE`
+([Agent release](#agent-release)), or fetch an Agent release with
+`scripts/fetch-agent-release.sh`.
 
 The `nodegw` service terminates mutual TLS itself. It is **not** behind
 Nginx: the production override publishes its gRPC port directly

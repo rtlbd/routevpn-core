@@ -68,3 +68,18 @@ regexes = [
   '''^rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q$''',
   '''^eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9\.c2lnbmF0dXJl$''',
 ]
+
+# False positive: the first commit of tests/deploy/make-up-test.sh (f256b91,
+# PR #72) used `ghp_TESTONLYnotarealtoken0123456789abcdef` as the stand-in
+# registry token. It is made up (the words "TESTONLY" and "notarealtoken"
+# plus 0-9a-f), was never a credential of any account, and the next commit
+# replaced it with a value that has no token shape. The full-history scan
+# still reads that commit, and pushed history is not rewritten. The rule
+# matches its first 40 characters (`ghp_` and 36 more). Allowlisted
+# only for exactly this value AND only in that test file.
+[[allowlists]]
+description = "made-up registry token in the first commit of the make up test"
+targetRules = ["github-pat"]
+condition = "AND"
+paths = ['''^tests/deploy/make-up-test\.sh$''']
+regexes = ['''^ghp_TESTONLYnotarealtoken0123456789abcde$''']

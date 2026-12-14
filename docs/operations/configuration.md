@@ -127,7 +127,7 @@ place.
 | `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
 | `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |
 | `NODE_SETUP_CA_FILE` | *(empty)* | file | The RouteVPN root CA certificate (public). Only its `CERTIFICATE` blocks reach the script. Compose: the `node_ca_bundle` secret. |
-| `NODE_SETUP_AGENT_DIR` | *(empty)* | directory | One Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64`. Compose mounts `AGENT_RELEASE_DIR` there read-only; fill it with `scripts/fetch-agent-release.sh`. |
+| `NODE_SETUP_AGENT_DIR` | *(empty)* | directory | One Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64`. Compose mounts `AGENT_RELEASE_DIR` there read-only; `make up` fills it from `AGENT_RELEASE_IMAGE` ([deployment.md](deployment.md#agent-release)), or use `scripts/fetch-agent-release.sh`. |
 | `NODE_SETUP_POOL_SUPERNET` | `10.64.0.0/10` | IPv4, `/16` or larger, inside RFC 1918 or `100.64.0.0/10` | Where each new node's `/16` is chosen ([ipam.md](../modules/ipam.md#automatic-pools)). |
 
 ## Authentication (API)
@@ -372,7 +372,11 @@ port of Mailpit, default `1025`; Mailpit is disabled in production),
 HA overlay `nodegw-lb` publishes it and `nodegw` publishes no port),
 `NODEGW_PORT` (host port, default `9443`), `AGENT_RELEASE_DIR` (the Agent
 release mounted read-only into the API for the one-command node setup,
-default `./agent-release`). See `.env.example`.
+default `./agent-release`). Read only by make on the host, never by a
+container: `AGENT_RELEASE_IMAGE` (the Agent's release-files image `make up`
+copies into `AGENT_RELEASE_DIR`), `GHCR_USER` and `GHCR_TOKEN` 🔑 (or
+`GHCR_TOKEN_FILE`; the ghcr.io login `make up` uses,
+[deployment.md](deployment.md#registry-login)). See `.env.example`.
 
 `NODEGW_NODE_CERT_TTL` and `NODEGW_MIN_AGENT_VERSION` in `.env` are passed
 through to the gateway. Its PKI files are Compose secrets under

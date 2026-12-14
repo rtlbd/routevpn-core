@@ -13,6 +13,9 @@
 # AGENT_SKIP_ATTESTATION=1. The new release replaces the old one only once
 # every check has passed. Nodes set up afterwards get the new release; nodes
 # already running keep theirs.
+#
+# On a host that runs `make up`, AGENT_RELEASE_IMAGE does this without the
+# GitHub CLI (scripts/agent-release-from-image.sh; Agent releases after v0.1.1).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."

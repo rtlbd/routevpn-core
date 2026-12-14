@@ -58,6 +58,10 @@ jobs:
       # bind mounts resolve on the host, which shares only the runner's work
       # directory (as in backups.yml), so the tests keep their files under
       # runner.temp. On GitHub-hosted runners this changes nothing.
+      - name: make up logs in to ghcr.io and copies the Agent release (no Docker)
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: make test-make-up
       - name: The edge serves only Cloudflare (ADR-0036)
         env:
           TMPDIR: ${{ runner.temp }}

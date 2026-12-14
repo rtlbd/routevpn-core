@@ -28,18 +28,36 @@ when the test passes.
    another one, set `NODE_SETUP_GATEWAY_SERVER_NAME`. The node gateway's
    port must be reachable from the nodes
    ([deployment.md](deployment.md#node-gateway)).
-3. **Download an Agent release** into `AGENT_RELEASE_DIR` (default
-   `./agent-release`). The API serves it to new nodes:
+3. **Get an Agent release** into `AGENT_RELEASE_DIR` (default
+   `./agent-release`). The API serves it to new nodes. Either:
 
-   ```bash
-   gh auth login                      # an account that can read rtlbd/routevpn-agent
-   scripts/fetch-agent-release.sh v0.1.0
-   ```
+   - **with `make up`** (production): set the Agent's release-files image
+     and the registry login in the env file. `make up` copies the release
+     from the image, checked against its `SHA256SUMS`
+     ([deployment.md](deployment.md#agent-release)):
 
-   The script checks every file against the release's `SHA256SUMS` and
-   verifies the binaries' build attestations. It then replaces the folder
-   in one step. Run it again with a newer tag to upgrade: new nodes get the
-   new release, and running nodes keep theirs.
+     ```bash
+     AGENT_RELEASE_IMAGE=ghcr.io/rtlbd/routevpn-agent-release:v0.1.2
+     GHCR_USER=your-github-account
+     GHCR_TOKEN=…                       # classic token, read:packages only
+     ```
+
+     To upgrade, change the tag and run `make agent-release` (or `make up`).
+   - **with the GitHub CLI**, from the release's downloads:
+
+     ```bash
+     gh auth login                      # an account that can read rtlbd/routevpn-agent
+     scripts/fetch-agent-release.sh v0.1.0
+     ```
+
+     The script checks every file against the release's `SHA256SUMS` and
+     verifies the binaries' build attestations
+     (`AGENT_SKIP_ATTESTATION=1` for a release built without them). It then
+     replaces the folder in one step, so restart the API afterwards
+     (step 4).
+
+   Either way, new nodes get the new release, and running nodes keep theirs.
+   Agent v0.1.1 and earlier have no release-files image.
 4. **Restart the API and the worker** (`docker compose up -d api worker`).
    The root CA reaches the API as the `node_ca_bundle` secret, which
    `compose.yaml` already mounts.
