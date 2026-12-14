@@ -15,6 +15,9 @@
 # pulled from your registry by digest via ROUTEVPN_IMAGE and
 # ROUTEVPN_WEB_IMAGE (the edge: nginx with the dashboard) rather than built on
 # the production host.
+#
+# No CPU or memory limits are set, so the stack runs on a small host
+# (1 CPU, 1 GB RAM); Docker refuses a cpus limit above the host's CPU count.
 
 # A real SMTP relay is required; the worker refuses TLS mode "none" in
 # production. Alertmanager sends the alerts through the same relay.
@@ -27,15 +30,9 @@ x-smtp-production: &smtp-production
 services:
   postgres:
     ports: !reset []
-    deploy:
-      resources:
-        limits: { cpus: "2", memory: 2g }
 
   valkey:
     ports: !reset []
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 512m }
 
   migrate:
     environment:
@@ -48,18 +45,12 @@ services:
       # Only the edge network (Nginx) may set X-Forwarded-For. Production
       # refuses ranges wider than /24 (docs/operations/configuration.md).
       HTTP_TRUSTED_PROXIES: ${EDGE_SUBNET:-172.31.254.0/27}
-    deploy:
-      resources:
-        limits: { cpus: "2", memory: 1g }
 
   worker:
     environment:
       <<: *smtp-production
       APP_ENV: production
       AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:?set AUTH_EMAIL_LINK_BASE_URL to the https URL of the client app}
-    deploy:
-      resources:
-        limits: { cpus: "2", memory: 1g }
 
   nodegw:
     environment:
@@ -69,9 +60,6 @@ services:
       # Agents on the VPN nodes dial this port; restrict it to their
       # addresses with the host firewall.
       - "${NODEGW_BIND:-0.0.0.0}:${NODEGW_PORT:-9443}:9443"
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 512m }
 
   admin:
     environment:
@@ -102,9 +90,6 @@ services:
       - ./configs/nginx/cloudflare-realip.conf:/etc/nginx/snippets/cloudflare-realip.conf:ro
       - ./configs/nginx/cloudflare-geo.conf:/etc/nginx/snippets/cloudflare-geo.conf:ro
       - ${TLS_CERT_DIR:-./certs}:/etc/nginx/certs:ro
-    deploy:
-      resources:
-        limits: { cpus: "1", memory: 256m }
 
   prometheus:
     ports: !reset []

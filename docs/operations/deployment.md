@@ -75,7 +75,11 @@ deploy automates; it stays valid for hosts without CI access.
 1. Prepare the host: Docker plus the Compose plugin, a firewall allowing only
    80 and 443 (from Cloudflare's ranges: Nginx refuses everyone else anyway,
    ADR-0036), SSH from admin networks, and the node gateway port from the
-   VPN nodes only (see [Node gateway](#node-gateway)), NTP.
+   VPN nodes only (see [Node gateway](#node-gateway)), NTP. The production
+   overlay sets no CPU or memory limits on the containers, so the stack runs
+   on a small host (1 CPU, 1 GB RAM); Valkey still caps its own memory
+   (`VALKEY_MAXMEMORY`, default 256 MB). Watch the host's memory: without
+   limits, one service that grows can starve the others.
 2. Create `/etc/routevpn/` (`scripts/bootstrap-server.sh` does this step
    and the certificate and PKI parts of step 3, [ci-deploy.md](ci-deploy.md))
    with `.env` (production values, `APP_ENV` is set
