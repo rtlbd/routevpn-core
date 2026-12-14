@@ -204,6 +204,10 @@ test-cloudflare-ips: ## scripts/cloudflare-ips.sh on lists shaped like Cloudflar
 test-edge: test-cloudflare-ips ## The production edge serves only Cloudflare: real Nginx with the production site configuration in Docker (EDGE_IMAGE, default routevpn-web:dev)
 	EDGE_IMAGE="$(EDGE_IMAGE)" tests/edge/cloudflare-edge-test.sh
 
+.PHONY: test-make-up
+test-make-up: ## make up's ghcr.io login and Agent release from AGENT_RELEASE_IMAGE, with a stand-in docker (no Docker)
+	tests/deploy/make-up-test.sh
+
 DEPLOY_TEST_CORE ?= routevpn-core:dev
 DEPLOY_TEST_WEB ?= routevpn-web:dev
 
@@ -331,6 +335,38 @@ PROD_PULL ?= $(if $(wildcard $(PROD_RELEASE_LINK)),missing,always)
 PROD_COMPOSE = COMPOSE_PROFILES=$(PROD_PROFILES) docker compose --project-directory "$(PROD_DIR)" \
 	--env-file "$(PROD_ENV_FILE)" $(if $(wildcard $(PROD_IMAGES_FILE)),--env-file "$(PROD_IMAGES_FILE)") \
 	-f "$(PROD_DIR)/compose.yaml" -f "$(PROD_DIR)/deployments/compose.production.yaml"
+# Shell: the last value of a setting in the env file, without surrounding
+# quotes. Used inside recipes, so a value (a token) never appears in make's
+# own output or in `make -n`.
+prod_env = sed -n 's/^$(1)=//p' "$(PROD_ENV_FILE)" 2>/dev/null | tail -1 | sed -e 's/^"\(.*\)"$$/\1/' -e "s/^'\(.*\)'$$/\1/"
+
+# Log in to ghcr.io when the env file sets GHCR_TOKEN (or GHCR_TOKEN_FILE, a
+# file holding it) and GHCR_USER: a classic token with read:packages for the
+# private images. The token goes to `docker login` on stdin only. Without a
+# token the host's existing `docker login` is used.
+PROD_LOGIN = token=$$($(call prod_env,GHCR_TOKEN)); user=$$($(call prod_env,GHCR_USER)); \
+	file=$$($(call prod_env,GHCR_TOKEN_FILE)); \
+	if [ -z "$$token" ] && [ -n "$$file" ]; then \
+	  [ -r "$$file" ] || { echo "make: GHCR_TOKEN_FILE $$file cannot be read" >&2; exit 1; }; \
+	  token=$$(tr -d '\r\n' < "$$file"); \
+	fi; \
+	if [ -n "$$token" ]; then \
+	  [ -n "$$user" ] || { echo "make: GHCR_TOKEN is set; set GHCR_USER too (the GitHub account the token belongs to) in $(PROD_ENV_FILE)" >&2; exit 1; }; \
+	  printf '%s' "$$token" | docker login ghcr.io -u "$$user" --password-stdin >/dev/null || \
+	    { echo "make: docker login ghcr.io failed for $$user: check GHCR_TOKEN in $(PROD_ENV_FILE) (a classic token with read:packages, not expired)" >&2; exit 1; }; \
+	  echo "logged in to ghcr.io as $$user"; \
+	fi
+
+# The Agent release node setup serves (AGENT_RELEASE_DIR, as compose.yaml
+# mounts it), from AGENT_RELEASE_IMAGE when the env file sets one.
+PROD_AGENT_RELEASE = img=$$($(call prod_env,AGENT_RELEASE_IMAGE)); \
+	if [ -n "$$img" ]; then \
+	  d=$${AGENT_RELEASE_DIR:-$$($(call prod_env,AGENT_RELEASE_DIR))}; d=$${d:-./agent-release}; \
+	  case $$d in /*) ;; *) d="$(PROD_DIR)/$${d\#./}" ;; esac; \
+	  AGENT_RELEASE_PULL=$(PROD_PULL) "$(PROD_DIR)/scripts/agent-release-from-image.sh" "$$img" "$$d"; \
+	else \
+	  echo "AGENT_RELEASE_IMAGE is not set: node setup serves what is in AGENT_RELEASE_DIR (docs/operations/node-setup.md)"; \
+	fi
 
 .PHONY: prod-check
 prod-check:
@@ -343,16 +379,23 @@ prod-check:
 	[ -z "$$dev" ] || { echo "make up needs released images: set ROUTEVPN_IMAGE and ROUTEVPN_WEB_IMAGE in $(PROD_ENV_FILE) (e.g. ghcr.io/rtlbd/routevpn-core:<tag> and ghcr.io/rtlbd/routevpn-core-web:<tag>). Still development images:" $$dev >&2; exit 1; }
 
 .PHONY: up
-up: prod-check ## Production: pull the images, migrate, start and wait until healthy (PROD_ENV_FILE, PROD_PROFILES)
+up: prod-check ## Production: log in, pull the images and the Agent release, migrate, start and wait until healthy (PROD_ENV_FILE, PROD_PROFILES)
+	@$(PROD_LOGIN)
 	$(PROD_COMPOSE) pull --policy $(PROD_PULL)
 	@# Compose only warns when it cannot pull an image that has a build
 	@# section (the Core and the edge), and run would then build it here.
 	@# Production runs released images only: stop unless every image is here.
 	@missing=$$(for i in $$($(PROD_COMPOSE) config --images | sort -u); do docker image inspect "$$i" >/dev/null 2>&1 || echo "$$i"; done); \
-	[ -z "$$missing" ] || { echo "make up could not pull (docker login ghcr.io for the private images?):" $$missing >&2; exit 1; }
+	[ -z "$$missing" ] || { echo "make up could not pull (GHCR_USER and GHCR_TOKEN in the env file, or docker login ghcr.io, for the private images?):" $$missing >&2; exit 1; }
+	@$(PROD_AGENT_RELEASE)
 	$(PROD_COMPOSE) run --rm --pull never migrate /app/migrate up
 	$(PROD_COMPOSE) up -d --no-build --pull never --wait
 	$(PROD_COMPOSE) ps
+
+.PHONY: agent-release
+agent-release: prod-check ## Production: only fetch the Agent release node setup serves, from AGENT_RELEASE_IMAGE
+	@$(PROD_LOGIN)
+	@$(PROD_AGENT_RELEASE)
 
 .PHONY: down
 down: prod-check ## Production: stop the stack (keeps volumes)
