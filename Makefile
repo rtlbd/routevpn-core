@@ -366,6 +366,35 @@ ps: prod-check ## Production: list the services and their health
 logs: prod-check ## Production: follow api and worker logs
 	$(PROD_COMPOSE) logs -f api worker
 
+# make admin you@example.com: the word after "admin" is the address (make
+# would otherwise take it for a target); EMAIL=you@example.com works too.
+ifeq ($(firstword $(MAKECMDGOALS)),admin)
+ADMIN_ARG := $(word 2,$(MAKECMDGOALS))
+ifneq ($(ADMIN_ARG),)
+EMAIL ?= $(ADMIN_ARG)
+$(eval $(ADMIN_ARG):;@:)
+endif
+endif
+
+.PHONY: admin
+# The address reaches the shell as an environment variable, never as text in
+# the recipe. The password is read without echo, asked twice, and handed to
+# the admin CLI on stdin only (printf is a bash builtin: no process list, no
+# shell history, no argument).
+admin: export ROUTEVPN_ADMIN_EMAIL := $(EMAIL)
+admin: prod-check ## Production: create a superadmin (make admin you@example.com); asks for the password
+	@[ -n "$$ROUTEVPN_ADMIN_EMAIL" ] || { echo "usage: make admin you@example.com (or make admin EMAIL=you@example.com)" >&2; exit 2; }
+	@[[ "$$ROUTEVPN_ADMIN_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$$ ]] || \
+		{ echo "make admin: '$$ROUTEVPN_ADMIN_EMAIL' is not an e-mail address" >&2; exit 2; }
+	@[ -t 0 ] || { echo "make admin asks for the password: run it on a terminal" >&2; exit 2; }
+	@read -rs -p "Password for $$ROUTEVPN_ADMIN_EMAIL (12 characters or more): " pw; echo; \
+	read -rs -p "The same password again: " pw2; echo; \
+	[ "$$pw" = "$$pw2" ] || { echo "make admin: the two passwords differ; nothing was created" >&2; exit 1; }; \
+	[ "$${#pw}" -ge 12 ] || { echo "make admin: the password needs 12 characters or more; nothing was created" >&2; exit 1; }; \
+	printf '%s' "$$pw" | $(PROD_COMPOSE) run --rm -T --pull never admin create-superadmin --email "$$ROUTEVPN_ADMIN_EMAIL"
+	@app=$$(sed -n 's/^APP_HOST=//p' "$(PROD_ENV_FILE)" 2>/dev/null | tail -1); \
+	echo "Next: sign in at https://$${app:-<APP_HOST>} with this address and enable two-factor authentication (Profile); the admin area refuses accounts without it."
+
 ## --- Database --------------------------------------------------------------
 
 .PHONY: migrate-up

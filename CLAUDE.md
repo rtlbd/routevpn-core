@@ -144,7 +144,7 @@ tests use a real database via `dbtest`, not SQL mocks.
 
 `./scripts/gen-dev-env.sh` (dev secrets), `make dev-up` / `make dev-down`
 (development stack), `make build`, `make docker-build`, `make compose-config`.
-`make up` / `make down` / `make ps` / `make logs` run **production**
+`make up` / `make down` / `make ps` / `make logs` / `make admin EMAIL` run **production**
 (`/etc/routevpn/.env` or the checkout's `.env`, production overlay,
 released images). Production:
 `docs/operations/deployment.md` (images by digest); backups and PITR:

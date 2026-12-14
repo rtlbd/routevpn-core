@@ -81,7 +81,18 @@ dials.
 
 Staff accounts cannot be created through the public API. Create the first
 superadmin with the admin CLI, piping the password on stdin (never as an
-argument, which would end up in shell history and the process list):
+argument, which would end up in shell history and the process list).
+
+In production, from the checkout `make up` runs from:
+
+```bash
+make admin ops@example.com        # or: make admin EMAIL=ops@example.com
+```
+
+It uses the same settings and files as `make up`
+([deployment.md](deployment.md#make-targets)), asks for the password twice
+without echo (12 characters or more), and pipes it to
+`admin create-superadmin`; it needs a terminal. In development, or by hand:
 
 ```bash
 read -rs PW && printf '%s' "$PW" | docker compose run --rm -T admin create-superadmin --email ops@example.com; unset PW
