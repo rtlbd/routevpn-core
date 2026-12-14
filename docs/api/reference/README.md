@@ -24,7 +24,7 @@ Background that applies to every endpoint:
 The examples use two shell variables:
 
 ```bash
-export API=https://api.routevpn.example   # or http://localhost:8080 for the local stack (make up)
+export API=https://api.routevpn.example   # or http://localhost:8080 for the local stack (make dev-up)
 export TOKEN=...                          # an access token, see below
 ```
 

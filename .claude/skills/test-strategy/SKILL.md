@@ -61,7 +61,7 @@ Every code change; before claiming anything works.
 ## Validation
 Go: `make fmt-check vet test-race`; with Docker: `make test-integration`,
 `make migrate-validate`. Web: `npm run lint && npm run typecheck && npm test`.
-E2E needs `./scripts/gen-dev-env.sh && make up` first.
+E2E needs `./scripts/gen-dev-env.sh && make dev-up` first.
 
 ## Common mistakes
 - Treating `ok` from `go test ./...` as integration coverage when the DB vars

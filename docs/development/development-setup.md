@@ -11,7 +11,7 @@
 
 ```bash
 ./scripts/gen-dev-env.sh        # .env and secrets/ (JWT signing key, TOTP key, development PKI; needs Go)
-make up                         # build image, start full stack, wait for healthy
+make dev-up                     # build image, start full stack, wait for healthy
 curl -s http://127.0.0.1:8080/healthz
 make e2e                        # black-box tests through Nginx, Mailpit and the node gateway
 ```
@@ -58,7 +58,9 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make prom-check` | `promtool` on the Prometheus configuration, the alert rules and their unit tests, then the tests of Alertmanager's entrypoint and delivery test (Docker, pinned images) |
 | `make test-alerting` | an alert travels from Prometheus through Alertmanager into Mailpit's mailbox, with the three services as the production files run them (Docker) |
 | `make certs-check` | `certs/` holds no private key: `privkey.pem` is the placeholder, `fullchain.pem` the placeholder or certificates only, and Cloudflare's origin-pull CA |
-| `make logs` | follow api and worker logs (`docker compose logs -f nodegw` for the gateway) |
+| `make dev-up` / `make dev-down` | build and start, or stop, the development stack (`compose.yaml` only: Mailpit, no resource limits) |
+| `make dev-logs` | follow api and worker logs of the development stack (`docker compose logs -f nodegw` for the gateway) |
+| `make up` / `make down` / `make ps` / `make logs` | **production**: never use them for development. They read `/etc/routevpn/.env`, else `.env`, and refuse a development `.env` (no `APP_HOST`, development images) ([deployment.md](../operations/deployment.md#make-targets)) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
 
 ## Web dashboard

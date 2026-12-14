@@ -291,29 +291,80 @@ compose-config: ## Validate compose files (base, observability, production, HA),
 	@echo "compose configuration valid"
 
 .PHONY: deps-up
-deps-up: $(DEV_SECRETS) ## Start PostgreSQL and Valkey only
+deps-up: $(DEV_SECRETS) ## Development: start PostgreSQL and Valkey only
 	docker compose up -d --wait postgres valkey
 
-.PHONY: up
-up: $(DEV_SECRETS) ## Build and start the full stack
+.PHONY: dev-up
+dev-up: $(DEV_SECRETS) ## Development: build and start the full stack (Mailpit, no limits)
 	docker compose up -d --build --wait
 
-.PHONY: down
-down: ## Stop the stack (keeps volumes)
+.PHONY: dev-down
+dev-down: ## Development: stop the stack (keeps volumes)
 	docker compose down
 
-.PHONY: logs
-logs: ## Follow api and worker logs
+.PHONY: dev-logs
+dev-logs: ## Development: follow api and worker logs
 	docker compose logs -f api worker
+
+## --- Production ------------------------------------------------------------
+# The production stack: compose.yaml plus deployments/compose.production.yaml,
+# with the host's settings (PROD_ENV_FILE: /etc/routevpn/.env, else this
+# checkout's .env) and, by default, the observability
+# profile (Prometheus, Alertmanager, Grafana). Never creates development
+# secrets. On a host that CI deploys to (ADR-0037) the files are those of the
+# running release (PROD_RELEASE_LINK), wherever make runs; elsewhere those of
+# this checkout. docs/operations/deployment.md#make-targets describes it.
+PROD_ENV_FILE ?= $(firstword $(wildcard /etc/routevpn/.env) $(wildcard $(CURDIR)/.env) /etc/routevpn/.env)
+# The host's COMPOSE_PROFILES when its env file sets one, else observability.
+PROD_PROFILES ?= $(or $(shell sed -n 's/^COMPOSE_PROFILES=//p' "$(PROD_ENV_FILE)" 2>/dev/null | tail -1),observability)
+PROD_RELEASE_LINK ?= /opt/routevpn/current
+# The images the last CI deploy started, by digest; read when present.
+PROD_IMAGES_FILE ?= /opt/routevpn/state/images.env
+PROD_DIR = $(if $(wildcard $(PROD_RELEASE_LINK)),$(PROD_RELEASE_LINK),$(CURDIR))
+# "missing" on a CI-deployed host: its images are pinned by digest and already
+# there, and the pull token was the deploy's alone.
+PROD_PULL ?= $(if $(wildcard $(PROD_RELEASE_LINK)),missing,always)
+PROD_COMPOSE = COMPOSE_PROFILES=$(PROD_PROFILES) docker compose --project-directory "$(PROD_DIR)" \
+	--env-file "$(PROD_ENV_FILE)" $(if $(wildcard $(PROD_IMAGES_FILE)),--env-file "$(PROD_IMAGES_FILE)") \
+	-f "$(PROD_DIR)/compose.yaml" -f "$(PROD_DIR)/deployments/compose.production.yaml"
+
+.PHONY: prod-check
+prod-check:
+	@[ -f "$(PROD_ENV_FILE)" ] || { echo "make up starts PRODUCTION and needs /etc/routevpn/.env or .env in this checkout (or PROD_ENV_FILE). For development run: make dev-up" >&2; exit 1; }
+	@echo "production stack from $(PROD_DIR), settings $(PROD_ENV_FILE) (profiles: $(if $(PROD_PROFILES),$(PROD_PROFILES),none))"
+	@$(PROD_COMPOSE) config --quiet
+	@# Production starts released images only: the development tags are built
+	@# by make dev-up and would run code that no release contains.
+	@dev=$$($(PROD_COMPOSE) config --images | grep -E '^routevpn-(core|web):dev$$' | sort -u || true); \
+	[ -z "$$dev" ] || { echo "make up needs released images: set ROUTEVPN_IMAGE and ROUTEVPN_WEB_IMAGE in $(PROD_ENV_FILE) (e.g. ghcr.io/rtlbd/routevpn-core:<tag> and ghcr.io/rtlbd/routevpn-core-web:<tag>). Still development images:" $$dev >&2; exit 1; }
+
+.PHONY: up
+up: prod-check ## Production: pull the images, migrate, start and wait until healthy (PROD_ENV_FILE, PROD_PROFILES)
+	$(PROD_COMPOSE) pull --ignore-buildable --policy $(PROD_PULL)
+	$(PROD_COMPOSE) run --rm migrate /app/migrate up
+	$(PROD_COMPOSE) up -d --no-build --wait
+	$(PROD_COMPOSE) ps
+
+.PHONY: down
+down: prod-check ## Production: stop the stack (keeps volumes)
+	$(PROD_COMPOSE) down
+
+.PHONY: ps
+ps: prod-check ## Production: list the services and their health
+	$(PROD_COMPOSE) ps
+
+.PHONY: logs
+logs: prod-check ## Production: follow api and worker logs
+	$(PROD_COMPOSE) logs -f api worker
 
 ## --- Database --------------------------------------------------------------
 
 .PHONY: migrate-up
-migrate-up: ## Apply migrations via the compose migrate service
+migrate-up: ## Development: apply migrations via the compose migrate service
 	docker compose run --rm migrate /app/migrate up
 
 .PHONY: migrate-status
-migrate-status: ## Show migration status
+migrate-status: ## Development: show migration status
 	docker compose run --rm migrate /app/migrate status
 
 .PHONY: migrate-validate

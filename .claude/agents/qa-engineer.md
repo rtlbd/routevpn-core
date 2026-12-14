@@ -19,7 +19,7 @@ Rules:
 - Run suites from the narrowest to the broadest:
   `go test -race -run … ./pkg/` → `make test-race` → `make test-integration`
   (Docker) → web `npm run lint && npm run typecheck && npm test && npm run build`
-  → e2e (`make up`, `make e2e …`, `npm run e2e`) when a stack is available.
+  → e2e (`make dev-up`, `make e2e …`, `npm run e2e`) when a stack is available.
 - Load tests (`tests/load/run.sh`, see `docs/testing/load-testing.md`) only
   against a local or staging stack, never production.
 

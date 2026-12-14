@@ -75,7 +75,11 @@ deploy automates; it stays valid for hosts without CI access.
 1. Prepare the host: Docker plus the Compose plugin, a firewall allowing only
    80 and 443 (from Cloudflare's ranges: Nginx refuses everyone else anyway,
    ADR-0036), SSH from admin networks, and the node gateway port from the
-   VPN nodes only (see [Node gateway](#node-gateway)), NTP.
+   VPN nodes only (see [Node gateway](#node-gateway)), NTP. The production
+   overlay sets no CPU or memory limits on the containers, so the stack runs
+   on a small host (1 CPU, 1 GB RAM); Valkey still caps its own memory
+   (`VALKEY_MAXMEMORY`, default 256 MB). Watch the host's memory: without
+   limits, one service that grows can starve the others.
 2. Create `/etc/routevpn/` (`scripts/bootstrap-server.sh` does this step
    and the certificate and PKI parts of step 3, [ci-deploy.md](ci-deploy.md))
    with `.env` (production values, `APP_ENV` is set
@@ -125,19 +129,27 @@ deploy automates; it stays valid for hosts without CI access.
 
    Create the node PKI under `${SECRETS_DIR}/pki` and restrict the gateway
    port ([Node gateway](#node-gateway)).
-4. Deploy (with CI: push the tag, [ci-deploy.md](ci-deploy.md)):
+4. Deploy (with CI: push the tag, [ci-deploy.md](ci-deploy.md)). From the
+   checkout, `make up` does it ([Make targets](#make-targets)):
+
+```bash
+make up                                        # pull, migrate up, up --wait, ps
+make e2e E2E_BASE_URL=https://api.example.com
+```
+
+   The same steps without make, for reference:
 
 ```bash
 export COMPOSE="docker compose --env-file /etc/routevpn/.env -f compose.yaml -f deployments/compose.production.yaml"
+export COMPOSE_PROFILES=observability
 $COMPOSE pull
 $COMPOSE run --rm migrate /app/migrate up      # explicit, before rollout
 $COMPOSE up -d --no-build --wait
 $COMPOSE ps
-make e2e E2E_BASE_URL=https://api.example.com
 ```
 
    Prometheus, Alertmanager and Grafana start only with the `observability`
-   profile: run `export COMPOSE_PROFILES=observability` first. Without it
+   profile (`make up` sets it; set `PROD_PROFILES=` to leave them out). Without it
    nothing evaluates the alert rules, and nobody is told about a failure
    ([monitoring.md](monitoring.md#alert-delivery)).
 
@@ -149,6 +161,58 @@ Note: in production `make e2e` runs only the probes that need no Mailpit
 (the identity flows skip themselves without `E2E_MAILPIT_URL`). The node
 enrolment test needs `E2E_ADMIN_EMAIL`/`E2E_ADMIN_PASSWORD` and creates a
 node; do not run it against production.
+
+## Make targets
+
+`make up`, `make down`, `make ps` and `make logs` run the **production**
+stack: `compose.yaml` with `deployments/compose.production.yaml`, the host's
+settings and the `observability` profile. The development stack has its own
+targets (`make dev-up`, `make dev-down`, `make dev-logs`;
+[development-setup.md](../development/development-setup.md)).
+
+| Target | What it runs |
+|---|---|
+| `make up` | `pull` (policy `PROD_PULL`), `run --rm migrate /app/migrate up`, `up -d --no-build --wait`, `ps` |
+| `make down` | `down` (volumes are kept) |
+| `make ps` | `ps` |
+| `make logs` | `logs -f api worker` |
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PROD_ENV_FILE` | `/etc/routevpn/.env`, else `.env` in the checkout make runs in | The host's settings |
+| `PROD_PROFILES` | `COMPOSE_PROFILES` from `PROD_ENV_FILE`, else `observability` | Compose profiles (`PROD_PROFILES=`: none) |
+| `PROD_IMAGES_FILE` | `/opt/routevpn/state/images.env` | Images recorded by the last CI deploy, read when the file exists |
+| `PROD_PULL` | `missing` on a host that CI deploys to (its images are there, by digest; the pull token was the deploy's), else `always` | Pull policy |
+| `PROD_RELEASE_LINK` | `/opt/routevpn/current` | The release a CI-deployed host runs; when it exists, its files are used wherever make runs |
+
+Which files are used: on a host that CI deploys to (ADR-0037,
+`PROD_RELEASE_LINK` exists) those of the running release, wherever make runs,
+so a checkout of another version cannot start different files; elsewhere
+those of the checkout make runs in. The deploy bundle holds no Makefile, so
+run it from a checkout of the same release. The target prints which
+directory it uses.
+
+Each target first checks, and stops without changing anything when one
+check fails:
+
+- `PROD_ENV_FILE` exists: `/etc/routevpn/.env`, or the checkout's `.env`
+  when that is absent. Without either, `make up` stops with a hint to
+  `make dev-up`; it never creates development secrets. The target prints
+  which file it uses.
+- The production configuration renders (`config --quiet`): a missing
+  `APP_HOST`, `API_HOST` or `ALERT_EMAIL_TO` line stops it here. A
+  development `.env` (from `.env.example` or `gen-dev-env.sh`) has no
+  `APP_HOST` and stops here too.
+- No service would run a development image (`routevpn-core:dev`,
+  `routevpn-web:dev`): set `ROUTEVPN_IMAGE` and `ROUTEVPN_WEB_IMAGE` to
+  released images (`ghcr.io/<owner>/routevpn-core:<tag>` and
+  `ghcr.io/<owner>/routevpn-core-web:<tag>`, or by digest; `docker login
+  ghcr.io` first, they are private). On a host that CI deploys to they come
+  from `PROD_IMAGES_FILE`.
+
+On a host that CI deploys to, prefer the deploy itself (it records the
+images and rolls back on failure); `make up` there restarts the recorded
+images and does neither.
 
 ## Node gateway
 
