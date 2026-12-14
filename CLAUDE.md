@@ -135,15 +135,17 @@ skipped integration tests as skipped.
 | Go integration (Docker) | `make test-integration` |
 | Migrations / proto | `make migrate-validate` / `make proto-check` |
 | Web | `cd web && npm ci && npm run lint && npm run typecheck && npm test && npm run build && npm run check:api` |
-| End-to-end | `make up`, then `make e2e ...` and `cd web && npm run e2e` |
+| End-to-end | `make dev-up`, then `make e2e ...` and `cd web && npm run e2e` |
 
 New endpoints need a negative (forbidden/unauthenticated) test. Integration
 tests use a real database via `dbtest`, not SQL mocks.
 
 ## 13. Build and deployment
 
-`./scripts/gen-dev-env.sh` (dev secrets), `make up` / `make down`,
-`make build`, `make docker-build`, `make compose-config`. Production:
+`./scripts/gen-dev-env.sh` (dev secrets), `make dev-up` / `make dev-down`
+(development stack), `make build`, `make docker-build`, `make compose-config`.
+`make up` / `make down` / `make ps` / `make logs` run **production**
+(`/etc/routevpn/.env`, production overlay). Production:
 `docs/operations/deployment.md` (images by digest); backups and PITR:
 `docs/operations/backup-restore.md`; HA: `docs/operations/high-availability.md`.
 Never run restore or failover scripts unless asked.

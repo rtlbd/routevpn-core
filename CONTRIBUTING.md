@@ -15,7 +15,7 @@ agents. Read it together with:
 1. **Set up** once ([development-setup.md](docs/development/development-setup.md)):
    ```bash
    ./scripts/gen-dev-env.sh        # development secrets (never commit .env or secrets/)
-   make up                         # full stack; `make deps-up` for PostgreSQL + Valkey only
+   make dev-up                     # full stack; `make deps-up` for PostgreSQL + Valkey only
    cd web && npm ci                # dashboard
    ```
 2. **Design first when it matters.** A change to architecture, a trust
@@ -98,7 +98,7 @@ skipped integration tests as skipped.
 | `api/openapi/openapi.yaml` | `make openapi-sync` and `make api-docs`, then `cd web && npm run gen:api`, then `npm run check:api` |
 | `api/proto` | `make proto`, then `make proto-check` |
 | The dashboard (`web/`) | `cd web && npm run lint && npm run typecheck && npm test && npm run build && npm run check:api` |
-| HTTP behaviour, auth flows, the dashboard's flows | `make up`, then `make e2e …` and `cd web && npm run e2e` |
+| HTTP behaviour, auth flows, the dashboard's flows | `make dev-up`, then `make e2e …` and `cd web && npm run e2e` |
 | Alerts and their delivery (`configs/prometheus/`, `configs/alertmanager/`) | `make prom-check`, `make test-alerting` |
 | Compose, Nginx, Dockerfiles | `make compose-config`, `make docker-build` |
 | Workflows (`.github/workflows/`) | `make actionlint` |

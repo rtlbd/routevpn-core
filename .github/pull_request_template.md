@@ -47,7 +47,7 @@ for anything skipped. Skipped integration tests count as not run. -->
 - [ ] `make prom-check` (alerts changed)
 - [ ] `make actionlint` (workflows changed)
 - [ ] Web: `npm run lint && npm run typecheck && npm test && npm run build && npm run check:api`
-- [ ] End-to-end: `make e2e` and/or `cd web && npm run e2e` against `make up`
+- [ ] End-to-end: `make e2e` and/or `cd web && npm run e2e` against `make dev-up`
 - [ ] New endpoint has a negative test (unauthenticated and forbidden)
 
 Results:

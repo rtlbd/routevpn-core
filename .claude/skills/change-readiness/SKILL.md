@@ -60,7 +60,7 @@ At the end of every non-trivial change; when reviewing someone else's diff.
 | Proto | `make proto-check` |
 | Web | `cd web && npm run lint && npm run typecheck && npm test && npm run build && npm run check:api` |
 | Ops | `make prom-check test-alerting compose-config` (Docker) |
-| Whole stack | `make up && make e2e …`, `cd web && npm run e2e` |
+| Whole stack | `make dev-up && make e2e …`, `cd web && npm run e2e` |
 
 ## Final report template
 1. What changed and why (user-visible behaviour first).
