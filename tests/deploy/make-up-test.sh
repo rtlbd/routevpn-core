@@ -20,7 +20,8 @@ check() { # description, command...
   if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi
 }
 
-token='ghp_TESTONLYnotarealtoken0123456789abcdef'
+# Not a GitHub token's shape, so secret scanners have nothing to flag.
+token='test-only-registry-token-0123456789'
 img=ghcr.io/rtlbd/routevpn-agent-release:v0.1.2
 
 # --- the stand-in docker --------------------------------------------------
