@@ -308,12 +308,13 @@ dev-logs: ## Development: follow api and worker logs
 
 ## --- Production ------------------------------------------------------------
 # The production stack: compose.yaml plus deployments/compose.production.yaml,
-# with the host's settings (PROD_ENV_FILE) and, by default, the observability
+# with the host's settings (PROD_ENV_FILE: /etc/routevpn/.env, else this
+# checkout's .env) and, by default, the observability
 # profile (Prometheus, Alertmanager, Grafana). Never creates development
 # secrets. On a host that CI deploys to (ADR-0037) the files are those of the
 # running release (PROD_RELEASE_LINK), wherever make runs; elsewhere those of
 # this checkout. docs/operations/deployment.md#make-targets describes it.
-PROD_ENV_FILE ?= /etc/routevpn/.env
+PROD_ENV_FILE ?= $(firstword $(wildcard /etc/routevpn/.env) $(wildcard $(CURDIR)/.env) /etc/routevpn/.env)
 # The host's COMPOSE_PROFILES when its env file sets one, else observability.
 PROD_PROFILES ?= $(or $(shell sed -n 's/^COMPOSE_PROFILES=//p' "$(PROD_ENV_FILE)" 2>/dev/null | tail -1),observability)
 PROD_RELEASE_LINK ?= /opt/routevpn/current
@@ -329,9 +330,13 @@ PROD_COMPOSE = COMPOSE_PROFILES=$(PROD_PROFILES) docker compose --project-direct
 
 .PHONY: prod-check
 prod-check:
-	@[ -f "$(PROD_ENV_FILE)" ] || { echo "make up starts PRODUCTION and needs $(PROD_ENV_FILE) (set PROD_ENV_FILE to use another file). For development run: make dev-up" >&2; exit 1; }
-	@echo "production stack from $(PROD_DIR) (profiles: $(if $(PROD_PROFILES),$(PROD_PROFILES),none))"
+	@[ -f "$(PROD_ENV_FILE)" ] || { echo "make up starts PRODUCTION and needs /etc/routevpn/.env or .env in this checkout (or PROD_ENV_FILE). For development run: make dev-up" >&2; exit 1; }
+	@echo "production stack from $(PROD_DIR), settings $(PROD_ENV_FILE) (profiles: $(if $(PROD_PROFILES),$(PROD_PROFILES),none))"
 	@$(PROD_COMPOSE) config --quiet
+	@# Production starts released images only: the development tags are built
+	@# by make dev-up and would run code that no release contains.
+	@dev=$$($(PROD_COMPOSE) config --images | grep -E '^routevpn-(core|web):dev$$' | sort -u || true); \
+	[ -z "$$dev" ] || { echo "make up needs released images: set ROUTEVPN_IMAGE and ROUTEVPN_WEB_IMAGE in $(PROD_ENV_FILE) (e.g. ghcr.io/rtlbd/routevpn-core:<tag> and ghcr.io/rtlbd/routevpn-core-web:<tag>). Still development images:" $$dev >&2; exit 1; }
 
 .PHONY: up
 up: prod-check ## Production: pull the images, migrate, start and wait until healthy (PROD_ENV_FILE, PROD_PROFILES)

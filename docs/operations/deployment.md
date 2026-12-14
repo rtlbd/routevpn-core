@@ -179,7 +179,7 @@ targets (`make dev-up`, `make dev-down`, `make dev-logs`;
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `PROD_ENV_FILE` | `/etc/routevpn/.env` | The host's settings |
+| `PROD_ENV_FILE` | `/etc/routevpn/.env`, else `.env` in the checkout make runs in | The host's settings |
 | `PROD_PROFILES` | `COMPOSE_PROFILES` from `PROD_ENV_FILE`, else `observability` | Compose profiles (`PROD_PROFILES=`: none) |
 | `PROD_IMAGES_FILE` | `/opt/routevpn/state/images.env` | Images recorded by the last CI deploy, read when the file exists |
 | `PROD_PULL` | `missing` on a host that CI deploys to (its images are there, by digest; the pull token was the deploy's), else `always` | Pull policy |
@@ -195,10 +195,20 @@ directory it uses.
 Each target first checks, and stops without changing anything when one
 check fails:
 
-- `PROD_ENV_FILE` exists. On a development machine `make up` therefore
-  stops with a hint to `make dev-up`; it never creates development secrets.
+- `PROD_ENV_FILE` exists: `/etc/routevpn/.env`, or the checkout's `.env`
+  when that is absent. Without either, `make up` stops with a hint to
+  `make dev-up`; it never creates development secrets. The target prints
+  which file it uses.
 - The production configuration renders (`config --quiet`): a missing
-  `APP_HOST`, `API_HOST` or `ALERT_EMAIL_TO` line stops it here.
+  `APP_HOST`, `API_HOST` or `ALERT_EMAIL_TO` line stops it here. A
+  development `.env` (from `.env.example` or `gen-dev-env.sh`) has no
+  `APP_HOST` and stops here too.
+- No service would run a development image (`routevpn-core:dev`,
+  `routevpn-web:dev`): set `ROUTEVPN_IMAGE` and `ROUTEVPN_WEB_IMAGE` to
+  released images (`ghcr.io/<owner>/routevpn-core:<tag>` and
+  `ghcr.io/<owner>/routevpn-core-web:<tag>`, or by digest; `docker login
+  ghcr.io` first, they are private). On a host that CI deploys to they come
+  from `PROD_IMAGES_FILE`.
 
 On a host that CI deploys to, prefer the deploy itself (it records the
 images and rolls back on failure); `make up` there restarts the recorded
