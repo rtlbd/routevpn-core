@@ -61,7 +61,7 @@ gateway on `127.0.0.1:9443` trusting `secrets/pki/root/root.crt`
 | `make certs-check` | `certs/` holds no private key: `privkey.pem` is the placeholder, `fullchain.pem` the placeholder or certificates only, and Cloudflare's origin-pull CA |
 | `make dev-up` / `make dev-down` | build and start, or stop, the development stack (`compose.yaml` only: Mailpit, no resource limits) |
 | `make dev-logs` | follow api and worker logs of the development stack (`docker compose logs -f nodegw` for the gateway) |
-| `make up` / `make down` / `make ps` / `make logs` | **production**: never use them for development. They read `/etc/routevpn/.env`, else `.env`, and refuse a development `.env` (no `APP_HOST`, development images) ([deployment.md](../operations/deployment.md#make-targets)) |
+| `make up` / `make down` / `make ps` / `make logs` / `make admin you@example.com` | **production**: never use them for development. They read `/etc/routevpn/.env`, else `.env`, and refuse a development `.env` (no `APP_HOST`, development images) ([deployment.md](../operations/deployment.md#make-targets)) |
 | `make openapi-sync` | copy the canonical OpenAPI spec into `docs/api/` |
 
 ## Web dashboard

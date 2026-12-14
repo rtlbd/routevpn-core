@@ -155,6 +155,7 @@ $COMPOSE ps
 
 5. First deployment only: create the first superadmin and enrol 2FA
    ([installation.md](installation.md#first-administrator)):
+   `make admin ops@example.com` (asks for the password), or without make
    `printf '%s' "$PW" | $COMPOSE run --rm -T admin create-superadmin --email ops@example.com`.
 
 Note: in production `make e2e` runs only the probes that need no Mailpit
@@ -176,6 +177,7 @@ targets (`make dev-up`, `make dev-down`, `make dev-logs`;
 | `make down` | `down` (volumes are kept) |
 | `make ps` | `ps` |
 | `make logs` | `logs -f api worker` |
+| `make admin you@example.com` (or `EMAIL=`) | asks for the password twice, without echo (12 characters or more; needs a terminal), then `run --rm -T --pull never admin create-superadmin --email …` with the password on stdin only |
 
 | Setting | Default | Meaning |
 |---|---|---|
