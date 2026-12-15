@@ -326,7 +326,7 @@ services:
 
   mailpit:
     # Development SMTP sink; disabled in deployments/compose.production.yaml.
-    image: axllent/mailpit:v1.34.1
+    image: axllent/mailpit:v1.35.0
     restart: unless-stopped
     user: "65532:65532"
     environment:
