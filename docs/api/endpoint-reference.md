@@ -2669,9 +2669,13 @@ In one transaction the Core:
   "ipv4_pool": "10.64.0.0/16",
   "token": "rvn_enrol_…",
   "expires_at": "2026-12-10T15:00:00Z",
-  "command": "curl -fsSL 'https://vpn.example.com/api/v1/node-setup/script' | sudo sh -s -- rvn_enrol_…"
+  "command": "curl -fsSL 'https://vpn.example.com/api/v1/node-setup/script' | sudo sh -s -- rvn_enrol_…",
+  "root_command": "curl -fsSL 'https://vpn.example.com/api/v1/node-setup/script' | sh -s -- rvn_enrol_…"
 } }
 ```
+
+`command` is for a user with sudo; `root_command` is the same without
+`sudo`, for a root shell on a server that has no sudo.
 
 The token is shown only here. Success: 201. Errors:
 - 400, 401;

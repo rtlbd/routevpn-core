@@ -6925,7 +6925,7 @@ components:
     NodeSetup:
       type: object
       additionalProperties: false
-      required: [node, ipv4_pool, token, expires_at, command]
+      required: [node, ipv4_pool, token, expires_at, command, root_command]
       properties:
         node: { $ref: "#/components/schemas/Node" }
         ipv4_pool: { type: string, description: "The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet.", examples: ["10.65.0.0/16"] }
@@ -6941,6 +6941,12 @@ components:
             The command to run on the new server (root, Linux with systemd, amd64 or
             arm64): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
           examples: ["curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"]
+        root_command:
+          type: string
+          description: |
+            The same command without `sudo`, for a root shell on a server that has
+            no sudo (minimal Debian images): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sh -s -- <token>`.
+          examples: ["curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"]
     EngineParam:
       type: object
       additionalProperties: false

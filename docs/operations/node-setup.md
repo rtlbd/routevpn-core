@@ -84,11 +84,19 @@ nodes or clients use ([configuration.md](configuration.md#one-command-node-setup
 3. **Admin panel → Nodes → Add node.** Give the name, the server's public
    IP or DNS name, the city, country and region. Leave "Enable
    automatically" on unless you want to enable the node yourself.
-4. **Copy the command** and run it on the server as root:
+4. **Copy the command** and run it on the server. The panel shows it two
+   ways; pick the one for how you are logged in:
 
    ```sh
+   # Logged in as root (also on servers without sudo, such as minimal Debian):
+   curl -fsSL https://api.rtlbd.com/api/v1/node-setup/script | sh -s -- rvn_enrol_…
+   # Logged in as another user with sudo:
    curl -fsSL https://api.rtlbd.com/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_…
    ```
+
+   On a server without sudo, the sudo form ends with `sudo: command not
+   found` and curl's `(23) Failure writing output`; nothing ran and the
+   token is still unused, so run the root form instead.
 
    It works once, for one hour. If you lose it or it expires, open the
    node and click **New setup command**; the old command stops working.

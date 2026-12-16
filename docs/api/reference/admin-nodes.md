@@ -2366,7 +2366,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
     "ipv4_pool": "10.65.0.0/16",
     "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
     "expires_at": "2027-01-10T09:30:00Z",
-    "command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"
+    "command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
+    "root_command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -2587,7 +2588,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
     "ipv4_pool": "10.65.0.0/16",
     "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
     "expires_at": "2027-01-10T09:30:00Z",
-    "command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"
+    "command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
+    "root_command": "curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q"
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",

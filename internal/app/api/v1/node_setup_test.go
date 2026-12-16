@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/rtlbd/routevpn-core/internal/ipam"
+	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 )
 
@@ -189,6 +192,21 @@ func TestNodeSetupScriptQuoting(t *testing.T) {
 	}
 	if got, want := s.command("rvn_enrol_abc"), `curl -fsSL 'http://core'\''$(id)/api/v1/node-setup/script' | sudo sh -s -- rvn_enrol_abc`; got != want {
 		t.Fatalf("command = %q, want %q", got, want)
+	}
+	if got, want := s.rootCommand("rvn_enrol_abc"), `curl -fsSL 'http://core'\''$(id)/api/v1/node-setup/script' | sh -s -- rvn_enrol_abc`; got != want {
+		t.Fatalf("root command = %q, want %q", got, want)
+	}
+}
+
+// The setup response carries the command twice: with sudo, and for a root
+// shell on a server without sudo.
+func TestNodeSetupViewHasBothCommands(t *testing.T) {
+	s, _ := testNodeSetup(t)
+	v := s.view(&nodes.SetupResult{Node: &nodes.Node{}, Pool: &ipam.Pool{Prefix: netip.MustParsePrefix("10.64.0.0/16")},
+		Token: &nodes.EnrolmentToken{Token: "rvn_enrol_abc", ExpiresAt: time.Now()}})
+	if !strings.HasSuffix(v.Command, " | sudo sh -s -- rvn_enrol_abc") || !strings.HasSuffix(v.RootCommand, " | sh -s -- rvn_enrol_abc") ||
+		strings.Contains(v.RootCommand, "sudo") || v.IPv4Pool != "10.64.0.0/16" || v.Token != "rvn_enrol_abc" {
+		t.Fatalf("view: %+v", v)
 	}
 }
 

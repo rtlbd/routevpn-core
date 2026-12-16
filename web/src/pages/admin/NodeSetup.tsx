@@ -109,11 +109,11 @@ export function SetupCommand({ setup, onClose }: { setup: Setup; onClose: () => 
         <li>{t("nodeSetup.step1")}</li>
         <li>{t("nodeSetup.step2")}</li>
       </ol>
-      <pre className="overflow-x-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[12.5px] break-all whitespace-pre-wrap">{setup.command}</pre>
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-        <Copy value={setup.command} display={t("nodes.copyCommand")} className="font-sans text-sm" />
-        <span className="text-[12.5px] text-muted">{t("nodeSetup.expires", { when: dateTime(setup.expires_at), pool: setup.ipv4_pool })}</span>
+      <div className="space-y-4">
+        <CommandBlock label={t("nodeSetup.asRoot")} hint={t("nodeSetup.asRootHint")} command={setup.root_command} />
+        <CommandBlock label={t("nodeSetup.withSudo")} command={setup.command} />
       </div>
+      <p className="mt-2 text-[12.5px] text-muted">{t("nodeSetup.expires", { when: dateTime(setup.expires_at), pool: setup.ipv4_pool })}</p>
       <p className="mt-3 rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
         {t("nodeSetup.firewall", { port: setup.node.vpn_port })}
       </p>
@@ -124,6 +124,23 @@ export function SetupCommand({ setup, onClose }: { setup: Setup; onClose: () => 
         <Button onClick={onClose}>{node.admin_state === "enabled" ? t("common.done") : t("nodeSetup.close")}</Button>
       </DialogActions>
     </Dialog>
+  );
+}
+
+/** One way to run the setup command, with its own copy button. */
+function CommandBlock({ label, hint, command }: { label: string; hint?: string; command: string }) {
+  const { t } = useTranslation();
+  return (
+    <section>
+      <div className="mb-1.5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h3 className="text-sm font-medium text-ink">
+          {label}
+          {hint && <span className="ml-2 text-[12.5px] font-normal text-muted">{hint}</span>}
+        </h3>
+        <Copy value={command} display={t("nodes.copyCommand")} className="font-sans text-sm" />
+      </div>
+      <pre className="overflow-x-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[12.5px] break-all whitespace-pre-wrap">{command}</pre>
+    </section>
   );
 }
 
