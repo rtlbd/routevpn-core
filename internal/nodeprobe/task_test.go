@@ -19,13 +19,16 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
+	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // TestTaskEnablesANodeAfterARealConnection runs the worker task against
 // the database and a node that answers through a real AmneziaWG tunnel:
-// set up, enrolled and healthy, the node is enabled by the task alone.
+// set up, enrolled and healthy, the node is enabled by the task alone. The
+// node's data path starts late, as 3x-ui's does, and the task runs through
+// the worker's periodic runner with an interval shorter than the probe.
 func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	pool, _ := dbtest.NewMigratedPool(t)
 	ctx := context.Background()
@@ -55,7 +58,7 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	}
 	boss := &authctx.Principal{UserID: u.ID, Permissions: perms}
 
-	node := newFakeNode(t, params)
+	node := newFakeNodeServing(t, params, 3*time.Second, true)
 	str := func(s string) *string { return &s }
 	port := node.port
 	r, err := svc.Setup(ctx, boss, nodes.Fields{Name: str("de-1"), CountryCode: str("de"), City: str("Frankfurt"),
@@ -101,10 +104,12 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	}
 
 	p := &Prober{Commands: node, URL: "http://10.64.0.1/", HandshakeTimeout: 10 * time.Second, TrafficTimeout: 10 * time.Second}
-	task := Task(svc, p, time.Minute, logger.Discard())
-	if err := task.Run(ctx); err != nil {
+	task := Task(svc, p, time.Second, logger.Discard())
+	runner, err := periodic.New(pool, []periodic.Task{task}, logger.Discard(), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	runner.RunOnce(ctx, task)
 	n, err := svc.AdminGet(ctx, boss, r.Node.ID)
 	if err != nil {
 		t.Fatal(err)

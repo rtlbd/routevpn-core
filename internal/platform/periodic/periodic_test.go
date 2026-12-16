@@ -20,6 +20,7 @@ func TestNewValidates(t *testing.T) {
 		{{Name: "Bad", Interval: time.Minute, Run: ok}},
 		{{Name: "x", Interval: time.Millisecond, Run: ok}},
 		{{Name: "x", Interval: time.Minute}},
+		{{Name: "x", Interval: time.Minute, Timeout: -time.Second, Run: ok}},
 		{{Name: "x", Interval: time.Minute, Run: ok}, {Name: "x", Interval: time.Minute, Run: ok}},
 	} {
 		if _, err := New(nil, tasks, logger.Discard(), nil); err == nil {
@@ -107,5 +108,38 @@ func TestFailuresAreCountedAndLoopStops(t *testing.T) {
 	}
 	if v := testutil.ToFloat64(r.runs.WithLabelValues("flaky", "failed")); v < 2 {
 		t.Fatalf("failed runs = %v", v)
+	}
+}
+
+func TestRunIsLimitedByItsTimeout(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	// The run needs longer than the interval.
+	run := func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+			return nil
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		result  string
+	}{
+		{"interval_only", 0, "failed"},
+		{"own_timeout", 5 * time.Second, "succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := Task{Name: "slow_" + tc.name, Interval: time.Second, Timeout: tc.timeout, Run: run}
+			r, err := New(pool, []Task{task}, logger.Discard(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.RunOnce(context.Background(), task)
+			if v := testutil.ToFloat64(r.runs.WithLabelValues(task.Name, tc.result)); v != 1 {
+				t.Fatalf("%s runs = %v", tc.result, v)
+			}
+		})
 	}
 }

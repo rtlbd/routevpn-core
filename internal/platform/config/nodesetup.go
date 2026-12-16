@@ -103,7 +103,7 @@ func loadNodeProbe(l *loader, c *Config) {
 	p := NodeProbeConfig{
 		URL:              l.str("NODE_PROBE_URL", ""),
 		HandshakeTimeout: l.duration("NODE_PROBE_HANDSHAKE_TIMEOUT", 30*time.Second, 2*time.Second, 5*time.Minute),
-		TrafficTimeout:   l.duration("NODE_PROBE_TRAFFIC_TIMEOUT", 15*time.Second, time.Second, 5*time.Minute),
+		TrafficTimeout:   l.duration("NODE_PROBE_TRAFFIC_TIMEOUT", 45*time.Second, time.Second, 5*time.Minute),
 		Interval:         l.duration("NODE_PROBE_INTERVAL", 15*time.Second, time.Second, time.Hour),
 	}
 	if p.URL == "" {

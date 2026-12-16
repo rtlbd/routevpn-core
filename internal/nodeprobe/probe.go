@@ -55,7 +55,14 @@ const (
 // Defaults.
 const (
 	DefaultHandshakeTimeout = 30 * time.Second
-	DefaultTrafficTimeout   = 15 * time.Second
+	// DefaultTrafficTimeout covers 3x-ui's way of starting the data path:
+	// after the first client of an AmneziaWG inbound is added, the tunnel
+	// answers at once but its traffic reaches Xray only once 3x-ui has
+	// restarted Xray, which its 30-second check does. Until then each
+	// connection through the tunnel is refused.
+	DefaultTrafficTimeout = 45 * time.Second
+	// trafficRetry is the pause between attempts of the traffic stage.
+	trafficRetry = time.Second
 	// mtu matches the client configuration's default (VPN_CLIENT_MTU).
 	mtu = 1280
 	// keepalive keeps NAT state open while the probe runs.
@@ -318,10 +325,15 @@ func handshakeDone(uapi string) bool {
 	return false
 }
 
-// fetch requests p.URL through the tunnel. Names are resolved outside the
-// tunnel; the connection itself goes through it.
+// fetch requests p.URL through the tunnel until it is answered or the
+// traffic timeout passes: a refused or failed attempt is repeated every
+// trafficRetry, since a node's data path can start after its tunnel does
+// (DefaultTrafficTimeout). Names are resolved outside the tunnel; the
+// connection itself goes through it.
 func (p *Prober) fetch(ctx context.Context, tnet *netstack.Net) (int, error) {
 	timeout := durationOr(p.TrafficTimeout, DefaultTrafficTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			host, port, err := net.SplitHostPort(addr)
@@ -340,8 +352,27 @@ func (p *Prober) fetch(ctx context.Context, tnet *netstack.Net) (int, error) {
 		ResponseHeaderTimeout: timeout,
 	}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: timeout,
+	client := &http.Client{Transport: tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	var last error // the last failure that says more than the deadline
+	for attempt := 1; ; attempt++ {
+		status, err := p.get(ctx, client)
+		if err == nil {
+			return status, nil
+		}
+		if last == nil || ctx.Err() == nil {
+			last = err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("no answer within %s (%d attempts): %w", timeout, attempt, last)
+		case <-time.After(trafficRetry):
+		}
+	}
+}
+
+// get makes one request for p.URL and returns its status.
+func (p *Prober) get(ctx context.Context, client *http.Client) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL, nil)
 	if err != nil {
 		return 0, err

@@ -23,6 +23,10 @@ func Task(svc *nodes.Service, p *Prober, interval time.Duration, log *slog.Logge
 	return periodic.Task{
 		Name:     "node_probe",
 		Interval: interval,
+		// A run probes up to perRun nodes one after the other, each within
+		// its own budget; the interval alone (15 s by default) would cut
+		// the first probe short.
+		Timeout: perRun * p.budget(),
 		Run: func(ctx context.Context) error {
 			targets, err := svc.ProbeTargets(ctx, perRun, provisioning.StreamFreshness)
 			if err != nil {
@@ -40,6 +44,13 @@ func Task(svc *nodes.Service, p *Prober, interval time.Duration, log *slog.Logge
 	}
 }
 
+// budget is the longest one probe may take: the handshake and traffic stages,
+// the Agent commands that add and remove the probe peer, and some slack.
+func (p *Prober) budget() time.Duration {
+	return durationOr(p.HandshakeTimeout, DefaultHandshakeTimeout) + durationOr(p.TrafficTimeout, DefaultTrafficTimeout) +
+		provisioning.CommandTimeout + 10*time.Second
+}
+
 func probeOne(ctx context.Context, svc *nodes.Service, p *Prober, t *nodes.ProbeTarget, log *slog.Logger) error {
 	started := time.Now()
 	res := p.check(t)
@@ -49,9 +60,7 @@ func probeOne(ctx context.Context, svc *nodes.Service, p *Prober, t *nodes.Probe
 		if t.Pool6.IsValid() {
 			target.AddressV6 = ipam.ProbeAddress(t.Pool6)
 		}
-		budget := durationOr(p.HandshakeTimeout, DefaultHandshakeTimeout) + durationOr(p.TrafficTimeout, DefaultTrafficTimeout) +
-			provisioning.CommandTimeout + 10*time.Second
-		runCtx, cancel := context.WithTimeout(ctx, budget)
+		runCtx, cancel := context.WithTimeout(ctx, p.budget())
 		r := p.Run(runCtx, target)
 		cancel()
 		res = &r

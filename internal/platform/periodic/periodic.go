@@ -23,7 +23,11 @@ import (
 type Task struct {
 	Name     string
 	Interval time.Duration
-	Run      func(ctx context.Context) error
+	// Timeout limits one run. Zero means Interval: a run that needs longer
+	// than the pause between runs (a node probe waits for a handshake and
+	// then for traffic) sets it.
+	Timeout time.Duration
+	Run     func(ctx context.Context) error
 }
 
 var taskName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -40,7 +44,7 @@ type Runner struct {
 func New(pool *pgxpool.Pool, tasks []Task, log *slog.Logger, reg prometheus.Registerer) (*Runner, error) {
 	seen := map[string]bool{}
 	for _, t := range tasks {
-		if !taskName.MatchString(t.Name) || t.Interval < time.Second || t.Run == nil {
+		if !taskName.MatchString(t.Name) || t.Interval < time.Second || t.Timeout < 0 || t.Run == nil {
 			return nil, fmt.Errorf("periodic: invalid task %q", t.Name)
 		}
 		if seen[t.Name] {
@@ -96,7 +100,11 @@ func (r *Runner) loop(ctx context.Context, t Task) {
 // RunOnce executes one run of t if its lock is free. Exported for tests and
 // for operators triggering a task manually.
 func (r *Runner) RunOnce(ctx context.Context, t Task) {
-	runCtx, cancel := context.WithTimeout(ctx, t.Interval)
+	limit := t.Interval
+	if t.Timeout > 0 {
+		limit = t.Timeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	ran, err := r.tryRun(runCtx, t)
 	switch {

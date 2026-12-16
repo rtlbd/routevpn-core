@@ -129,7 +129,7 @@ after 30 s, then less and less often, up to every 10 minutes.
 | `prepare` | The Agent has not reported its inbound, or the inbound's subnet differs from the node's pool | Check `journalctl -u routevpn-agent` on the node. Do not change the inbound's subnet by hand. |
 | `add_peer` | The Agent is offline, or refused the test peer | Check that the Agent is running and connected (the node's health in the panel) |
 | `handshake` | **UDP port closed** in the provider's firewall, or a wrong public host | Open UDP `<port>` in the cloud firewall; check the node's public host |
-| `traffic` | The node cannot reach the internet, or forwarding/NAT is off | Check the node's outbound connectivity, and that the worker can reach `NODE_PROBE_URL` |
+| `traffic` | The node cannot reach the internet, or forwarding/NAT is off. The test asks every second for `NODE_PROBE_TRAFFIC_TIMEOUT` (45 s), because 3x-ui starts carrying the tunnel's traffic only after it restarts Xray, up to 30 s after the first client; the error says how many attempts were made | Check the node's outbound connectivity, and that the worker can reach `NODE_PROBE_URL`. On the node, `journalctl -u x-ui` shows `RelayTCP: SOCKS5 CONNECT … connection refused` while Xray is not carrying the inbound yet |
 
 Click **Test connection** on the node's page to try again at once. On a
 node with customers, a test briefly interrupts their sessions (about 15 s,
