@@ -4916,6 +4916,12 @@ export interface components {
              * @example curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sudo sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q
              */
             command: string;
+            /**
+             * @description The same command without `sudo`, for a root shell on a server that has
+             *     no sudo (minimal Debian images): `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sh -s -- <token>`.
+             * @example curl -fsSL https://api.routevpn.example/api/v1/node-setup/script | sh -s -- rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q
+             */
+            root_command: string;
         };
         EngineParam: {
             /** @example Jc */

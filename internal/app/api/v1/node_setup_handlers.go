@@ -184,17 +184,29 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// command is what the administrator pastes on the server.
+// command is what the administrator pastes on the server as a user with
+// sudo; rootCommand is the same without sudo, for a root shell on a server
+// that has no sudo (minimal Debian images).
 func (s NodeSetup) command(token string) string {
 	return "curl -fsSL " + shellQuote(s.PublicURL+"/api/v1/node-setup/script") + " | sudo sh -s -- " + token
 }
 
+func (s NodeSetup) rootCommand(token string) string {
+	return "curl -fsSL " + shellQuote(s.PublicURL+"/api/v1/node-setup/script") + " | sh -s -- " + token
+}
+
+func (s NodeSetup) view(res *nodes.SetupResult) nodeSetupView {
+	return nodeSetupView{Node: newNodeView(res.Node), IPv4Pool: res.Pool.Prefix.String(), Token: res.Token.Token,
+		ExpiresAt: res.Token.ExpiresAt, Command: s.command(res.Token.Token), RootCommand: s.rootCommand(res.Token.Token)}
+}
+
 type nodeSetupView struct {
-	Node      nodeView  `json:"node"`
-	IPv4Pool  string    `json:"ipv4_pool"`
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Command   string    `json:"command"`
+	Node        nodeView  `json:"node"`
+	IPv4Pool    string    `json:"ipv4_pool"`
+	Token       string    `json:"token"`
+	ExpiresAt   time.Time `json:"expires_at"`
+	Command     string    `json:"command"`
+	RootCommand string    `json:"root_command"`
 }
 
 type nodeSetupRequest struct {
@@ -226,8 +238,7 @@ func (h *handlers) adminSetupNode(w http.ResponseWriter, r *http.Request) error 
 	// The token is in this response only (Cache-Control: no-store), as for
 	// POST .../enrolment-token; the endpoint is not idempotent for that
 	// reason.
-	return writeData(w, r, http.StatusCreated, nodeSetupView{Node: newNodeView(res.Node), IPv4Pool: res.Pool.Prefix.String(),
-		Token: res.Token.Token, ExpiresAt: res.Token.ExpiresAt, Command: h.NodeSetup.command(res.Token.Token)})
+	return writeData(w, r, http.StatusCreated, h.NodeSetup.view(res))
 }
 
 func (h *handlers) adminNodeSetupCommand(w http.ResponseWriter, r *http.Request) error {
@@ -249,8 +260,7 @@ func (h *handlers) adminNodeSetupCommand(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusCreated, nodeSetupView{Node: newNodeView(res.Node), IPv4Pool: res.Pool.Prefix.String(),
-		Token: res.Token.Token, ExpiresAt: res.Token.ExpiresAt, Command: h.NodeSetup.command(res.Token.Token)})
+	return writeData(w, r, http.StatusCreated, h.NodeSetup.view(res))
 }
 
 func (h *handlers) adminProbeNode(w http.ResponseWriter, r *http.Request) error {
@@ -402,11 +412,11 @@ main() {
 token=${1:-}
 case "$token" in
   rvn_enrol_*) ;;
-  *) die "usage: curl -fsSL $CORE/api/v1/node-setup/script | sudo sh -s -- SETUP_TOKEN" ;;
+  *) die "usage (as root): curl -fsSL $CORE/api/v1/node-setup/script | sh -s -- SETUP_TOKEN" ;;
 esac
 case "$token" in *[!A-Za-z0-9_-]*) die "the setup token is malformed: copy the command again" ;; esac
 
-[ "$(id -u)" -eq 0 ] || die "run as root: ... | sudo sh -s -- TOKEN"
+[ "$(id -u)" -eq 0 ] || die "run as root: ... | sh -s -- TOKEN in a root shell, or ... | sudo sh -s -- TOKEN"
 [ "$(uname -s)" = Linux ] || die "the node must run Linux"
 command -v systemctl >/dev/null 2>&1 || die "systemd is required"
 for c in curl sha256sum awk sed; do

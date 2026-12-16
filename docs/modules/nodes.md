@@ -287,8 +287,10 @@ Operator guide: [node-setup.md](../operations/node-setup.md).
      `ipam.AutoPrefix` inside `NODE_SETUP_POOL_SUPERNET`, under an advisory
      lock ([ipam.md](ipam.md#automatic-pools));
    - issues an enrolment token.
-   The answer holds the token (shown once) and the command:
-   `curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`.
+   The answer holds the token (shown once) and the command twice:
+   `command` (`curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`)
+   and `root_command`, the same without `sudo` for a root shell on a server
+   that has no sudo.
 2. On the server, the script reads the node's settings and the Agent release
    from three endpoints without a session. They are authorised by the token
    (`Authorization: Bearer`) until the Agent enrols with it:
