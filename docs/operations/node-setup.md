@@ -78,9 +78,15 @@ nodes or clients use ([configuration.md](configuration.md#one-command-node-setup
    Arch-family systems get 3x-ui's unit for their family but are not
    tested.
 2. **Open the VPN port in the provider's firewall** (security group,
-   cloud firewall): UDP 51820, or the port you choose under the form's
+   cloud firewall): UDP 443, or the port you choose under the form's
    advanced options. The script opens ufw or firewalld on the server, but
-   it cannot reach the provider's firewall.
+   it cannot reach the provider's firewall. UDP 443 is the HTTP/3 (QUIC)
+   port, so networks that block unknown UDP ports usually leave it open;
+   a few block it to force browsers back to TCP. Nothing else on the
+   server may use UDP 443 (for example a Hysteria2, TUIC or HTTP/3 inbound
+   in 3x-ui; TCP 443 is separate and does not conflict). If something
+   does, choose another port: the connection test then fails and says so.
+   Nodes added while the default was UDP 51820 keep that port.
 3. **Admin panel → Nodes → Add node.** Give the name, the server's public
    IP or DNS name, the city, country and region. Leave "Enable
    automatically" on unless you want to enable the node yourself.

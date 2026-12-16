@@ -141,7 +141,7 @@ export function NodeForm({ node, onClose, onCreated }: { node?: Schemas["Node"];
     city: node?.city ?? "",
     region_code: node?.region_code ?? "",
     public_host: node?.public_host ?? "",
-    vpn_port: String(node?.vpn_port ?? 51820),
+    vpn_port: String(node?.vpn_port ?? 443),
     max_peers: String(node?.max_peers ?? 250),
     bandwidth_mbps: String(node?.bandwidth_mbps ?? 1000),
     tiers: node?.tiers.join(", ") ?? "standard",

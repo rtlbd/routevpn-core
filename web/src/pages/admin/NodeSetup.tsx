@@ -26,7 +26,7 @@ export function SetupForm({ onClose, onCreated }: { onClose: () => void; onCreat
     city: "",
     country_code: "",
     region_code: "",
-    vpn_port: "51820",
+    vpn_port: "443",
     max_peers: "1000",
     bandwidth_mbps: "1000",
     tiers: "standard",

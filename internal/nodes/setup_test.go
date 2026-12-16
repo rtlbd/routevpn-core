@@ -78,6 +78,10 @@ func TestSetupChoosesPoolAndIssuesToken(t *testing.T) {
 		t.Fatal("invalid fields were accepted")
 	}
 
+	// UDP 443 (the HTTP/3 port) passes networks that block unknown UDP ports.
+	if nodes.DefaultVPNPort != 443 {
+		t.Fatalf("default VPN port: %d", nodes.DefaultVPNPort)
+	}
 	a := f.setup("de-1", true)
 	n := a.Node
 	if n.VPNPort != nodes.DefaultVPNPort || n.MaxPeers != nodes.DefaultMaxPeers || n.BandwidthMbps != nodes.DefaultBandwidthMbps ||

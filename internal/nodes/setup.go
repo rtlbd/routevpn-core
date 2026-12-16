@@ -19,7 +19,7 @@ import (
 
 // Defaults for attributes a setup request may leave out.
 const (
-	DefaultVPNPort       = 51820
+	DefaultVPNPort       = 443
 	DefaultMaxPeers      = 1000
 	DefaultBandwidthMbps = 1000
 )

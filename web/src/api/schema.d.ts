@@ -4880,7 +4880,10 @@ export interface components {
             region_code: string;
             /** @description The address customers' clients dial (public IP or DNS name). */
             public_host: string;
-            /** @default 51820 */
+            /**
+             * @description The UDP port of the AmneziaWG inbound.
+             * @default 443
+             */
             vpn_port: number;
             /** @default 1000 */
             max_peers: number;

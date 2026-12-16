@@ -2655,7 +2655,7 @@ The **node object** gains:
 
 Creates a node ready for the one-command setup. It needs `nodes:write` and
 `nodes:enrol`. The body is the node create body, with these changes:
-`vpn_port` (default 51820), `max_peers` (default 1000) and `bandwidth_mbps`
+`vpn_port` (default 443, UDP), `max_peers` (default 1000) and `bandwidth_mbps`
 (default 1000) are optional, and `auto_enable` (default `true`) is added.
 In one transaction the Core:
 - creates the node;

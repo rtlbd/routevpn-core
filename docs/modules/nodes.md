@@ -280,7 +280,7 @@ shows regions, countries, cities and a load band (`low`, `medium`,
 Operator guide: [node-setup.md](../operations/node-setup.md).
 
 1. `POST /admin/nodes/setup` (`Service.Setup`) takes the node's fields. The
-   port, `max_peers` and bandwidth default to 51820, 1000 and 1000 Mbit/s,
+   port, `max_peers` and bandwidth default to 443 (UDP), 1000 and 1000 Mbit/s,
    and `auto_enable` defaults to true. In one transaction it:
    - creates the node;
    - picks an IPv4 /16 for its `default` engine with
