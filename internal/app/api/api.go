@@ -214,7 +214,12 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err := ipam.ValidAutoSupernet(cfg.NodeSetup.PoolSupernet, ipam.AutoPrefixBits); err != nil {
 		return v1.Deps{}, fmt.Errorf("NODE_SETUP_POOL_SUPERNET: %w", err)
 	}
-	vpnSvc := vpn.NewService(pool, scheduler.New(), limiter, usersSvc, vpn.ClientSettings{
+	sched, err := newScheduler(cfg.Scheduler, reg)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	log.Info("scheduler auto placement", slog.String("mode", string(sched.Mode())))
+	vpnSvc := vpn.NewService(pool, sched, limiter, usersSvc, vpn.ClientSettings{
 		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
 	}, devicesSvc)
 	// No payment provider is integrated yet (ADR-0020): customer checkout
@@ -258,6 +263,28 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		AppRelease: v1.AppRelease{AndroidMinVersionCode: cfg.AppRelease.AndroidMinVersionCode,
 			AndroidLatestVersionCode: cfg.AppRelease.AndroidLatestVersionCode, AndroidUpdateURL: cfg.AppRelease.AndroidUpdateURL},
 		WebCookieInsecure: cfg.Env == config.EnvDevelopment || cfg.Env == config.EnvTest}, nil
+}
+
+// newScheduler builds the scheduler that places VPN peers (ADR-0040) from
+// SCHEDULER_*. The API is the only process that places peers. A zero
+// SchedulerConfig (a Config not built by config.Load) means legacy mode
+// with the default limits.
+func newScheduler(c config.SchedulerConfig, reg prometheus.Registerer) (*scheduler.Scheduler, error) {
+	mode := scheduler.ModeLegacy
+	if c.AutoMode != "" {
+		m, err := scheduler.ParseMode(c.AutoMode)
+		if err != nil {
+			return nil, fmt.Errorf("SCHEDULER_AUTO_MODE: %w", err)
+		}
+		mode = m
+	}
+	s, err := scheduler.NewWithOptions(scheduler.Options{Mode: mode, Registerer: reg, Limits: scheduler.Limits{
+		CPUMax: c.CPUMax, MemoryMax: c.MemoryMax, UplinkMax: c.UplinkMax, NearBand: c.NearBand, MoveRTT: c.MoveRTT,
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("scheduler: %w", err)
+	}
+	return s, nil
 }
 
 // runServers serves public and ops until ctx is cancelled or one fails, then

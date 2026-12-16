@@ -74,6 +74,8 @@ type Config struct {
 	AppRelease AppReleaseConfig
 	// NodeProbe is loaded for ComponentWorker only.
 	NodeProbe NodeProbeConfig
+	// Scheduler is loaded for ComponentAPI only.
+	Scheduler SchedulerConfig
 }
 
 // LogConfig configures structured logging.
@@ -271,6 +273,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadVPNClient(l, &c)
 		loadNodeSetup(l, &c)
 		loadAppRelease(l, &c)
+		loadScheduler(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)

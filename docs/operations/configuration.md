@@ -113,6 +113,34 @@ redeploy is needed ([app-info.md](../modules/app-info.md), ADR-0038).
 | `APP_ANDROID_LATEST_VERSION_CODE` | `0` | 0–2100000000, and not below the minimum unless 0 | The newest released `versionCode`; older apps may offer an update. 0: not announced. |
 | `APP_ANDROID_UPDATE_URL` | *(empty)* | absolute `https` URL without credentials | Where the app sends the user to update (store page or APK). Empty: `null`. |
 
+### Auto placement (API, ADR-0040)
+
+How the scheduler places a connect that asks for "auto" (`region_code`
+absent, empty or `auto`) and when a connect moves a device off its node
+([scheduler.md](../modules/scheduler.md), ADR-0040). Only the API places
+peers, so only the API reads these. The scheduler validates them again at
+start; an invalid value stops the process.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `SCHEDULER_AUTO_MODE` | `legacy` | `legacy`, `shadow`, `geo` (any case) | `legacy`: the placement from before ADR-0040 (eligibility, then free share). `shadow`: the same placement, and the API also computes the `geo` choice and records only aggregates (`routevpn_scheduler_shadow_total`, `routevpn_scheduler_shadow_rtt_saved_ms`; [monitoring.md](../modules/monitoring.md#scheduler-auto-placement)). `geo`: nearest regions first (from the client's Cloudflare location headers), then node load and probe results; a connect may move a device whose node is clearly worse. Roll out as `legacy` → `shadow` → `geo`. |
+| `SCHEDULER_NEAR_BAND_MS` | `30` | 1–1000 (milliseconds) | Regions whose estimated round trip is within this of the nearest region's are treated as equally near. If no node there is within the limits below, the band widens in steps of this size. |
+| `SCHEDULER_MOVE_RTT_MS` | `80` | 1–1000 (milliseconds), at least `SCHEDULER_NEAR_BAND_MS` | A connect (auto, location known) moves a device whose node's region is estimated more than this farther than the best region. Each move resets the sessions on two inbounds for about 15 s (ADR-0028), so keep it well above the near band. |
+| `SCHEDULER_CPU_MAX` | `95` | above 0, at most 100 (percent) | In `geo` mode, nodes whose smoothed CPU use is above this are excluded, and a device on one moves at its next connect if another node can take it. Above 70 % a node is already weighted down. |
+| `SCHEDULER_MEMORY_MAX` | `0.95` | above 0, at most 1 (share) | The same for the share of memory in use (weighted down above 0.85). |
+| `SCHEDULER_UPLINK_MAX` | `0.90` | above 0, at most 1 (share of `bandwidth_mbps`) | The same for the smoothed uplink use (weighted down above 0.6). |
+
+The limits never cause `no_server_available`: when they exclude every
+eligible node, the scheduler places as `legacy` would and counts
+`routevpn_scheduler_limits_relaxed_total`. Load figures older than 90
+seconds (a node whose heartbeats go through a gateway from before
+ADR-0040) count as no data: the node is neither excluded nor weighted
+down. The location headers come from Cloudflare
+([certificate-management.md](../security/certificate-management.md#visitor-location-headers-adr-0040));
+without them the location is unknown, so `geo` cannot prefer nearby
+regions and chooses among all regions by load and health only (and
+`shadow` records nothing).
+
 ### One-command node setup (API, ADR-0030)
 
 The setup endpoints ([node-setup.md](node-setup.md),
