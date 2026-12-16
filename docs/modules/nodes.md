@@ -302,7 +302,9 @@ Operator guide: [node-setup.md](../operations/node-setup.md).
    | `GET /api/v1/node-setup/files/{name}` | `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64` from `NODE_SETUP_AGENT_DIR` |
 
    An unknown, used or expired token gets 401 `invalid_token`. Missing
-   configuration gets 503, naming what is missing.
+   configuration gets 503, naming what is missing; so does a gateway
+   certificate (`NODE_SETUP_GATEWAY_CERT_FILE`) that does not hold the name
+   Agents check it against, or is outside its validity.
 3. The release's `install.sh` installs 3x-ui and creates the AmneziaWG
    inbound with the node's port and pool, then enrols and starts the Agent.
 4. The worker probes the node and enables it (below).

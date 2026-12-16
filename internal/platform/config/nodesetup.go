@@ -23,6 +23,10 @@ type NodeSetupConfig struct {
 	// GatewayServerName is the name in the gateway's certificate, when it
 	// is not GatewayAddr's host (NODE_SETUP_GATEWAY_SERVER_NAME).
 	GatewayServerName string
+	// GatewayCertFile is the gateway's server certificate (public; the
+	// nodegw_tls_cert secret): the API checks it holds the gateway name
+	// (NODE_SETUP_GATEWAY_CERT_FILE; empty: no check).
+	GatewayCertFile string
 	// CAFile is the RouteVPN root CA certificate (public), which the Agent
 	// trusts the gateway with (NODE_SETUP_CA_FILE).
 	CAFile string
@@ -68,6 +72,7 @@ func loadNodeSetup(l *loader, c *Config) {
 		PublicURL:         publicURL(l, c.Env),
 		GatewayAddr:       l.str("NODE_SETUP_GATEWAY", ""),
 		GatewayServerName: l.str("NODE_SETUP_GATEWAY_SERVER_NAME", ""),
+		GatewayCertFile:   l.str("NODE_SETUP_GATEWAY_CERT_FILE", ""),
 		CAFile:            l.str("NODE_SETUP_CA_FILE", ""),
 		AgentDir:          l.str("NODE_SETUP_AGENT_DIR", ""),
 	}

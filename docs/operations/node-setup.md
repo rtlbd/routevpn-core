@@ -25,9 +25,13 @@ when the test passes.
 2. **Check the gateway address.** Agents dial `NODE_SETUP_GATEWAY`, by
    default PUBLIC_URL's host and `NODEGW_PORT` (9443). The gateway's
    server certificate must hold that name ([pki.md](pki.md)). If it holds
-   another one, set `NODE_SETUP_GATEWAY_SERVER_NAME`. The node gateway's
-   port must be reachable from the nodes
-   ([deployment.md](deployment.md#node-gateway)).
+   another one, set `NODE_SETUP_GATEWAY_SERVER_NAME`; otherwise leave it
+   empty. The API reads the gateway's certificate (the `nodegw_tls_cert`
+   secret, public; never its key) and refuses the setup when the
+   certificate does not hold that name or has expired, so the panel shows
+   the reason instead of the new server failing with `x509: certificate
+   is valid for …, not …`. The node gateway's port must be reachable from
+   the nodes ([deployment.md](deployment.md#node-gateway)).
 3. **Get an Agent release** into `AGENT_RELEASE_DIR` (default
    `./agent-release`). The API serves it to new nodes. Either:
 
@@ -64,7 +68,10 @@ when the test passes.
 
 Until all of this is in place, **Add node** answers 503 and names what is
 missing, for example `the Agent release in NODE_SETUP_AGENT_DIR is missing
-install.sh`.
+install.sh` or `the node gateway's certificate is for nodegw.example.com,
+not app.example.com: Agents would refuse it; fix
+NODE_SETUP_GATEWAY_SERVER_NAME`. The API also logs the reason once when it
+starts (`node setup is unavailable`).
 
 Optional: `NODE_SETUP_POOL_SUPERNET` (default `10.64.0.0/10`) is where each
 node's /16 is chosen. Change it only if it collides with a network your

@@ -19,13 +19,14 @@ func TestNodeSetupSettings(t *testing.T) {
 	env["PUBLIC_URL"] = "https://vpn.example.com/"
 	env["NODEGW_PORT"] = "8443"
 	env["NODE_SETUP_CA_FILE"] = "/run/secrets/node_ca_bundle"
+	env["NODE_SETUP_GATEWAY_CERT_FILE"] = "/run/secrets/nodegw_tls_cert"
 	env["NODE_SETUP_AGENT_DIR"] = "/srv/routevpn-agent"
 	env["NODE_SETUP_POOL_SUPERNET"] = "172.16.0.0/12"
 	if c, err = Load(testSource(t, env, nil), ComponentAPI); err != nil {
 		t.Fatal(err)
 	}
 	if s := c.NodeSetup; s.PublicURL != "https://vpn.example.com" || s.GatewayAddr != "vpn.example.com:8443" ||
-		s.CAFile != "/run/secrets/node_ca_bundle" || s.AgentDir != "/srv/routevpn-agent" || s.PoolSupernet.String() != "172.16.0.0/12" {
+		s.CAFile != "/run/secrets/node_ca_bundle" || s.GatewayCertFile != "/run/secrets/nodegw_tls_cert" || s.AgentDir != "/srv/routevpn-agent" || s.PoolSupernet.String() != "172.16.0.0/12" {
 		t.Fatalf("custom: %+v", s)
 	}
 	env["NODE_SETUP_GATEWAY"] = "gw.example.com:9443"
