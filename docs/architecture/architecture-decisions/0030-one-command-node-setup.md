@@ -1,6 +1,8 @@
 # ADR-0030: One-command node setup, with a Core-chosen /16 and a real-connection probe before enabling
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by
+  [ADR-0039](0039-permanent-probe-peer.md) (2026-12-16): the probe's peer
+  now stays on the node, so enabled nodes are probed routinely.
 - **Date:** 2026-12-10
 
 ## Context
@@ -132,7 +134,7 @@ node does.
 - **Periodic probes of live nodes.** Rejected for now: each probe adds and
   removes a peer, which resets every session on the inbound for about 15 s
   (ADR-0028). A permanent probe peer per node would avoid the reset and is a
-  possible follow-up.
+  possible follow-up. (Built by ADR-0039.)
 - **Download the Agent from GitHub on the node.** Rejected: the repository
   is private, and nodes would need credentials. Serving it from the Core also
   pins the version the operator chose.

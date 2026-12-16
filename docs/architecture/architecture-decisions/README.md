@@ -36,7 +36,7 @@ ADR-NNNN*.
 | [0027](0027-ha-compose-topology.md) | An HA topology for compose: a manually promoted standby, Sentinel and replicated services | Accepted |
 | [0028](0028-peers-outlive-disconnect.md) | Peers outlive a disconnect; idle peers are swept and the Agent batches peer changes | Accepted |
 | [0029](0029-web-dashboard-and-cookie-token-transport.md) | A web dashboard served from the same origin, with the refresh token in a cookie | Accepted |
-| [0030](0030-one-command-node-setup.md) | One-command node setup, with a Core-chosen /16 and a real-connection probe before enabling | Accepted |
+| [0030](0030-one-command-node-setup.md) | One-command node setup, with a Core-chosen /16 and a real-connection probe before enabling | Accepted; probe of live nodes superseded by 0039 |
 | [0031](0031-scratch-cards-and-email-sign-in-codes.md) | Scratch cards bound to one device, and e-mail sign-in codes | Accepted (amended by 0032) |
 | [0032](0032-card-manager-replaces-vouchers.md) | Scratch cards replace vouchers; the card manager | Accepted |
 | [0033](0033-openapi-3-2.md) | The API contract is written in OpenAPI 3.2.1 | Accepted |
@@ -45,5 +45,6 @@ ADR-NNNN*.
 | [0036](0036-cloudflare-edge.md) | The site and the API are served only through Cloudflare | Accepted |
 | [0037](0037-ci-deploy-over-ssh.md) | A release deploys the Core to production over SSH | Accepted |
 | [0038](0038-app-info-for-mobile-apps.md) | The links and texts the mobile apps show are stored in the Core | Accepted |
+| [0039](0039-permanent-probe-peer.md) | The connection probe keeps its own peer on the node, so enabled nodes are probed routinely | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

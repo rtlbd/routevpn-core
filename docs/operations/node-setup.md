@@ -134,13 +134,31 @@ after 30 s, then less and less often, up to every 10 minutes.
 | Stage | Usual cause | Fix |
 |---|---|---|
 | `prepare` | The Agent has not reported its inbound, or the inbound's subnet differs from the node's pool | Check `journalctl -u routevpn-agent` on the node. Do not change the inbound's subnet by hand. |
-| `add_peer` | The Agent is offline, or refused the test peer | Check that the Agent is running and connected (the node's health in the panel) |
+| `add_peer` | The Agent is offline, or refused the probe peer | Check that the Agent is running and connected (the node's health in the panel) |
 | `handshake` | **UDP port closed** in the provider's firewall, or a wrong public host | Open UDP `<port>` in the cloud firewall; check the node's public host |
 | `traffic` | The node cannot reach the internet, or forwarding/NAT is off. The test asks every second for `NODE_PROBE_TRAFFIC_TIMEOUT` (45 s), because 3x-ui starts carrying the tunnel's traffic only after it restarts Xray, up to 30 s after the first client; the error says how many attempts were made | Check the node's outbound connectivity, and that the worker can reach `NODE_PROBE_URL`. On the node, `journalctl -u x-ui` shows `RelayTCP: SOCKS5 CONNECT … connection refused` while Xray is not carrying the inbound yet |
 
-Click **Test connection** on the node's page to try again at once. On a
-node with customers, a test briefly interrupts their sessions (about 15 s,
-[ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
+Click **Test connection** on the node's page to try again at once.
+
+The test uses a peer of its own, which stays on the node
+([ADR-0039](../architecture/architecture-decisions/0039-permanent-probe-peer.md)).
+Only the first test of a node adds it, and on 3x-ui that briefly
+interrupts the sessions of customers already on the node (about 15 s,
+[ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md));
+a new node has none. Later tests do not touch the node's peers. Nodes
+that were live before this change get their probe peer only when you
+click **Test connection** once; the page warns about the interruption.
+
+## Routine test of enabled nodes
+
+Once a node has its probe peer, the worker tests it again every
+`NODE_PROBE_EVERY` (30 minutes;
+[configuration.md](configuration.md#connection-probe-worker-adr-0030-adr-0039)).
+Two failures in a row mark its tunnel as **failing**: the node list and
+the node page show it, and the `RouteVPNNodeTunnelFailing` alert fires
+([monitoring.md](monitoring.md)). The node is not disabled; take it out of
+rotation yourself if the stages above point at a lasting problem. The
+next successful test clears the mark.
 
 ## Removing a node
 

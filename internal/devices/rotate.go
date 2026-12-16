@@ -13,9 +13,10 @@ import (
 
 // Rotation of the server secret the key sealing keys are derived from
 // (AUTH_TOTP_ENCRYPTION_KEY; operator command `admin rotate-totp-key`,
-// docs/operations/key-rotation.md). Two columns depend on it:
-// device_keys.private_key_sealed (Core-generated keys, ADR-0034) and
-// vpn_managed_engines.private_key_sealed (engine server keys, ADR-0035),
+// docs/operations/key-rotation.md). Three columns depend on it:
+// device_keys.private_key_sealed (Core-generated keys, ADR-0034),
+// vpn_managed_engines.private_key_sealed (engine server keys, ADR-0035) and
+// vpn_probe_peers.private_key_sealed (connection-probe peers, ADR-0039),
 // each under its own label.
 
 // KeyRotation counts stored private keys by the secret they are sealed
@@ -41,10 +42,23 @@ const (
 	DeviceKeys KeyTable = "device_keys"
 	// EngineKeys holds engine server keys (ADR-0035).
 	EngineKeys KeyTable = "vpn_managed_engines"
+	// ProbeKeys holds the connection probe's peer keys (ADR-0039).
+	ProbeKeys KeyTable = "vpn_probe_peers"
 )
 
+// probeKeyLabel is the HKDF label of the key that seals probe peers'
+// private keys (migration 00039). Never change it: stored keys would no
+// longer open.
+const probeKeyLabel = "routevpn probe peer private keys v1"
+
+// NewProbeKeySealer returns the sealer of ProbeKeys for the server secret
+// (internal/nodeprobe uses it; so does the key rotation).
+func NewProbeKeySealer(secret []byte) (*KeySealer, error) {
+	return NewLabelledKeySealer(secret, probeKeyLabel)
+}
+
 func (t KeyTable) valid() error {
-	if t != DeviceKeys && t != EngineKeys {
+	if t != DeviceKeys && t != EngineKeys && t != ProbeKeys {
 		return fmt.Errorf("devices: %q is not a sealed key table", string(t))
 	}
 	return nil

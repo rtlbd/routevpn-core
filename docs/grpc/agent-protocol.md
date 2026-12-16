@@ -72,6 +72,11 @@ not routed through Nginx):
      shutdown, streams end with `UNAVAILABLE`.
    - **Reconcile on open.** Every stream open queues a reconciliation of
      the node (`agent_connected`, debounced to 10 s).
+   - **Probe peers.** A `Reconcile`'s desired set also holds the node's
+     connection-probe peer (generation 1, ADR-0039), which the Agent treats
+     like any other peer. The gateway drops handshakes and usage samples
+     that name a probe peer: they open no session and count no usage, and
+     are not reported as foreign peers. No message changed.
 
 Commands in flight during a disconnect expire after their 20 s deadline and
 are retried by the Core's durable jobs; they are idempotent. How commands

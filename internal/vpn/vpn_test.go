@@ -829,6 +829,55 @@ func (f *fixture) runPeerJob(kind string, peerID uuid.UUID) {
 	}
 }
 
+// TestReconcileKeepsTheProbePeer: the node's permanent probe peer
+// (ADR-0039) is part of its desired peers, so a reconciliation keeps it on
+// the node and records it as installed; a probe peer made for an earlier
+// pool is left out, so the Agent removes it.
+func TestReconcileKeepsTheProbePeer(t *testing.T) {
+	f := newFixture(t)
+	nodeID := f.node("sg-1", nodeOpts{})
+	probeID := uuid.New()
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO vpn_probe_peers (id, node_id, engine_id, public_key, private_key_sealed, address)
+		VALUES ($1, $2, 'default', $3, $4, $5)`, probeID, nodeID, bytes.Repeat([]byte{5}, 32), bytes.Repeat([]byte{6}, 60),
+		netip.PrefixFrom(ipam.ProbeAddress(netip.MustParsePrefix("10.66.0.0/24")), 32)); err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if err := provisioning.EnqueueReconcileNode(f.ctx, f.pool, provisioning.ReconcileNode{NodeID: nodeID, Reason: provisioning.ReconcileNodeAdmin,
+			RequestedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if errs := f.run(); len(errs) != 0 {
+			t.Fatalf("reconcile: %v", errs)
+		}
+	}
+	reconcile()
+	sent := f.agent.lastSent(probeID)
+	if !f.agent.has(nodeID, probeID) || sent == nil || sent.GetGeneration() != provisioning.ProbePeerGeneration ||
+		sent.GetEngineId() != "" || len(sent.GetAllowedIps()) != 1 || sent.GetAllowedIps()[0] != "10.66.0.254/32" {
+		t.Fatalf("probe peer not kept on the node: %v", sent)
+	}
+	var installed bool
+	if err := f.pool.QueryRow(f.ctx, `SELECT installed_at IS NOT NULL FROM vpn_probe_peers WHERE id = $1`, probeID).Scan(&installed); err != nil {
+		t.Fatal(err)
+	}
+	if !installed {
+		t.Fatal("the probe peer was not recorded as installed")
+	}
+
+	// Its address is not the pool's probe address any more (the pool
+	// changed): left out, so the Agent removes it.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_probe_peers SET address = '10.66.0.200/32' WHERE id = $1`, probeID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(10 * time.Millisecond)
+	reconcile()
+	if f.agent.has(nodeID, probeID) {
+		t.Fatal("a probe peer for another pool was kept")
+	}
+}
+
 func TestReconcileSnapshotSuperseded(t *testing.T) {
 	f := newFixture(t)
 	nodeID := f.node("sg-1", nodeOpts{})

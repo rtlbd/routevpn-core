@@ -1,6 +1,7 @@
 package nodeprobe
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -103,7 +104,12 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	p := &Prober{Commands: node, URL: "http://10.64.0.1/", HandshakeTimeout: 10 * time.Second, TrafficTimeout: 10 * time.Second}
+	keys, err := SealerFor(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Prober{Commands: node, URL: "http://10.64.0.1/", HandshakeTimeout: 10 * time.Second, TrafficTimeout: 10 * time.Second,
+		Peers: DBPeers{Pool: pool}, Keys: keys}
 	task := Task(svc, p, time.Second, 10*time.Minute, logger.Discard())
 	runner, err := periodic.New(pool, []periodic.Task{task}, logger.Discard(), nil)
 	if err != nil {
@@ -121,12 +127,23 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	if n.AdminState != nodes.StateEnabled || n.AutoEnable {
 		t.Fatalf("node not enabled: state %s auto %v", n.AdminState, n.AutoEnable)
 	}
-	// The probe peer used the pool's probe address and was removed.
+	// The probe peer used the pool's probe address and stays on the node
+	// (ADR-0039), recorded as installed.
 	node.mu.Lock()
 	ensured, revoked := node.ensured, node.revoked
 	node.mu.Unlock()
-	if len(ensured) != 1 || len(revoked) != 1 || ensured[0] != revoked[0] {
+	if len(ensured) != 1 || len(revoked) != 0 {
 		t.Fatalf("probe peer: ensured %v revoked %v", ensured, revoked)
+	}
+	var peerID string
+	var address string
+	var installed bool
+	if err := pool.QueryRow(ctx, `SELECT id::text, address::text, installed_at IS NOT NULL FROM vpn_probe_peers WHERE node_id = $1`,
+		r.Node.ID).Scan(&peerID, &address, &installed); err != nil {
+		t.Fatal(err)
+	}
+	if peerID != ensured[0] || address != "10.64.255.254/32" || !installed || !n.Status.Probe.PeerInstalled {
+		t.Fatalf("stored probe peer %s %s installed %v (view %v)", peerID, address, installed, n.Status.Probe.PeerInstalled)
 	}
 	// Nothing is due any more.
 	if err := task.Run(ctx); err != nil {
@@ -139,12 +156,31 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	}
 	node.mu.Unlock()
 
-	// The routine probe: once the interval has passed, the enabled node is
-	// probed again through a real tunnel and stays enabled.
+	// The interval has passed, but without an installed probe peer an
+	// enabled node is not probed routinely: adding the peer would reset its
+	// customers' sessions.
 	if _, err := pool.Exec(ctx, `UPDATE vpn_node_status SET last_probe_at = now() - interval '11 minutes', stream_seen_at = now() WHERE node_id = $1`,
 		r.Node.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := pool.Exec(ctx, `UPDATE vpn_probe_peers SET installed_at = NULL WHERE node_id = $1`, r.Node.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := task.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	node.mu.Lock()
+	if len(node.ensured) != 1 {
+		node.mu.Unlock()
+		t.Fatal("a node without its probe peer was probed routinely")
+	}
+	node.mu.Unlock()
+	if _, err := pool.Exec(ctx, `UPDATE vpn_probe_peers SET installed_at = now() WHERE node_id = $1`, r.Node.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The routine probe: the enabled node is probed again through a real
+	// tunnel with the same peer, which changes nothing on the node.
 	before := time.Now()
 	if err := task.Run(ctx); err != nil {
 		t.Fatal(err)
@@ -157,7 +193,7 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	}
 	node.mu.Lock()
 	defer node.mu.Unlock()
-	if len(node.ensured) != 2 || len(node.revoked) != 2 {
-		t.Fatalf("routine probe peer: ensured %v revoked %v", node.ensured, node.revoked)
+	if len(node.ensured) != 2 || node.ensured[1] != peerID || len(node.revoked) != 0 || node.changes != 1 {
+		t.Fatalf("routine probe peer: ensured %v revoked %v changes %d", node.ensured, node.revoked, node.changes)
 	}
 }

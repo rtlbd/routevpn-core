@@ -46,25 +46,18 @@ func Task(svc *nodes.Service, p *Prober, interval, every time.Duration, log *slo
 }
 
 // budget is the longest one probe may take: the handshake and traffic stages,
-// the Agent commands that add and remove the probe peer, and some slack.
+// the Agent command that ensures the probe peer (and the one removing a
+// replaced peer), and some slack.
 func (p *Prober) budget() time.Duration {
 	return durationOr(p.HandshakeTimeout, DefaultHandshakeTimeout) + durationOr(p.TrafficTimeout, DefaultTrafficTimeout) +
-		provisioning.CommandTimeout + 10*time.Second
+		2*provisioning.CommandTimeout + 10*time.Second
 }
 
 func probeOne(ctx context.Context, svc *nodes.Service, p *Prober, t *nodes.ProbeTarget, log *slog.Logger) error {
 	started := time.Now()
 	res := p.check(t)
 	if res == nil {
-		target := Target{NodeID: t.NodeID, Host: t.PublicHost, Port: t.VPNPort, Engine: t.Engine,
-			Address: ipam.ProbeAddress(t.Pool4)}
-		if t.Pool6.IsValid() {
-			target.AddressV6 = ipam.ProbeAddress(t.Pool6)
-		}
-		runCtx, cancel := context.WithTimeout(ctx, p.budget())
-		r := p.Run(runCtx, target)
-		cancel()
-		res = &r
+		res = p.probe(ctx, t)
 	}
 	enabled, err := svc.RecordProbe(context.WithoutCancel(ctx), t.NodeID, nodes.ProbeOutcome{
 		StartedAt: started, OK: res.OK, Stage: res.Stage, Error: res.Error, Duration: res.Duration,
@@ -84,18 +77,48 @@ func probeOne(ctx context.Context, svc *nodes.Service, p *Prober, t *nodes.Probe
 	return nil
 }
 
+// probe runs one probe of t with the node's permanent probe peer, which it
+// makes first if the node has none (ADR-0039).
+func (p *Prober) probe(ctx context.Context, t *nodes.ProbeTarget) *Result {
+	runCtx, cancel := context.WithTimeout(ctx, p.budget())
+	defer cancel()
+	peer, err := p.peerFor(runCtx, t)
+	if err != nil {
+		return &Result{Stage: StagePrepare, Error: oneLine(err.Error())}
+	}
+	target := Target{NodeID: t.NodeID, Host: t.PublicHost, Port: t.VPNPort, Engine: t.Engine,
+		Address: ipam.ProbeAddress(t.Pool4), Peer: peer}
+	if t.Pool6.IsValid() {
+		target.AddressV6 = ipam.ProbeAddress(t.Pool6)
+	}
+	r := p.Run(runCtx, target)
+	if r.PeerApplied {
+		if err := p.Peers.MarkInstalled(context.WithoutCancel(ctx), peer.ID); err != nil && p.Log != nil {
+			// The next reconciliation of the node marks it.
+			p.Log.WarnContext(ctx, "could not record the probe peer as installed",
+				slog.String("node_id", t.NodeID.String()), slog.String("error", err.Error()))
+		}
+	}
+	return &r
+}
+
 // check refuses targets that cannot be probed, without touching the node.
 func (p *Prober) check(t *nodes.ProbeTarget) *Result {
 	fail := func(msg string) *Result { return &Result{Stage: StagePrepare, Error: msg} }
 	switch {
 	case p.URL == "":
 		return fail("the connection probe is not configured (NODE_PROBE_URL or PUBLIC_URL)")
+	case p.Peers == nil || p.Keys == nil:
+		return fail("the connection probe has no peer store")
 	case t.Engine == nil:
 		return fail("the node has not reported its default engine")
 	case !t.Pool4.IsValid():
 		return fail("the node's default engine has no IPv4 address pool")
 	case t.Engine.IPv4Subnet != t.Pool4:
 		return fail("the engine's subnet " + t.Engine.IPv4Subnet.String() + " differs from the pool " + t.Pool4.String())
+	case t.Pool6.IsValid() && t.Engine.IPv6Subnet != t.Pool6:
+		// The scheduler does not use such an engine either (IPv6Mismatch).
+		return fail("the engine's IPv6 subnet differs from the IPv6 pool " + t.Pool6.String())
 	case t.ProbeAddressTaken:
 		return fail("a peer holds the probe address " + ipam.ProbeAddress(t.Pool4).String())
 	case !ipam.ProbeAddress(t.Pool4).IsValid():

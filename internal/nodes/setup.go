@@ -187,8 +187,10 @@ func (s *Service) InstallTarget(ctx context.Context, token string) (*InstallTarg
 }
 
 // RequestProbe asks the worker to probe an enrolled node with a real
-// connection now. On a node with customers it briefly interrupts their
-// sessions (ADR-0028), as every peer change does.
+// connection now. The first probe of a node adds its permanent probe peer
+// (ADR-0039); on a node with customers that briefly interrupts their
+// sessions (ADR-0028), as every peer change does. Later probes change
+// nothing on the node.
 func (s *Service) RequestProbe(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID) (*Node, error) {
 	if !actor.Has(PermWrite) {
 		return nil, ErrForbidden
@@ -216,6 +218,17 @@ func (s *Service) RequestProbe(ctx context.Context, actor *authctx.Principal, no
 	})
 	return out, err
 }
+
+// probePeerInstalled is true when node n holds its permanent probe peer
+// for the default engine's current pools (ADR-0039). The address
+// expressions mirror ipam.ProbeAddress and provisioning's reconciliation.
+const probePeerInstalled = `EXISTS (
+	SELECT 1 FROM vpn_probe_peers pp
+	JOIN ip_pools pp4 ON pp4.node_id = pp.node_id AND pp4.engine_id = pp.engine_id AND pp4.family = 4
+	LEFT JOIN ip_pools pp6 ON pp6.node_id = pp.node_id AND pp6.engine_id = pp.engine_id AND pp6.family = 6
+	WHERE pp.node_id = n.id AND pp.engine_id = 'default' AND pp.installed_at IS NOT NULL
+	  AND pp.address = set_masklen(broadcast(pp4.cidr) - 1, 32)
+	  AND pp.address_v6 IS NOT DISTINCT FROM CASE WHEN pp6.cidr IS NULL THEN NULL ELSE set_masklen(broadcast(pp6.cidr), 128) END)`
 
 // ProbeTarget is a node due for a connection probe.
 type ProbeTarget struct {
@@ -247,9 +260,12 @@ const ProbeFailingAfter = 2
 //   - nodes whose probe an operator requested;
 //   - nodes waiting to be enabled whose Agent is connected and healthy
 //     (after the retry delay of a failed probe);
-//   - with every > 0, enabled nodes whose Agent is connected and healthy and
-//     whose last probe is older than every, or whose failed probe is due
-//     for its retry (the routine probe), the longest unprobed first.
+//   - with every > 0, enabled nodes that hold their permanent probe peer
+//     (ADR-0039), whose Agent is connected and healthy and whose last probe
+//     is older than every, or whose failed probe is due for its retry (the
+//     routine probe), the longest unprobed first. A node without the peer
+//     is not probed routinely: adding the peer resets the inbound's
+//     sessions once, which an operator's probe does.
 func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness, every time.Duration) ([]*ProbeTarget, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT n.id, n.public_host, n.vpn_port, n.auto_enable, s.probe_requested_at IS NOT NULL,
@@ -268,7 +284,7 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness, 
 		       AND EXISTS (SELECT 1 FROM vpn_node_engines e WHERE e.node_id = n.id AND e.engine_id = 'default' AND e.withdrawn_at IS NULL)
 		       AND (    (n.auto_enable AND n.admin_state = 'disabled'
 		                 AND (s.probe_next_at IS NULL OR s.probe_next_at <= now()))
-		             OR ($3 > 0 AND n.admin_state = 'enabled'
+		             OR ($3 > 0 AND n.admin_state = 'enabled' AND `+probePeerInstalled+`
 		                 AND (s.probe_next_at <= now()
 		                      OR (s.probe_next_at IS NULL
 		                          AND (s.last_probe_at IS NULL OR s.last_probe_at <= now() - make_interval(secs => $3))))))))

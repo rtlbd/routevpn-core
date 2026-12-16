@@ -1,8 +1,8 @@
-// Package nodeprobe checks a node the way a customer uses it: it adds a
-// temporary peer to the node through its Agent, opens a real AmneziaWG
-// tunnel to the node's public endpoint from this process (userspace
-// AmneziaWG on a gVisor network stack, no privileges needed), sends an
-// HTTP request through the tunnel, and removes the peer again (ADR-0030).
+// Package nodeprobe checks a node the way a customer uses it: it makes sure
+// the node holds the probe's own peer (through its Agent), opens a real
+// AmneziaWG tunnel to the node's public endpoint from this process
+// (userspace AmneziaWG on a gVisor network stack, no privileges needed) and
+// sends an HTTP request through the tunnel (ADR-0030).
 //
 // A heartbeat only says the Agent and 3x-ui are up. The probe also proves
 // that the UDP port is reachable through every firewall on the way, that
@@ -10,15 +10,15 @@
 // hands to clients, and that traffic leaves the node.
 //
 // Every change of an inbound's clients resets the sessions of all clients
-// on it for about 15 s (ADR-0028), so the probe is for nodes without
-// customers: the setup flow runs it before enabling a node, and operators
-// can run it on demand.
+// on it for about 15 s (ADR-0028). The probe's peer therefore stays on the
+// node (ADR-0039): the first probe of a node adds it (one reset, before the
+// node has customers when it is set up), and every later probe finds it
+// there and changes nothing, so enabled nodes can be probed routinely.
 package nodeprobe
 
 import (
 	"context"
 	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -39,6 +39,7 @@ import (
 	"github.com/google/uuid"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 )
@@ -77,6 +78,12 @@ type Commander interface {
 	Execute(ctx context.Context, nodeID uuid.UUID, kind string, msg *agentv1.ConnectResponse) (*agentv1.CommandResult, error)
 }
 
+// Peer is the probe's peer on the node: its ID and private key.
+type Peer struct {
+	ID  uuid.UUID
+	Key *ecdh.PrivateKey
+}
+
 // Target is the node and engine to probe.
 type Target struct {
 	NodeID uuid.UUID
@@ -90,6 +97,8 @@ type Target struct {
 	// AddressV6 its IPv6 address when the engine is dual stack.
 	Address   netip.Addr
 	AddressV6 netip.Addr
+	// Peer is the probe's permanent peer (ADR-0039).
+	Peer Peer
 }
 
 // Result is the outcome of one probe.
@@ -100,6 +109,8 @@ type Result struct {
 	Duration time.Duration
 	// HTTPStatus is the status of the request through the tunnel.
 	HTTPStatus int
+	// PeerApplied: the Agent confirmed the probe's peer.
+	PeerApplied bool
 }
 
 // Prober runs probes. The zero timeouts mean the defaults.
@@ -113,7 +124,11 @@ type Prober struct {
 	// Resolve looks up host names outside the tunnel (net.DefaultResolver
 	// when nil): the node's endpoint, and the URL's host.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	Log     *slog.Logger
+	// Peers keeps the probe's permanent peers; Keys seals their private
+	// keys (SealerFor).
+	Peers PeerStore
+	Keys  *devices.KeySealer
+	Log   *slog.Logger
 }
 
 // ValidateURL checks a probe URL: absolute http or https, with a host.
@@ -152,10 +167,9 @@ func (p *Prober) resolve(ctx context.Context, host string) (netip.Addr, error) {
 	return netip.Addr{}, fmt.Errorf("%s has no address", host)
 }
 
-// Run probes the target. It always tries to remove the probe peer again,
-// even after a failure or cancellation; a peer that cannot be removed is
-// removed by the node's next reconciliation, since the Core does not know
-// it.
+// Run probes the target. It asks the Agent to ensure the probe's peer,
+// which changes nothing on the node when the peer is there already, and
+// leaves the peer on the node.
 func (p *Prober) Run(ctx context.Context, t Target) (res Result) {
 	start := time.Now()
 	res.Stage = StagePrepare
@@ -170,6 +184,9 @@ func (p *Prober) Run(ctx context.Context, t Target) (res Result) {
 		return res
 	}
 
+	if t.Peer.Key == nil || t.Peer.ID == uuid.Nil {
+		return fail(errors.New("no probe peer"))
+	}
 	if t.Engine == nil || len(t.Engine.ServerPublicKey) != 32 {
 		return fail(errors.New("the node has not reported its engine"))
 	}
@@ -186,31 +203,32 @@ func (p *Prober) Run(ctx context.Context, t Target) (res Result) {
 	if err != nil {
 		return fail(fmt.Errorf("resolve the node's host %s: %w", t.Host, err))
 	}
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return fail(err)
-	}
-	peerID := uuid.New()
+	key := t.Peer.Key
 	allowed := []string{netip.PrefixFrom(t.Address, 32).String()}
 	if t.Engine.HasIPv6() {
 		allowed = append(allowed, netip.PrefixFrom(t.AddressV6, 128).String())
 	}
 
-	// add_peer: the Agent adds the probe's client to the inbound.
+	// add_peer: the Agent adds the probe's client to the inbound, or finds
+	// it there unchanged (no change to the inbound, no session reset).
 	res.Stage = StageAddPeer
+	engine := ""
+	if t.Engine.ID != nodes.DefaultEngineID {
+		engine = t.Engine.ID
+	}
 	r, err := p.Commands.Execute(ctx, t.NodeID, provisioning.CommandEnsurePeer, &agentv1.ConnectResponse{
 		Command: &agentv1.ConnectResponse_EnsurePeer{EnsurePeer: &agentv1.EnsurePeer{Peer: &agentv1.Peer{
-			PeerId: peerID.String(), PublicKey: key.PublicKey().Bytes(), AllowedIps: allowed, Generation: 1, EngineId: t.Engine.ID,
+			PeerId: t.Peer.ID.String(), PublicKey: key.PublicKey().Bytes(), AllowedIps: allowed,
+			Generation: provisioning.ProbePeerGeneration, EngineId: engine,
 		}}},
 	})
-	// From here on the peer may exist on the node: remove it on the way out.
-	defer p.removePeer(context.WithoutCancel(ctx), t.NodeID, peerID)
 	if err != nil {
 		return fail(fmt.Errorf("the Agent did not add the probe peer: %w", err))
 	}
 	if r.GetStatus() != agentv1.CommandStatus_COMMAND_STATUS_OK {
 		return fail(fmt.Errorf("the Agent refused the probe peer (%s): %s", strings.ToLower(strings.TrimPrefix(r.GetStatus().String(), "COMMAND_STATUS_")), r.GetMessage()))
 	}
+	res.PeerApplied = true
 
 	// handshake: a real AmneziaWG session with the node's public endpoint.
 	res.Stage = StageHandshake
@@ -387,18 +405,20 @@ func (p *Prober) get(ctx context.Context, client *http.Client) (int, error) {
 	return resp.StatusCode, nil
 }
 
-// removePeer asks the Agent to remove the probe peer; failures are logged.
+// removePeer asks the Agent to remove a probe peer that another one
+// replaced; failures are logged (the node's next reconciliation removes it,
+// since the Core no longer sends it).
 func (p *Prober) removePeer(ctx context.Context, nodeID, peerID uuid.UUID) {
 	ctx, cancel := context.WithTimeout(ctx, provisioning.CommandTimeout+5*time.Second)
 	defer cancel()
 	r, err := p.Commands.Execute(ctx, nodeID, provisioning.CommandRevokePeer, &agentv1.ConnectResponse{
-		Command: &agentv1.ConnectResponse_RevokePeer{RevokePeer: &agentv1.RevokePeer{PeerId: peerID.String(), Generation: 2}},
+		Command: &agentv1.ConnectResponse_RevokePeer{RevokePeer: &agentv1.RevokePeer{PeerId: peerID.String(), Generation: provisioning.ProbePeerGeneration + 1}},
 	})
 	if err == nil && r.GetStatus() != agentv1.CommandStatus_COMMAND_STATUS_OK {
 		err = fmt.Errorf("status %s: %s", r.GetStatus(), r.GetMessage())
 	}
 	if err != nil && p.Log != nil {
-		p.Log.WarnContext(ctx, "could not remove the probe peer; the node's next reconciliation removes it",
+		p.Log.WarnContext(ctx, "could not remove the replaced probe peer; the node's next reconciliation removes it",
 			slog.String("node_id", nodeID.String()), slog.String("peer_id", peerID.String()), slog.String("error", err.Error()))
 	}
 }

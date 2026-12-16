@@ -204,6 +204,10 @@ type ProbeStatus struct {
 	Last *ProbeResult
 	// Failures counts consecutive failed probes.
 	Failures int
+	// PeerInstalled: the node holds the probe's permanent peer for its
+	// current pools (ADR-0039), so a probe changes nothing on it and the
+	// routine probe covers it.
+	PeerInstalled bool
 }
 
 // TunnelFailing reports whether the node is enabled and its last
@@ -514,7 +518,7 @@ const nodeColumns = `
 	s.health, s.health_reason, s.health_changed_at, s.consecutive_ok, s.last_heartbeat_at,
 	s.agent_version, s.capabilities,
 	s.probe_requested_at, s.probe_next_at, s.last_probe_at, s.last_probe_ok, s.last_probe_stage, s.last_probe_error,
-	s.last_probe_ms, s.probe_failures,
+	s.last_probe_ms, s.probe_failures, ` + probePeerInstalled + `,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds, h.round_trip_ms,
 	n.tiers,
@@ -554,7 +558,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Status.Health, &n.Status.HealthReason, &n.Status.HealthChangedAt, &n.Status.ConsecutiveOK,
 		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
 		&n.Status.Probe.RequestedAt, &n.Status.Probe.NextAt, &probeAt, &probeOK, &probeStage, &probeErr, &probeMs,
-		&n.Status.Probe.Failures,
+		&n.Status.Probe.Failures, &n.Status.Probe.PeerInstalled,
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime, &roundTrip,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,

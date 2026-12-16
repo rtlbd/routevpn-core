@@ -371,6 +371,39 @@ func TestRoutineProbeOfEnabledNodes(t *testing.T) {
 	if _, ok := f.targets()[id]; ok {
 		t.Fatal("an enabled node was chosen with the routine probe off")
 	}
+	// Without its permanent probe peer (ADR-0039) the node is not probed
+	// routinely: adding the peer would reset its customers' sessions.
+	if _, ok := f.targetsEvery(every)[id]; ok {
+		t.Fatal("a node without its probe peer was chosen for the routine probe")
+	}
+	installed := func() bool {
+		t.Helper()
+		n, err := f.svc.AdminGet(f.ctx, f.boss, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n.Status.Probe.PeerInstalled
+	}
+	// A peer for another address (an earlier pool) does not count.
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO vpn_probe_peers (id, node_id, engine_id, public_key, private_key_sealed, address, installed_at)
+		SELECT gen_random_uuid(), node_id, 'default', decode(repeat('ab', 32), 'hex'), decode(repeat('cd', 60), 'hex'),
+		       set_masklen(broadcast(cidr) - 2, 32), now()
+		FROM ip_pools WHERE node_id = $1 AND engine_id = 'default' AND family = 4`, id); err != nil {
+		t.Fatal(err)
+	}
+	if installed() {
+		t.Fatal("a probe peer for another address counts as installed")
+	}
+	if _, ok := f.targetsEvery(every)[id]; ok {
+		t.Fatal("a node with a probe peer for another address was chosen for the routine probe")
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_probe_peers pp SET address = set_masklen(broadcast(p.cidr) - 1, 32)
+		FROM ip_pools p WHERE p.node_id = pp.node_id AND p.engine_id = 'default' AND p.family = 4 AND pp.node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if !installed() {
+		t.Fatal("the probe peer is not reported as installed")
+	}
 	tg, ok := f.targetsEvery(every)[id]
 	if !ok || !tg.Routine || tg.Requested || tg.Engine == nil {
 		t.Fatalf("never probed: %+v", tg)

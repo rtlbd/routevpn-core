@@ -177,12 +177,22 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 
 ## One-command node setup (ADR-0030)
 
-- **The connection probe runs only before a node is enabled, and on
-  request.** Each probe adds and removes a peer, which resets the inbound's
-  sessions for about 15 s (ADR-0028), so live nodes are not probed
-  periodically. A node that stops carrying traffic while its Agent stays
-  healthy is not detected. A permanent probe peer per node would avoid
-  the reset; it is not built.
+- **Enabled nodes are probed routinely only once they hold the probe's own
+  peer** (ADR-0039). The first probe of a node adds that peer, which resets
+  the inbound's sessions for about 15 s once (ADR-0028). The setup flow
+  does this before the node has customers. Nodes set up earlier get the
+  peer from their next operator probe; until then a node that stops
+  carrying traffic while its Agent stays healthy is not detected.
+- **A failing tunnel only alerts.** Two failed routine probes in a row mark
+  the node's tunnel as failing (`RouteVPNNodeTunnelFailing`). The node
+  stays enabled, and the scheduler still places new customers on it,
+  including "auto" connects that return to their previous node.
+- **The routine probe runs one node at a time**, at most four per run of
+  `node_probe`, each within its own time limit (about two minutes when
+  it fails). A large fleet whose probes all fail is covered more slowly than
+  `NODE_PROBE_EVERY`.
+- **Only the default engine is probed.** Other engines of a node are not
+  tested.
 - **A new node's data path starts late.** 3x-ui answers the tunnel at once
   but carries its traffic only after restarting Xray, which its 30-second
   check does after an inbound's first client is added. The probe waits up

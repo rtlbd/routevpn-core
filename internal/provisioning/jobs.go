@@ -363,6 +363,18 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// The permanent probe peers (ADR-0039) belong on the node too: left
+	// out, the Agent would remove them and the next probe would reset the
+	// inbound's sessions to add them again.
+	probes, err := desiredProbePeers(ctx, p.pool, r.NodeID)
+	if err != nil {
+		return err
+	}
+	for _, pp := range probes {
+		if multiEngine || pp.EngineID == DefaultEngineID {
+			desired = append(desired, pp.Proto())
+		}
+	}
 	snapshot, err := uuid.NewV7()
 	if err != nil {
 		return err
@@ -393,6 +405,13 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 	applied := map[string]uint64{}
 	for _, a := range rec.GetApplied() {
 		applied[a.GetPeerId()] = a.GetGeneration()
+	}
+	for _, pp := range probes {
+		if gen, ok := applied[pp.ID.String()]; ok && gen >= ProbePeerGeneration && pp.InstalledAt == nil {
+			if err := MarkProbePeerInstalled(ctx, p.pool, pp.ID); err != nil {
+				return err
+			}
+		}
 	}
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		// One pass in ID order, so peer rows are locked in the same order

@@ -85,6 +85,8 @@ type nodeProbeView struct {
 	Failures    int                  `json:"consecutive_failures"`
 	Last        *nodeProbeResultView `json:"last"`
 	Failing     bool                 `json:"failing"`
+	// PeerInstalled: the node holds the probe's permanent peer (ADR-0039).
+	PeerInstalled bool `json:"peer_installed"`
 }
 
 type nodeProbeResultView struct {
@@ -97,7 +99,8 @@ type nodeProbeResultView struct {
 
 func newNodeProbeView(n *nodes.Node) nodeProbeView {
 	p := n.Status.Probe
-	v := nodeProbeView{RequestedAt: p.RequestedAt, NextAt: p.NextAt, Failures: p.Failures, Failing: n.TunnelFailing()}
+	v := nodeProbeView{RequestedAt: p.RequestedAt, NextAt: p.NextAt, Failures: p.Failures, Failing: n.TunnelFailing(),
+		PeerInstalled: p.PeerInstalled}
 	if l := p.Last; l != nil {
 		v.Last = &nodeProbeResultView{At: l.At, OK: l.OK, Stage: l.Stage, Error: l.Error, DurationMS: l.Duration.Milliseconds()}
 	}

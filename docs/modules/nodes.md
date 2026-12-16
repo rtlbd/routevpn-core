@@ -364,26 +364,67 @@ nodes per run:
 - nodes with a pending `POST /admin/nodes/{id}/probe` request;
 - nodes with `auto_enable` that are disabled, enrolled and healthy, whose
   command stream is fresh, whose default engine is reported, and whose
-  retry time has come.
+  retry time has come;
+- with `NODE_PROBE_EVERY` above 0 (the routine probe, ADR-0039): enabled
+  nodes with an installed probe peer that are healthy, with a fresh
+  stream and a reported default engine, whose last probe is older than
+  `NODE_PROBE_EVERY` or whose failed probe is due for its retry, the
+  longest unprobed first.
+
+#### The probe peer (ADR-0039)
+
+The probe has its own peer on each node, kept in `vpn_probe_peers`
+(migration 00039): one row per node and engine (only `default` is probed),
+with the pool's probe address and a key pair the worker generates. The
+private key is sealed under `AUTH_TOTP_ENCRYPTION_KEY` (HKDF label
+"routevpn probe peer private keys v1"); the worker alone opens it. The
+peer stays on the node:
+
+- The first probe of a node makes the row and adds the peer. On 3x-ui that
+  resets the inbound's sessions for about 15 s once (ADR-0028); the setup
+  flow does it before the node has customers. `installed_at` is set when
+  the Agent confirms the peer (by the probe or a reconciliation).
+- Every later probe sends `EnsurePeer` again. The Agent finds the client
+  unchanged and does nothing, or adds it back if it went missing.
+- A row whose addresses are not the current pools' probe addresses (the
+  pool changed), or whose key no longer opens, is replaced by the next
+  probe, and the old peer is revoked on the node.
+- Reconciliations send the probe peers with the node's `vpn_peers`
+  (leaving out rows for an earlier pool, which the Agent then removes).
+- The node gateway drops the probe peers' handshakes and usage samples:
+  they open no session and count no usage.
+- A probe peer is not a `vpn_peers` row. It holds no capacity, and the
+  scheduler and the idle sweep never see it. It goes with the node
+  (`ON DELETE CASCADE`), so it does not stop the deletion of an unused node.
+
+The API shows `probe.peer_installed`. Enabled nodes without it are not
+probed routinely: an operator's probe installs it (the dashboard warns
+about the one reset).
 
 For each node, the probe:
 
-- checks that the engine's subnet is the pool and that no peer holds the
-  pool's probe address;
-- adds a peer there with `EnsurePeer` and brings up a userspace AmneziaWG
-  interface with the node's key and parameters;
+- checks that the engine's subnet (and IPv6 subnet) is the pool and that
+  no customer peer holds the pool's probe address;
+- loads or makes the probe peer (above), ensures it with `EnsurePeer` and
+  brings up a userspace AmneziaWG interface with the node's key and
+  parameters;
 - waits for a handshake, then fetches `NODE_PROBE_URL` through the tunnel,
   repeating a refused or failed request every second until
   `NODE_PROBE_TRAFFIC_TIMEOUT` (45 s): 3x-ui carries a new AmneziaWG
   inbound's traffic only after it restarts Xray, up to 30 s after the
   first client, and refuses connections through the tunnel until then;
-- revokes the peer.
+- leaves the peer on the node.
 
 `Service.RecordProbe` stores the outcome:
 
 - A success on an `auto_enable` node enables it and clears `auto_enable`
   (audited as the system).
-- A failure on such a node schedules a retry: 30 s, doubling up to 10 min.
+- A failure on such a node, or on an enabled node, schedules a retry:
+  30 s, doubling up to 10 min.
+- Two failures in a row (`nodes.ProbeFailingAfter`) on an enabled node mark
+  its tunnel as failing: `probe.failing` in the API, the
+  `tunnel_failing` event (counted once) and the
+  `routevpn_nodes_tunnel_failing` gauge. The node stays enabled.
 
 Changing a node's state by hand clears `auto_enable`.
 
@@ -396,8 +437,8 @@ Changing a node's state by hand clears `auto_enable`.
 
 | Task | Interval | Does |
 |---|---|---|
-| `node_health_sweep` | 10 s | Marks silent nodes unhealthy; refreshes the `routevpn_nodes` gauge |
-| `node_probe` | `NODE_PROBE_INTERVAL` (15 s) | Connection probes of new nodes and of requested ones (up to 4 a run, one after the other); enables `auto_enable` nodes that pass. A run may take longer than the interval: each probe has its own limit (handshake + traffic timeouts + 30 s), and the next run starts an interval after the last one ends |
+| `node_health_sweep` | 10 s | Marks silent nodes unhealthy; refreshes the `routevpn_nodes`, `routevpn_nodes_tunnel_failing` and `routevpn_nodes_latency_high` gauges |
+| `node_probe` | `NODE_PROBE_INTERVAL` (15 s) | Connection probes of new nodes, of requested ones and, every `NODE_PROBE_EVERY` (30 min), of enabled nodes with a probe peer (up to 4 a run, one after the other); enables `auto_enable` nodes that pass. A run may take longer than the interval: each probe has its own limit (handshake + traffic timeouts + 50 s), and the next run starts an interval after the last one ends |
 | `node_heartbeat_prune` | 1 h | Deletes heartbeats older than 7 days (batches of 10 000) and enrolment tokens expired more than 7 days ago |
 
 ## Audit and metrics
@@ -413,7 +454,8 @@ auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions a
 
 Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes that are not
 decommissioned), `routevpn_node_events_total{event}` (including
-`probe_succeeded`, `probe_failed`, `auto_enabled`, `decommissioned`, `deleted` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
+`probe_succeeded`, `probe_failed`, `tunnel_failing`, `auto_enabled`, `decommissioned`, `deleted` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
+`routevpn_nodes_tunnel_failing` and `routevpn_nodes_latency_high` (refreshed by the health sweep),
 gateway metrics in [monitoring.md](monitoring.md).
 
 ## Tests

@@ -209,17 +209,18 @@ re-hashed with the current ones at the user's next successful login.
 | `WORKER_JOB_RETENTION` | `720h` (30 days) | 1h–87600h | Prune succeeded/cancelled jobs older than this. Dead jobs are kept. |
 | `WORKER_BACKOFF_BASE` | `2s` | 10ms–1h, ≤ max | Retry delay base (doubles per attempt, 20% jitter) |
 | `WORKER_BACKOFF_MAX` | `30m` | 1s–168h | Retry delay cap |
-| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | as for the API | The same key as the API's: seals the server keys of Core-managed engines and derives the engine-key export key (ADR-0035, [engine-settings.md](../modules/engine-settings.md)). |
+| `AUTH_TOTP_ENCRYPTION_KEY` 🔑 | — (**required**) | as for the API | The same key as the API's: seals the server keys of Core-managed engines and derives the engine-key export key (ADR-0035, [engine-settings.md](../modules/engine-settings.md)); also seals the private keys of the connection probe's peers (ADR-0039). |
 | `VPN_PEER_IDLE_TTL` | `24h` | 1h–2160h | How long a peer may stay unused. A peer with neither a connect through the API nor a handshake reported by its node for this long is removed from the node (revoked with reason `idle` by `vpn_idle_peer_sweep`; a disconnect does not remove peers, ADR-0028). **A configuration the customer saved as a QR code or a file (ADR-0034) stops working then, for good:** the customer has to sign in, make a new configuration and import it again. Until then the peer keeps its address and counts against the node's `max_peers`, so size the address pools for the value. Which peers the sweep looks at, and what does not count as idle time: [vpn-provisioning.md](../modules/vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep). `compose.yaml` passes the value of `.env` to the worker, the only process that reads it; `24h` is the default of the code, and a production host made by `scripts/bootstrap-server.sh` gets `VPN_PEER_IDLE_TTL=720h` (30 days) in its `.env`. The sweep finds handshakes in ended sessions, so the worker refuses to start when `RETENTION_VPN_SESSIONS_DAYS` is on (greater than 0) and shorter than this value; the default retention (180 days) covers every allowed value. |
 
-### Connection probe (worker, ADR-0030)
+### Connection probe (worker, ADR-0030, ADR-0039)
 
 | Variable | Default | Range | Description |
 |---|---|---|---|
 | `NODE_PROBE_URL` | `PUBLIC_URL` + `/healthz` | absolute `http(s)` URL without credentials | Fetched through the probe's tunnel. Any HTTP answer passes. Empty (and no `PUBLIC_URL`) disables the probe: nodes set up with auto-enable then stay disabled. |
 | `NODE_PROBE_HANDSHAKE_TIMEOUT` | `30s` | 2s–5m | Wait for the tunnel's handshake |
 | `NODE_PROBE_TRAFFIC_TIMEOUT` | `45s` | 1s–5m | Wait for the HTTP answer through the tunnel; a refused or failed request is repeated every second until then. 3x-ui starts an AmneziaWG inbound's data path up to 30 s after its first client, so keep it above that. |
-| `NODE_PROBE_INTERVAL` | `15s` | 1s–1h | Pause between the worker's runs that look for nodes to probe. It does not limit a run: each probe has its own limit (the two timeouts above + 30 s) |
+| `NODE_PROBE_INTERVAL` | `15s` | 1s–1h | Pause between the worker's runs that look for nodes to probe. It does not limit a run: each probe has its own limit (the two timeouts above + 50 s) |
+| `NODE_PROBE_EVERY` | `30m` | `0` or 5m–24h | How often each enabled node with an installed probe peer is probed again (the routine probe, ADR-0039). Two failures in a row mark its tunnel as failing (`RouteVPNNodeTunnelFailing`). `0` turns the routine probe off; new and requested probes still run. |
 
 ### Data retention (worker, Phase 7)
 
