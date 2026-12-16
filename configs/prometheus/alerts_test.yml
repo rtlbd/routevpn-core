@@ -384,3 +384,35 @@ tests:
           - exp_labels: { severity: info }
             exp_annotations:
               summary: "2 enabled VPN node(s) have a round trip to the Core above 500 ms"
+
+  # A nearly full disk fires after 15 minutes; a short peak does not.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_nodes_disk_high{instance="worker-1"}'
+        values: '1x10 0x5 1x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: RouteVPNNodeDiskFilling
+        exp_alerts: []
+      - eval_time: 32m
+        alertname: RouteVPNNodeDiskFilling
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "1 enabled VPN node(s) have a root filesystem at least 90% full; see the node page"
+
+  # A node overloaded for 30 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_nodes_load_high{instance="worker-1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: RouteVPNNodeOverloaded
+        exp_alerts: []
+      - eval_time: 31m
+        alertname: RouteVPNNodeOverloaded
+        exp_alerts:
+          - exp_labels: { severity: info }
+            exp_annotations:
+              summary: "1 enabled VPN node(s) have a load above their CPU count"

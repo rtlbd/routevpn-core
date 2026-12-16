@@ -19,6 +19,11 @@ export function num(n: number): string {
   return new Intl.NumberFormat(locale()).format(n);
 }
 
+/** A load average or similar: two decimals in the reader's digits. */
+export function decimal2(n: number): string {
+  return new Intl.NumberFormat(locale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+}
+
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 /** Binary units, one decimal from MB up. */
 export function bytes(n: number | null | undefined): string {

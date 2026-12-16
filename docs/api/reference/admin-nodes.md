@@ -25,6 +25,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/nodes/{nodeID}/certificates` | [List a node's certificates](#list-a-nodes-certificates) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` | [Revoke a node certificate](#revoke-a-node-certificate) |
 | `GET` | `/api/v1/admin/nodes/{nodeID}/heartbeats` | [Recent heartbeats of a node](#recent-heartbeats-of-a-node) |
+| `GET` | `/api/v1/admin/nodes/{nodeID}/metrics` | [A node's heartbeats over time](#a-nodes-heartbeats-over-time) |
 | `GET` | `/api/v1/admin/nodes/{nodeID}/ip-pool` | [A node's tunnel address pool](#a-nodes-tunnel-address-pool) |
 | `PUT` | `/api/v1/admin/nodes/{nodeID}/ip-pool` | [Set a node's tunnel address pool](#set-a-nodes-tunnel-address-pool) |
 | `GET` | `/api/v1/admin/nodes/{nodeID}/ip-pools` | [All tunnel address pools of a node](#all-tunnel-address-pools-of-a-node) |
@@ -108,7 +109,25 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
         "tx_bytes_per_second": 0,
         "active_peers": 0,
         "uptime_seconds": 60,
+        "host": {
+          "load_1m": 0,
+          "load_5m": 0,
+          "load_15m": 0,
+          "swap_used_bytes": 10737418240,
+          "swap_total_bytes": 10737418240,
+          "disk_used_bytes": 10737418240,
+          "disk_total_bytes": 10737418240
+        },
         "round_trip_ms": 0
+      },
+      "system": {
+        "os_name": "Ubuntu 24.04.3 LTS",
+        "kernel_release": "6.8.0-79-generic",
+        "architecture": "x86_64",
+        "cpu_model": "AMD EPYC 7543 32-Core Processor",
+        "cpu_cores": 1,
+        "panel_version": "3.12.0",
+        "xray_version": "25.9.11"
       },
       "tiers": [
         "standard"
@@ -352,7 +371,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -566,7 +603,25 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -806,7 +861,25 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -1089,7 +1162,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -1315,7 +1406,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -1540,7 +1649,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -1765,7 +1892,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -2012,7 +2157,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -2326,7 +2489,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
         "tx_bytes_per_second": 0,
         "active_peers": 0,
         "uptime_seconds": 60,
+        "host": {
+          "load_1m": 0,
+          "load_5m": 0,
+          "load_15m": 0,
+          "swap_used_bytes": 10737418240,
+          "swap_total_bytes": 10737418240,
+          "disk_used_bytes": 10737418240,
+          "disk_total_bytes": 10737418240
+        },
         "round_trip_ms": 0
+      },
+      "system": {
+        "os_name": "Ubuntu 24.04.3 LTS",
+        "kernel_release": "6.8.0-79-generic",
+        "architecture": "x86_64",
+        "cpu_model": "AMD EPYC 7543 32-Core Processor",
+        "cpu_cores": 1,
+        "panel_version": "3.12.0",
+        "xray_version": "25.9.11"
       },
       "tiers": [
         "standard"
@@ -2551,7 +2732,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
         "tx_bytes_per_second": 0,
         "active_peers": 0,
         "uptime_seconds": 60,
+        "host": {
+          "load_1m": 0,
+          "load_5m": 0,
+          "load_15m": 0,
+          "swap_used_bytes": 10737418240,
+          "swap_total_bytes": 10737418240,
+          "disk_used_bytes": 10737418240,
+          "disk_total_bytes": 10737418240
+        },
         "round_trip_ms": 0
+      },
+      "system": {
+        "os_name": "Ubuntu 24.04.3 LTS",
+        "kernel_release": "6.8.0-79-generic",
+        "architecture": "x86_64",
+        "cpu_model": "AMD EPYC 7543 32-Core Processor",
+        "cpu_cores": 1,
+        "panel_version": "3.12.0",
+        "xray_version": "25.9.11"
       },
       "tiers": [
         "standard"
@@ -2776,7 +2975,25 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11"
     },
     "tiers": [
       "standard"
@@ -3105,9 +3322,97 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/he
       "tx_bytes_per_second": 0,
       "active_peers": 0,
       "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
       "round_trip_ms": 0
     }
   ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## A node's heartbeats over time
+
+`GET /api/v1/admin/nodes/{nodeID}/metrics`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminNodeMetrics` |
+
+Permission: `nodes:read`. The node's heartbeats averaged over time
+buckets, for charts: 1-minute buckets over the last hour, 5-minute
+buckets over 24 hours, 30-minute buckets over 7 days (heartbeats are
+kept for 7 days).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `range` | query | enum: `1h`, `24h`, `7d` | no |  |
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/metrics" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The series.
+
+```json
+{
+  "data": {
+    "range": "1h",
+    "step_seconds": 60,
+    "from": "2026-12-11T09:30:00Z",
+    "to": "2026-12-11T09:30:00Z",
+    "points": [
+      {
+        "at": "2026-12-11T09:30:00Z",
+        "samples": 1,
+        "cpu_percent": 0,
+        "memory_used_bytes": 10737418240,
+        "memory_total_bytes": 10737418240,
+        "rx_bytes_per_second": 0,
+        "tx_bytes_per_second": 0,
+        "active_peers": 0,
+        "round_trip_ms": 0,
+        "load_1m": 0,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      }
+    ]
+  },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
     "pagination": {

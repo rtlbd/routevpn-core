@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { regionName } from "./format";
+import i18n from "@/i18n";
+import { decimal2, regionName } from "./format";
 
 afterEach(() => {
   document.documentElement.lang = "en";
@@ -15,5 +16,16 @@ describe("regionName", () => {
 
   it("falls back to the code when it is not a region", () => {
     expect(regionName("not a code")).toBe("not a code");
+  });
+});
+
+describe("decimal2", () => {
+  it("writes two decimals in the reader's digits", async () => {
+    await i18n.changeLanguage("en");
+    expect(decimal2(1.1)).toBe("1.10");
+    expect(decimal2(0)).toBe("0.00");
+    await i18n.changeLanguage("bn");
+    expect(decimal2(1.1)).toBe("১.১০");
+    await i18n.changeLanguage("en");
   });
 });

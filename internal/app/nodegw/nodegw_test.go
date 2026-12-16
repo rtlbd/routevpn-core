@@ -331,6 +331,29 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 		rtt != 42 {
 		t.Fatalf("stored round trip: %d %v", rtt, err)
 	}
+	// The host's load, swap, disk and facts (Agent 0.1.3 and later).
+	detailed := beat()
+	detailed.Metrics.Host = &agentv1.HostMetrics{Load_1M: 0.5, Load_5M: 0.25, Load_15M: 0.125, SwapTotalBytes: 2048,
+		SwapUsedBytes: 1024, DiskUsedBytes: 300, DiskTotalBytes: 1000}
+	detailed.HostInfo = &agentv1.HostInfo{OsName: "Debian GNU/Linux 13 (trixie)", KernelRelease: "6.12.0", Architecture: "aarch64",
+		CpuCores: 1 << 20}
+	_, err = agent.Heartbeat(ctx, detailed)
+	wantCode(t, err, codes.InvalidArgument) // more cores than the bound
+	detailed.HostInfo.CpuCores = 2
+	if _, err := agent.Heartbeat(ctx, detailed); err != nil {
+		t.Fatal(err)
+	}
+	var load15 float32
+	var disk int64
+	var osName, arch string
+	var cores int
+	if err := h.pool.QueryRow(ctx, `
+		SELECT h.load_15m, h.disk_used_bytes, s.os_name, s.architecture, s.cpu_cores
+		FROM vpn_node_heartbeats h JOIN vpn_node_status s ON s.node_id = h.node_id
+		WHERE h.node_id = $1 ORDER BY h.id DESC LIMIT 1`, nodeID).Scan(&load15, &disk, &osName, &arch, &cores); err != nil ||
+		load15 != 0.125 || disk != 300 || osName != "Debian GNU/Linux 13 (trixie)" || arch != "aarch64" || cores != 2 {
+		t.Fatalf("stored host details: %v %d %q %q %d %v", load15, disk, osName, arch, cores, err)
+	}
 	down := beat()
 	down.EngineStatus = agentv1.EngineStatus_ENGINE_STATUS_DOWN
 	if r, err := agent.Heartbeat(ctx, down); err != nil || r.GetHealth() != agentv1.HealthState_HEALTH_STATE_UNHEALTHY {
@@ -350,7 +373,7 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	_, err = agent.Heartbeat(ctx, beat())
 	wantCode(t, err, codes.Unauthenticated)
 
-	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 5 {
+	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 6 {
 		t.Fatalf("heartbeat OK count: %v", v)
 	}
 }

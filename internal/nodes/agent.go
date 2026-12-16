@@ -526,7 +526,25 @@ type HeartbeatInput struct {
 	// RoundTrip is how long the Agent's previous Heartbeat call took, as
 	// the Agent measured it: the node's latency. Nil when not reported.
 	RoundTrip *time.Duration
+	// Host is the host's load, swap and disk; nil when not reported.
+	Host *HostMetricsInput
+	// System describes the host and its software; nil when not reported.
+	System *HostInfo
 }
+
+// HostMetricsInput is a heartbeat's host metrics as the Agent sent them.
+type HostMetricsInput struct {
+	Load1, Load5, Load15          float64
+	SwapUsedBytes, SwapTotalBytes uint64
+	DiskUsedBytes, DiskTotalBytes uint64
+}
+
+// Bounds of the host details a heartbeat may report.
+const (
+	MaxLoadAverage  = 10000
+	MaxCPUCores     = 4096
+	MaxHostTextRune = 200
+)
 
 // MaxRoundTrip bounds a reported heartbeat round trip.
 const MaxRoundTrip = 60 * time.Second
@@ -587,6 +605,11 @@ type heartbeatRow struct {
 	memUsed, memTotal, rx, tx, uptime int64
 	peers                             int32
 	roundTripMs                       *int64 // within 0..60000 (validate)
+	host                              *HostMetrics
+	// system holds the status row's host facts; nil entries are stored as
+	// NULL.
+	system [6]*string // os, kernel, architecture, cpu model, panel, xray
+	cores  *int32
 }
 
 // bigint converts an unsigned counter to PostgreSQL's bigint range.
@@ -644,7 +667,75 @@ func (in *HeartbeatInput) validate() (heartbeatRow, error) {
 		}
 		row.roundTripMs = &ms
 	}
+	if h := in.Host; h != nil {
+		for _, l := range []struct {
+			name string
+			v    float64
+		}{{"load_1m", h.Load1}, {"load_5m", h.Load5}, {"load_15m", h.Load15}} {
+			if math.IsNaN(l.v) || l.v < 0 || l.v > MaxLoadAverage {
+				return bad(fmt.Sprintf("host.%s must be between 0 and %d", l.name, MaxLoadAverage))
+			}
+		}
+		m := HostMetrics{Load1: h.Load1, Load5: h.Load5, Load15: h.Load15}
+		for _, f := range []struct {
+			name string
+			v    uint64
+			dst  *int64
+		}{
+			{"swap_used_bytes", h.SwapUsedBytes, &m.SwapUsedBytes}, {"swap_total_bytes", h.SwapTotalBytes, &m.SwapTotalBytes},
+			{"disk_used_bytes", h.DiskUsedBytes, &m.DiskUsedBytes}, {"disk_total_bytes", h.DiskTotalBytes, &m.DiskTotalBytes},
+		} {
+			n, ok := bigint(f.v)
+			if !ok {
+				return bad("host." + f.name + " is out of range")
+			}
+			*f.dst = n
+		}
+		switch {
+		case m.SwapUsedBytes > m.SwapTotalBytes:
+			return bad("host.swap_used_bytes exceeds host.swap_total_bytes")
+		case m.DiskTotalBytes == 0:
+			return bad("host.disk_total_bytes must be above 0")
+		case m.DiskUsedBytes > m.DiskTotalBytes:
+			return bad("host.disk_used_bytes exceeds host.disk_total_bytes")
+		}
+		row.host = &m
+	}
+	if sys := in.System; sys != nil {
+		for i, f := range []struct {
+			name string
+			v    *string
+		}{
+			{"os_name", &sys.OSName}, {"kernel_release", &sys.KernelRelease}, {"architecture", &sys.Architecture},
+			{"cpu_model", &sys.CPUModel}, {"panel_version", &sys.PanelVersion}, {"xray_version", &sys.XrayVersion},
+		} {
+			*f.v = strings.TrimSpace(*f.v)
+			if !utf8.ValidString(*f.v) || utf8.RuneCountInString(*f.v) > MaxHostTextRune || hasControl(*f.v) {
+				return bad(fmt.Sprintf("host_info.%s must be at most %d characters without control characters", f.name, MaxHostTextRune))
+			}
+			if *f.v != "" {
+				row.system[i] = f.v
+			}
+		}
+		if sys.CPUCores < 0 || sys.CPUCores > MaxCPUCores {
+			return bad(fmt.Sprintf("host_info.cpu_cores must be at most %d", MaxCPUCores))
+		}
+		if sys.CPUCores > 0 {
+			c := int32(sys.CPUCores)
+			row.cores = &c
+		}
+	}
 	return row, nil
+}
+
+// hostArgs are the heartbeat's host metric columns for an INSERT (all NULL
+// when not reported).
+func (r heartbeatRow) hostArgs() []any {
+	h := r.host
+	if h == nil {
+		return []any{nil, nil, nil, nil, nil, nil, nil}
+	}
+	return []any{float32(h.Load1), float32(h.Load5), float32(h.Load15), h.SwapUsedBytes, h.SwapTotalBytes, h.DiskUsedBytes, h.DiskTotalBytes}
 }
 
 // nextHealth applies one heartbeat to the health state machine:
@@ -766,10 +857,11 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO vpn_node_heartbeats (node_id, engine_status, engine_message, cpu_percent, memory_used_bytes,
-			    memory_total_bytes, rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds, round_trip_ms)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING received_at`,
-			id.NodeID, string(in.EngineStatus), msg, float32(in.CPUPercent), row.memUsed, row.memTotal,
-			row.rx, row.tx, row.peers, row.uptime, row.roundTripMs).Scan(&res.ServerTime); err != nil {
+			    memory_total_bytes, rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds, round_trip_ms,
+			    load_1m, load_5m, load_15m, swap_used_bytes, swap_total_bytes, disk_used_bytes, disk_total_bytes)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING received_at`,
+			append([]any{id.NodeID, string(in.EngineStatus), msg, float32(in.CPUPercent), row.memUsed, row.memTotal,
+				row.rx, row.tx, row.peers, row.uptime, row.roundTripMs}, row.hostArgs()...)...).Scan(&res.ServerTime); err != nil {
 			return err
 		}
 		var count int
@@ -798,9 +890,12 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			UPDATE vpn_node_status SET health = $2, health_reason = $3, consecutive_ok = $4, last_heartbeat_at = $5,
 			       agent_version = $6, capabilities = $7,
 			       health_changed_at = CASE WHEN $8 THEN $5 ELSE health_changed_at END,
-			       sealing_public_key = $9
+			       sealing_public_key = $9,
+			       os_name = $10, kernel_release = $11, architecture = $12, cpu_model = $13, panel_version = $14,
+			       xray_version = $15, cpu_cores = $16
 			WHERE node_id = $1`,
-			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed, sealingKey); err != nil {
+			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed, sealingKey,
+			row.system[0], row.system[1], row.system[2], row.system[3], row.system[4], row.system[5], row.cores); err != nil {
 			return err
 		}
 		if reported {
