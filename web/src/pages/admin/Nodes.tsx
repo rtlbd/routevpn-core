@@ -32,6 +32,31 @@ export const nodesQuery = (filter: { health?: string; admin_state?: string; incl
 /** Above this share of `max_peers` a node counts as highly loaded. */
 const HIGH_LOAD_PCT = 85;
 
+/** Above this round trip to the Core a node's latency is shown as high. */
+export const HIGH_LATENCY_MS = 500;
+
+/**
+ * The node's latency to the Core from its latest heartbeat (the Agent's
+ * previous heartbeat round trip); null when not reported, or when the node
+ * stopped reporting and the figure is history.
+ */
+export function latencyOf(n: Schemas["Node"]): number | null {
+  if (n.decommissioned_at || n.health_reason === "heartbeat_missed" || n.health === "unknown") return null;
+  return n.latest_heartbeat?.round_trip_ms ?? null;
+}
+
+/** A latency in milliseconds; high values in the warning tone. */
+export function Latency({ ms }: { ms: number | null | undefined }) {
+  const { t } = useTranslation();
+  if (ms == null) return <span className="text-muted">—</span>;
+  const high = ms > HIGH_LATENCY_MS;
+  return (
+    <span className={cx("num", high && "text-warn")}>
+      {ms < 1 ? "<1" : num(ms)} ms{high && <span className="sr-only"> ({t("nodes.latencyHigh")})</span>}
+    </span>
+  );
+}
+
 export function NodeLoad({ n }: { n: Schemas["Node"] }) {
   const { t } = useTranslation();
   const peers = n.latest_heartbeat?.active_peers ?? 0;
@@ -67,6 +92,12 @@ function NodeCard({ n }: { n: Schemas["Node"] }) {
       </span>
       <span className="truncate text-[13px] text-muted">
         {n.city} · <span className="font-mono">{n.region_code}</span> · {n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")}
+        {latencyOf(n) != null && (
+          <>
+            {" · "}
+            <Latency ms={latencyOf(n)} />
+          </>
+        )}
       </span>
       <span className="flex items-center justify-between gap-3 text-[13.5px]">
         <NodeLoad n={n} />
@@ -94,6 +125,9 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
   const peers = sum((hb) => hb.active_peers);
   const capacity = enrolled.filter((n) => n.admin_state === "enabled").reduce((a, n) => a + n.max_peers, 0);
   const pct = capacity ? Math.round((peers / capacity) * 100) : 0;
+  const timed = enrolled.map((n) => ({ n, ms: latencyOf(n) })).filter((x): x is { n: Schemas["Node"]; ms: number } => x.ms != null);
+  const average = timed.length ? Math.round(timed.reduce((a, x) => a + x.ms, 0) / timed.length) : null;
+  const slowest = timed.reduce<(typeof timed)[number] | undefined>((a, x) => (!a || x.ms > a.ms ? x : a), undefined);
   return (
     <StatRow>
       <Stat label={t("nodes.overview.nodes")} value={num(live.length)} sub={t("nodes.overview.nodesSub", { enabled: num(enabled), pending: num(pending) })} />
@@ -108,6 +142,11 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
         label={t("nodes.throughput")}
         value={`${bytes(sum((hb) => hb.tx_bytes_per_second))}/s`}
         sub={t("nodes.inbound", { v: `${bytes(sum((hb) => hb.rx_bytes_per_second))}/s` })}
+      />
+      <Stat
+        label={t("nodes.latency")}
+        value={<Latency ms={average} />}
+        sub={slowest && timed.length > 1 ? t("nodes.overview.slowest", { name: slowest.n.name, ms: num(slowest.ms) }) : average == null ? t("nodes.overview.noLatency") : t("nodes.toCore")}
       />
     </StatRow>
   );
@@ -214,6 +253,7 @@ export default function Nodes() {
             },
             { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} /> },
             { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
+            { key: "rtt", header: t("nodes.latency"), numeric: true, desktopOnly: true, sort: (n) => latencyOf(n), cell: (n) => <Latency ms={latencyOf(n)} /> },
             { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
           ]}
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}

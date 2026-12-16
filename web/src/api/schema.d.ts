@@ -4792,6 +4792,15 @@ export interface components {
             tx_bytes_per_second: number;
             active_peers: number;
             uptime_seconds: number;
+            /**
+             * @description The node's latency: how long the Agent's previous heartbeat call to
+             *     the Core took, in milliseconds, as the Agent measured it (TLS and
+             *     the Core's handling included). `null` when the Agent did not report
+             *     one (an Agent before 0.1.3, its first heartbeat after starting, or
+             *     after a failed call). Measured from the node to the Core, not from
+             *     customers.
+             */
+            round_trip_ms: number | null;
         };
         Node: {
             /** Format: uuid */

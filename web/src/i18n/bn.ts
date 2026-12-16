@@ -605,7 +605,10 @@ const bn: Dict = {
     resetPrice: "ডিফল্টে ফেরান",
   },
   nodes: {
-    overview: { nodes: "নোড", nodesSub: "চালু {{enabled}} · অপেক্ষমাণ {{pending}}", problems: "সমস্যা", silent: "{{n}}টি থেকে হার্টবিট নেই", allReporting: "সবাই হার্টবিট দিচ্ছে", capacity: "{{total}}-এর মধ্যে · {{pct}}%" },
+    latency: "ল্যাটেন্সি",
+    latencyHigh: "বেশি",
+    toCore: "Core পর্যন্ত যাওয়া-আসা",
+    overview: { nodes: "নোড", nodesSub: "চালু {{enabled}} · অপেক্ষমাণ {{pending}}", problems: "সমস্যা", silent: "{{n}}টি থেকে হার্টবিট নেই", allReporting: "সবাই হার্টবিট দিচ্ছে", capacity: "{{total}}-এর মধ্যে · {{pct}}%", slowest: "সবচেয়ে ধীর {{name}} · {{ms}} ms", noLatency: "এজেন্ট ০.১.৩ লাগবে" },
     sections: "অংশ",
     danger: "বিপজ্জনক কাজ",
     tab: { summary: "সারাংশ", peers: "পিয়ার", heartbeats: "হার্টবিট", certificates: "সার্টিফিকেট" },

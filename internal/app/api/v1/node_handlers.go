@@ -26,13 +26,14 @@ type heartbeatView struct {
 	TxBytesPerSecond int64              `json:"tx_bytes_per_second"`
 	ActivePeers      int                `json:"active_peers"`
 	UptimeSeconds    int64              `json:"uptime_seconds"`
+	RoundTripMs      *int               `json:"round_trip_ms"`
 }
 
 func newHeartbeatView(h nodes.HeartbeatSample) heartbeatView {
 	return heartbeatView{ReceivedAt: h.ReceivedAt, EngineStatus: h.EngineStatus, EngineMessage: h.EngineMessage,
 		CPUPercent: h.CPUPercent, MemoryUsedBytes: h.MemoryUsedBytes, MemoryTotalBytes: h.MemoryTotalBytes,
 		RxBytesPerSecond: h.RxBytesPerSec, TxBytesPerSecond: h.TxBytesPerSec, ActivePeers: h.ActivePeers,
-		UptimeSeconds: h.UptimeSeconds}
+		UptimeSeconds: h.UptimeSeconds, RoundTripMs: h.RoundTripMs}
 }
 
 type nodeView struct {

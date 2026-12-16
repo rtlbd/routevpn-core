@@ -107,7 +107,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
         "rx_bytes_per_second": 0,
         "tx_bytes_per_second": 0,
         "active_peers": 0,
-        "uptime_seconds": 60
+        "uptime_seconds": 60,
+        "round_trip_ms": 0
       },
       "tiers": [
         "standard"
@@ -348,7 +349,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -559,7 +561,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -796,7 +799,8 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -1076,7 +1080,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -1299,7 +1304,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -1521,7 +1527,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -1743,7 +1750,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -1987,7 +1995,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -2298,7 +2307,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
         "rx_bytes_per_second": 0,
         "tx_bytes_per_second": 0,
         "active_peers": 0,
-        "uptime_seconds": 60
+        "uptime_seconds": 60,
+        "round_trip_ms": 0
       },
       "tiers": [
         "standard"
@@ -2520,7 +2530,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
         "rx_bytes_per_second": 0,
         "tx_bytes_per_second": 0,
         "active_peers": 0,
-        "uptime_seconds": 60
+        "uptime_seconds": 60,
+        "round_trip_ms": 0
       },
       "tiers": [
         "standard"
@@ -2741,7 +2752,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     },
     "tiers": [
       "standard"
@@ -3067,7 +3079,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/he
       "rx_bytes_per_second": 0,
       "tx_bytes_per_second": 0,
       "active_peers": 0,
-      "uptime_seconds": 60
+      "uptime_seconds": 60,
+      "round_trip_ms": 0
     }
   ],
   "meta": {

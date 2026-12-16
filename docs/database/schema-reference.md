@@ -1089,6 +1089,7 @@ Heartbeat samples (time series). Pruned after 7 days (see Retention below).
 | `tx_bytes_per_sec` | bigint | no | | ≥ 0 |
 | `active_peers` | integer | no | | ≥ 0 |
 | `uptime_seconds` | bigint | no | | ≥ 0 |
+| `round_trip_ms` | integer | yes | | the node's latency: how long the Agent's previous Heartbeat call took; NULL when not reported; 0–60000 (00038) |
 
 Constraints:
 
@@ -1101,6 +1102,7 @@ Constraints:
 | `vpn_node_heartbeats_rates_valid` | `rx_bytes_per_sec >= 0 AND tx_bytes_per_sec >= 0` |
 | `vpn_node_heartbeats_peers_valid` | `active_peers >= 0` |
 | `vpn_node_heartbeats_uptime_valid` | `uptime_seconds >= 0` |
+| `vpn_node_heartbeats_round_trip_valid` | `round_trip_ms IS NULL OR round_trip_ms BETWEEN 0 AND 60000` (`NOT VALID`, 00038) |
 
 Indexes:
 
@@ -2263,3 +2265,23 @@ to `superadmin` and `admin`; `support` gets neither.
 **Down** deletes the two permissions and their grants and drops the table
 (the links and texts administrators entered are lost; they are public
 values, so nothing secret is destroyed).
+
+## 00038_node_heartbeat_round_trip
+
+File: `migrations/00038_node_heartbeat_round_trip.sql`. Protocol:
+`HeartbeatRequest.previous_round_trip`
+([agent-protocol.md](../grpc/agent-protocol.md)).
+
+### `vpn_node_heartbeats` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `round_trip_ms` | integer | yes | | how long the Agent's previous Heartbeat call took, in milliseconds (the node's latency to the Core); NULL when the Agent did not report one |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_heartbeats_round_trip_valid` | `round_trip_ms IS NULL OR round_trip_ms BETWEEN 0 AND 60000`; added `NOT VALID` (existing rows are all NULL), so the table is not scanned under a lock |
+
+The application (`internal/nodes`) validates the value first. No new
+grant. **Down** drops the constraint and the column (the stored
+latencies are lost).
