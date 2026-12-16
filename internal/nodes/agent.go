@@ -523,7 +523,13 @@ type HeartbeatInput struct {
 	// SealingPublicKey is the Agent's X25519 sealing key (ADR-0035):
 	// required with CapabilityEngineSettings, 32 bytes when present.
 	SealingPublicKey []byte
+	// RoundTrip is how long the Agent's previous Heartbeat call took, as
+	// the Agent measured it: the node's latency. Nil when not reported.
+	RoundTrip *time.Duration
 }
+
+// MaxRoundTrip bounds a reported heartbeat round trip.
+const MaxRoundTrip = 60 * time.Second
 
 // CapabilityEngineSettings is the capability of an Agent that applies the
 // Core's engine settings and server keys (EnsureEngine, ExportEngineKey;
@@ -580,6 +586,7 @@ type HeartbeatResult struct {
 type heartbeatRow struct {
 	memUsed, memTotal, rx, tx, uptime int64
 	peers                             int32
+	roundTripMs                       *int64 // within 0..60000 (validate)
 }
 
 // bigint converts an unsigned counter to PostgreSQL's bigint range.
@@ -629,6 +636,14 @@ func (in *HeartbeatInput) validate() (heartbeatRow, error) {
 		return bad("active_peers is out of range")
 	}
 	row.peers = int32(in.ActivePeers)
+	if in.RoundTrip != nil {
+		d := *in.RoundTrip
+		ms := d.Round(time.Millisecond).Milliseconds()
+		if d < 0 || d > MaxRoundTrip || ms < 0 || ms > MaxRoundTrip.Milliseconds() {
+			return bad("previous_round_trip must be between 0 and 60 s")
+		}
+		row.roundTripMs = &ms
+	}
 	return row, nil
 }
 
@@ -751,10 +766,10 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 		}
 		if err := tx.QueryRow(ctx, `
 			INSERT INTO vpn_node_heartbeats (node_id, engine_status, engine_message, cpu_percent, memory_used_bytes,
-			    memory_total_bytes, rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING received_at`,
+			    memory_total_bytes, rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds, round_trip_ms)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING received_at`,
 			id.NodeID, string(in.EngineStatus), msg, float32(in.CPUPercent), row.memUsed, row.memTotal,
-			row.rx, row.tx, row.peers, row.uptime).Scan(&res.ServerTime); err != nil {
+			row.rx, row.tx, row.peers, row.uptime, row.roundTripMs).Scan(&res.ServerTime); err != nil {
 			return err
 		}
 		var count int

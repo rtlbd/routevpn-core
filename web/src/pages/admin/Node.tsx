@@ -10,7 +10,7 @@ import { Badge, Button, Copy, cx, DataTable, DefList, Dialog, DialogActions, Emp
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
-import { NodeForm } from "./Nodes";
+import { Latency, latencyOf, NodeForm } from "./Nodes";
 import { ProbeDetails, SetupPanel } from "./NodeSetup";
 import { PeerTable } from "./Peers";
 
@@ -113,6 +113,7 @@ export default function Node() {
             <Stat label={t("nodes.cpu")} value={hb ? `${Math.round(hb.cpu_percent)}%` : "—"} sub={hb ? t("nodes.memory", { used: bytes(hb.memory_used_bytes), total: bytes(hb.memory_total_bytes) }) : undefined} />
             <Stat label={t("nodes.throughput")} value={hb ? `${bytes(hb.tx_bytes_per_second)}/s` : "—"} sub={hb ? t("nodes.inbound", { v: `${bytes(hb.rx_bytes_per_second)}/s` }) : undefined} />
             <Stat label={t("nodes.lastSeen")} value={n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")} sub={hb ? t("nodes.uptime", { v: uptime(hb.uptime_seconds) }) : undefined} />
+            <Stat label={t("nodes.latency")} value={<Latency ms={latencyOf(n)} />} sub={t("nodes.toCore")} />
           </StatRow>
           {(states || decommission || remove) && (
             <div className="mt-4 hidden flex-wrap gap-2 md:flex">
@@ -316,6 +317,7 @@ function Heartbeats({ nodeId }: { nodeId: string }) {
           { key: "e", header: t("nodes.engine"), cell: (h) => <span className="flex flex-col"><Status value={h.engine_status} />{h.engine_message && <span className="text-[12.5px] text-muted">{h.engine_message}</span>}</span> },
           { key: "p", header: t("nodes.peers"), numeric: true, cell: (h) => num(h.active_peers) },
           { key: "c", header: t("nodes.cpu"), numeric: true, cell: (h) => `${Math.round(h.cpu_percent)}%` },
+          { key: "l", header: t("nodes.latency"), numeric: true, cell: (h) => <Latency ms={h.round_trip_ms} /> },
           { key: "t", header: t("nodes.throughput"), numeric: true, desktopOnly: true, cell: (h) => `${bytes(h.tx_bytes_per_second)}/s` },
         ]}
         empty={<Empty title={t("nodes.noHeartbeats")} />}

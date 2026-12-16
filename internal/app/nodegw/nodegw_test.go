@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/admin"
@@ -313,6 +314,23 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 		len(stored) != 32 || stored[31] != 5 {
 		t.Fatalf("stored sealing key: %x %v", stored, err)
 	}
+	// The previous call's round trip is the node's latency.
+	timed := beat()
+	timed.PreviousRoundTrip = &durationpb.Duration{Seconds: -1, Nanos: 5} // signs differ: invalid
+	_, err = agent.Heartbeat(ctx, timed)
+	wantCode(t, err, codes.InvalidArgument)
+	timed.PreviousRoundTrip = durationpb.New(2 * time.Minute)
+	_, err = agent.Heartbeat(ctx, timed)
+	wantCode(t, err, codes.InvalidArgument) // over 60 s
+	timed.PreviousRoundTrip = durationpb.New(42 * time.Millisecond)
+	if _, err := agent.Heartbeat(ctx, timed); err != nil {
+		t.Fatal(err)
+	}
+	var rtt int
+	if err := h.pool.QueryRow(ctx, `SELECT round_trip_ms FROM vpn_node_heartbeats WHERE node_id = $1 ORDER BY id DESC LIMIT 1`, nodeID).Scan(&rtt); err != nil ||
+		rtt != 42 {
+		t.Fatalf("stored round trip: %d %v", rtt, err)
+	}
 	down := beat()
 	down.EngineStatus = agentv1.EngineStatus_ENGINE_STATUS_DOWN
 	if r, err := agent.Heartbeat(ctx, down); err != nil || r.GetHealth() != agentv1.HealthState_HEALTH_STATE_UNHEALTHY {
@@ -332,7 +350,7 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	_, err = agent.Heartbeat(ctx, beat())
 	wantCode(t, err, codes.Unauthenticated)
 
-	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 4 {
+	if v := counterValue(t, h.reg, "routevpn_nodegw_requests_total", map[string]string{"method": "Heartbeat", "code": "OK"}); v != 5 {
 		t.Fatalf("heartbeat OK count: %v", v)
 	}
 }

@@ -308,6 +308,14 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 	for _, e := range req.GetEngines() {
 		engines = append(engines, engineReport(e))
 	}
+	var roundTrip *time.Duration
+	if rt := req.GetPreviousRoundTrip(); rt != nil {
+		if err := rt.CheckValid(); err != nil {
+			return nil, status.Error(codes.InvalidArgument, "previous_round_trip is not a valid duration")
+		}
+		d := rt.AsDuration()
+		roundTrip = &d
+	}
 	r, err := s.nodes.Heartbeat(ctx, identityFrom(ctx), nodes.HeartbeatInput{
 		Engine:           engine,
 		Engines:          engines,
@@ -323,6 +331,7 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 		ActivePeers:      m.GetActivePeers(),
 		UptimeSeconds:    m.GetUptimeSeconds(),
 		SealingPublicKey: req.GetSealingPublicKey(),
+		RoundTrip:        roundTrip,
 	})
 	if err != nil {
 		return nil, s.toStatus(ctx, err)

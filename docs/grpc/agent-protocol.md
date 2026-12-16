@@ -191,7 +191,7 @@ Accounting and limit enforcement lag by that interval.
 |---|---|---|---|
 | `RegisterNode` | not required | `enrolment_token`, `csr_der` (PKCS#10, ECDSA P-256/P-384 or Ed25519), `agent_version`, `capabilities` | `node_id`, `certificate` (leaf DER, chain DER, `not_after`, `renew_after`), `heartbeat_interval` |
 | `RenewCertificate` | required | `csr_der` for a **new** key pair | `certificate` |
-| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities`, `engine` or `engines` (optional, see above) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
+| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities`, `engine` or `engines` (optional, see above), `previous_round_trip` (optional, see below) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
 
 The Core ignores everything in a CSR except its public key: subject, SANs
 and extensions of the issued certificate are set by the Core.
@@ -249,3 +249,24 @@ its administrative state, so a node in `maintenance` or `draining` knows it
   identified by `command_id` (`agent_commands.id`). The originating job's
   correlation ID is **not** sent to the Agent yet; the worker logs it with
   the job.
+
+## Node latency
+
+`HeartbeatRequest.previous_round_trip` (field 9) is how long the Agent's
+previous `Heartbeat` call took, from sending the request to receiving the
+response, as the Agent measured it. It is the node's round trip to the Core
+with TLS and the Core's handling included, not a customer's latency to the
+node. The Agent leaves it unset on its first heartbeat after starting and
+after a failed call.
+
+The Core rejects a heartbeat whose value is not a valid duration or lies
+outside 0–60 s (`InvalidArgument`), stores it in
+`vpn_node_heartbeats.round_trip_ms` rounded to whole milliseconds, and the
+admin API returns it as `round_trip_ms` on `latest_heartbeat` and in the
+heartbeat history (`null` when not reported). The dashboard shows it as
+the node's latency.
+
+No capability gates it: the Core sends nothing new and depends on nothing
+new, so an Agent that never sets the field keeps working and its latency
+shows as unknown. Agent side: `routevpn-agent` 0.1.3 and later measure
+and send it.

@@ -603,7 +603,10 @@ const en = {
     resetPrice: "Reset to default",
   },
   nodes: {
-    overview: { nodes: "Nodes", nodesSub: "{{enabled}} enabled · {{pending}} pending", problems: "Problems", silent: "{{n}} not reporting", allReporting: "All reporting", capacity: "of {{total}} · {{pct}}%" },
+    latency: "Latency",
+    latencyHigh: "high",
+    toCore: "Round trip to the Core",
+    overview: { nodes: "Nodes", nodesSub: "{{enabled}} enabled · {{pending}} pending", problems: "Problems", silent: "{{n}} not reporting", allReporting: "All reporting", capacity: "of {{total}} · {{pct}}%", slowest: "Slowest {{name}} · {{ms}} ms", noLatency: "Needs Agent 0.1.3" },
     sections: "Sections",
     danger: "Danger zone",
     tab: { summary: "Summary", peers: "Peers", heartbeats: "Heartbeats", certificates: "Certificates" },

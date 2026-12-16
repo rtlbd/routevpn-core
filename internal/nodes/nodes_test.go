@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -907,6 +908,80 @@ func TestHeartbeatStoresEngine(t *testing.T) {
 	}
 	if f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND sealing_public_key IS NULL`, n.ID) != 1 {
 		t.Fatal("sealing key kept without the capability")
+	}
+}
+
+// The node's latency: the Agent reports how long its previous heartbeat
+// took; the Core stores it in milliseconds and shows it with the latest
+// heartbeat and the history. Older Agents report none.
+func TestHeartbeatStoresRoundTrip(t *testing.T) {
+	f := newFixture(t)
+	n := f.node("sg-1")
+	e, _ := f.enrol(n.ID)
+	id := f.identity(e.Cert.Cert)
+	latest := func() *int {
+		t.Helper()
+		got, err := f.svc.AdminGet(f.ctx, f.boss, n.ID)
+		if err != nil || got.Latest == nil {
+			t.Fatalf("AdminGet: %+v %v", got, err)
+		}
+		return got.Latest.RoundTripMs
+	}
+
+	if _, err := f.svc.Heartbeat(f.ctx, id, okBeat()); err != nil {
+		t.Fatal(err)
+	}
+	if rt := latest(); rt != nil {
+		t.Fatalf("round trip without a report: %d", *rt)
+	}
+
+	beat := func(d time.Duration) nodes.HeartbeatInput {
+		in := okBeat()
+		in.RoundTrip = &d
+		return in
+	}
+	if _, err := f.svc.Heartbeat(f.ctx, id, beat(185*time.Millisecond+600*time.Microsecond)); err != nil {
+		t.Fatal(err)
+	}
+	if rt := latest(); rt == nil || *rt != 186 {
+		t.Fatalf("round trip: %v", rt)
+	}
+	// The bounds are accepted.
+	for _, d := range []time.Duration{0, nodes.MaxRoundTrip} {
+		if _, err := f.svc.Heartbeat(f.ctx, id, beat(d)); err != nil {
+			t.Fatalf("%v: %v", d, err)
+		}
+	}
+	if rt := latest(); rt == nil || *rt != 60000 {
+		t.Fatalf("round trip at the bound: %v", rt)
+	}
+
+	// Out of range rejects the whole heartbeat.
+	beats := f.count(`SELECT count(*) FROM vpn_node_heartbeats WHERE node_id = $1`, n.ID)
+	for _, d := range []time.Duration{-time.Millisecond, nodes.MaxRoundTrip + time.Millisecond} {
+		if _, err := f.svc.Heartbeat(f.ctx, id, beat(d)); !errors.Is(err, nodes.ErrInvalidHeartbeat) {
+			t.Fatalf("%v: %v", d, err)
+		}
+	}
+	if f.count(`SELECT count(*) FROM vpn_node_heartbeats WHERE node_id = $1`, n.ID) != beats {
+		t.Fatal("rejected heartbeat was recorded")
+	}
+
+	// The history, newest first.
+	hist, err := f.svc.AdminHeartbeats(f.ctx, f.boss, n.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, h := range hist {
+		if h.RoundTripMs == nil {
+			got = append(got, "-")
+		} else {
+			got = append(got, strconv.Itoa(*h.RoundTripMs))
+		}
+	}
+	if strings.Join(got, " ") != "60000 0 186 -" {
+		t.Fatalf("history: %v", got)
 	}
 }
 

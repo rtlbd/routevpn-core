@@ -6836,7 +6836,7 @@ components:
     NodeHeartbeat:
       type: object
       additionalProperties: false
-      required: [received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_second, tx_bytes_per_second, active_peers, uptime_seconds]
+      required: [received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_second, tx_bytes_per_second, active_peers, uptime_seconds, round_trip_ms]
       properties:
         received_at: { type: string, format: date-time }
         engine_status: { type: string, enum: [ok, degraded, down] }
@@ -6848,6 +6848,17 @@ components:
         tx_bytes_per_second: { type: integer, minimum: 0 }
         active_peers: { type: integer, minimum: 0 }
         uptime_seconds: { type: integer, minimum: 0 }
+        round_trip_ms:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 60000
+          description: |
+            The node's latency: how long the Agent's previous heartbeat call to
+            the Core took, in milliseconds, as the Agent measured it (TLS and
+            the Core's handling included). `null` when the Agent did not report
+            one (an Agent before 0.1.3, its first heartbeat after starting, or
+            after a failed call). Measured from the node to the Core, not from
+            customers.
     Node:
       type: object
       additionalProperties: false

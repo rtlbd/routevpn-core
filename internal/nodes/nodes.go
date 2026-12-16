@@ -227,6 +227,9 @@ type HeartbeatSample struct {
 	TxBytesPerSec    int64
 	ActivePeers      int
 	UptimeSeconds    int64
+	// RoundTripMs is the node's latency: how long the Agent's previous
+	// Heartbeat call took. Nil when the Agent did not report it.
+	RoundTripMs *int
 }
 
 // Certificate is a client certificate issued to a node.
@@ -495,7 +498,7 @@ const nodeColumns = `
 	s.probe_requested_at, s.probe_next_at, s.last_probe_at, s.last_probe_ok, s.last_probe_stage, s.last_probe_error,
 	s.last_probe_ms, s.probe_failures,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
-	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds,
+	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds, h.round_trip_ms,
 	n.tiers,
 	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
 	n.decommissioned_at, n.decommissioned_by, n.decommission_reason`
@@ -516,7 +519,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		engineMsg                         *string
 		cpu                               *float32
 		memUsed, memTotal, rx, tx, uptime *int64
-		peers                             *int32
+		peers, roundTrip                  *int32
 		engKind                           *string
 		engKey, engParams                 []byte
 		engPort                           *int32
@@ -534,7 +537,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
 		&n.Status.Probe.RequestedAt, &n.Status.Probe.NextAt, &probeAt, &probeOK, &probeStage, &probeErr, &probeMs,
 		&n.Status.Probe.Failures,
-		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime,
+		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime, &roundTrip,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
 		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason)
@@ -557,6 +560,10 @@ func scanNode(row pgx.Row) (*Node, error) {
 			ReceivedAt: *receivedAt, EngineStatus: EngineStatus(*engine), EngineMessage: engineMsg,
 			CPUPercent: float64(*cpu), MemoryUsedBytes: *memUsed, MemoryTotalBytes: *memTotal,
 			RxBytesPerSec: *rx, TxBytesPerSec: *tx, ActivePeers: int(*peers), UptimeSeconds: *uptime,
+		}
+		if roundTrip != nil {
+			ms := int(*roundTrip)
+			n.Latest.RoundTripMs = &ms
 		}
 	}
 	if n.Status.Capabilities == nil {
@@ -994,7 +1001,7 @@ func (s *Service) AdminHeartbeats(ctx context.Context, actor *authctx.Principal,
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes,
-		       rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds
+		       rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds, round_trip_ms
 		FROM vpn_node_heartbeats WHERE node_id = $1 ORDER BY received_at DESC, id DESC LIMIT $2`, nodeID, limit)
 	if err != nil {
 		return nil, err
@@ -1005,7 +1012,7 @@ func (s *Service) AdminHeartbeats(ctx context.Context, actor *authctx.Principal,
 		var h HeartbeatSample
 		var cpu float32
 		if err := rows.Scan(&h.ReceivedAt, &h.EngineStatus, &h.EngineMessage, &cpu, &h.MemoryUsedBytes, &h.MemoryTotalBytes,
-			&h.RxBytesPerSec, &h.TxBytesPerSec, &h.ActivePeers, &h.UptimeSeconds); err != nil {
+			&h.RxBytesPerSec, &h.TxBytesPerSec, &h.ActivePeers, &h.UptimeSeconds, &h.RoundTripMs); err != nil {
 			return nil, err
 		}
 		h.CPUPercent = float64(cpu)

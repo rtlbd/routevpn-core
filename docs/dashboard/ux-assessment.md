@@ -140,6 +140,12 @@ contract unless stated, and ships with tests and both translations.
    delete into a "Danger zone" panel at the end of the summary. Desktop
    layouts are unchanged. `DataTable` gained an optional `card` render for
    the phone list.
+8. **Done.** **Node latency.** The node's round trip to the Core, reported by
+   the Agent with each heartbeat (`round_trip_ms`, Agent 0.1.3 and later),
+   shows on the phone card, as a desktop column, as the fleet average with
+   the slowest node in the overview, on the node page and in the heartbeat
+   history. Above 500 ms it is shown in the warning tone; nodes that stopped
+   reporting show none. It measures node to Core, not customer to node.
 
 Steps 1–5 and 7 need no backend change. Validate each with the commands in
 [CLAUDE.md](../../CLAUDE.md#testing-requirements) and with the Playwright
