@@ -89,9 +89,11 @@ All metrics carry the `routevpn_` prefix unless noted.
 | `routevpn_nodegw_requests_total` | counter | method (`RegisterNode`, `RenewCertificate`, `Heartbeat`), code (gRPC code name, e.g. `OK`, `Unauthenticated`) | nodegw |
 | `routevpn_nodegw_request_duration_seconds` | histogram (5 ms – 10 s) | method | nodegw |
 | `routevpn_nodegw_certificate_expiry_timestamp_seconds` | gauge (Unix time) | certificate (`server`, `issuing_ca`, `trust_anchor`) | nodegw (`server` updated on every reload) |
-| `routevpn_node_events_total` | counter | event (`created`, `enrolled`, `enrolment_rejected`, `certificate_renewed`, `certificate_revoked`, `authentication_failed`, `probe_succeeded`, `probe_failed`, `auto_enabled`, `decommissioned`, `idle_clocks_restarted`) | api (`created`, `certificate_revoked`, `decommissioned`), worker (`probe_succeeded`, `probe_failed`, `auto_enabled`), nodegw (the others; `idle_clocks_restarted` counts heartbeats that restarted the idle clocks of a node's peers, [vpn-provisioning.md](vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep)) |
+| `routevpn_node_events_total` | counter | event (`created`, `enrolled`, `enrolment_rejected`, `certificate_renewed`, `certificate_revoked`, `authentication_failed`, `probe_succeeded`, `probe_failed`, `tunnel_failing`, `auto_enabled`, `decommissioned`, `idle_clocks_restarted`) | api (`created`, `certificate_revoked`, `decommissioned`), worker (`probe_succeeded`, `probe_failed`, `tunnel_failing`, `auto_enabled`), nodegw (the others; `idle_clocks_restarted` counts heartbeats that restarted the idle clocks of a node's peers, [vpn-provisioning.md](vpn-provisioning.md#idle-sweep-vpn_idle_peer_sweep)) |
 | `routevpn_node_health_transitions_total` | counter | health (`healthy`, `unhealthy`), reason (`heartbeat_missed`, `engine_degraded`, `engine_down`, empty when healthy) | nodegw (heartbeat-driven), worker (`heartbeat_missed`) |
 | `routevpn_nodes` | gauge | health (`unknown`, `healthy`, `unhealthy`), admin_state (`enabled`, `disabled`, `maintenance`, `draining`) | worker (enrolled nodes that are not decommissioned, refreshed by `node_health_sweep` every 10 s; every combination is published, zeros included) |
+| `routevpn_nodes_tunnel_failing` | gauge | — | worker (enabled nodes whose routine connection probe failed twice in a row, ADR-0039; refreshed by `node_health_sweep`) |
+| `routevpn_nodes_latency_high` | gauge | — | worker (enabled nodes whose heartbeat round trip averaged above 500 ms over 5 minutes; refreshed by `node_health_sweep`) |
 | `go_*`, `process_*` | standard | — | all |
 
 Cardinality rules: `route` is the chi route pattern (`unmatched` for 404s),
@@ -104,7 +106,8 @@ in `routevpn_nodegw_requests_total`.
 Node health runs on two worker periodic tasks
 (`routevpn_periodic_runs_total{task=…}`): `node_health_sweep` (every 10 s)
 marks nodes without a heartbeat for 45 s (3 × the 15 s interval) as
-`unhealthy` and refreshes `routevpn_nodes`; `node_heartbeat_prune` (hourly)
+`unhealthy` and refreshes `routevpn_nodes`, `routevpn_nodes_tunnel_failing` and
+`routevpn_nodes_latency_high`; `node_heartbeat_prune` (hourly)
 deletes heartbeat samples older than 7 days and enrolment tokens that
 expired more than 7 days ago. A node recovers after 3 consecutive good
 heartbeats.
@@ -192,7 +195,10 @@ Baseline rules are in `configs/prometheus/alerts.yml` (validated with
 queue backlog above 10 minutes, lease expiries, DB pool above 90%; and for
 the nodes (Phase 4): an enabled node unhealthy for 2 minutes
 (`RouteVPNNodeUnhealthy`), an enabled node with no heartbeat since enrolment
-for 5 minutes (`RouteVPNNodeNeverReported`), a gateway certificate expiring within 14 days
+for 5 minutes (`RouteVPNNodeNeverReported`), an enabled node failing the routine
+connection probe twice in a row (`RouteVPNNodeTunnelFailing`, ADR-0039), an
+enabled node with a round trip above 500 ms for 15 minutes
+(`RouteVPNNodeLatencyHigh`, info), a gateway certificate expiring within 14 days
 (`RouteVPNNodeGatewayCertificateExpiring`), more than 5 rejected node
 certificates in 15 minutes (`RouteVPNNodeAuthenticationFailures`) and more
 than 3 rejected enrolments in 15 minutes (`RouteVPNNodeEnrolmentRejected`). Phase 7 adds a broken audit

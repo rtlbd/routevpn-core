@@ -81,6 +81,27 @@ export function NodeLoad({ n }: { n: Schemas["Node"] }) {
   );
 }
 
+/** "Tunnel failing": the routine connection probe keeps failing (ADR-0039). */
+export function TunnelFailing() {
+  const { t } = useTranslation();
+  return (
+    <span title={t("nodes.tunnelFailingHint")}>
+      <Badge tone="danger">{t("nodes.tunnelFailing")}</Badge>
+    </span>
+  );
+}
+
+/** The node's health, and "tunnel failing" next to it when its probes fail. */
+function NodeHealth({ n }: { n: Schemas["Node"] }) {
+  if (n.enrolment_status === "pending") return <Status value="pending" />;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <Status value={n.health} />
+      {n.probe.failing && <TunnelFailing />}
+    </span>
+  );
+}
+
 /** A node as a phone card: name and health, where and when last seen, load and state. */
 function NodeCard({ n }: { n: Schemas["Node"] }) {
   const { t } = useTranslation();
@@ -88,7 +109,7 @@ function NodeCard({ n }: { n: Schemas["Node"] }) {
     <span className="flex flex-col gap-1.5">
       <span className="flex items-center justify-between gap-3">
         <span className="min-w-0 truncate font-medium">{n.name}</span>
-        {n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />}
+        <NodeHealth n={n} />
       </span>
       <span className="truncate text-[13px] text-muted">
         {n.city} · <span className="font-mono">{n.region_code}</span> · {n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")}
@@ -118,7 +139,9 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
   const enrolled = live.filter((n) => n.enrolment_status === "enrolled");
   const enabled = enrolled.filter((n) => n.admin_state === "enabled").length;
   const pending = live.length - enrolled.length;
-  const unhealthy = enrolled.filter((n) => n.health === "unhealthy").length;
+  const failing = enrolled.filter((n) => n.probe.failing).length;
+  // A node counts once, whether unhealthy, failing its connection tests or both.
+  const problems = enrolled.filter((n) => n.health === "unhealthy" || n.probe.failing).length;
   const silent = enrolled.filter((n) => n.health_reason === "heartbeat_missed").length;
   const reporting = enrolled.filter((n) => n.latest_heartbeat && n.health_reason !== "heartbeat_missed" && n.health !== "unknown");
   const sum = (f: (hb: Schemas["NodeHeartbeat"]) => number) => reporting.reduce((a, n) => a + (n.latest_heartbeat ? f(n.latest_heartbeat) : 0), 0);
@@ -133,9 +156,12 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
       <Stat label={t("nodes.overview.nodes")} value={num(live.length)} sub={t("nodes.overview.nodesSub", { enabled: num(enabled), pending: num(pending) })} />
       <Stat
         label={t("nodes.overview.problems")}
-        value={num(unhealthy)}
-        tone={unhealthy ? "danger" : undefined}
-        sub={silent ? t("nodes.overview.silent", { n: num(silent) }) : t("nodes.overview.allReporting")}
+        value={num(problems)}
+        tone={problems ? "danger" : undefined}
+        sub={
+          [failing && t("nodes.overview.failing", { n: num(failing) }), silent && t("nodes.overview.silent", { n: num(silent) })].filter(Boolean).join(" · ") ||
+          t("nodes.overview.allReporting")
+        }
       />
       <Stat label={t("nodes.peers")} value={num(peers)} sub={t("nodes.overview.capacity", { total: num(capacity), pct: num(pct) })} />
       <Stat
@@ -244,7 +270,7 @@ export default function Nodes() {
                 </span>
               ),
             },
-            { key: "h", header: t("nodes.health"), sort: (n) => (n.enrolment_status === "pending" ? "pending" : n.health), cell: (n) => (n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />) },
+            { key: "h", header: t("nodes.health"), sort: (n) => (n.enrolment_status === "pending" ? "pending" : n.health), cell: (n) => <NodeHealth n={n} /> },
             {
               key: "s",
               header: t("nodes.state"),

@@ -343,7 +343,12 @@ func (s *server) handleMessage(ctx context.Context, nodeID uuid.UUID, msg *agent
 				}
 				hs = append(hs, sessions.Handshake{PeerID: id, At: h.GetLatestHandshake().AsTime()})
 			}
-			_, err := s.hub.sessions.Observe(ctx, nodeID, hs)
+			probes, err := s.probePeers(ctx, nodeID, len(hs))
+			if err != nil {
+				return err
+			}
+			hs = slices.DeleteFunc(hs, func(h sessions.Handshake) bool { return probes[h.PeerID] })
+			_, err = s.hub.sessions.Observe(ctx, nodeID, hs)
 			return err
 		case *agentv1.Event_PeerUsage:
 			s.metrics.streamMessages.WithLabelValues("peer_usage").Inc()
@@ -360,7 +365,12 @@ func (s *server) handleMessage(ctx context.Context, nodeID uuid.UUID, msg *agent
 				samples = append(samples, usage.Sample{PeerID: id, RxBytes: u.GetRxBytes(), TxBytes: u.GetTxBytes(),
 					Epoch: u.GetEpoch(), Sequence: u.GetSequence()})
 			}
-			_, err := s.hub.usage.Record(ctx, nodeID, samples)
+			probes, err := s.probePeers(ctx, nodeID, len(samples))
+			if err != nil {
+				return err
+			}
+			samples = slices.DeleteFunc(samples, func(u usage.Sample) bool { return probes[u.PeerID] })
+			_, err = s.hub.usage.Record(ctx, nodeID, samples)
 			return err
 		case *agentv1.Event_EngineRestarted:
 			s.metrics.streamMessages.WithLabelValues("engine_restarted").Inc()
@@ -420,3 +430,14 @@ type authedStream struct {
 }
 
 func (a *authedStream) Context() context.Context { return a.ctx }
+
+// probePeers returns the IDs of the node's permanent probe peers (ADR-0039)
+// when a report holds any samples. Their handshakes and usage are the
+// worker's probe, not a customer's: left in, they would count as foreign
+// peers (and the usage alert would fire for every node).
+func (s *server) probePeers(ctx context.Context, nodeID uuid.UUID, samples int) (map[uuid.UUID]bool, error) {
+	if samples == 0 {
+		return nil, nil
+	}
+	return provisioning.ProbePeerIDs(ctx, s.hub.pool, nodeID)
+}

@@ -47,7 +47,14 @@ type NodeProbeConfig struct {
 	TrafficTimeout   time.Duration
 	// Interval is how often the worker looks for nodes to probe.
 	Interval time.Duration
+	// Every is how often each enabled, healthy node is probed
+	// (NODE_PROBE_EVERY); 0 turns the routine probe off.
+	Every time.Duration
 }
+
+// MinProbeEvery is the shortest NODE_PROBE_EVERY other than 0: every probe
+// adds and removes a peer on the node.
+const MinProbeEvery = 5 * time.Minute
 
 // publicURL reads PUBLIC_URL: an absolute http(s) base URL without a query
 // or fragment, https in production. The trailing slash is dropped.
@@ -110,6 +117,11 @@ func loadNodeProbe(l *loader, c *Config) {
 		HandshakeTimeout: l.duration("NODE_PROBE_HANDSHAKE_TIMEOUT", 30*time.Second, 2*time.Second, 5*time.Minute),
 		TrafficTimeout:   l.duration("NODE_PROBE_TRAFFIC_TIMEOUT", 45*time.Second, time.Second, 5*time.Minute),
 		Interval:         l.duration("NODE_PROBE_INTERVAL", 15*time.Second, time.Second, time.Hour),
+		Every:            l.duration("NODE_PROBE_EVERY", 30*time.Minute, 0, 24*time.Hour),
+	}
+	if p.Every != 0 && p.Every < MinProbeEvery {
+		l.errorf("NODE_PROBE_EVERY: %s is shorter than %s (0 turns the routine probe off)", p.Every, MinProbeEvery)
+		p.Every = 30 * time.Minute
 	}
 	if p.URL == "" {
 		if base := publicURL(l, c.Env); base != "" {

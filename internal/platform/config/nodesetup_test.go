@@ -76,7 +76,7 @@ func TestNodeProbeSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p := c.NodeProbe; p.URL != "" || p.HandshakeTimeout != 30*time.Second || p.TrafficTimeout != 45*time.Second ||
-		p.Interval != 15*time.Second {
+		p.Interval != 15*time.Second || p.Every != 30*time.Minute {
 		t.Fatalf("defaults: %+v", p)
 	}
 	env := baseEnv()
@@ -95,11 +95,20 @@ func TestNodeProbeSettings(t *testing.T) {
 	if c.NodeProbe.URL != "http://probe.example.com/" || c.NodeProbe.HandshakeTimeout != 10*time.Second {
 		t.Fatalf("custom: %+v", c.NodeProbe)
 	}
+	for v, want := range map[string]time.Duration{"0": 0, "0s": 0, "5m": 5 * time.Minute, "2h": 2 * time.Hour} {
+		env["NODE_PROBE_EVERY"] = v
+		if c, err = Load(testSource(t, env, nil), ComponentWorker); err != nil || c.NodeProbe.Every != want {
+			t.Fatalf("NODE_PROBE_EVERY=%s: %v %v", v, c.NodeProbe.Every, err)
+		}
+	}
+	delete(env, "NODE_PROBE_EVERY")
 	for name, kv := range map[string][2]string{
 		"probe url relative":     {"NODE_PROBE_URL", "/healthz"},
 		"probe url credentials":  {"NODE_PROBE_URL", "https://a:b@x.example.com/"},
 		"handshake timeout tiny": {"NODE_PROBE_HANDSHAKE_TIMEOUT", "1s"},
 		"interval zero":          {"NODE_PROBE_INTERVAL", "0s"},
+		"every too short":        {"NODE_PROBE_EVERY", "1m"},
+		"every too long":         {"NODE_PROBE_EVERY", "25h"},
 	} {
 		env := baseEnv()
 		env[kv[0]] = kv[1]

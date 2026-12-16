@@ -87,8 +87,27 @@ func (s *Service) refreshFleet(ctx context.Context) error {
 			s.fleet.WithLabelValues(string(h), string(st)).Set(counts[[2]string{string(h), string(st)}])
 		}
 	}
+	var failing, slow int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+		  count(*) FILTER (WHERE s.last_probe_ok = false AND s.probe_failures >= $1),
+		  count(*) FILTER (WHERE s.health = 'healthy' AND (
+		    SELECT avg(h.round_trip_ms) FROM vpn_node_heartbeats h
+		    WHERE h.node_id = n.id AND h.received_at > now() - interval '5 minutes') > $2)
+		FROM vpn_nodes n JOIN vpn_node_status s ON s.node_id = n.id
+		WHERE n.enrolment_status = 'enrolled' AND n.decommissioned_at IS NULL AND n.admin_state = 'enabled'`,
+		ProbeFailingAfter, HighLatency.Milliseconds()).Scan(&failing, &slow); err != nil {
+		return err
+	}
+	s.tunnelFailing.Set(float64(failing))
+	s.latencyHigh.Set(float64(slow))
 	return nil
 }
+
+// HighLatency is the heartbeat round trip above which a node's latency
+// counts as high (routevpn_nodes_latency_high; the dashboard uses the same
+// threshold).
+const HighLatency = 500 * time.Millisecond
 
 // SweepTask runs Sweep in the worker. The interval keeps detection within
 // HeartbeatTimeout plus 10 seconds.

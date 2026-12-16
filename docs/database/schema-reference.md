@@ -2285,3 +2285,44 @@ File: `migrations/00038_node_heartbeat_round_trip.sql`. Protocol:
 The application (`internal/nodes`) validates the value first. No new
 grant. **Down** drops the constraint and the column (the stored
 latencies are lost).
+
+## 00039_probe_peers
+
+File: `migrations/00039_probe_peers.sql`. Decision:
+[ADR-0039](../architecture/architecture-decisions/0039-permanent-probe-peer.md);
+behaviour: [nodes.md](../modules/nodes.md#the-probe-peer-adr-0039).
+
+### `vpn_probe_peers`
+
+The connection probe's own peer on each node, which stays there. One row
+per node and engine (only `default` is probed); rows go with the node
+(`ON DELETE CASCADE`). A row whose addresses no longer match the pools'
+probe addresses is left out of the node's desired peers (so the Agent
+removes it) and replaced by the next probe. Not a `vpn_peers` row: it
+holds no capacity and opens no session.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | | PK; the `peer_id` the Agent knows the peer by; additional data of the sealed key |
+| `node_id` | uuid | no | | FK `vpn_nodes` `ON DELETE CASCADE` |
+| `engine_id` | text | no | | |
+| `public_key` | bytea | no | | The peer's X25519 public key (32 bytes) |
+| `private_key_sealed` | bytea | no | | Its private key: nonce (12) ‖ AES-256-GCM ciphertext (32) ‖ tag (16), under HKDF-SHA-256(`AUTH_TOTP_ENCRYPTION_KEY`, `routevpn probe peer private keys v1`). Only the worker opens it; never stored in clear or logged; re-sealed by `admin rotate-totp-key`. |
+| `address` | inet | no | | The IPv4 pool's probe address (`/32`) when the row was made |
+| `address_v6` | inet | yes | | The IPv6 pool's probe address (`/128`), NULL without an IPv6 pool |
+| `created_at` | timestamptz | no | `now()` | |
+| `installed_at` | timestamptz | yes | | When the Agent first confirmed the peer (probe or reconciliation); only nodes with an installed probe peer are probed routinely |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_probe_peers_node_engine_uq` | UNIQUE (`node_id`, `engine_id`) |
+| `vpn_probe_peers_engine_id_valid` | `^[a-z0-9][a-z0-9_-]{0,31}$` |
+| `vpn_probe_peers_public_key_length` | exactly 32 bytes |
+| `vpn_probe_peers_sealed_length` | exactly 60 bytes |
+| `vpn_probe_peers_address_v4` | IPv4 `/32` |
+| `vpn_probe_peers_address_v6` | NULL or IPv6 `/128` |
+
+`routevpn_app` gets its privileges from the default privileges of 00020
+(the worker inserts, updates and deletes rows; the node gateway reads
+the ids). **Down** drops the table: nothing is lost that a probe cannot
+make again, at the cost of one session reset per node on 3x-ui.

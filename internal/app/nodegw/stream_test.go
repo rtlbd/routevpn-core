@@ -131,7 +131,14 @@ func TestConnectStreamCommandsAndEvents(t *testing.T) {
 	}
 
 	// Handshake telemetry opens a session; engine restarts queue a reconcile.
+	// The permanent probe peer's (ADR-0039) handshakes and usage are left
+	// out: they are no customer's and no foreign peer's.
 	peerID := h.peerOn(nodeID)
+	probeID := uuid.New()
+	if _, err := h.pool.Exec(h.ctx, `INSERT INTO vpn_probe_peers (id, node_id, engine_id, public_key, private_key_sealed, address)
+		VALUES ($1, $2, 'default', $3, $4, '10.90.0.254/32')`, probeID, nodeID, make([]byte, 32), make([]byte, 60)); err != nil {
+		t.Fatal(err)
+	}
 	send := func(ev *agentv1.Event) {
 		t.Helper()
 		if err := stream.Send(&agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: ev}}); err != nil {
@@ -141,11 +148,13 @@ func TestConnectStreamCommandsAndEvents(t *testing.T) {
 	send(&agentv1.Event{Event: &agentv1.Event_PeerHandshakes{PeerHandshakes: &agentv1.PeerHandshakes{Handshakes: []*agentv1.PeerHandshake{
 		{PeerId: peerID.String(), LatestHandshake: timestamppb.Now(), RxBytes: 10, TxBytes: 20, CounterEpoch: "e1"},
 		{PeerId: "not-a-uuid", LatestHandshake: timestamppb.Now()},
+		{PeerId: probeID.String(), LatestHandshake: timestamppb.Now(), RxBytes: 1, TxBytes: 1, CounterEpoch: "e1"},
 	}}}})
 	send(&agentv1.Event{Event: &agentv1.Event_EngineRestarted{EngineRestarted: &agentv1.EngineRestarted{CounterEpoch: "e2"}}})
 	send(&agentv1.Event{Event: &agentv1.Event_PeerUsage{PeerUsage: &agentv1.PeerUsage{Samples: []*agentv1.PeerUsageSample{
 		{PeerId: peerID.String(), RxBytes: 1000, TxBytes: 2000, Epoch: 1, Sequence: 1, ObservedAt: timestamppb.Now()},
 		{PeerId: "not-a-uuid", RxBytes: 5},
+		{PeerId: probeID.String(), RxBytes: 7, TxBytes: 7, Epoch: 1, Sequence: 1, ObservedAt: timestamppb.Now()},
 	}}}})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -160,6 +169,11 @@ func TestConnectStreamCommandsAndEvents(t *testing.T) {
 			t.Fatalf("events not applied: sessions=%d reconcile jobs=%d usage=%d", len(open), jobs, usageBytes)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	foreign := map[string]string{"reason": "foreign_peer"}
+	if n := counterValue(t, h.reg, "routevpn_vpn_handshakes_ignored_total", foreign) +
+		counterValue(t, h.reg, "routevpn_usage_samples_ignored_total", foreign); n != 0 {
+		t.Fatalf("the probe peer's telemetry counted as a foreign peer's: %v", n)
 	}
 
 	// A second stream from the same node replaces the first.

@@ -35,7 +35,9 @@ var params = []nodes.EngineParam{
 
 // fakeNode is a node: a userspace AmneziaWG device listening on loopback,
 // an HTTP server inside its tunnel, and an Agent that adds and removes the
-// device's peers on command.
+// device's peers on command. Like the real Agent, it changes nothing for a
+// peer it holds already; changes counts what it changed (each change of a
+// real 3x-ui inbound resets its sessions, ADR-0028).
 type fakeNode struct {
 	t        *testing.T
 	dev      *device.Device
@@ -43,6 +45,8 @@ type fakeNode struct {
 	pub      []byte
 	refuse   bool
 	mu       sync.Mutex
+	peers    map[string]bool
+	changes  int
 	ensured  []string
 	revoked  []string
 	failNext error
@@ -114,7 +118,7 @@ func newFakeNodeServing(t *testing.T, serverParams []nodes.EngineParam, serveAft
 		})
 		t.Cleanup(func() { timer.Stop() })
 	}
-	return &fakeNode{t: t, dev: dev, port: port, pub: key.PublicKey().Bytes()}
+	return &fakeNode{t: t, dev: dev, port: port, pub: key.PublicKey().Bytes(), peers: map[string]bool{}}
 }
 
 func (n *fakeNode) Execute(_ context.Context, _ uuid.UUID, _ string, msg *agentv1.ConnectResponse) (*agentv1.CommandResult, error) {
@@ -132,6 +136,9 @@ func (n *fakeNode) Execute(_ context.Context, _ uuid.UUID, _ string, msg *agentv
 		if n.refuse {
 			return &agentv1.CommandResult{Status: agentv1.CommandStatus_COMMAND_STATUS_FAILED_PRECONDITION, Message: "the panel is not safe"}, nil
 		}
+		if n.peers[p.GetPeerId()] {
+			break
+		}
 		cfg := fmt.Sprintf("public_key=%s\n", hex.EncodeToString(p.GetPublicKey()))
 		for _, a := range p.GetAllowedIps() {
 			cfg += "allowed_ip=" + a + "\n"
@@ -139,10 +146,16 @@ func (n *fakeNode) Execute(_ context.Context, _ uuid.UUID, _ string, msg *agentv
 		if err := n.dev.IpcSet(cfg); err != nil {
 			n.t.Errorf("node: add peer: %v", err)
 		}
+		n.peers[p.GetPeerId()] = true
+		n.changes++
 	case *agentv1.ConnectResponse_RevokePeer:
 		n.revoked = append(n.revoked, c.RevokePeer.GetPeerId())
 		if err := n.dev.IpcSet("replace_peers=true\n"); err != nil {
 			n.t.Errorf("node: remove peers: %v", err)
+		}
+		if n.peers[c.RevokePeer.GetPeerId()] {
+			delete(n.peers, c.RevokePeer.GetPeerId())
+			n.changes++
 		}
 	}
 	return ok, nil
@@ -150,11 +163,17 @@ func (n *fakeNode) Execute(_ context.Context, _ uuid.UUID, _ string, msg *agentv
 
 func (n *fakeNode) target() Target { return n.targetWith(params) }
 
-// targetWith is the node as the Core knows it, with the given parameters.
+// targetWith is the node as the Core knows it, with the given parameters,
+// and a new probe peer.
 func (n *fakeNode) targetWith(ps []nodes.EngineParam) Target {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		n.t.Fatal(err)
+	}
 	return Target{NodeID: uuid.New(), Host: "127.0.0.1", Port: n.port, Address: netip.MustParseAddr("10.64.255.254"),
 		Engine: &nodes.Engine{ID: nodes.DefaultEngineID, Kind: nodes.EngineAmneziaWG, ServerPublicKey: n.pub,
-			ListenPort: n.port, IPv4Subnet: netip.MustParsePrefix("10.64.0.0/16"), Params: ps}}
+			ListenPort: n.port, IPv4Subnet: netip.MustParsePrefix("10.64.0.0/16"), Params: ps},
+		Peer: Peer{ID: uuid.New(), Key: key}}
 }
 
 // params31 is an AmneziaWG 3.1 set shaped like the one 3x-ui v3.12.0
@@ -183,12 +202,19 @@ func params31(t *testing.T) []nodes.EngineParam {
 func TestProbeConnectsThroughARealTunnel(t *testing.T) {
 	n := newFakeNode(t, params)
 	p := &Prober{Commands: n, URL: "http://10.64.0.1/check", HandshakeTimeout: 15 * time.Second, TrafficTimeout: 10 * time.Second}
-	res := p.Run(t.Context(), n.target())
-	if !res.OK || res.Stage != StageDone || res.HTTPStatus != http.StatusNoContent || res.Error != "" {
+	target := n.target()
+	res := p.Run(t.Context(), target)
+	if !res.OK || res.Stage != StageDone || res.HTTPStatus != http.StatusNoContent || res.Error != "" || !res.PeerApplied {
 		t.Fatalf("probe: %+v", res)
 	}
-	if len(n.ensured) != 1 || len(n.revoked) != 1 || n.ensured[0] != n.revoked[0] {
-		t.Fatalf("the probe peer was not added and removed once: ensured %v revoked %v", n.ensured, n.revoked)
+	// The peer stays (ADR-0039): the next probe finds it and changes
+	// nothing on the node, so it resets no customer's session.
+	res = p.Run(t.Context(), target)
+	if !res.OK || res.Stage != StageDone || !res.PeerApplied {
+		t.Fatalf("second probe: %+v", res)
+	}
+	if len(n.ensured) != 2 || len(n.revoked) != 0 || n.changes != 1 || !n.peers[target.Peer.ID.String()] {
+		t.Fatalf("the probe peer was not added once and kept: ensured %v revoked %v changes %d", n.ensured, n.revoked, n.changes)
 	}
 }
 
@@ -233,8 +259,8 @@ func TestProbeFailsOnMismatchedObfuscation(t *testing.T) {
 	if res.OK || res.Stage != StageHandshake || !strings.Contains(res.Error, "no handshake") {
 		t.Fatalf("probe: %+v", res)
 	}
-	if len(n.revoked) != 1 {
-		t.Fatalf("the probe peer was not removed after the failure: %v", n.revoked)
+	if len(n.revoked) != 0 || len(n.peers) != 1 {
+		t.Fatalf("the probe peer was not kept after the failure: revoked %v", n.revoked)
 	}
 }
 
@@ -243,11 +269,11 @@ func TestProbeReportsAgentFailures(t *testing.T) {
 	n.refuse = true
 	p := &Prober{Commands: n, URL: "http://10.64.0.1/"}
 	res := p.Run(t.Context(), n.target())
-	if res.OK || res.Stage != StageAddPeer || !strings.Contains(res.Error, "(failed_precondition): the panel is not safe") {
+	if res.OK || res.Stage != StageAddPeer || !strings.Contains(res.Error, "(failed_precondition): the panel is not safe") || res.PeerApplied {
 		t.Fatalf("refused: %+v", res)
 	}
-	if len(n.revoked) != 1 {
-		t.Fatalf("not cleaned up after a refusal: %v", n.revoked)
+	if len(n.revoked) != 0 {
+		t.Fatalf("a refused probe peer was removed: %v", n.revoked)
 	}
 
 	n.refuse = false
@@ -263,6 +289,7 @@ func TestProbePreparationChecks(t *testing.T) {
 	p := &Prober{Commands: n, URL: "http://10.64.0.1/"}
 	for name, mutate := range map[string]func(*Target, *Prober){
 		"no engine":         func(t *Target, _ *Prober) { t.Engine = nil },
+		"no peer":           func(t *Target, _ *Prober) { t.Peer = Peer{} },
 		"address outside":   func(t *Target, _ *Prober) { t.Address = netip.MustParseAddr("10.65.0.9") },
 		"bad url":           func(_ *Target, p *Prober) { p.URL = "ftp://x" },
 		"unresolvable host": func(t *Target, _ *Prober) { t.Host = "node.invalid" },
@@ -334,7 +361,7 @@ func TestProbeTrafficTimesOut(t *testing.T) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if len(n.revoked) != 1 {
-		t.Fatalf("the probe peer was not removed: %v", n.revoked)
+	if len(n.revoked) != 0 || len(n.peers) != 1 {
+		t.Fatalf("the probe peer was not kept: revoked %v", n.revoked)
 	}
 }

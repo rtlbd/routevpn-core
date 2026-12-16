@@ -1810,9 +1810,10 @@ export interface paths {
          * Test a real connection through a node
          * @description Permission: `nodes:write`. Asks the worker to run the connection probe on
          *     an enrolled node within seconds; the result appears in the node's `probe`.
-         *     Adding and removing the probe's peer resets the sessions of every client on
-         *     the node's inbound for about 15 s each time (ADR-0028), so prefer nodes
-         *     without customers. No request body.
+         *     The probe's peer stays on the node (ADR-0039). Adding it, on the node's first
+         *     probe (`probe.peer_installed` false), resets the sessions of every client on
+         *     the node's inbound for about 15 s once (ADR-0028); later probes change nothing
+         *     on the node. No request body.
          */
         post: operations["adminProbeNode"];
         delete?: never;
@@ -4872,9 +4873,14 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description The connection probe (ADR-0030): the Core adds a temporary peer to the node,
-         *     connects to the node's public endpoint with a real AmneziaWG tunnel, sends
-         *     an HTTP request through it, and removes the peer.
+         * @description The connection probe (ADR-0030): the Core connects to the node's public
+         *     endpoint with a real AmneziaWG tunnel and sends an HTTP request through
+         *     it. The probe uses its own peer, which stays on the node (ADR-0039):
+         *     the first probe of a node adds it, which interrupts the sessions on
+         *     the node's inbound for about 15 s once; later probes change nothing on
+         *     the node. It runs when an operator asks, before a node set up with
+         *     auto-enable is enabled, and on enabled, healthy nodes that hold the
+         *     probe peer every `NODE_PROBE_EVERY` (the routine probe).
          */
         NodeProbe: {
             /**
@@ -4884,11 +4890,28 @@ export interface components {
             requested_at: string | null;
             /**
              * Format: date-time
-             * @description When a node waiting to be enabled is probed again after a failure.
+             * @description When a failed probe is repeated (a node waiting to be enabled, or an enabled node's routine probe).
              */
             next_at: string | null;
             consecutive_failures: number;
             last: components["schemas"]["NodeProbeResult"] | null;
+            /**
+             * @description The node is enabled and its last two or more probes failed in a
+             *     row: customers probably cannot connect although its Agent reports.
+             *     The node is not disabled for it; operators are alerted
+             *     (`RouteVPNNodeTunnelFailing`). The worker probes enabled, healthy
+             *     nodes that hold the probe peer every `NODE_PROBE_EVERY` (30 minutes
+             *     by default) and repeats a failed probe sooner.
+             */
+            failing: boolean;
+            /**
+             * @description The node holds the probe's permanent peer for its current address
+             *     pools, so a probe changes nothing on it and the routine probe
+             *     covers it. False until the node's first probe (or after its pool
+             *     changed): that probe adds the peer, which interrupts the sessions
+             *     on the node's inbound for about 15 s once.
+             */
+            peer_installed: boolean;
         };
         NodeProbeResult: {
             /** Format: date-time */

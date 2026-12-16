@@ -204,6 +204,18 @@ type ProbeStatus struct {
 	Last *ProbeResult
 	// Failures counts consecutive failed probes.
 	Failures int
+	// PeerInstalled: the node holds the probe's permanent peer for its
+	// current pools (ADR-0039), so a probe changes nothing on it and the
+	// routine probe covers it.
+	PeerInstalled bool
+}
+
+// TunnelFailing reports whether the node is enabled and its last
+// ProbeFailingAfter (or more) probes failed: customers probably cannot
+// connect although its Agent reports.
+func (n *Node) TunnelFailing() bool {
+	p := n.Status.Probe
+	return n.AdminState == StateEnabled && n.DecommissionedAt == nil && p.Last != nil && !p.Last.OK && p.Failures >= ProbeFailingAfter
 }
 
 // ProbeResult is one completed probe.
@@ -271,6 +283,8 @@ type Service struct {
 	events     *prometheus.CounterVec
 	transition *prometheus.CounterVec
 	fleet      *prometheus.GaugeVec
+	// tunnelFailing and latencyHigh count enabled nodes (refreshFleet).
+	tunnelFailing, latencyHigh prometheus.Gauge
 }
 
 // NewService returns a node service.
@@ -300,7 +314,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, tunnel_failing, auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",
@@ -310,8 +324,16 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 		Namespace: "routevpn", Name: "nodes",
 		Help: "Enrolled nodes by health and administrative state (refreshed by the worker's health sweep).",
 	}, []string{"health", "admin_state"})
+	s.tunnelFailing = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes_tunnel_failing",
+		Help: "Enabled nodes whose last connection probes failed (ProbeFailingAfter or more in a row; refreshed by the worker's health sweep).",
+	})
+	s.latencyHigh = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes_latency_high",
+		Help: "Enabled, reporting nodes whose average heartbeat round trip over the last 5 minutes exceeds 500 ms (refreshed by the worker's health sweep).",
+	})
 	if o.Registerer != nil {
-		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet} {
+		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet, s.tunnelFailing, s.latencyHigh} {
 			if err := o.Registerer.Register(c); err != nil {
 				return nil, err
 			}
@@ -496,7 +518,7 @@ const nodeColumns = `
 	s.health, s.health_reason, s.health_changed_at, s.consecutive_ok, s.last_heartbeat_at,
 	s.agent_version, s.capabilities,
 	s.probe_requested_at, s.probe_next_at, s.last_probe_at, s.last_probe_ok, s.last_probe_stage, s.last_probe_error,
-	s.last_probe_ms, s.probe_failures,
+	s.last_probe_ms, s.probe_failures, ` + probePeerInstalled + `,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds, h.round_trip_ms,
 	n.tiers,
@@ -536,7 +558,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Status.Health, &n.Status.HealthReason, &n.Status.HealthChangedAt, &n.Status.ConsecutiveOK,
 		&n.Status.LastHeartbeatAt, &n.Status.AgentVersion, &n.Status.Capabilities,
 		&n.Status.Probe.RequestedAt, &n.Status.Probe.NextAt, &probeAt, &probeOK, &probeStage, &probeErr, &probeMs,
-		&n.Status.Probe.Failures,
+		&n.Status.Probe.Failures, &n.Status.Probe.PeerInstalled,
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime, &roundTrip,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,

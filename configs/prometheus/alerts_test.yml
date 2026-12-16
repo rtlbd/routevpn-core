@@ -349,3 +349,38 @@ tests:
       - eval_time: 25m
         alertname: RouteVPNAlertNotificationsFailing
         exp_alerts: []
+
+  # A node's tunnel fails the routine probe: alert at once (the failing
+  # state already needs two failed probes in a row); one series per worker.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_nodes_tunnel_failing{instance="worker-1"}'
+        values: '0 0 1x8'
+      - series: 'routevpn_nodes_tunnel_failing{instance="worker-2"}'
+        values: '0 0 1x8'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RouteVPNNodeTunnelFailing
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RouteVPNNodeTunnelFailing
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "1 enabled VPN node(s) fail the connection probe although their Agent reports; see the node page"
+
+  # High latency fires only after 15 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_nodes_latency_high{instance="worker-1"}'
+        values: '2x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RouteVPNNodeLatencyHigh
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RouteVPNNodeLatencyHigh
+        exp_alerts:
+          - exp_labels: { severity: info }
+            exp_annotations:
+              summary: "2 enabled VPN node(s) have a round trip to the Core above 500 ms"

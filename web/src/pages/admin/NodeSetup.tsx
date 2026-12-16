@@ -252,8 +252,16 @@ export function ProbeDetails({ node }: { node: Schemas["Node"] }) {
           : t("nodeSetup.lastFailed", { when: relative(last.at), stage: t(`nodeSetup.stage.${last.stage}`) })}
       </p>
       {last && !last.ok && last.error && <p className="mt-1 font-mono text-[12.5px] break-words text-danger">{last.error}</p>}
+      {node.probe.failing && (
+        <p role="alert" className="mt-2 rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+          <span className="font-medium">{t("nodes.tunnelFailing")}.</span> {t("nodeSetup.failing", { count: node.probe.consecutive_failures })}
+        </p>
+      )}
+      {node.admin_state === "enabled" && !node.decommissioned_at && (
+        <p className="mt-1 text-[12.5px] text-muted">{node.probe.peer_installed ? t("nodeSetup.routine") : t("nodeSetup.routineOff")}</p>
+      )}
       <Dialog open={confirm} onOpenChange={setConfirm} title={t("nodeSetup.testTitle", { name: node.name })}>
-        <p className="text-sm text-ink-2">{t("nodeSetup.testBody")}</p>
+        <p className="text-sm text-ink-2">{node.probe.peer_installed ? t("nodeSetup.testBody") : t("nodeSetup.testBodyFirst")}</p>
         <ErrorNote error={m.error} reason />
         <DialogActions>
           <Button onClick={() => setConfirm(false)}>{t("common.cancel")}</Button>

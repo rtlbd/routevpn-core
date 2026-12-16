@@ -14,7 +14,7 @@ function node(over: Partial<Node> = {}): Node {
     admin_state: "disabled",
     auto_enable: true,
     engine: null,
-    probe: { requested_at: null, next_at: null, consecutive_failures: 0, last: null },
+    probe: { requested_at: null, next_at: null, consecutive_failures: 0, last: null, failing: false, peer_installed: false },
     ...over,
   } as Node;
 }
@@ -48,18 +48,18 @@ describe("setupProgress", () => {
 
   it("reports a failed probe", () => {
     const last = probe(false);
-    const p = setupProgress(node({ enrolment_status: "enrolled", health: "healthy", engine, probe: { requested_at: null, next_at: null, consecutive_failures: 1, last } }));
+    const p = setupProgress(node({ enrolment_status: "enrolled", health: "healthy", engine, probe: { requested_at: null, next_at: null, consecutive_failures: 1, last, failing: false, peer_installed: false } }));
     expect(p.steps.probe).toBe("failed");
     expect(p.failure).toEqual(last);
   });
 
   it("waits for staff after a probe without auto-enable", () => {
-    const p = setupProgress(node({ enrolment_status: "enrolled", health: "healthy", engine, auto_enable: false, probe: { requested_at: null, next_at: null, consecutive_failures: 0, last: probe(true) } }));
+    const p = setupProgress(node({ enrolment_status: "enrolled", health: "healthy", engine, auto_enable: false, probe: { requested_at: null, next_at: null, consecutive_failures: 0, last: probe(true), failing: false, peer_installed: false } }));
     expect(p.steps).toEqual({ install: "done", connect: "done", probe: "done", enable: "active" });
   });
 
   it("is complete once enabled, whatever happened before", () => {
-    const p = setupProgress(node({ enrolment_status: "enrolled", health: "healthy", engine, admin_state: "enabled", auto_enable: false, probe: { requested_at: null, next_at: null, consecutive_failures: 0, last: probe(false) } }));
+    const p = setupProgress(node({ enrolment_status: "enrolled", health: "healthy", engine, admin_state: "enabled", auto_enable: false, probe: { requested_at: null, next_at: null, consecutive_failures: 0, last: probe(false), failing: false, peer_installed: false } }));
     expect(p.complete).toBe(true);
     expect(p.failure).toBeUndefined();
     expect(p.steps.enable).toBe("done");

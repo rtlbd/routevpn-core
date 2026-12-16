@@ -222,7 +222,9 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
           "stage": "prepare",
           "error": null,
           "duration_ms": 0
-        }
+        },
+        "failing": false,
+        "peer_installed": false
       },
       "decommissioned_at": null,
       "decommissioned_by": null,
@@ -464,7 +466,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -676,7 +680,9 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -914,7 +920,9 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1195,7 +1203,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1419,7 +1429,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1642,7 +1654,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1865,7 +1879,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -2110,7 +2126,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -2422,7 +2440,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
           "stage": "prepare",
           "error": null,
           "duration_ms": 0
-        }
+        },
+        "failing": false,
+        "peer_installed": false
       },
       "decommissioned_at": null,
       "decommissioned_by": null,
@@ -2645,7 +2665,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
           "stage": "prepare",
           "error": null,
           "duration_ms": 0
-        }
+        },
+        "failing": false,
+        "peer_installed": false
       },
       "decommissioned_at": null,
       "decommissioned_by": null,
@@ -2695,9 +2717,10 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 
 Permission: `nodes:write`. Asks the worker to run the connection probe on
 an enrolled node within seconds; the result appears in the node's `probe`.
-Adding and removing the probe's peer resets the sessions of every client on
-the node's inbound for about 15 s each time (ADR-0028), so prefer nodes
-without customers. No request body.
+The probe's peer stays on the node (ADR-0039). Adding it, on the node's first
+probe (`probe.peer_installed` false), resets the sessions of every client on
+the node's inbound for about 15 s once (ADR-0028); later probes change nothing
+on the node. No request body.
 
 ### Parameters
 
@@ -2867,7 +2890,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false,
+      "peer_installed": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,

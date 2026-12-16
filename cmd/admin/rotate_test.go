@@ -271,6 +271,27 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 		got, err := s.Open(engineRow, sealed)
 		return err == nil && bytes.Equal(got, enginePrivate)
 	}
+	// One connection-probe peer key (ADR-0039) under the old key.
+	oldProbeSealer, _ := devices.NewProbeKeySealer(oldKey)
+	newProbeSealer, _ := devices.NewProbeKeySealer(newKey)
+	probeRow, probePrivate := uuid.New(), bytes.Repeat([]byte{79}, 32)
+	probeSealed, err := oldProbeSealer.Seal(probeRow, probePrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO vpn_probe_peers (id, node_id, engine_id, public_key, private_key_sealed, address)
+		VALUES ($1, $2, 'default', $3, $4, '10.200.255.254/32')`, probeRow, engineNode, bytes.Repeat([]byte{80}, 32), probeSealed); err != nil {
+		t.Fatal(err)
+	}
+	probeKeyOpens := func(s *devices.KeySealer) bool {
+		t.Helper()
+		var sealed []byte
+		if err := pool.QueryRow(ctx, `SELECT private_key_sealed FROM vpn_probe_peers WHERE id = $1`, probeRow).Scan(&sealed); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Open(probeRow, sealed)
+		return err == nil && bytes.Equal(got, probePrivate)
+	}
 	totpOpens := func(box *auth.SecretBox) bool {
 		t.Helper()
 		for id, secret := range secrets {
@@ -323,7 +344,8 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	noLeak(out, err)
 	if err != nil || !strings.Contains(out, "dry run") || !strings.Contains(out, "3 rows: 3 under the configured key") ||
 		!strings.Contains(out, "5 cards: 5 under the configured key") || !strings.Contains(out, "2 rows: 2 under the configured key") ||
-		!strings.Contains(out, "private_key_sealed 1 rows: 1 under the configured key") {
+		!strings.Contains(out, "vpn_managed_engines.private_key_sealed 1 rows: 1 under the configured key") ||
+		!strings.Contains(out, "vpn_probe_peers.private_key_sealed 1 rows: 1 under the configured key") {
 		t.Fatalf("dry run: %q %v", out, err)
 	}
 	if !totpOpens(oldBox) || cardsFound(oldCards) != 5 || !deviceKeysOpen(oldSealer) || audited() != 0 {
@@ -333,7 +355,7 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	// The configured key is not the one the data is under: refused.
 	out, err = cmd(wrongKey, "--new-key-file", newFile)
 	noLeak(out, err)
-	if err == nil || !strings.Contains(err.Error(), "3 user_totp rows, 5 cards, 2 device keys and 1 engine keys open under neither") {
+	if err == nil || !strings.Contains(err.Error(), "3 user_totp rows, 5 cards, 2 device keys, 1 engine keys and 1 probe peer keys open under neither") {
 		t.Fatalf("wrong configured key: %q %v", out, err)
 	}
 	if !totpOpens(oldBox) || audited() != 0 {
@@ -389,6 +411,9 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	if !engineKeyOpens(newEngineSealer) || engineKeyOpens(oldEngineSealer) {
 		t.Fatal("the engine private key is not under the new key only")
 	}
+	if !probeKeyOpens(newProbeSealer) || probeKeyOpens(oldProbeSealer) {
+		t.Fatal("the probe peer key is not under the new key only")
+	}
 	newCards := cardService(t, pool, newKey)
 	if cardsFound(newCards) != 5 || cardsFound(oldCards) != 0 {
 		t.Fatal("card numbers are not looked up under the new key only")
@@ -398,7 +423,7 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if meta["authenticators_resealed"] != float64(3) || meta["cards_rekeyed"] != float64(5) || meta["device_keys_resealed"] != float64(2) ||
-		meta["engine_keys_resealed"] != float64(1) || meta["via"] != "cli" {
+		meta["engine_keys_resealed"] != float64(1) || meta["probe_keys_resealed"] != float64(1) || meta["via"] != "cli" {
 		t.Fatalf("audit metadata %v", meta)
 	}
 	if res, err := audit.Verify(ctx, pool); err != nil || !res.OK() {
@@ -415,7 +440,8 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	if err != nil || !strings.Contains(out, "nothing to rotate") || !strings.Contains(out, "all stored values open") || audited() != 1 {
 		t.Fatalf("run after the switch: %q %v", out, err)
 	}
-	if !totpOpens(newBox) || cardsFound(newCards) != 5 || !deviceKeysOpen(newSealer) || !engineKeyOpens(newEngineSealer) {
+	if !totpOpens(newBox) || cardsFound(newCards) != 5 || !deviceKeysOpen(newSealer) || !engineKeyOpens(newEngineSealer) ||
+		!probeKeyOpens(newProbeSealer) {
 		t.Fatal("repeated runs changed the data")
 	}
 
