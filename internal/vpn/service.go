@@ -11,6 +11,12 @@
 // scheduler.Lock), pool row (FOR UPDATE, ipam.Allocate), then the new peer
 // row. Anything that locks both a node and its peers takes the peers first
 // (provisioning.LockNodePeers) so it cannot deadlock against Connect.
+// Connect holds at most one node lock at a time: a device that keeps its
+// node locks it with scheduler.Lock; one that moves releases it first (a
+// failed Lock rolls back its savepoint) or never takes it (in geo mode
+// moveIfWorse decides from unlocked candidates before Lock), and place
+// then locks only the node it tries. Waiting for DNS (the nodes'
+// addresses, ADR-0040 §2) happens before the transaction begins.
 package vpn
 
 import (
@@ -26,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/geo"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
@@ -102,19 +109,41 @@ type Service struct {
 	manager Manager
 	client  ClientSettings
 	keys    KeyStore
+	// nodeAddrs are the nodes' public addresses: a client calling from one
+	// has an unknown location (ADR-0040 §2).
+	nodeAddrs *NodeAddresses
 }
 
 // NewService returns a Service. keys may be nil: DeviceConfig then reports
-// every key as not stored.
+// every key as not stored. The nodes' addresses are read from pool and
+// resolved with the system resolver (WithNodeAddresses replaces them).
 func NewService(pool *pgxpool.Pool, sched *scheduler.Scheduler, limiter ratelimit.Hitter, manager Manager, client ClientSettings, keys KeyStore) *Service {
-	return &Service{pool: pool, sched: sched, limiter: limiter, manager: manager, client: client, keys: keys}
+	return &Service{pool: pool, sched: sched, limiter: limiter, manager: manager, client: client, keys: keys,
+		nodeAddrs: NewNodeAddresses(NodeAddressOptions{Hosts: NodeHosts(pool)})}
+}
+
+// WithNodeAddresses makes s use a instead of the default node address set
+// (tests use a fake resolver) and returns s. Call it before s is used.
+func (s *Service) WithNodeAddresses(a *NodeAddresses) *Service {
+	s.nodeAddrs = a
+	return s
 }
 
 var regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]{1,16})?$`)
 
-// NormalizeRegion lower-cases and validates an optional region code.
+// RegionAuto is the region code an app sends to let the Core choose
+// (ADR-0040 §1). It means the same as an empty or absent region_code.
+const RegionAuto = "auto"
+
+// NormalizeRegion lower-cases and validates an optional region code. ""
+// means "auto": the Core chooses. "auto" in any case (RegionAuto) is
+// mapped to "". No region is called "auto": region codes start with a
+// two-letter country code.
 func NormalizeRegion(s string) (string, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
+	if s == RegionAuto {
+		return "", nil
+	}
 	if s != "" && !regionPattern.MatchString(s) {
 		return "", ErrInvalidRegion
 	}
@@ -127,8 +156,14 @@ const maxPlacementAttempts = 3
 
 // Connect returns the device's connection, creating a peer if the device
 // has none (or its node is no longer eligible, or another region was
-// requested). created reports whether a new peer was created. The peer is
-// provisioned asynchronously: it starts as "provisioning".
+// requested, or the scheduler moves it: ADR-0040 §6). created reports
+// whether a new peer was created. The peer is provisioned asynchronously:
+// it starts as "provisioning".
+//
+// For an auto request (region "", "auto" or absent) a scheduler in shadow
+// or geo mode also uses the client's approximate location, which the
+// handler puts in ctx (geo.WithClient). It is used for this placement only
+// and never logged or stored.
 func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, region string) (*provisioning.Peer, bool, error) {
 	region, err := NormalizeRegion(region)
 	if err != nil {
@@ -137,8 +172,18 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 	if err := s.enforceConnectLimits(ctx, p.UserID, deviceID); err != nil {
 		return nil, false, err
 	}
+	// Before the transaction: finding the nodes' addresses may wait for
+	// DNS (bounded), which must not happen while rows are locked. Legacy
+	// mode ignores the location, so it does not look.
+	var client geo.Client
+	if region == "" && s.sched.Mode() != scheduler.ModeLegacy {
+		client = s.clientLocation(ctx)
+	}
 	var out *provisioning.Peer
 	var created bool
+	// moveReason is set when the connect moves the device off its live
+	// peer; the move is counted only once the transaction has committed.
+	var moveReason string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var status string
 		if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR SHARE`, p.UserID).Scan(&status); err != nil {
@@ -181,7 +226,8 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		if devStatus != "active" || keyID == nil {
 			return ErrDeviceRevoked
 		}
-		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier}
+		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier, Client: client}
+		newPeer := provisioning.NewPeer{UserID: p.UserID, DeviceID: deviceID, DeviceKeyID: *keyID}
 
 		cur, err := provisioning.LivePeerForDevice(ctx, tx, deviceID, true)
 		switch {
@@ -190,6 +236,16 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 			return err
 		default:
 			req.PreviousNode, req.PreviousEngine = cur.NodeID, cur.EngineID
+			if cur.DeviceKeyID == *keyID && s.sched.Mode() == scheduler.ModeGeo {
+				peer, reason, err := s.moveIfWorse(ctx, tx, cur, req, newPeer)
+				if err != nil {
+					return err
+				}
+				if reason != "" {
+					out, created, moveReason = peer, true, reason
+					return nil
+				}
+			}
 			if cur.DeviceKeyID == *keyID {
 				keep := req
 				keep.HoldsSlot = true
@@ -203,9 +259,11 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 				} else if !errors.Is(lerr, scheduler.ErrNotEligible) {
 					return lerr
 				}
+				moveReason = scheduler.MoveIneligible
 			}
-			// Another region, a rotated key, or the node is no longer
-			// eligible: move the device.
+			// Another region, a rotated key, the node is no longer
+			// eligible, or the scheduler moves the device (ADR-0040 §6):
+			// move it.
 			reason := provisioning.RevokeMoved
 			if cur.DeviceKeyID != *keyID {
 				reason = provisioning.ReasonKeyRotated
@@ -220,7 +278,7 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 				return err
 			}
 		}
-		peer, err := s.place(ctx, tx, req, provisioning.NewPeer{UserID: p.UserID, DeviceID: deviceID, DeviceKeyID: *keyID})
+		peer, err := s.place(ctx, tx, req, newPeer, uuid.Nil)
 		if err != nil {
 			return err
 		}
@@ -229,6 +287,9 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 	})
 	if err != nil {
 		return nil, false, err
+	}
+	if moveReason != "" {
+		s.sched.RecordMove(moveReason)
 	}
 	return out, created, nil
 }
@@ -242,10 +303,51 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
+// moveIfWorse moves the device off its live peer cur when the scheduler
+// finds its node clearly worse (Scheduler.ShouldMove, ADR-0040 §6): it
+// revokes cur (moved) and places a new peer on another node, and returns
+// the reason. It runs before cur's node is locked, so a moving connect
+// never holds two node locks, and in a savepoint: if no other node can
+// take the peer after all (it filled up meanwhile), the revocation is
+// rolled back, the reason is "" and the caller keeps cur. A move never
+// puts the device back on its own node, which would only cost two
+// session resets (ADR-0028).
+//
+// An ineligible placement is left to the caller: ineligibility can be the
+// engine's alone (withdrawn, out of sync), and the caller's Lock, revoke
+// and place then prefer another engine of the same node, as in legacy
+// mode, rather than a node elsewhere and a distance move back later.
+func (s *Service) moveIfWorse(ctx context.Context, tx pgx.Tx, cur *provisioning.Peer, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, string, error) {
+	cands, err := scheduler.Candidates(ctx, tx)
+	if err != nil {
+		return nil, "", err
+	}
+	move, reason := s.sched.ShouldMove(cands, scheduler.Placement{NodeID: cur.NodeID, EngineID: cur.EngineID}, req)
+	if !move || reason == scheduler.MoveIneligible {
+		return nil, "", nil
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = sp.Rollback(ctx) }()
+	if _, err := provisioning.RequestRevoke(ctx, sp, cur.ID, provisioning.RevokeMoved); err != nil {
+		return nil, "", err
+	}
+	peer, err := s.place(ctx, sp, req, n, cur.NodeID)
+	if errors.Is(err, ErrNoServer) {
+		return nil, "", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return peer, reason, sp.Commit(ctx)
+}
+
 // place selects a node and engine, locks the node, allocates addresses and
 // creates the peer, retrying with other placements when the choice became
-// ineligible.
-func (s *Service) place(ctx context.Context, tx pgx.Tx, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, error) {
+// ineligible. It never uses the node avoid (uuid.Nil: none).
+func (s *Service) place(ctx context.Context, tx pgx.Tx, req scheduler.Request, n provisioning.NewPeer, avoid uuid.UUID) (*provisioning.Peer, error) {
 	excluded := map[scheduler.Placement]bool{}
 	for range maxPlacementAttempts {
 		cands, err := scheduler.Candidates(ctx, tx)
@@ -254,7 +356,7 @@ func (s *Service) place(ctx context.Context, tx pgx.Tx, req scheduler.Request, n
 		}
 		filtered := cands[:0]
 		for _, c := range cands {
-			if !excluded[scheduler.Placement{NodeID: c.NodeID, EngineID: c.EngineID}] {
+			if c.NodeID != avoid && !excluded[scheduler.Placement{NodeID: c.NodeID, EngineID: c.EngineID}] {
 				filtered = append(filtered, c)
 			}
 		}

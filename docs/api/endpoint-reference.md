@@ -2109,6 +2109,8 @@ Content-Type: application/json; charset=utf-8
 Body:
 - `device_id` (required): one of the caller's devices;
 - `region_code` (optional): `^[a-z]{2}(-[a-z0-9]{1,16})?$`, case-insensitive.
+  Absent, empty or `auto` (any case) means auto: the Core chooses the
+  server (ADR-0040).
 
 Every call checks all of the following again:
 - the account is active;
@@ -2120,6 +2122,22 @@ Every call checks all of the following again:
 with its current key, on a node that can still serve it, in the requested
 region. Otherwise a new connection is created (`201`) in `provisioning`,
 and any previous one is revoked (`moved`).
+
+**Auto placement** depends on `SCHEDULER_AUTO_MODE`
+([configuration](../operations/configuration.md#auto-placement-api-adr-0040)):
+- `legacy` (default): eligible nodes only, then one of the least loaded.
+- `shadow`: the same placement; the Core only measures what `geo` would
+  choose (aggregate metrics).
+- `geo`: the Core uses the approximate location of the caller's IP address
+  from Cloudflare (`CF-IPCountry`, `cf-iplatitude`, `cf-iplongitude`) to
+  prefer the nearest regions, then healthy, lightly loaded nodes. The
+  location is used for this one decision and never stored or logged; a
+  request from one of the fleet's own addresses (a device calling through
+  its tunnel) counts as having no location. A device's existing connection
+  is also replaced (`201`, old one revoked `moved`) when its node has gone
+  over a load limit, fails its routine probe, or (auto, location known) is
+  more than `SCHEDULER_MOVE_RTT_MS` farther than the best region, provided
+  another node can take it. Smaller differences never move a device.
 
 Poll `GET /api/v1/vpn/connections/{id}` until `status` is `active`; the
 configuration is then included. If it becomes `failed`, connect again.
@@ -2136,7 +2154,8 @@ Errors:
 - 409 `conflict`: the device is revoked or has no active key, or the
   Idempotency-Key was reused;
 - 415;
-- 422: `device_id` is not a UUID, or `region_code` is malformed;
+- 422: `device_id` is not a UUID, or `region_code` is malformed (neither a
+  region code nor `auto`);
 - 429;
 - 503 `no_server_available` with `Retry-After: 30`: no node can take the
   peer now.

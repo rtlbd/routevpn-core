@@ -48,6 +48,8 @@ connection to the origin.
 | Rocket Loader, Email Address Obfuscation, Web Analytics (automatic setup), Mirage, Zaraz | **Off** | they inject scripts the dashboard's CSP (`script-src 'self'`) blocks |
 | Bot Fight Mode, challenges | Not on `API_HOST` (or at least not on `/api/v1/node-setup/*` and the payment webhooks) | the setup script is fetched with `curl` from new nodes; payment providers and API clients cannot answer a challenge |
 | Caching | Default (static assets only); never cache `/api/*` | API responses are per user |
+| Network → IP Geolocation | On | adds `CF-IPCountry`, the country auto placement falls back to (ADR-0040) |
+| Rules → Managed Transforms → "Add visitor location headers" | On | adds `cf-iplatitude` and `cf-iplongitude` (and city, region, continent, which the Core ignores) for auto placement (ADR-0040) |
 
 Cloudflare's shared origin-pull CA is used by every Cloudflare zone, so
 another Cloudflare customer could point a zone at this origin and pass both
@@ -59,6 +61,37 @@ The node gateway's own certificates are separate (below) and alerted on
 (`RouteVPNNodeGatewayCertificateExpiring`). The Origin Certificate's expiry
 is not monitored by the stack; with up to 15 years' validity, put the date
 in the operator calendar.
+
+### Visitor location headers (ADR-0040)
+
+When a customer connects with "auto", the API may place the device on a
+nearby region (`SCHEDULER_AUTO_MODE`,
+[configuration.md](../operations/configuration.md#auto-placement-api-adr-0040)).
+It reads the client's approximate location from three request headers
+Cloudflare adds with the two zone settings above:
+
+| Header | From | Used |
+|---|---|---|
+| `CF-IPCountry` | IP Geolocation | the country's centroid, when there are no coordinates; `XX` (unknown) and `T1` (Tor) mean no location |
+| `cf-iplatitude`, `cf-iplongitude` | "Add visitor location headers" | the position, when both are present and in range |
+
+- **Nginx forwards them unchanged.** `proxy_pass` passes request headers by
+  default, and `configs/nginx/proxy.conf` only overwrites
+  `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Request-ID`, `Host` and
+  `Connection`. Do not clear the `cf-ip*` headers there. They are not in
+  the access log format (`configs/nginx/nginx.conf`), and must not be
+  added: the location is used for one decision and never logged or stored
+  (ADR-0040 §2), by the edge or the API.
+- **Without the settings** (or in development, without Cloudflare) the
+  location is unknown: auto placement cannot prefer nearby regions. Nothing
+  fails.
+- **Spoofing is harmless.** A client can send these headers itself, and
+  Cloudflare does not promise to overwrite all of them; but they only steer
+  that client's own placement among the nodes its plan allows.
+- **A device connected to the VPN** calls the API through its node, so
+  Cloudflare geolocates the node. The API treats a request from one of the
+  nodes' public addresses (`public_host`, resolved and cached for
+  5 minutes) as having no location.
 
 ## Internal PKI for Core ↔ Agent mTLS (implemented, Phase 4)
 

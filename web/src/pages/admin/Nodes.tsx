@@ -7,10 +7,12 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, decimal2, num, regionName, relative } from "@/lib/format";
 import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
+import { coordinate, coordinateText } from "@/lib/position";
 import { NODE_HEALTH, NODE_STATES, validateNodesSearch } from "@/lib/search";
 import { Badge, Button, cx, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, Stat, StatRow } from "@/ui";
 import { Status } from "../status";
 import { Filters } from "./common";
+import { PositionFields } from "./NodePosition";
 import { SetupForm } from "./NodeSetup";
 
 export const nodesQuery = (filter: { health?: string; admin_state?: string; include_decommissioned?: boolean } = {}) => ({
@@ -366,6 +368,8 @@ export function NodeForm({ node, onClose, onCreated }: { node?: Schemas["Node"];
     max_peers: String(node?.max_peers ?? 250),
     bandwidth_mbps: String(node?.bandwidth_mbps ?? 1000),
     tiers: node?.tiers.join(", ") ?? "standard",
+    latitude: coordinateText(node?.latitude),
+    longitude: coordinateText(node?.longitude),
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const body = () => ({
@@ -378,6 +382,9 @@ export function NodeForm({ node, onClose, onCreated }: { node?: Schemas["Node"];
     max_peers: Number(f.max_peers),
     bandwidth_mbps: Number(f.bandwidth_mbps),
     tiers: f.tiers.split(/[\s,]+/).filter(Boolean),
+    // Both empty removes the position; one alone is refused by the API.
+    latitude: coordinate(f.latitude),
+    longitude: coordinate(f.longitude),
   });
   const m = useMutation({
     mutationFn: () =>
@@ -406,6 +413,7 @@ export function NodeForm({ node, onClose, onCreated }: { node?: Schemas["Node"];
         <Field label={t("nodes.maxPeers")} error={fe.max_peers}>{(p) => <Input {...p} type="number" min={1} value={f.max_peers} onChange={set("max_peers")} required />}</Field>
         <Field label={t("nodes.bandwidth")} error={fe.bandwidth_mbps}>{(p) => <Input {...p} type="number" min={1} value={f.bandwidth_mbps} onChange={set("bandwidth_mbps")} required />}</Field>
         <Field label={t("adminPlans.tier")} hint={t("nodes.tiersHint")} error={fe.tiers}>{(p) => <Input {...p} value={f.tiers} onChange={set("tiers")} className="font-mono" />}</Field>
+        <PositionFields latitude={f.latitude} longitude={f.longitude} onLatitude={set("latitude")} onLongitude={set("longitude")} errors={fe} />
         <div className="sm:col-span-2">
           {!Object.keys(fe).length && <ErrorNote error={m.error} />}
           <DialogActions>

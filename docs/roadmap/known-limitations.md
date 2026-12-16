@@ -772,6 +772,35 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **The connection response still has one endpoint**: a client cannot be
   offered several engines of the same node to choose from.
 
+## Auto placement (ADR-0040)
+
+- **Distance is an estimate.** The round trip is computed from great-circle
+  distance (`2 × km / 100 + 10` ms), not measured. Routing that is much
+  worse than the distance suggests (or peering that is much better) is not
+  seen; learned latency from the apps is a follow-up in the ADR.
+- **Country centroids are a poor guess for large countries** (US, RU, IN,
+  BR, CN, CA, AU). Without Cloudflare's "Add visitor location headers"
+  transform only `CF-IPCountry` arrives and a customer is placed from the
+  centre of the country. Nodes without their own `latitude`/`longitude`
+  use their country's centroid too.
+- **Node-address detection covers `public_host` only.** A device that calls
+  the API through its tunnel is recognised when Cloudflare sees one of the
+  addresses `public_host` resolves to (cached 5 minutes). A node whose
+  egress address differs from that (NAT, a separate egress IP, IPv6 egress
+  with an IPv4-only `public_host`) is not recognised, and the connect is
+  placed for the node's location. Spoofed headers only affect the sender's
+  own placement.
+- **Moves happen on connect only.** A device on a node that became
+  overloaded or failing stays there until its next `POST vpn/connect`;
+  nothing migrates peers in the background, by design (each move resets two
+  inbounds for about 15 s, ADR-0028).
+- **Load figures need the new node gateway.** During a rolling deploy, a
+  node whose heartbeats go through an older gateway has no fresh load
+  figures (treated as no data) and `booted_at` is not written, so the slow
+  start after a restart does not apply to it.
+- **No alert** on `routevpn_scheduler_limits_relaxed_total` or on the move
+  rate yet; no Grafana panel.
+
 ## High availability (Phase 8)
 
 - **Drilled on one host only.** Fencing uses `docker compose stop` and

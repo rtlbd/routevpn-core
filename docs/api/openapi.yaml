@@ -2749,6 +2749,16 @@ paths:
         is revoked). Requires an active subscription and an active device.
         Accepts `Idempotency-Key`. Rate limits: 60 per hour per device, at
         most 240 per hour per account.
+
+        Auto (`region_code` absent, empty or `auto`): depending on the
+        deployment's placement mode (ADR-0040), the Core may use the
+        approximate location of the caller's IP address, from Cloudflare,
+        to prefer a nearby region and, within it, a healthy and lightly
+        loaded server. The location is used for this choice only and is not
+        stored. A connect in that mode may also move a device whose server
+        has become clearly worse (overloaded, failing its checks, or much
+        farther than the best region): the response is then `201` with the
+        new connection, and the old one is revoked.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -2763,8 +2773,11 @@ paths:
                 device_id: { type: string, format: uuid }
                 region_code:
                   type: string
-                  pattern: "^[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?$"
-                  description: Optional region (lower-cased). Must be included in the plan when the plan restricts regions.
+                  pattern: "^(|[Aa][Uu][Tt][Oo]|[A-Za-z]{2}(-[A-Za-z0-9]{1,16})?)$"
+                  description: |
+                    Optional region (lower-cased). Must be included in the plan when
+                    the plan restricts regions. Absent, empty or `auto` (any case)
+                    means auto: the Core chooses the server.
       responses:
         "200": { $ref: "#/components/responses/VPNConnectionReplayable" }
         "201":
@@ -6846,6 +6859,26 @@ components:
             is placed only on nodes that serve its tier. Lower-cased,
             de-duplicated and sorted.
           items: { type: string, pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$" }
+        latitude:
+          type: [number, "null"]
+          minimum: -90
+          maximum: 90
+          description: |
+            The node's position in degrees (WGS 84; a city's position is
+            accurate enough), given together with `longitude`: both numbers,
+            or both `null` to remove the position. Auto placement estimates
+            the distance from the customer with it (ADR-0040); without one it
+            uses the centroid of the node's country. Optional.
+          examples: [1.3521]
+        longitude:
+          type: [number, "null"]
+          minimum: -180
+          maximum: 180
+          description: The node's position in degrees, given together with `latitude` (see there).
+          examples: [103.8198]
+      dependentRequired:
+        latitude: [longitude]
+        longitude: [latitude]
     NodeCreate:
       allOf:
         - { $ref: "#/components/schemas/NodeWritable" }
@@ -6969,7 +7002,7 @@ components:
     Node:
       type: object
       additionalProperties: false
-      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, system, tiers, engine, engines, auto_enable, probe, decommissioned_at, decommissioned_by, decommission_reason, created_by, created_at, updated_at]
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, system, tiers, latitude, longitude, engine, engines, auto_enable, probe, decommissioned_at, decommissioned_by, decommission_reason, created_by, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -7004,6 +7037,16 @@ components:
             - { $ref: "#/components/schemas/NodeSystem" }
             - { type: "null" }
         tiers: { type: array, items: { type: string }, description: Plan tiers the node serves. }
+        latitude:
+          type: [number, "null"]
+          minimum: -90
+          maximum: 90
+          description: |
+            The node's position in degrees, set by an administrator; `null`
+            (with `longitude`) when not set, and auto placement then uses the
+            centroid of the node's country (ADR-0040).
+          examples: [1.3521]
+        longitude: { type: [number, "null"], minimum: -180, maximum: 180, description: "The node's position in degrees; `null` with `latitude`.", examples: [103.8198] }
         engine:
           description: |
             The node's `default` engine as its Agent last reported it; null until
@@ -7097,7 +7140,12 @@ components:
         max_peers: { type: integer, minimum: 1, maximum: 20000, default: 1000 }
         bandwidth_mbps: { type: integer, minimum: 1, maximum: 1000000, default: 1000 }
         tiers: { type: array, items: { type: string } }
+        latitude: { type: [number, "null"], minimum: -90, maximum: 90, description: "The node's position in degrees, given together with `longitude` (both numbers or both `null`). Optional.", examples: [1.3521] }
+        longitude: { type: [number, "null"], minimum: -180, maximum: 180, description: "The node's position in degrees, with `latitude`. Optional.", examples: [103.8198] }
         auto_enable: { type: boolean, default: true, description: Enable the node after a successful connection probe. }
+      dependentRequired:
+        latitude: [longitude]
+        longitude: [latitude]
     NodeSetup:
       type: object
       additionalProperties: false

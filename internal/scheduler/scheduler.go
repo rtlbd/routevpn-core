@@ -12,8 +12,12 @@
 // (sticky), then its previous node; otherwise one of the least-loaded
 // pairs is picked at random so that simultaneous connects do not all land
 // on one node. Capacity is re-checked under the node's row lock by Lock,
-// inside the transaction that creates the peer. Design:
-// docs/modules/scheduler.md.
+// inside the transaction that creates the peer.
+//
+// A Scheduler in ModeGeo also weighs the client's distance and the nodes'
+// smoothed load and probe results (ADR-0040, placement.go); ModeShadow
+// places as before and only measures what the geo choice would change.
+// Design: docs/modules/scheduler.md.
 package scheduler
 
 import (
@@ -29,6 +33,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rtlbd/routevpn-core/internal/geo"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
@@ -50,6 +55,19 @@ const DefaultEngineID = "default"
 // StreamFreshness is how recently the gateway must have confirmed the
 // node's Connect stream (it refreshes every 20 seconds).
 const StreamFreshness = 90 * time.Second
+
+// LoadFreshness is how recent the smoothed load figures must be to count
+// (ADR-0040 §4). A healthy node's last heartbeat is at most
+// nodes.HeartbeatTimeout (45 s) old, or the worker marks it unhealthy, so
+// figures older than this window are no longer being written (a heartbeat
+// handled by a gateway from before ADR-0040, during a rolling deploy) and
+// describe the past. The node is then treated as one without load data:
+// neither excluded nor penalised.
+const LoadFreshness = StreamFreshness
+
+// BootWindow is how long after a restart a node counts as just booted
+// (ADR-0040 §5: half weight, a slow start).
+const BootWindow = 5 * time.Minute
 
 // TopK is how many of the best-scored nodes the random pick chooses from.
 const TopK = 3
@@ -101,6 +119,32 @@ type Candidate struct {
 	LivePeers int
 	// EngineLivePeers counts those on this engine (they hold its pools).
 	EngineLivePeers int
+
+	// The fields below feed only the geo placement (ADR-0040); Eligible
+	// and Lock do not read them.
+
+	// Position is the node's position (vpn_nodes.latitude/longitude),
+	// else the centroid of its country. HasPosition is false when neither
+	// is known; the node's region then has an unknown distance.
+	Position    geo.Point
+	HasPosition bool
+	// HasLoad: the node's smoothed load figures were written within
+	// LoadFreshness. Without them CPU, MemoryRatio and UplinkRatio are 0
+	// and the node is neither excluded nor penalised for load.
+	HasLoad bool
+	// CPU is the smoothed CPU use in percent (0-100).
+	CPU float64
+	// MemoryRatio is the memory in use (0-1) of the latest heartbeat; 0
+	// when the Agent reports no total.
+	MemoryRatio float64
+	// UplinkRatio is the smoothed share of the node's bandwidth in use
+	// (0-1).
+	UplinkRatio float64
+	// ProbeFailing: the node's last routine probe failed (ADR-0039). It
+	// stays true until a probe passes.
+	ProbeFailing bool
+	// JustBooted: the node started less than BootWindow ago.
+	JustBooted bool
 }
 
 // poolCapacity is the number of peers the engine's pools can hold.
@@ -133,6 +177,10 @@ type Request struct {
 	// the node (it counts towards LivePeers): a full node is still
 	// eligible for it.
 	HoldsSlot bool
+	// Client is the approximate location of the client (ADR-0040), used
+	// only by the geo placement and only when Region is empty. It must
+	// never be logged or stored (package geo).
+	Client geo.Client
 }
 
 // Eligible reports whether c may receive a new peer for r. Every condition
@@ -172,38 +220,50 @@ type Placement struct {
 	EngineID string
 }
 
-// Pick chooses among candidates; rnd supplies randomness (tests pass a
-// seeded source). It never returns an ineligible pair.
+// Pick chooses among candidates with the algorithm from before ADR-0040
+// (ModeLegacy); rnd supplies randomness (tests pass a seeded source). It
+// never returns an ineligible pair.
 func Pick(cands []Candidate, r Request, rnd *rand.Rand) (Placement, error) {
 	var ok []Candidate
+	for _, c := range cands {
+		if Eligible(c, r) {
+			ok = append(ok, c)
+		}
+	}
+	return choose(ok, r, rnd, score)
+}
+
+// choose places among ok, all of which may receive the peer: the device's
+// previous engine, else the best-scored other engine of its previous node,
+// else one of the TopK best-scored candidates drawn by weight.
+func choose(ok []Candidate, r Request, rnd *rand.Rand, scoreOf func(Candidate) float64) (Placement, error) {
 	prevEngine := r.PreviousEngine
 	if prevEngine == "" {
 		prevEngine = DefaultEngineID
 	}
-	var sameNode *Candidate
-	for _, c := range cands {
-		if !Eligible(c, r) {
-			continue
-		}
-		if r.PreviousNode != uuid.Nil && c.NodeID == r.PreviousNode {
+	if r.PreviousNode != uuid.Nil {
+		var sameNode *Candidate
+		for i, c := range ok {
+			if c.NodeID != r.PreviousNode {
+				continue
+			}
 			if c.EngineID == prevEngine {
 				return Placement{c.NodeID, c.EngineID}, nil
 			}
-			if sameNode == nil || score(c) > score(*sameNode) {
-				cc := c
-				sameNode = &cc
+			if sameNode == nil || scoreOf(c) > scoreOf(*sameNode) {
+				sameNode = &ok[i]
 			}
 		}
-		ok = append(ok, c)
-	}
-	if sameNode != nil {
-		return Placement{sameNode.NodeID, sameNode.EngineID}, nil
+		if sameNode != nil {
+			return Placement{sameNode.NodeID, sameNode.EngineID}, nil
+		}
 	}
 	if len(ok) == 0 {
 		return Placement{}, ErrNoEligibleNode
 	}
+	ok = slices.Clone(ok)
 	sort.SliceStable(ok, func(i, j int) bool {
-		si, sj := score(ok[i]), score(ok[j])
+		si, sj := scoreOf(ok[i]), scoreOf(ok[j])
 		if si != sj {
 			return si > sj
 		}
@@ -213,14 +273,14 @@ func Pick(cands []Candidate, r Request, rnd *rand.Rand) (Placement, error) {
 		return ok[i].EngineID < ok[j].EngineID
 	})
 	top := ok[:min(TopK, len(ok))]
-	// Weighted by free share; a full-but-eligible node still has a tiny weight.
+	// Weighted by score; a full-but-eligible node still has a tiny weight.
 	var total float64
 	for _, c := range top {
-		total += score(c) + 1e-9
+		total += scoreOf(c) + 1e-9
 	}
 	x := rnd.Float64() * total
 	for _, c := range top {
-		x -= score(c) + 1e-9
+		x -= scoreOf(c) + 1e-9
 		if x < 0 {
 			return Placement{c.NodeID, c.EngineID}, nil
 		}
@@ -249,7 +309,13 @@ const candidateQuery = `
 	           SELECT 1 FROM vpn_managed_engines m LEFT JOIN vpn_engine_settings st ON st.name = 'default'
 	           WHERE m.node_id = n.id AND m.engine_id = e.engine_id AND m.public_key IS NOT NULL
 	             AND (m.public_key <> e.server_public_key
-	                  OR (st.name IS NOT NULL AND (st.params <> e.params OR m.applied_generation <> st.generation)))), false)
+	                  OR (st.name IS NOT NULL AND (st.params <> e.params OR m.applied_generation <> st.generation)))), false),
+	       -- ADR-0040: position, smoothed load (fresh only), probe, restart.
+	       n.latitude, n.longitude,
+	       COALESCE(s.load_updated_at > now() - make_interval(secs => $5), false),
+	       s.cpu_ewma, s.memory_ratio, s.uplink_ratio_ewma,
+	       s.last_probe_at IS NOT NULL AND s.last_probe_ok IS FALSE,
+	       COALESCE(s.booted_at > now() - make_interval(secs => $6), false)
 	FROM vpn_nodes n
 	JOIN vpn_node_status s ON s.node_id = n.id
 	JOIN vpn_node_engines e ON e.node_id = n.id
@@ -262,10 +328,16 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 	for rows.Next() {
 		var c Candidate
 		var p4, p6 *netip.Prefix
+		var lat, lon, cpu, mem, uplink *float64
 		if err := rows.Scan(&c.NodeID, &c.EngineID, &c.RegionCode, &c.CountryCode, &c.City, &c.Tiers, &c.Enrolled, &c.AdminState, &c.Decommissioned, &c.Health,
 			&c.StreamFresh, &c.HasPeerCommands, &c.EngineAllowed, &c.HasEngine, &c.SubnetMatches, &c.DualStack, &c.IPv6Mismatch,
-			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers, &c.OutOfSync); err != nil {
+			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers, &c.OutOfSync,
+			&lat, &lon, &c.HasLoad, &cpu, &mem, &uplink, &c.ProbeFailing, &c.JustBooted); err != nil {
 			return nil, err
+		}
+		c.Position, c.HasPosition = nodePosition(lat, lon, c.CountryCode)
+		if c.HasLoad {
+			c.CPU, c.MemoryRatio, c.UplinkRatio = deref(cpu), deref(mem), deref(uplink)
 		}
 		if p4 != nil {
 			c.PoolSize = ipam.PoolSize(*p4)
@@ -278,14 +350,37 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 	return out, rows.Err()
 }
 
+// nodePosition is the node's own position when both coordinates are set
+// and valid (the database checks them), else its country's centroid.
+func nodePosition(lat, lon *float64, country string) (geo.Point, bool) {
+	if lat != nil && lon != nil {
+		if p := (geo.Point{Lat: *lat, Lon: *lon}); geo.ValidPoint(p) {
+			return p, true
+		}
+	}
+	return geo.CountryCentroid(country)
+}
+
+func deref(f *float64) float64 {
+	if f == nil {
+		return 0
+	}
+	return *f
+}
+
+// queryArgs are the candidate query's parameters $1-$6.
+func queryArgs() []any {
+	return []any{StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, CapabilityEngineSettings,
+		LoadFreshness.Seconds(), BootWindow.Seconds()}
+}
+
 // Candidates loads the enrolled, enabled nodes (eligibility is decided by
 // Eligible, not by this query).
 func Candidates(ctx context.Context, db database.DBTX) ([]Candidate, error) {
 	// Withdrawn engines are never eligible; leaving them out keeps the query
 	// proportional to the engines nodes actually report.
 	rows, err := db.Query(ctx, candidateQuery+` WHERE n.enrolment_status = 'enrolled' AND n.admin_state = 'enabled'
-		AND n.decommissioned_at IS NULL AND e.withdrawn_at IS NULL`,
-		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, CapabilityEngineSettings)
+		AND n.decommissioned_at IS NULL AND e.withdrawn_at IS NULL`, queryArgs()...)
 	if err != nil {
 		return nil, err
 	}
@@ -295,23 +390,58 @@ func Candidates(ctx context.Context, db database.DBTX) ([]Candidate, error) {
 // Scheduler selects nodes. It is safe for concurrent use.
 type Scheduler struct {
 	mu  sync.Mutex
-	rnd *rand.Rand
+	rnd *rand.Rand // guarded by mu
+	// mode, limits and metrics never change after construction.
+	mode    Mode
+	limits  Limits
+	metrics *metrics
 }
 
-// New returns a Scheduler with a random seed.
+// New returns a Scheduler in ModeLegacy with a random seed. Its metrics are
+// not registered.
 func New() *Scheduler {
-	return &Scheduler{rnd: rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64()))} //nolint:gosec // load spreading, not security
+	return &Scheduler{rnd: randomSource(), mode: ModeLegacy, limits: DefaultLimits(), metrics: newMetrics()}
 }
 
-// NewSeeded returns a deterministic Scheduler (tests).
+// NewSeeded returns a deterministic Scheduler in ModeLegacy (tests).
 func NewSeeded(seed uint64) *Scheduler {
-	return &Scheduler{rnd: rand.New(rand.NewPCG(seed, seed))} //nolint:gosec // tests
+	return &Scheduler{rnd: seededSource(seed), mode: ModeLegacy, limits: DefaultLimits(), metrics: newMetrics()}
 }
 
-// Pick chooses among candidates with the scheduler's random source.
+func randomSource() *rand.Rand {
+	return rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())) //nolint:gosec // load spreading, not security
+}
+
+func seededSource(seed uint64) *rand.Rand {
+	return rand.New(rand.NewPCG(seed, seed)) //nolint:gosec // tests
+}
+
+// Mode returns the scheduler's placement mode.
+func (s *Scheduler) Mode() Mode { return s.mode }
+
+// Pick chooses among candidates with the scheduler's mode and random
+// source: ModeLegacy is the package function Pick; ModeShadow returns the
+// same choice and records how the geo choice would differ; ModeGeo places
+// by distance and load (ADR-0040 §5). It never returns an ineligible pair.
 func (s *Scheduler) Pick(cands []Candidate, r Request) (Placement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.metrics.decisions.WithLabelValues(string(s.mode)).Inc()
+	switch s.mode {
+	case ModeGeo:
+		pl, relaxed, err := pickGeo(cands, r, s.limits, s.rnd)
+		if relaxed {
+			s.metrics.relaxed.Inc()
+		}
+		return pl, err
+	case ModeShadow:
+		pl, err := Pick(cands, r, s.rnd)
+		if err == nil {
+			s.shadow(cands, r, pl)
+		}
+		return pl, err
+	case ModeLegacy:
+	}
 	return Pick(cands, r, s.rnd)
 }
 
@@ -344,8 +474,7 @@ func Lock(ctx context.Context, tx pgx.Tx, pl Placement, r Request) (Candidate, e
 		}
 		return Candidate{}, err
 	}
-	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $5 AND e.engine_id = $6`,
-		StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, CapabilityEngineSettings, nodeID, pl.EngineID)
+	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $7 AND e.engine_id = $8`, append(queryArgs(), nodeID, pl.EngineID)...)
 	if err != nil {
 		return Candidate{}, err
 	}

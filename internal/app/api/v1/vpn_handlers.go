@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rtlbd/routevpn-core/internal/geo"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
@@ -189,7 +190,11 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 	if len(req.RegionCode) > 64 {
 		return validation("region_code", "is too long")
 	}
-	peer, created, err := h.VPN.Connect(r.Context(), p, deviceID, req.RegionCode)
+	// The client's approximate location from Cloudflare's headers steers an
+	// auto placement (ADR-0040 §2). It lives in this request's context only:
+	// never log or store it.
+	ctx := geo.WithClient(r.Context(), geo.FromHeaders(r.Header))
+	peer, created, err := h.VPN.Connect(ctx, p, deviceID, req.RegionCode)
 	if err != nil {
 		return err
 	}

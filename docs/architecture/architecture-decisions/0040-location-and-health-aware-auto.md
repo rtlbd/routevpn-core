@@ -74,7 +74,8 @@ and never writes them to the database, logs, audit entries or traces.
 2. **The country alone.** Its position comes from a small built-in table of
    country centroids (ISO 3166 alpha-2 → lat/lon, about 250 rows, public
    domain data in `internal/geo`).
-3. **Unknown.** This happens when the country is `XX` or `T1` (Tor), or
+3. **Unknown.** This happens when the country is `XX` or `T1` (Tor; also
+   when coordinates are present, as they locate the exit), or
    the header is missing (local development, a request not through
    Cloudflare). Unknown means today's behaviour.
 
@@ -121,20 +122,23 @@ until a probe passes.
 **Stage A: regions.** This stage runs only when `ClientGeo` is known and
 the request did not name a region.
 
-- Each region with at least one eligible node gets an estimated
-  round-trip time:
+- A node is **placeable** when it is eligible and within Stage B's hard
+  limits. While any placeable node passes its probe, probe-failing nodes are
+  not placeable either. Each region with at least one placeable node gets an
+  estimated round-trip time:
 
   ```
-  rtt_ms = 2 × great_circle_km(client, nearest eligible node in region)
+  rtt_ms = 2 × great_circle_km(client, nearest placeable node in region)
              / 100 km per ms     -- light in fibre ≈ 200 km/ms, ×2 for indirect routes
            + 10 ms               -- access network and processing
   ```
 
 - The **near band** is every region with `rtt_ms ≤ best + SCHEDULER_NEAR_BAND_MS`
-  (default 30 ms). Stage B sees only nodes in near-band regions.
-- If no node there passes Stage B's hard limits, the band is widened by
-  further `SCHEDULER_NEAR_BAND_MS` steps until one does, or until every
-  region is included.
+  (default 30 ms). Stage B sees only placeable nodes in near-band regions.
+- Because regions are measured by their placeable nodes, the band never has
+  to be widened step by step: a region whose nodes are all over a limit is
+  simply not in it. `ShouldMove` (§6) measures regions the same way, so a
+  fresh placement is never immediately "clearly worse".
 
 **Stage B: nodes.** These are today's eligibility rules plus hard limits,
 then a score:
@@ -144,11 +148,11 @@ then a score:
 | `cpu_ewma` | > `SCHEDULER_CPU_MAX` (95 %) | `1 − max(0, cpu − 70) / 30 × 0.8` |
 | `memory_ratio` | > `SCHEDULER_MEMORY_MAX` (0.95) | `0.5` above 0.85 |
 | `uplink_ratio_ewma` | > `SCHEDULER_UPLINK_MAX` (0.90) | `1 − max(0, r − 0.6) / 0.3 × 0.8` |
-| `ProbeFailing` | none (a probe can raise a false alarm, ADR-0039) | `0.05` |
+| `ProbeFailing` | not placeable while a node within the limits passes its probe (a probe can raise a false alarm, ADR-0039, so it is never a hard limit) | n/a |
 | node uptime < 5 min (latest heartbeat) | none | `0.5` (slow start after a restart) |
 
 ```
-score = free_share × pool_free_share × cpu_f × mem_f × uplink_f × probe_f × uptime_f
+score = free_share × pool_free_share × cpu_f × mem_f × uplink_f × uptime_f
 ```
 
 - `Pick` still draws one of the `TopK` best by weight, so equal nodes share
@@ -247,5 +251,8 @@ in `docs/operations/configuration.md`.
   reconnect would then risk a move, and each move costs every customer on
   two inbounds a 15 s outage. Rejected for the hysteresis rule in §6.
 - **Exclude probe-failing nodes outright.** A false alarm would empty a
-  region. A heavy penalty has the same effect while healthy nodes exist,
-  and still places customers when none do.
+  region. Leaving them out only while a node within the limits passes its
+  probe has the same effect while healthy nodes exist, and still places
+  customers when none do. A score penalty alone (the first draft) let
+  placement and the move rule disagree, so a device could move back and
+  forth on every connect.

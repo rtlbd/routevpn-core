@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"maps"
 	"testing"
 	"time"
 
@@ -183,4 +184,88 @@ func gatewayService(t *testing.T, s *stack) *nodes.Service {
 		t.Fatal(err)
 	}
 	return svc
+}
+
+// TestNodePositionHTTP sets, changes and removes a node's position
+// (ADR-0040): both coordinates or neither, in range.
+func TestNodePositionHTTP(t *testing.T) {
+	s := newStack(t)
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	node := func(name string, extra map[string]any) map[string]any {
+		b := map[string]any{"name": name, "country_code": "bd", "city": "Dhaka", "region_code": "bd",
+			"public_host": name + ".example.net", "vpn_port": 51820, "max_peers": 500, "bandwidth_mbps": 1000}
+		maps.Copy(b, extra)
+		return b
+	}
+	position := func(r response) (any, any) { return r.data()["latitude"], r.data()["longitude"] }
+
+	// Without a position.
+	r := s.do("POST", "/api/v1/admin/nodes", boss, node("bd-1", nil))
+	s.expect(r, 201, "")
+	if lat, lon := position(r); lat != nil || lon != nil {
+		t.Fatalf("position without one: %v %v", lat, lon)
+	}
+	// Both null on create is the same as none.
+	r = s.do("POST", "/api/v1/admin/nodes", boss, node("bd-2", map[string]any{"latitude": nil, "longitude": nil}))
+	s.expect(r, 201, "")
+	if lat, lon := position(r); lat != nil || lon != nil {
+		t.Fatalf("null position: %v %v", lat, lon)
+	}
+	// With one.
+	r = s.do("POST", "/api/v1/admin/nodes", boss, node("bd-3", map[string]any{"latitude": 23.8103, "longitude": 90.4125}))
+	s.expect(r, 201, "")
+	if lat, lon := position(r); lat != 23.8103 || lon != 90.4125 {
+		t.Fatalf("position: %v %v", lat, lon)
+	}
+	id := r.data()["id"].(string)
+
+	// Invalid positions are 422 and name the field.
+	for _, c := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"latitude": 23.8}, "longitude"},
+		{map[string]any{"longitude": 90.4}, "latitude"},
+		{map[string]any{"latitude": 23.8, "longitude": nil}, "longitude"},
+		{map[string]any{"latitude": nil, "longitude": 90.4}, "latitude"},
+		{map[string]any{"latitude": nil}, "longitude"},
+		{map[string]any{"latitude": 90.5, "longitude": 0}, "latitude"},
+		{map[string]any{"latitude": 0, "longitude": -180.01}, "longitude"},
+		{map[string]any{"latitude": "23.8", "longitude": 90.4}, "latitude"},
+	} {
+		r := s.do("PATCH", "/api/v1/admin/nodes/"+id, boss, c.body)
+		s.expect(r, 422, "validation_failed")
+		if got := detailFields(t, r); len(got) != 1 || got[0] != c.want {
+			t.Fatalf("%v: fields %v, want %s", c.body, got, c.want)
+		}
+	}
+	r = s.do("POST", "/api/v1/admin/nodes", boss, node("bd-4", map[string]any{"latitude": -91, "longitude": 0}))
+	s.expect(r, 422, "validation_failed")
+	if got := detailFields(t, r); len(got) != 1 || got[0] != "latitude" {
+		t.Fatalf("create out of range: %v", got)
+	}
+	s.expect(s.do("PATCH", "/api/v1/admin/nodes/"+id, support, map[string]any{"latitude": 1, "longitude": 2}), 403, "forbidden")
+
+	// The bounds are accepted; a change of other fields keeps the position.
+	r = s.do("PATCH", "/api/v1/admin/nodes/"+id, boss, map[string]any{"latitude": -90, "longitude": 180})
+	s.expect(r, 200, "")
+	if lat, lon := position(r); lat != -90.0 || lon != 180.0 {
+		t.Fatalf("bounds: %v %v", lat, lon)
+	}
+	r = s.do("PATCH", "/api/v1/admin/nodes/"+id, boss, map[string]any{"city": "Chattogram"})
+	s.expect(r, 200, "")
+	if lat, lon := position(r); lat != -90.0 || lon != 180.0 {
+		t.Fatalf("position after another change: %v %v", lat, lon)
+	}
+	// Both null removes it.
+	r = s.do("PATCH", "/api/v1/admin/nodes/"+id, boss, map[string]any{"latitude": nil, "longitude": nil})
+	s.expect(r, 200, "")
+	if lat, lon := position(r); lat != nil || lon != nil {
+		t.Fatalf("removed position: %v %v", lat, lon)
+	}
+	r = s.do("GET", "/api/v1/admin/nodes/"+id, support, nil)
+	if lat, lon := position(r); r.code != 200 || lat != nil || lon != nil {
+		t.Fatalf("read after removal: %s", r.raw)
+	}
 }

@@ -314,7 +314,8 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*Enrolment, e
 		if _, err := tx.Exec(ctx, `
 			UPDATE vpn_node_status SET health = 'unknown', health_reason = NULL,
 			       health_changed_at = CASE WHEN health <> 'unknown' THEN now() ELSE health_changed_at END,
-			       consecutive_ok = 0, last_heartbeat_at = NULL, agent_version = $2, capabilities = $3
+			       consecutive_ok = 0, last_heartbeat_at = NULL, agent_version = $2, capabilities = $3,
+			       cpu_ewma = NULL, memory_ratio = NULL, uplink_ratio_ewma = NULL, load_updated_at = NULL, booted_at = NULL
 			WHERE node_id = $1`, nodeID, in.AgentVersion, caps); err != nil {
 			return err
 		}
@@ -828,11 +829,18 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 		var before reportingBefore
 		var curReason *string
 		var okCount int
+		var (
+			prevCPU, prevUplink *float32
+			prevLoadAt          *time.Time
+			bandwidthMbps       int
+		)
 		if err := tx.QueryRow(ctx, `
-			SELECT s.health, s.health_reason, s.consecutive_ok, s.health_changed_at, s.last_heartbeat_at, n.admin_state
+			SELECT s.health, s.health_reason, s.consecutive_ok, s.health_changed_at, s.last_heartbeat_at, n.admin_state,
+			       s.cpu_ewma, s.uplink_ratio_ewma, s.load_updated_at, n.bandwidth_mbps
 			FROM vpn_node_status s JOIN vpn_nodes n ON n.id = s.node_id
 			WHERE s.node_id = $1 FOR UPDATE OF s`, id.NodeID).Scan(&before.health, &curReason, &okCount,
-			&before.changedAt, &before.lastBeat, &res.AdminState); err != nil {
+			&before.changedAt, &before.lastBeat, &res.AdminState,
+			&prevCPU, &prevUplink, &prevLoadAt, &bandwidthMbps); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -886,16 +894,29 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			}
 			restarted.gap, restarted.cause, restarted.peers = gap, cause, restartedNow
 		}
+		// The smoothed load figures the scheduler reads (ADR-0040 §4).
+		var prevLoad *nodeLoad
+		if prevCPU != nil && prevUplink != nil && prevLoadAt != nil {
+			prevLoad = &nodeLoad{CPU: float64(*prevCPU), UplinkRatio: float64(*prevUplink), UpdatedAt: *prevLoadAt}
+		}
+		load := nextLoad(prevLoad, loadSample{at: res.ServerTime, cpu: in.CPUPercent, memUsed: row.memUsed,
+			memTotal: row.memTotal, rx: row.rx, tx: row.tx, bandwidthMbps: bandwidthMbps, uptime: row.uptime})
+		var memRatio *float32
+		if load.MemoryRatio != nil {
+			memRatio = new(float32(*load.MemoryRatio))
+		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE vpn_node_status SET health = $2, health_reason = $3, consecutive_ok = $4, last_heartbeat_at = $5,
 			       agent_version = $6, capabilities = $7,
 			       health_changed_at = CASE WHEN $8 THEN $5 ELSE health_changed_at END,
 			       sealing_public_key = $9,
 			       os_name = $10, kernel_release = $11, architecture = $12, cpu_model = $13, panel_version = $14,
-			       xray_version = $15, cpu_cores = $16
+			       xray_version = $15, cpu_cores = $16,
+			       cpu_ewma = $17, memory_ratio = $18, uplink_ratio_ewma = $19, load_updated_at = $20, booted_at = $21
 			WHERE node_id = $1`,
 			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed, sealingKey,
-			row.system[0], row.system[1], row.system[2], row.system[3], row.system[4], row.system[5], row.cores); err != nil {
+			row.system[0], row.system[1], row.system[2], row.system[3], row.system[4], row.system[5], row.cores,
+			float32(load.CPU), memRatio, float32(load.UplinkRatio), load.UpdatedAt, load.BootedAt); err != nil {
 			return err
 		}
 		if reported {

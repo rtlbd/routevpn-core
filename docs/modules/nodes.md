@@ -19,8 +19,8 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 
 | Table | Holds |
 |---|---|
-| `vpn_nodes` | Inventory and administrative state: unique `name`, `country_code` (ISO 3166-1 alpha-2), `city`, `region_code` (same format as plan regions), `public_host` (DNS name or IP address), `vpn_port`, capacity (`max_peers`, `bandwidth_mbps`), `tiers` (Phase 8), enrolment status, `admin_state` with reason |
-| `vpn_node_status` | Live state, one row per node: `health`, `health_reason`, `consecutive_ok`, `last_heartbeat_at`, the Agent's version and capabilities. Separate so heartbeats never rewrite the inventory row. |
+| `vpn_nodes` | Inventory and administrative state: unique `name`, `country_code` (ISO 3166-1 alpha-2), `city`, `region_code` (same format as plan regions), `public_host` (DNS name or IP address), `vpn_port`, capacity (`max_peers`, `bandwidth_mbps`), `tiers` (Phase 8), `latitude` / `longitude` (00041, optional), enrolment status, `admin_state` with reason |
+| `vpn_node_status` | Live state, one row per node: `health`, `health_reason`, `consecutive_ok`, `last_heartbeat_at`, the Agent's version and capabilities, and (00041) the smoothed load figures auto placement reads ([below](#position-and-load-adr-0040)). Separate so heartbeats never rewrite the inventory row. |
 | `vpn_node_enrolment_tokens` | SHA-256 of single-use tokens, expiry, used or revoked time |
 | `vpn_node_certificates` | Every issued client certificate: serial, SHA-256 fingerprint (identity lookup), SPKI fingerprint (unique: a key is used once), validity, revocation |
 | `vpn_node_heartbeats` | Heartbeat samples (engine status, CPU, memory, throughput, active peers, uptime), kept 7 days |
@@ -147,6 +147,28 @@ stateDiagram-v2
   from `health_changed_at` or the previous heartbeat of an unhealthy one,
   whichever is earlier. After an enrolment it is unknown, and the clocks
   always restart.
+
+### Position and load (ADR-0040)
+
+Auto placement ([ADR-0040](../architecture/architecture-decisions/0040-location-and-health-aware-auto.md))
+reads two things about a node besides its health (migration 00041):
+
+- **Position.** `vpn_nodes.latitude` and `longitude`, set by an
+  administrator on create, update or setup (both numbers, or both `null`
+  to remove them; -90–90 and -180–180). A city's position is accurate
+  enough. Without one the scheduler uses the centroid of the node's
+  country.
+- **Smoothed load.** Every heartbeat updates `vpn_node_status` in the
+  transaction that records it (`nextLoad` in `internal/nodes/load.go`):
+  `cpu_ewma` and `uplink_ratio_ewma` are exponentially weighted means with
+  a 5-minute half-life (`alpha = 1 − 2^(−dt / 5 min)`, `dt` since
+  `load_updated_at`); the first heartbeat, or one after a gap of more than
+  15 minutes, starts them from the sample. The uplink sample is
+  `min(1, max(rx, tx) × 8 / (bandwidth_mbps × 10⁶))`. `memory_ratio` is the
+  latest `used / total` (NULL without a total), and `booted_at` is the
+  receive time minus `uptime_seconds`. A heartbeat whose transaction
+  started before the stored `load_updated_at` (two heartbeats that
+  overlapped) leaves the means alone. Re-enrolment clears all five.
 
 ## Rules
 
@@ -506,7 +528,14 @@ gateway metrics in [monitoring.md](monitoring.md).
   TLS 1.2 refused, foreign CA and server certificates refused as client
   certificates, rate limiting, server certificate reload, process start and
   stop.
-- `internal/app/api/node_integration_test.go`: the admin API end to end.
+- `internal/app/api/node_integration_test.go`: the admin API end to end;
+  `TestNodePositionHTTP` covers setting, keeping and removing a position
+  and the 422 answers (one coordinate, out of range, not a number).
+- `internal/nodes/load_test.go` (the load arithmetic: half-life, reset
+  after a gap, overlapping heartbeats, caps) and
+  `internal/nodes/load_integration_test.go` (the figures a heartbeat
+  stores, a bandwidth change, re-enrolment, and the service's position
+  validation).
 - `internal/nodes/decommission_test.go`: decommissioning — authorisation
   (`nodes:write` without `nodes:enrol` is refused), validation, the
   enabled-node conflict, peers in every live status revoked with their

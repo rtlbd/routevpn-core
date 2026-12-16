@@ -2029,6 +2029,16 @@ export interface paths {
          *     is revoked). Requires an active subscription and an active device.
          *     Accepts `Idempotency-Key`. Rate limits: 60 per hour per device, at
          *     most 240 per hour per account.
+         *
+         *     Auto (`region_code` absent, empty or `auto`): depending on the
+         *     deployment's placement mode (ADR-0040), the Core may use the
+         *     approximate location of the caller's IP address, from Cloudflare,
+         *     to prefer a nearby region and, within it, a healthy and lightly
+         *     loaded server. The location is used for this choice only and is not
+         *     stored. A connect in that mode may also move a device whose server
+         *     has become clearly worse (overloaded, failing its checks, or much
+         *     farther than the best region): the response is then `201` with the
+         *     new connection, and the old one is revoked.
          */
         post: operations["vpnConnect"];
         delete?: never;
@@ -4795,6 +4805,20 @@ export interface components {
              *     de-duplicated and sorted.
              */
             tiers?: string[];
+            /**
+             * @description The node's position in degrees (WGS 84; a city's position is
+             *     accurate enough), given together with `longitude`: both numbers,
+             *     or both `null` to remove the position. Auto placement estimates
+             *     the distance from the customer with it (ADR-0040); without one it
+             *     uses the centroid of the node's country. Optional.
+             * @example 1.3521
+             */
+            latitude?: number | null;
+            /**
+             * @description The node's position in degrees, given together with `latitude` (see there).
+             * @example 103.8198
+             */
+            longitude?: number | null;
         };
         NodeCreate: WithRequired<components["schemas"]["NodeWritable"], "name" | "country_code" | "city" | "region_code" | "public_host" | "vpn_port" | "max_peers" | "bandwidth_mbps">;
         NodePatch: components["schemas"]["NodeWritable"];
@@ -4958,6 +4982,18 @@ export interface components {
             /** @description Plan tiers the node serves. */
             tiers: string[];
             /**
+             * @description The node's position in degrees, set by an administrator; `null`
+             *     (with `longitude`) when not set, and auto placement then uses the
+             *     centroid of the node's country (ADR-0040).
+             * @example 1.3521
+             */
+            latitude: number | null;
+            /**
+             * @description The node's position in degrees; `null` with `latitude`.
+             * @example 103.8198
+             */
+            longitude: number | null;
+            /**
              * @description The node's `default` engine as its Agent last reported it; null until
              *     it reports one, or when its engines all have other IDs. Kept for
              *     clients of single-engine nodes; `engines` lists them all.
@@ -5061,6 +5097,16 @@ export interface components {
             /** @default 1000 */
             bandwidth_mbps: number;
             tiers?: string[];
+            /**
+             * @description The node's position in degrees, given together with `longitude` (both numbers or both `null`). Optional.
+             * @example 1.3521
+             */
+            latitude?: number | null;
+            /**
+             * @description The node's position in degrees, with `latitude`. Optional.
+             * @example 103.8198
+             */
+            longitude?: number | null;
             /**
              * @description Enable the node after a successful connection probe.
              * @default true
@@ -8924,7 +8970,11 @@ export interface operations {
                 "application/json": {
                     /** Format: uuid */
                     device_id: string;
-                    /** @description Optional region (lower-cased). Must be included in the plan when the plan restricts regions. */
+                    /**
+                     * @description Optional region (lower-cased). Must be included in the plan when
+                     *     the plan restricts regions. Absent, empty or `auto` (any case)
+                     *     means auto: the Core chooses the server.
+                     */
                     region_code?: string;
                 };
             };
