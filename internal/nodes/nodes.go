@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -174,6 +175,9 @@ type Node struct {
 	// Tiers are the plan tiers the node serves (subscriptions of other
 	// tiers are never placed on it).
 	Tiers []string
+	// Latitude and Longitude are the node's position set by an
+	// administrator (ADR-0040): both nil or both set.
+	Latitude, Longitude *float64
 	// Engine is the node's "default" engine as the Agent last reported it
 	// (nil until it does, or for a node whose engines all have other IDs).
 	Engine *Engine
@@ -422,6 +426,12 @@ type Fields struct {
 	BandwidthMbps *int
 	// Tiers default to {standard} on create.
 	Tiers *[]string
+	// Latitude and Longitude are the node's position (ADR-0040), given
+	// together; optional on create. ClearPosition removes the position on
+	// update (the scheduler then uses the country centroid); it cannot be
+	// combined with a new one.
+	Latitude, Longitude *float64
+	ClearPosition       bool
 }
 
 func (f *Fields) normalise() error {
@@ -490,7 +500,41 @@ func (f *Fields) normalise() error {
 		slices.Sort(tiers)
 		f.Tiers = &tiers
 	}
+	f.checkPosition(&fe)
 	return fe.err()
+}
+
+// checkPosition validates the node's position: both coordinates or
+// neither, in range, and not together with ClearPosition.
+func (f *Fields) checkPosition(fe *fieldErrors) {
+	const together = "latitude and longitude are set together"
+	switch {
+	case f.ClearPosition && (f.Latitude != nil || f.Longitude != nil):
+		fe.add("latitude", "cannot be set and removed at once")
+		return
+	case f.Latitude == nil && f.Longitude != nil:
+		fe.add("latitude", together)
+		return
+	case f.Latitude != nil && f.Longitude == nil:
+		fe.add("longitude", together)
+		return
+	}
+	if f.Latitude != nil && !inRange(*f.Latitude, MaxLatitude) {
+		fe.add("latitude", fmt.Sprintf("must be between -%d and %d degrees", MaxLatitude, MaxLatitude))
+	}
+	if f.Longitude != nil && !inRange(*f.Longitude, MaxLongitude) {
+		fe.add("longitude", fmt.Sprintf("must be between -%d and %d degrees", MaxLongitude, MaxLongitude))
+	}
+}
+
+// Bounds of a node's position in degrees.
+const (
+	MaxLatitude  = 90
+	MaxLongitude = 180
+)
+
+func inRange(v float64, bound float64) bool {
+	return !math.IsNaN(v) && v >= -bound && v <= bound
 }
 
 func validReason(reason *string) (*string, error) {
@@ -523,7 +567,8 @@ const nodeColumns = `
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds, h.round_trip_ms,
 	n.tiers,
 	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
-	n.decommissioned_at, n.decommissioned_by, n.decommission_reason`
+	n.decommissioned_at, n.decommissioned_by, n.decommission_reason,
+	n.latitude, n.longitude`
 
 const nodeFrom = `
 	FROM vpn_nodes n
@@ -562,7 +607,8 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime, &roundTrip,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
-		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason)
+		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason,
+		&n.Latitude, &n.Longitude)
 	if err != nil {
 		return nil, err
 	}
@@ -793,10 +839,10 @@ func insertNode(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, f Fiel
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO vpn_nodes (id, name, country_code, city, region_code, public_host, vpn_port, max_peers,
-		                       bandwidth_mbps, created_by, tiers, auto_enable)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		                       bandwidth_mbps, created_by, tiers, auto_enable, latitude, longitude)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		id, *f.Name, *f.CountryCode, *f.City, *f.RegionCode, *f.PublicHost, *f.VPNPort, *f.MaxPeers,
-		*f.BandwidthMbps, actor.UserID, *f.Tiers, autoEnable); err != nil {
+		*f.BandwidthMbps, actor.UserID, *f.Tiers, autoEnable, f.Latitude, f.Longitude); err != nil {
 		return uuid.Nil, mapNameTaken(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, id); err != nil {
@@ -847,6 +893,14 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 	}
 	if f.Tiers != nil {
 		set("tiers", *f.Tiers)
+	}
+	switch {
+	case f.Latitude != nil:
+		set("latitude", *f.Latitude)
+		set("longitude", *f.Longitude)
+	case f.ClearPosition:
+		set("latitude", nil)
+		set("longitude", nil)
 	}
 	var out *Node
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

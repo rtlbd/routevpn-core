@@ -6,7 +6,9 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { dateTime, relative } from "@/lib/format";
 import { SETUP_STEPS, setupProgress, type StepState } from "@/lib/nodesetup";
+import { coordinate } from "@/lib/position";
 import { Button, Checkbox, Copy, Dialog, DialogActions, ErrorNote, Field, fieldErrors, Input, Panel, cx } from "@/ui";
+import { PositionFields } from "./NodePosition";
 
 // One-command node setup (ADR-0030): the form that creates a node with a
 // subnet the Core picks, the command to paste on the server, and the
@@ -30,6 +32,8 @@ export function SetupForm({ onClose, onCreated }: { onClose: () => void; onCreat
     max_peers: "1000",
     bandwidth_mbps: "1000",
     tiers: "standard",
+    latitude: "",
+    longitude: "",
     auto_enable: true,
   });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
@@ -47,6 +51,8 @@ export function SetupForm({ onClose, onCreated }: { onClose: () => void; onCreat
             max_peers: Number(f.max_peers),
             bandwidth_mbps: Number(f.bandwidth_mbps),
             tiers: f.tiers.split(/[\s,]+/).filter(Boolean),
+            latitude: coordinate(f.latitude),
+            longitude: coordinate(f.longitude),
             auto_enable: f.auto_enable,
           },
         }),
@@ -75,6 +81,7 @@ export function SetupForm({ onClose, onCreated }: { onClose: () => void; onCreat
             <Field label={t("nodes.maxPeers")} error={fe.max_peers}>{(p) => <Input {...p} type="number" min={1} value={f.max_peers} onChange={set("max_peers")} required />}</Field>
             <Field label={t("nodes.bandwidth")} error={fe.bandwidth_mbps}>{(p) => <Input {...p} type="number" min={1} value={f.bandwidth_mbps} onChange={set("bandwidth_mbps")} required />}</Field>
             <Field label={t("adminPlans.tier")} hint={t("nodes.tiersHint")} error={fe.tiers}>{(p) => <Input {...p} value={f.tiers} onChange={set("tiers")} className="font-mono" />}</Field>
+            <PositionFields latitude={f.latitude} longitude={f.longitude} onLatitude={set("latitude")} onLongitude={set("longitude")} errors={fe} />
           </>
         ) : (
           <div className="sm:col-span-2">

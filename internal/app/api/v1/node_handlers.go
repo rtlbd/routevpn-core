@@ -3,6 +3,7 @@ package v1
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"strconv"
 	"time"
@@ -60,6 +61,10 @@ type nodeView struct {
 	Capabilities            []string              `json:"capabilities"`
 	LatestHeartbeat         *heartbeatView        `json:"latest_heartbeat"`
 	Tiers                   []string              `json:"tiers"`
+	// Latitude and Longitude are the node's position (ADR-0040), both
+	// null when not set.
+	Latitude  *float64 `json:"latitude"`
+	Longitude *float64 `json:"longitude"`
 	// Engine is the "default" engine (kept for clients of a single engine);
 	// Engines lists every engine, withdrawn ones included.
 	Engine  *engineView  `json:"engine"`
@@ -115,6 +120,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		Health: n.Status.Health, HealthReason: n.Status.HealthReason, HealthChangedAt: n.Status.HealthChangedAt,
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
+		Latitude: n.Latitude, Longitude: n.Longitude,
 		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
@@ -209,15 +215,76 @@ type nodeRequest struct {
 	MaxPeers      *int      `json:"max_peers"`
 	BandwidthMbps *int      `json:"bandwidth_mbps"`
 	Tiers         *[]string `json:"tiers"`
+	// Latitude and Longitude are the node's position (ADR-0040): both
+	// numbers, or both null to remove it. json.RawMessage tells a missing
+	// member (nil) from null.
+	Latitude  json.RawMessage `json:"latitude"`
+	Longitude json.RawMessage `json:"longitude"`
 }
 
+// empty reports whether the body names no attribute.
+func (q nodeRequest) empty() bool {
+	return q.Name == nil && q.CountryCode == nil && q.City == nil && q.RegionCode == nil && q.PublicHost == nil &&
+		q.VPNPort == nil && q.MaxPeers == nil && q.BandwidthMbps == nil && q.Tiers == nil &&
+		q.Latitude == nil && q.Longitude == nil
+}
+
+// fields maps a checked request (check returned nil) to the service's
+// fields. Both coordinates null removes the position on update and means
+// no position on create.
 func (q nodeRequest) fields() nodes.Fields {
-	return nodes.Fields{Name: q.Name, CountryCode: q.CountryCode, City: q.City, RegionCode: q.RegionCode,
+	f := nodes.Fields{Name: q.Name, CountryCode: q.CountryCode, City: q.City, RegionCode: q.RegionCode,
 		PublicHost: q.PublicHost, VPNPort: q.VPNPort, MaxPeers: q.MaxPeers, BandwidthMbps: q.BandwidthMbps, Tiers: q.Tiers}
+	lat, latNull, _ := coordinate(q.Latitude)
+	lon, lonNull, _ := coordinate(q.Longitude)
+	f.Latitude, f.Longitude = lat, lon
+	f.ClearPosition = latNull && lonNull
+	return f
+}
+
+// coordinate decodes a latitude or longitude member: (nil, false) when
+// missing, (nil, true) when null, the number otherwise; ok is false for any
+// other JSON value.
+func coordinate(raw json.RawMessage) (v *float64, null, ok bool) {
+	switch {
+	case raw == nil:
+		return nil, false, true
+	case string(raw) == "null":
+		return nil, true, true
+	}
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, false, false
+	}
+	return &f, false, true
+}
+
+// checkPosition: each coordinate is a number or null, and both are given
+// together (both numbers, or both null). The error names the coordinate
+// that is missing, or the null one next to a number.
+func (q nodeRequest) checkPosition(fc *fieldCheck) {
+	lat, latNull, latOK := coordinate(q.Latitude)
+	lon, lonNull, lonOK := coordinate(q.Longitude)
+	if !latOK {
+		*fc = append(*fc, httpx.FieldError{Field: "latitude", Reason: "must be a number or null"})
+	}
+	if !lonOK {
+		*fc = append(*fc, httpx.FieldError{Field: "longitude", Reason: "must be a number or null"})
+	}
+	if !latOK || !lonOK || (lat != nil) == (lon != nil) && latNull == lonNull {
+		return
+	}
+	field := "longitude"
+	if q.Latitude == nil || latNull && q.Longitude != nil {
+		field = "latitude"
+	}
+	*fc = append(*fc, httpx.FieldError{Field: field,
+		Reason: "latitude and longitude are set together: both numbers, or both null to remove the position"})
 }
 
 func (q nodeRequest) check() error {
 	var fc fieldCheck
+	q.checkPosition(&fc)
 	for _, f := range []struct {
 		name string
 		v    *string
@@ -310,7 +377,7 @@ func (h *handlers) adminUpdateNode(w http.ResponseWriter, r *http.Request) error
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	if req == (nodeRequest{}) {
+	if req.empty() {
 		return httpx.ErrInvalidRequest("nothing to update")
 	}
 	if err := req.check(); err != nil {

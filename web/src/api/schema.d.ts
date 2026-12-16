@@ -4770,6 +4770,20 @@ export interface components {
              *     de-duplicated and sorted.
              */
             tiers?: string[];
+            /**
+             * @description The node's position in degrees (WGS 84; a city's position is
+             *     accurate enough), given together with `longitude`: both numbers,
+             *     or both `null` to remove the position. Auto placement estimates
+             *     the distance from the customer with it (ADR-0040); without one it
+             *     uses the centroid of the node's country. Optional.
+             * @example 1.3521
+             */
+            latitude?: number | null;
+            /**
+             * @description The node's position in degrees, given together with `latitude` (see there).
+             * @example 103.8198
+             */
+            longitude?: number | null;
         };
         NodeCreate: WithRequired<components["schemas"]["NodeWritable"], "name" | "country_code" | "city" | "region_code" | "public_host" | "vpn_port" | "max_peers" | "bandwidth_mbps">;
         NodePatch: components["schemas"]["NodeWritable"];
@@ -4838,6 +4852,18 @@ export interface components {
             latest_heartbeat: components["schemas"]["NodeHeartbeat"] | null;
             /** @description Plan tiers the node serves. */
             tiers: string[];
+            /**
+             * @description The node's position in degrees, set by an administrator; `null`
+             *     (with `longitude`) when not set, and auto placement then uses the
+             *     centroid of the node's country (ADR-0040).
+             * @example 1.3521
+             */
+            latitude: number | null;
+            /**
+             * @description The node's position in degrees; `null` with `latitude`.
+             * @example 103.8198
+             */
+            longitude: number | null;
             /**
              * @description The node's `default` engine as its Agent last reported it; null until
              *     it reports one, or when its engines all have other IDs. Kept for
@@ -4942,6 +4968,16 @@ export interface components {
             /** @default 1000 */
             bandwidth_mbps: number;
             tiers?: string[];
+            /**
+             * @description The node's position in degrees, given together with `longitude` (both numbers or both `null`). Optional.
+             * @example 1.3521
+             */
+            latitude?: number | null;
+            /**
+             * @description The node's position in degrees, with `latitude`. Optional.
+             * @example 103.8198
+             */
+            longitude?: number | null;
             /**
              * @description Enable the node after a successful connection probe.
              * @default true

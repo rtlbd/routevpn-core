@@ -2326,3 +2326,53 @@ holds no capacity and opens no session.
 (the worker inserts, updates and deletes rows; the node gateway reads
 the ids). **Down** drops the table: nothing is lost that a probe cannot
 make again, at the cost of one session reset per node on 3x-ui.
+
+## 00040_auto_placement
+
+File: `migrations/00040_auto_placement.sql`. Decision:
+[ADR-0040](../architecture/architecture-decisions/0040-location-and-health-aware-auto.md);
+behaviour: [nodes.md](../modules/nodes.md#position-and-load-adr-0040).
+
+What location- and health-aware auto placement reads: each node's
+position, and smoothed load figures that the scheduler's candidate query
+reads from the status row without scanning `vpn_node_heartbeats`.
+
+### `vpn_nodes` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `latitude` | double precision | yes | | The node's position in degrees (city accuracy), set by an administrator; NULL: the scheduler uses the centroid of `country_code` |
+| `longitude` | double precision | yes | | Set together with `latitude` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_nodes_position_pair` | `(latitude IS NULL) = (longitude IS NULL)` |
+| `vpn_nodes_latitude_range` | `latitude IS NULL OR latitude BETWEEN -90 AND 90` (NaN is out of range) |
+| `vpn_nodes_longitude_range` | `longitude IS NULL OR longitude BETWEEN -180 AND 180` |
+
+### `vpn_node_status` (changed)
+
+Written by every heartbeat, in the transaction that already updates the
+row (`internal/nodes`, `nextLoad`); cleared by (re-)enrolment.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `cpu_ewma` | real | yes | | Exponentially weighted mean of `cpu_percent`, half-life 5 minutes: each heartbeat moves it towards the sample by `1 − 2^(−dt / 5 min)`, `dt` since `load_updated_at`; the first heartbeat, or one after a gap of more than 15 minutes, sets it to the sample. 0–100 |
+| `memory_ratio` | real | yes | | `memory_used_bytes / memory_total_bytes` of the latest heartbeat, 0–1; NULL when the Agent reports no total |
+| `uplink_ratio_ewma` | real | yes | | The same mean of `min(1, max(rx, tx) × 8 / (bandwidth_mbps × 10⁶))`, 0–1 |
+| `load_updated_at` | timestamptz | yes | | The heartbeat that last updated the two means (never moves back) |
+| `booted_at` | timestamptz | yes | | When the node last started: the heartbeat's receive time minus `uptime_seconds` (the slow start after a restart) |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_status_cpu_ewma_range` | `cpu_ewma IS NULL OR cpu_ewma BETWEEN 0 AND 100` |
+| `vpn_node_status_memory_ratio_range` | `memory_ratio IS NULL OR memory_ratio BETWEEN 0 AND 1` |
+| `vpn_node_status_uplink_ratio_range` | `uplink_ratio_ewma IS NULL OR uplink_ratio_ewma BETWEEN 0 AND 1` |
+| `vpn_node_status_load_consistency` | `cpu_ewma`, `uplink_ratio_ewma` and `load_updated_at` are NULL together |
+
+Every CHECK is added `NOT VALID`: existing rows are NULL in the new
+columns and satisfy it, and neither table is scanned under a lock. The
+previous release neither reads nor writes the columns (its heartbeats leave
+the figures alone; they start again after a gap). No new grant.
+**Down** drops the constraints and the columns (positions administrators
+entered are lost; the load figures come back with the next heartbeats).

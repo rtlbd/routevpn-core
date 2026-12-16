@@ -113,6 +113,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
       "tiers": [
         "standard"
       ],
+      "latitude": 1.3521,
+      "longitude": 103.8198,
       "engine": {
         "engine_id": "awg0",
         "kind": "amneziawg",
@@ -288,6 +290,8 @@ enrolment token next, and enable it once it has enrolled.
 | `max_peers` | integer | yes | Shared by all of the node's engines. |
 | `bandwidth_mbps` | integer | yes |  |
 | `tiers` | array of string | no | Plan tiers the node serves (default `["standard"]`): a subscription is placed only on nodes that serve its tier. Lower-cased, de-duplicated and sorted. |
+| `latitude` | number, nullable | no | The node's position in degrees (WGS 84; a city's position is accurate enough), given together with `longitude`: both numbers, or both `null` to remove the position. Auto placement estimates the distance from the customer with it (ADR-0040); without one it uses the centroid of the node's country. Optional. |
+| `longitude` | number, nullable | no | The node's position in degrees, given together with `latitude` (see there). |
 
 ### Example request
 
@@ -307,7 +311,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
   "bandwidth_mbps": 1000,
   "tiers": [
     "standard"
-  ]
+  ],
+  "latitude": 1.3521,
+  "longitude": 103.8198
 }'
 ```
 
@@ -357,6 +363,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -571,6 +579,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -743,6 +753,8 @@ Permission: `nodes:write`. Only the fields sent change; at least one is required
 | `max_peers` | integer | no | Shared by all of the node's engines. |
 | `bandwidth_mbps` | integer | no |  |
 | `tiers` | array of string | no | Plan tiers the node serves (default `["standard"]`): a subscription is placed only on nodes that serve its tier. Lower-cased, de-duplicated and sorted. |
+| `latitude` | number, nullable | no | The node's position in degrees (WGS 84; a city's position is accurate enough), given together with `longitude`: both numbers, or both `null` to remove the position. Auto placement estimates the distance from the customer with it (ADR-0040); without one it uses the centroid of the node's country. Optional. |
+| `longitude` | number, nullable | no | The node's position in degrees, given together with `latitude` (see there). |
 
 ### Example request
 
@@ -761,7 +773,9 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
   "bandwidth_mbps": 1000,
   "tiers": [
     "standard"
-  ]
+  ],
+  "latitude": 1.3521,
+  "longitude": 103.8198
 }'
 ```
 
@@ -811,6 +825,8 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -1094,6 +1110,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -1320,6 +1338,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -1545,6 +1565,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -1770,6 +1792,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -2017,6 +2041,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
@@ -2260,6 +2286,8 @@ holds a secret).
 | `max_peers` | integer | no |  |
 | `bandwidth_mbps` | integer | no |  |
 | `tiers` | array of string | no |  |
+| `latitude` | number, nullable | no | The node's position in degrees, given together with `longitude` (both numbers or both `null`). Optional. |
+| `longitude` | number, nullable | no | The node's position in degrees, with `latitude`. Optional. |
 | `auto_enable` | boolean | no | Enable the node after a successful connection probe. |
 
 ### Example request
@@ -2280,6 +2308,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
   "tiers": [
     "standard"
   ],
+  "latitude": 1.3521,
+  "longitude": 103.8198,
   "auto_enable": true
 }'
 ```
@@ -2331,6 +2361,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
       "tiers": [
         "standard"
       ],
+      "latitude": 1.3521,
+      "longitude": 103.8198,
       "engine": {
         "engine_id": "awg0",
         "kind": "amneziawg",
@@ -2556,6 +2588,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
       "tiers": [
         "standard"
       ],
+      "latitude": 1.3521,
+      "longitude": 103.8198,
       "engine": {
         "engine_id": "awg0",
         "kind": "amneziawg",
@@ -2781,6 +2815,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
     "tiers": [
       "standard"
     ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
     "engine": {
       "engine_id": "awg0",
       "kind": "amneziawg",
