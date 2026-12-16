@@ -2171,7 +2171,7 @@ holds a secret).
 | `city` | string | yes |  |
 | `region_code` | string | yes |  |
 | `public_host` | string | yes | The address customers' clients dial (public IP or DNS name). |
-| `vpn_port` | integer | no |  |
+| `vpn_port` | integer | no | The UDP port of the AmneziaWG inbound. |
 | `max_peers` | integer | no |  |
 | `bandwidth_mbps` | integer | no |  |
 | `tiers` | array of string | no |  |
@@ -2189,7 +2189,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
   "city": "Singapore",
   "region_code": "sg",
   "public_host": "sg1.vpn.example.net",
-  "vpn_port": 51820,
+  "vpn_port": 443,
   "max_peers": 1000,
   "bandwidth_mbps": 1000,
   "tiers": [

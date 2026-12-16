@@ -6917,7 +6917,7 @@ components:
         city: { type: string, minLength: 1, maxLength: 100 }
         region_code: { type: string }
         public_host: { type: string, description: The address customers' clients dial (public IP or DNS name). }
-        vpn_port: { type: integer, minimum: 1, maximum: 65535, default: 51820 }
+        vpn_port: { type: integer, minimum: 1, maximum: 65535, default: 443, description: The UDP port of the AmneziaWG inbound. }
         max_peers: { type: integer, minimum: 1, maximum: 20000, default: 1000 }
         bandwidth_mbps: { type: integer, minimum: 1, maximum: 1000000, default: 1000 }
         tiers: { type: array, items: { type: string } }
