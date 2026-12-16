@@ -6,6 +6,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -42,9 +43,14 @@ type NodeSetup struct {
 	PublicURL         string
 	GatewayAddr       string
 	GatewayServerName string
-	CAFile            string
-	AgentDir          string
-	PoolSupernet      netip.Prefix
+	// GatewayCertFile is the gateway's own server certificate (public): if
+	// set, ready refuses a setup whose gateway name it does not hold, so a
+	// wrong NODE_SETUP_GATEWAY(_SERVER_NAME) shows in the panel instead of
+	// failing on the new server.
+	GatewayCertFile string
+	CAFile          string
+	AgentDir        string
+	PoolSupernet    netip.Prefix
 }
 
 // agentFiles are the files of an Agent release the script downloads.
@@ -71,12 +77,78 @@ func (s NodeSetup) ready() ([]byte, error) {
 	if err != nil {
 		return nil, errSetupUnavailable(err.Error())
 	}
+	if s.GatewayCertFile != "" {
+		if err := s.checkGatewayCert(time.Now()); err != nil {
+			return nil, errSetupUnavailable(err.Error())
+		}
+	}
 	for _, f := range agentFiles {
 		if st, err := os.Stat(filepath.Join(s.AgentDir, f)); err != nil || !st.Mode().IsRegular() {
 			return nil, errSetupUnavailable("the Agent release in NODE_SETUP_AGENT_DIR is missing " + f + " (scripts/fetch-agent-release.sh)")
 		}
 	}
 	return ca, nil
+}
+
+// Problem says why a configured node setup cannot work (nil when it can,
+// or when PUBLIC_URL is not set and the setup is simply off).
+func (s NodeSetup) Problem() error {
+	if s.PublicURL == "" {
+		return nil
+	}
+	_, err := s.ready()
+	return err
+}
+
+// gatewayName is the name Agents check the gateway's certificate against:
+// NODE_SETUP_GATEWAY_SERVER_NAME, or else NODE_SETUP_GATEWAY's host.
+func (s NodeSetup) gatewayName() (name, setting string) {
+	if s.GatewayServerName != "" {
+		return s.GatewayServerName, "NODE_SETUP_GATEWAY_SERVER_NAME"
+	}
+	host, _, err := net.SplitHostPort(s.GatewayAddr)
+	if err != nil {
+		host = s.GatewayAddr
+	}
+	return host, "NODE_SETUP_GATEWAY"
+}
+
+// checkGatewayCert checks that the gateway's certificate (its first
+// CERTIFICATE block) holds gatewayName and is valid at now: the checks an
+// Agent makes, besides the chain, before it enrols.
+func (s NodeSetup) checkGatewayCert(now time.Time) error {
+	raw, err := os.ReadFile(s.GatewayCertFile)
+	if err != nil {
+		return errors.New("cannot read NODE_SETUP_GATEWAY_CERT_FILE")
+	}
+	var cert *x509.Certificate
+	for cert == nil {
+		var b *pem.Block
+		if b, raw = pem.Decode(raw); b == nil {
+			return errors.New("NODE_SETUP_GATEWAY_CERT_FILE holds no certificate")
+		}
+		if b.Type == "CERTIFICATE" {
+			if cert, err = x509.ParseCertificate(b.Bytes); err != nil {
+				return errors.New("NODE_SETUP_GATEWAY_CERT_FILE holds an invalid certificate")
+			}
+		}
+	}
+	name, setting := s.gatewayName()
+	if err := cert.VerifyHostname(name); err != nil {
+		held := append([]string{}, cert.DNSNames...)
+		for _, ip := range cert.IPAddresses {
+			held = append(held, ip.String())
+		}
+		return fmt.Errorf("the node gateway's certificate is for %s, not %s: Agents would refuse it; fix %s (docs/operations/node-setup.md)",
+			strings.Join(held, ", "), name, setting)
+	}
+	if now.After(cert.NotAfter) {
+		return fmt.Errorf("the node gateway's certificate expired on %s: renew it (docs/operations/pki.md)", cert.NotAfter.UTC().Format(time.DateOnly))
+	}
+	if now.Before(cert.NotBefore) {
+		return fmt.Errorf("the node gateway's certificate is not valid before %s: check the server's clock", cert.NotBefore.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // readCA reads PEM certificates and returns them re-encoded (nothing but

@@ -152,6 +152,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	log.Info("routevpn api started",
 		slog.String("env", string(cfg.Env)), slog.String("commit", info.Commit),
 		slog.Int64("schema_version_required", schema.Expected()))
+	// A node setup that is configured but cannot work (for example a gateway
+	// name its certificate does not hold) is said once at start; the panel
+	// shows the same reason when an administrator adds a node.
+	if err := identity.NodeSetup.Problem(); err != nil {
+		log.WarnContext(ctx, "node setup is unavailable", slog.String("reason", err.Error()))
+	}
 
 	return runServers(ctx, log, ready, cfg.HTTP.DrainDelay, public, opsSrv)
 }
@@ -247,8 +253,8 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idempotency.NewStore(pool),
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
-			GatewayServerName: cfg.NodeSetup.GatewayServerName, CAFile: cfg.NodeSetup.CAFile, AgentDir: cfg.NodeSetup.AgentDir,
-			PoolSupernet: cfg.NodeSetup.PoolSupernet},
+			GatewayServerName: cfg.NodeSetup.GatewayServerName, GatewayCertFile: cfg.NodeSetup.GatewayCertFile,
+			CAFile: cfg.NodeSetup.CAFile, AgentDir: cfg.NodeSetup.AgentDir, PoolSupernet: cfg.NodeSetup.PoolSupernet},
 		AppRelease: v1.AppRelease{AndroidMinVersionCode: cfg.AppRelease.AndroidMinVersionCode,
 			AndroidLatestVersionCode: cfg.AppRelease.AndroidLatestVersionCode, AndroidUpdateURL: cfg.AppRelease.AndroidUpdateURL},
 		WebCookieInsecure: cfg.Env == config.EnvDevelopment || cfg.Env == config.EnvTest}, nil

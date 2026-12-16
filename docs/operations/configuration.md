@@ -126,6 +126,7 @@ place.
 | `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. **Behind Cloudflare (ADR-0036) set it**: `PUBLIC_URL`'s host is proxied, and the gateway's mTLS on 9443 cannot pass Cloudflare; use a DNS-only (grey cloud) name. |
 | `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
 | `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |
+| `NODE_SETUP_GATEWAY_CERT_FILE` | *(empty)* | file | The gateway's server certificate (public, never its key). If set, the setup answers 503 while the certificate does not hold `NODE_SETUP_GATEWAY_SERVER_NAME` (or else `NODE_SETUP_GATEWAY`'s host) or is outside its validity, and the API logs the reason at start. Compose: the `nodegw_tls_cert` secret. |
 | `NODE_SETUP_CA_FILE` | *(empty)* | file | The RouteVPN root CA certificate (public). Only its `CERTIFICATE` blocks reach the script. Compose: the `node_ca_bundle` secret. |
 | `NODE_SETUP_AGENT_DIR` | *(empty)* | directory | One Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64`. Compose mounts `AGENT_RELEASE_DIR` there read-only; `make up` fills it from `AGENT_RELEASE_IMAGE` ([deployment.md](deployment.md#agent-release)), or use `scripts/fetch-agent-release.sh`. |
 | `NODE_SETUP_POOL_SUPERNET` | `10.64.0.0/10` | IPv4, `/16` or larger, inside RFC 1918 or `100.64.0.0/10` | Where each new node's `/16` is chosen ([ipam.md](../modules/ipam.md#automatic-pools)). |
@@ -387,7 +388,7 @@ through to the gateway. Its PKI files are Compose secrets under
 | `node_ca_bundle` | `pki/root/root.crt` | `NODEGW_CLIENT_CA_FILE`; in the API, `NODE_SETUP_CA_FILE` |
 | `node_issuing_ca_cert` | `pki/issuing/issuing.crt` | `NODEGW_ISSUING_CA_CERT_FILE` |
 | `node_issuing_ca_key` | `pki/issuing/issuing.key` | `NODEGW_ISSUING_CA_KEY_FILE` |
-| `nodegw_tls_cert` | `pki/nodegw/server.crt` | `NODEGW_TLS_CERT_FILE` |
+| `nodegw_tls_cert` | `pki/nodegw/server.crt` | `NODEGW_TLS_CERT_FILE`; in the API, `NODE_SETUP_GATEWAY_CERT_FILE` |
 | `nodegw_tls_key` | `pki/nodegw/server.key` | `NODEGW_TLS_KEY_FILE` |
 
 `pki/root/root.key` is not referenced by any Compose file. In production it

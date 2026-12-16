@@ -207,9 +207,11 @@ services:
       NODE_SETUP_GATEWAY: ${NODE_SETUP_GATEWAY:-}
       NODE_SETUP_GATEWAY_SERVER_NAME: ${NODE_SETUP_GATEWAY_SERVER_NAME:-}
       NODE_SETUP_CA_FILE: /run/secrets/node_ca_bundle
+      # The gateway's public certificate (not its key), to check its name.
+      NODE_SETUP_GATEWAY_CERT_FILE: /run/secrets/nodegw_tls_cert
       NODE_SETUP_AGENT_DIR: /srv/routevpn-agent
       NODE_SETUP_POOL_SUPERNET: ${NODE_SETUP_POOL_SUPERNET:-10.64.0.0/10}
-    secrets: [jwt_private_key, totp_encryption_key, node_ca_bundle]
+    secrets: [jwt_private_key, totp_encryption_key, node_ca_bundle, nodegw_tls_cert]
     volumes:
       # The Agent release the setup command installs
       # (scripts/fetch-agent-release.sh); read-only.

@@ -7,9 +7,11 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 )
 
@@ -207,5 +210,102 @@ func TestNodeSetupNeedsToken(t *testing.T) {
 		if rec := get(t, h, "/files/"+name, "Bearer rvn_enrol_x"); rec.Code != http.StatusNotFound {
 			t.Errorf("/files/%s: status %d, want 404", name, rec.Code)
 		}
+	}
+}
+
+// testGatewayCert writes a server certificate for the given DNS names and
+// IP addresses, valid from notBefore to notAfter, and returns the file.
+func testGatewayCert(t *testing.T, notBefore, notAfter time.Time, names ...string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "routevpn-nodegw"},
+		NotBefore: notBefore, NotAfter: notAfter, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	for _, n := range names {
+		if ip, err := netip.ParseAddr(n); err == nil {
+			tmpl.IPAddresses = append(tmpl.IPAddresses, ip.AsSlice())
+		} else {
+			tmpl.DNSNames = append(tmpl.DNSNames, n)
+		}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "server.crt")
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The gateway's certificate must hold the name Agents check it against:
+// NODE_SETUP_GATEWAY_SERVER_NAME, or NODE_SETUP_GATEWAY's host.
+func TestNodeSetupGatewayCertName(t *testing.T) {
+	base, _ := testNodeSetup(t)
+	now := time.Now()
+	valid := func(names ...string) string {
+		return testGatewayCert(t, now.Add(-time.Hour), now.Add(time.Hour), names...)
+	}
+	gw := valid("nodegw.example.com")
+	junk := filepath.Join(t.TempDir(), "junk.crt")
+	if err := os.WriteFile(junk, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string]struct {
+		addr, serverName, certFile string
+		want                       string // "" means ready
+	}{
+		"no file, no check":       {addr: "vpn.example.com:9443"},
+		"address host":            {addr: "nodegw.example.com:9443", certFile: gw},
+		"server name":             {addr: "203.0.113.7:9443", serverName: "nodegw.example.com", certFile: gw},
+		"IP address":              {addr: "203.0.113.7:9443", certFile: valid("203.0.113.7")},
+		"wildcard":                {addr: "nodegw.example.com:9443", certFile: valid("*.example.com")},
+		"wrong server name":       {addr: "nodegw.example.com:9443", serverName: "app.example.com", certFile: gw, want: "certificate is for nodegw.example.com, not app.example.com: Agents would refuse it; fix NODE_SETUP_GATEWAY_SERVER_NAME"},
+		"wrong address host":      {addr: "vpn.example.com:9443", certFile: gw, want: "certificate is for nodegw.example.com, not vpn.example.com: Agents would refuse it; fix NODE_SETUP_GATEWAY "},
+		"several names are shown": {addr: "x.example.net:9443", certFile: valid("a.example.com", "203.0.113.9"), want: "is for a.example.com, 203.0.113.9, not x.example.net"},
+		"expired":                 {addr: "nodegw.example.com:9443", certFile: testGatewayCert(t, now.Add(-2*time.Hour), now.Add(-time.Hour), "nodegw.example.com"), want: "certificate expired on"},
+		"not yet valid":           {addr: "nodegw.example.com:9443", certFile: testGatewayCert(t, now.Add(time.Hour), now.Add(2*time.Hour), "nodegw.example.com"), want: "is not valid before"},
+		"unreadable":              {addr: "nodegw.example.com:9443", certFile: filepath.Join(t.TempDir(), "missing.crt"), want: "cannot read NODE_SETUP_GATEWAY_CERT_FILE"},
+		"no certificate":          {addr: "nodegw.example.com:9443", certFile: junk, want: "NODE_SETUP_GATEWAY_CERT_FILE holds no certificate"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := base
+			s.GatewayAddr, s.GatewayServerName, s.GatewayCertFile = c.addr, c.serverName, c.certFile
+			_, err := s.ready()
+			if c.want == "" {
+				if err != nil {
+					t.Fatalf("ready: %v", err)
+				}
+				return
+			}
+			var he *httpx.Error
+			if !errors.As(err, &he) || he.Status != http.StatusServiceUnavailable || !strings.Contains(he.Message, c.want) {
+				t.Fatalf("ready = %v, want 503 with %q", err, c.want)
+			}
+			if !strings.HasPrefix(he.Message, "node setup is not configured: ") {
+				t.Fatalf("message: %q", he.Message)
+			}
+		})
+	}
+}
+
+// Problem is nil when the setup is simply off, and says why a configured
+// setup cannot work.
+func TestNodeSetupProblem(t *testing.T) {
+	s, _ := testNodeSetup(t)
+	if err := s.Problem(); err != nil {
+		t.Fatalf("ready setup: %v", err)
+	}
+	s.GatewayCertFile = testGatewayCert(t, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), "nodegw.example.com")
+	if err := s.Problem(); err == nil || !strings.Contains(err.Error(), "not vpn.example.com") {
+		t.Fatalf("wrong name: %v", err)
+	}
+	s.PublicURL = ""
+	if err := s.Problem(); err != nil {
+		t.Fatalf("setup off: %v", err)
 	}
 }
