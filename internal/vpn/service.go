@@ -181,6 +181,9 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 	}
 	var out *provisioning.Peer
 	var created bool
+	// moveReason is set when the connect moves the device off its live
+	// peer; the move is counted only once the transaction has committed.
+	var moveReason string
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var status string
 		if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR SHARE`, p.UserID).Scan(&status); err != nil {
@@ -234,12 +237,12 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		default:
 			req.PreviousNode, req.PreviousEngine = cur.NodeID, cur.EngineID
 			if cur.DeviceKeyID == *keyID && s.sched.Mode() == scheduler.ModeGeo {
-				peer, moved, err := s.moveIfWorse(ctx, tx, cur, req, newPeer)
+				peer, reason, err := s.moveIfWorse(ctx, tx, cur, req, newPeer)
 				if err != nil {
 					return err
 				}
-				if moved {
-					out, created = peer, true
+				if reason != "" {
+					out, created, moveReason = peer, true, reason
 					return nil
 				}
 			}
@@ -256,6 +259,7 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 				} else if !errors.Is(lerr, scheduler.ErrNotEligible) {
 					return lerr
 				}
+				moveReason = scheduler.MoveIneligible
 			}
 			// Another region, a rotated key, the node is no longer
 			// eligible, or the scheduler moves the device (ADR-0040 §6):
@@ -284,6 +288,9 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 	if err != nil {
 		return nil, false, err
 	}
+	if moveReason != "" {
+		s.sched.RecordMove(moveReason)
+	}
 	return out, created, nil
 }
 
@@ -298,36 +305,43 @@ func contains(xs []string, x string) bool {
 
 // moveIfWorse moves the device off its live peer cur when the scheduler
 // finds its node clearly worse (Scheduler.ShouldMove, ADR-0040 §6): it
-// revokes cur (moved) and places a new peer on another node. It runs
-// before cur's node is locked, so a moving connect never holds two node
-// locks, and in a savepoint: if no other node can take the peer after all
-// (it filled up meanwhile), the revocation is rolled back, moved is false
-// and the caller keeps cur. A move never puts the device back on its own
-// node, which would only cost two session resets (ADR-0028).
-func (s *Service) moveIfWorse(ctx context.Context, tx pgx.Tx, cur *provisioning.Peer, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, bool, error) {
+// revokes cur (moved) and places a new peer on another node, and returns
+// the reason. It runs before cur's node is locked, so a moving connect
+// never holds two node locks, and in a savepoint: if no other node can
+// take the peer after all (it filled up meanwhile), the revocation is
+// rolled back, the reason is "" and the caller keeps cur. A move never
+// puts the device back on its own node, which would only cost two
+// session resets (ADR-0028).
+//
+// An ineligible placement is left to the caller: ineligibility can be the
+// engine's alone (withdrawn, out of sync), and the caller's Lock, revoke
+// and place then prefer another engine of the same node, as in legacy
+// mode, rather than a node elsewhere and a distance move back later.
+func (s *Service) moveIfWorse(ctx context.Context, tx pgx.Tx, cur *provisioning.Peer, req scheduler.Request, n provisioning.NewPeer) (*provisioning.Peer, string, error) {
 	cands, err := scheduler.Candidates(ctx, tx)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	if move, _ := s.sched.ShouldMove(cands, scheduler.Placement{NodeID: cur.NodeID, EngineID: cur.EngineID}, req); !move {
-		return nil, false, nil
+	move, reason := s.sched.ShouldMove(cands, scheduler.Placement{NodeID: cur.NodeID, EngineID: cur.EngineID}, req)
+	if !move || reason == scheduler.MoveIneligible {
+		return nil, "", nil
 	}
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	defer func() { _ = sp.Rollback(ctx) }()
 	if _, err := provisioning.RequestRevoke(ctx, sp, cur.ID, provisioning.RevokeMoved); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	peer, err := s.place(ctx, sp, req, n, cur.NodeID)
 	if errors.Is(err, ErrNoServer) {
-		return nil, false, nil
+		return nil, "", nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
-	return peer, true, sp.Commit(ctx)
+	return peer, reason, sp.Commit(ctx)
 }
 
 // place selects a node and engine, locks the node, allocates addresses and

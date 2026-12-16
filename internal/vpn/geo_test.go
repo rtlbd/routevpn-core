@@ -184,7 +184,8 @@ func TestConnectGeoMoveFallsBack(t *testing.T) {
 	// peer), but Allocate finds no free address.
 	my := f.node("my-1", nodeOpts{region: "my", cidr: "10.69.0.0/29"})
 	f.place(my, "MY", 3.14, 101.69)
-	svc := f.geoService(scheduler.ModeGeo, nil, nil)
+	reg := prometheus.NewRegistry()
+	svc := f.geoService(scheduler.ModeGeo, reg, nil)
 	near := geo.WithClient(f.ctx, dhaka)
 
 	f.agent.reject.Store(true)
@@ -216,5 +217,51 @@ func TestConnectGeoMoveFallsBack(t *testing.T) {
 	var live int
 	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM vpn_peers WHERE device_id = $1`, dev).Scan(&live); err != nil || live != 1 {
 		t.Fatalf("peers of the device: %d %v", live, err)
+	}
+	// The move was rolled back, so it is not counted.
+	if got := counterValue(t, reg, "routevpn_scheduler_moves_total", "reason", "probe"); got != 0 {
+		t.Errorf("moves_total{reason=\"probe\"} = %v after a rolled-back move", got)
+	}
+}
+
+// In geo mode, as in legacy mode, a device whose engine is no longer
+// eligible moves to another engine of the same node when that one can take
+// it, not to a node elsewhere (and back with a distance move later).
+func TestConnectGeoIneligibleEngineKeepsNode(t *testing.T) {
+	f := newFixture(t)
+	sg := f.node("sg-1", nodeOpts{region: "sg", cidr: "10.66.0.0/24"})
+	f.place(sg, "SG", 1.35, 103.82)
+	f.engine(sg, "e2", 51821, "10.75.0.0/24", "", "")
+	f.capabilities(sg, "peers.v1", "engines.v1")
+	us := f.node("us-1", nodeOpts{region: "us-east", cidr: "10.67.0.0/24"})
+	f.place(us, "US", 39.04, -77.49)
+	reg := prometheus.NewRegistry()
+	svc := f.geoService(scheduler.ModeGeo, reg, nil)
+	near := geo.WithClient(f.ctx, dhaka)
+	withdraw := func(id string, w bool) {
+		t.Helper()
+		if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_engines SET withdrawn_at = CASE WHEN $3 THEN now() END WHERE node_id = $1 AND engine_id = $2`,
+			sg, id, w); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	withdraw("e2", true)
+	cust, dev := f.customer(true)
+	first, _, err := svc.Connect(near, cust, dev, "auto")
+	if err != nil || first.NodeID != sg || first.EngineID != scheduler.DefaultEngineID {
+		t.Fatalf("first connect: %v %v", first, err)
+	}
+	withdraw("e2", false)
+	withdraw(scheduler.DefaultEngineID, true)
+	second, created, err := svc.Connect(near, cust, dev, "auto")
+	if err != nil || !created || second.NodeID != sg || second.EngineID != "e2" {
+		t.Fatalf("engine withdrawn: %+v created %v err %v; want sg-1/e2", second, created, err)
+	}
+	if old := f.peer(first.ID); old.Status != provisioning.PeerRevoking {
+		t.Fatalf("old peer: %s", old.Status)
+	}
+	if got := counterValue(t, reg, "routevpn_scheduler_moves_total", "reason", "ineligible"); got != 1 {
+		t.Errorf("moves_total{reason=\"ineligible\"} = %v, want 1", got)
 	}
 }

@@ -230,15 +230,13 @@ func Pick(cands []Candidate, r Request, rnd *rand.Rand) (Placement, error) {
 			ok = append(ok, c)
 		}
 	}
-	return choose(ok, r, rnd, score, nil)
+	return choose(ok, r, rnd, score)
 }
 
 // choose places among ok, all of which may receive the peer: the device's
 // previous engine, else the best-scored other engine of its previous node,
-// else one of the TopK best-scored candidates drawn by weight. sticky, if
-// not nil, limits which candidates the previous-placement preference may
-// return.
-func choose(ok []Candidate, r Request, rnd *rand.Rand, scoreOf func(Candidate) float64, sticky func(Candidate) bool) (Placement, error) {
+// else one of the TopK best-scored candidates drawn by weight.
+func choose(ok []Candidate, r Request, rnd *rand.Rand, scoreOf func(Candidate) float64) (Placement, error) {
 	prevEngine := r.PreviousEngine
 	if prevEngine == "" {
 		prevEngine = DefaultEngineID
@@ -246,7 +244,7 @@ func choose(ok []Candidate, r Request, rnd *rand.Rand, scoreOf func(Candidate) f
 	if r.PreviousNode != uuid.Nil {
 		var sameNode *Candidate
 		for i, c := range ok {
-			if c.NodeID != r.PreviousNode || (sticky != nil && !sticky(c)) {
+			if c.NodeID != r.PreviousNode {
 				continue
 			}
 			if c.EngineID == prevEngine {

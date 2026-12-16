@@ -199,18 +199,6 @@ func TestLoadFactorAndLimits(t *testing.T) {
 	}
 }
 
-func TestBandStep(t *testing.T) {
-	ms := time.Millisecond
-	for _, tc := range []struct {
-		rtt  time.Duration
-		want int64
-	}{{40 * ms, 0}, {70 * ms, 0}, {70*ms + 1, 1}, {100 * ms, 1}, {101 * ms, 2}, {400 * ms, 11}} {
-		if got := bandStep(tc.rtt, 40*ms, 30*ms); got != tc.want {
-			t.Errorf("bandStep(%v) = %d, want %d", tc.rtt, got, tc.want)
-		}
-	}
-}
-
 func TestNodePosition(t *testing.T) {
 	lat, lon := 1.29, 103.85
 	if p, ok := nodePosition(&lat, &lon, "DE"); !ok || p != (geo.Point{Lat: lat, Lon: lon}) {
@@ -378,8 +366,15 @@ func TestGeoPickPenalties(t *testing.T) {
 		mutate(&worse)
 		s, _ := newGeo(t, ModeGeo, 5)
 		counts := spread(t, s, []Candidate{worse, healthy}, Request{Client: origin}, 4000)
-		// Weighted draw: the share follows the factor (at most 0.5).
-		if counts[worse.NodeID] == 0 && name != "probe failing" || float64(counts[worse.NodeID]) > 0.6*float64(counts[healthy.NodeID]) {
+		// Weighted draw: the share follows the factor (at most 0.5). A
+		// probe-failing node is left out while another node passes.
+		if name == "probe failing" {
+			if counts[worse.NodeID] != 0 {
+				t.Errorf("%s: %v", name, counts)
+			}
+			continue
+		}
+		if counts[worse.NodeID] == 0 || float64(counts[worse.NodeID]) > 0.6*float64(counts[healthy.NodeID]) {
 			t.Errorf("%s: %v", name, counts)
 		}
 	}
@@ -424,21 +419,94 @@ func TestGeoPickPreviousPlacement(t *testing.T) {
 			}
 		}
 	}
-	// A probe-failing previous node is not preferred: ShouldMove moved the
-	// device off it. It keeps only its penalised share of the draw.
+	// A probe-failing previous node is not preferred while another node
+	// passes its probe (ShouldMove moved the device off it); when every
+	// node fails, it is.
 	failing := b
 	failing.ProbeFailing = true
 	s, _ := newGeo(t, ModeGeo, 7)
-	counts := spread(t, s, []Candidate{a1, failing}, Request{Client: origin, PreviousNode: b.NodeID}, 2000)
-	if counts[b.NodeID] > 200 {
+	counts := spread(t, s, []Candidate{a1, failing}, Request{Client: origin, PreviousNode: b.NodeID}, 500)
+	if counts[b.NodeID] != 0 {
 		t.Fatalf("probe-failing previous node: %v", counts)
+	}
+	failingA1 := a1
+	failingA1.ProbeFailing = true
+	counts = spread(t, s, []Candidate{failingA1, failing}, Request{Client: origin, PreviousNode: b.NodeID}, 200)
+	if counts[b.NodeID] != 200 {
+		t.Fatalf("all failing, previous node: %v", counts)
+	}
+}
+
+// TestGeoPickProbeFailingRegions: stage A passes over regions whose nodes
+// all fail their probe while a node elsewhere passes, and uses failing
+// nodes only when no node passes. Otherwise a device would move between
+// two failing nodes on every connect (each move costs two resets).
+func TestGeoPickProbeFailingRegions(t *testing.T) {
+	x, p, z := at(good("x", 0, 100), 10), at(good("p", 0, 100), 11), at(good("z", 0, 100), 60)
+	x.ProbeFailing, p.ProbeFailing = true, true
+	fleet := []Candidate{x, p, z}
+	s, _ := newGeo(t, ModeGeo, 13)
+	if counts := spread(t, s, fleet, Request{Client: origin}, 300); counts[z.NodeID] != 300 {
+		t.Fatalf("fresh auto connect: %v", counts)
+	}
+	// Connect after connect, as internal/vpn does: ShouldMove, then Pick
+	// without the device's own node.
+	cur := Placement{x.NodeID, DefaultEngineID}
+	var path []string
+	for range 4 {
+		move, reason := s.ShouldMove(fleet, cur, Request{Client: origin})
+		if !move {
+			break
+		}
+		var others []Candidate
+		for _, c := range fleet {
+			if c.NodeID != cur.NodeID {
+				others = append(others, c)
+			}
+		}
+		pl, err := s.Pick(others, Request{Client: origin, PreviousNode: cur.NodeID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path = append(path, reason)
+		cur = pl
+	}
+	if len(path) != 1 || path[0] != MoveProbe || cur.NodeID != z.NodeID {
+		t.Fatalf("moves %v, ended on z: %v", path, cur.NodeID == z.NodeID)
+	}
+	// Every node failing: the nearest region, and no move.
+	z.ProbeFailing = true
+	fleet = []Candidate{x, p, z}
+	if counts := spread(t, s, fleet, Request{Client: origin}, 300); counts[z.NodeID] != 0 {
+		t.Fatalf("all failing: %v", counts)
+	}
+	if move, reason := s.ShouldMove(fleet, Placement{x.NodeID, DefaultEngineID}, Request{Client: origin}); move {
+		t.Fatalf("all failing moved: %s", reason)
+	}
+}
+
+// TestGeoPickMeasuresRegionsByPlaceableNodes: a region is as near as its
+// nearest node that can take the peer. A near node over a hard limit does
+// not pull its region into the band when the region's other nodes are far.
+func TestGeoPickMeasuresRegionsByPlaceableNodes(t *testing.T) {
+	far, overNear, b := at(good("a", 0, 100), 90), loaded(at(good("a", 0, 100), 1), 99, 0, 0), at(good("b", 0, 100), 45)
+	fleet := []Candidate{far, overNear, b}
+	s, _ := newGeo(t, ModeGeo, 14)
+	counts := spread(t, s, fleet, Request{Client: origin}, 300)
+	if counts[b.NodeID] != 300 {
+		t.Fatalf("band: %v", counts)
+	}
+	if move, reason := s.ShouldMove(fleet, Placement{b.NodeID, DefaultEngineID}, Request{Client: origin}); move {
+		t.Fatalf("fresh placement moved: %s", reason)
 	}
 }
 
 // TestGeoPickNeverReturnsIneligible is a property test over random fleets
 // with positions, load and probe results: geo placement returns an
-// eligible pair whenever one exists, and ignores the limits only when no
-// eligible pair is within them.
+// eligible pair whenever one exists, ignores the limits only when no
+// eligible pair is within them, uses a probe-failing node only when no
+// node within them passes, and never chooses a node that ShouldMove
+// would leave at the next connect.
 func TestGeoPickNeverReturnsIneligible(t *testing.T) {
 	regions := []string{"sg", "de", "us-east", "in"}
 	prop := func(seed uint64, n uint8) bool {
@@ -486,6 +554,17 @@ func TestGeoPickNeverReturnsIneligible(t *testing.T) {
 		}
 		if !withinLimits(fleet[i], DefaultLimits()) {
 			return !slices.ContainsFunc(fleet, func(c Candidate) bool { return Eligible(c, req) && withinLimits(c, DefaultLimits()) })
+		}
+		// A probe-failing node only when no node within the limits passes.
+		if fleet[i].ProbeFailing && slices.ContainsFunc(fleet, func(c Candidate) bool {
+			return Eligible(c, req) && withinLimits(c, DefaultLimits()) && !c.ProbeFailing
+		}) {
+			return false
+		}
+		// The next connect, with the same fleet, never moves the device
+		// (pickGeo and ShouldMove agree; every move costs two resets).
+		if move, _ := shouldMove(fleet, pl, req, DefaultLimits()); move {
+			return false
 		}
 		return true
 	}
@@ -560,18 +639,41 @@ func TestShouldMove(t *testing.T) {
 		if move != (tc.reason != "") || reason != tc.reason {
 			t.Errorf("%s: %v %q, want %q", tc.name, move, reason, tc.reason)
 		}
+		// Deciding does not count a move; the caller counts one that
+		// happened (RecordMove).
 		if tc.reason != "" {
-			if v := testutil.ToFloat64(s.metrics.moves.WithLabelValues(tc.reason)); v != 1 {
-				t.Errorf("%s: moves_total %v", tc.name, v)
+			if v := testutil.ToFloat64(s.metrics.moves.WithLabelValues(tc.reason)); v != 0 {
+				t.Errorf("%s: moves_total %v before RecordMove", tc.name, v)
 			}
 		}
 	}
-	// Legacy and shadow never move a device for these reasons.
+	// Legacy and shadow never move a device for these reasons, and count
+	// no moves.
 	for _, mode := range []Mode{ModeLegacy, ModeShadow} {
 		s, _ := newGeo(t, mode, 9)
 		if move, reason := s.ShouldMove(fleet, Placement{uuid.New(), DefaultEngineID}, Request{Client: origin}); move || reason != "" {
 			t.Errorf("%s: %v %q", mode, move, reason)
 		}
+		s.RecordMove(MoveIneligible)
+		if v := testutil.ToFloat64(s.metrics.moves.WithLabelValues(MoveIneligible)); v != 0 {
+			t.Errorf("%s: moves_total %v", mode, v)
+		}
+	}
+}
+
+func TestRecordMove(t *testing.T) {
+	s, reg := newGeo(t, ModeGeo, 15)
+	for _, reason := range []string{MoveDistance, MoveDistance, MoveProbe, "", "other"} {
+		s.RecordMove(reason)
+	}
+	for reason, want := range map[string]float64{MoveDistance: 2, MoveProbe: 1, MoveLimits: 0, MoveIneligible: 0} {
+		if v := testutil.ToFloat64(s.metrics.moves.WithLabelValues(reason)); v != want {
+			t.Errorf("moves_total{%s} = %v, want %v", reason, v, want)
+		}
+	}
+	// Unknown reasons add no series.
+	if n, err := testutil.GatherAndCount(reg, "routevpn_scheduler_moves_total"); err != nil || n != 4 {
+		t.Errorf("series: %d %v", n, err)
 	}
 }
 

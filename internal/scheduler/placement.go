@@ -217,55 +217,57 @@ func bestRTT(rtts map[string]time.Duration) time.Duration {
 	return best
 }
 
-// bandStep is the number of widenings after which a region with the given
-// round trip joins the band: the band starts at best + nearBand and grows
-// by nearBand.
-func bandStep(rtt, best, nearBand time.Duration) int64 {
-	d := rtt - best
-	if d <= nearBand {
-		return 0
+// placeable returns the eligible candidates a new peer should go to: those
+// within the hard limits and, while any of them passes its probe, only
+// those that do. ADR-0040 §5 gives a probe failure a heavy penalty
+// instead of a hard limit ("the same effect while healthy nodes exist,
+// and still places customers when none do"); excluding it here makes that
+// exact across regions and matches ShouldMove, which moves a device off a
+// probe-failing node only onto one that passes. Otherwise stage A could
+// stop at a region whose only node fails its probe, and a device would
+// move between two failing nodes on every connect. It returns nil when no
+// eligible candidate is within the limits.
+func placeable(eligible []Candidate, l Limits) []Candidate {
+	var within, passing []Candidate
+	for _, c := range eligible {
+		if !withinLimits(c, l) {
+			continue
+		}
+		within = append(within, c)
+		if !c.ProbeFailing {
+			passing = append(passing, c)
+		}
 	}
-	return int64((d+nearBand-1)/nearBand) - 1
+	if len(passing) > 0 {
+		return passing
+	}
+	return within
 }
 
-// nearBand returns the candidates stage B sees: those that pass the hard
-// limits in the narrowest band of regions where any does (stage A). With
-// no usable client location, or an explicit region, every eligible region
-// takes part. Regions of unknown distance join only when the band has
-// grown to everything, that is when no positioned region has a node
-// within the limits. It returns nil when no eligible candidate passes the
-// limits anywhere.
+// nearBand returns the candidates stage B sees (stage A): the placeable
+// ones in the regions whose estimated round trip is within NearBand of the
+// nearest region's. Each region is measured by its nearest placeable node,
+// not by a node that cannot receive the peer, so the band starts at the
+// nearest region where a node passes the limits: the ADR's widening in
+// steps of NearBand, done at once. ShouldMove measures regions the same
+// way, so a node chosen here is never MoveRTT (>= NearBand) worse at the
+// next connect. With no usable client location, or an explicit region,
+// every eligible region takes part. Regions of unknown distance join only
+// when no placeable node has a position. It returns nil when no eligible
+// candidate is within the limits.
 func nearBand(eligible []Candidate, r Request, l Limits) []Candidate {
-	var within []Candidate
-	for _, c := range eligible {
-		if withinLimits(c, l) {
-			within = append(within, c)
-		}
+	pool := placeable(eligible, l)
+	if len(pool) == 0 || r.Region != "" || !clientKnown(r.Client) {
+		return pool
 	}
-	if len(within) == 0 || r.Region != "" || !clientKnown(r.Client) {
-		return within
-	}
-	rtts := regionRTTs(r.Client.Point, eligible)
+	rtts := regionRTTs(r.Client.Point, pool)
 	if len(rtts) == 0 {
-		return within
+		return pool
 	}
-	best := bestRTT(rtts)
-	// Widening step by step until a candidate passes the limits stops at
-	// the step of the nearest region that has one.
-	step := int64(-1)
-	for _, c := range within {
-		if rtt, ok := rtts[c.RegionCode]; ok {
-			if k := bandStep(rtt, best, l.NearBand); step < 0 || k < step {
-				step = k
-			}
-		}
-	}
-	if step < 0 {
-		return within
-	}
+	limit := bestRTT(rtts) + l.NearBand
 	var out []Candidate
-	for _, c := range within {
-		if rtt, ok := rtts[c.RegionCode]; ok && bandStep(rtt, best, l.NearBand) <= step {
+	for _, c := range pool {
+		if rtt, ok := rtts[c.RegionCode]; ok && rtt <= limit {
 			out = append(out, c)
 		}
 	}
@@ -290,10 +292,9 @@ func pickGeo(cands []Candidate, r Request, l Limits, rnd *rand.Rand) (pl Placeme
 		pl, err := Pick(eligible, r, rnd)
 		return pl, true, err
 	}
-	// The previous placement is kept when it is in the band and within the
-	// limits, but not when its probe fails: ShouldMove moves a device off
-	// such a node, and the preference must not put it straight back.
-	pl, err = choose(band, r, rnd, geoScore, func(c Candidate) bool { return !c.ProbeFailing })
+	// The previous placement is kept when it is in the band (placeable,
+	// so not probe-failing while another node passes its probe).
+	pl, err = choose(band, r, rnd, geoScore)
 	return pl, false, err
 }
 
@@ -314,17 +315,30 @@ const (
 // (eligible, within the limits and not failing its probe), so that a
 // move is never just two resets back onto the same node. The best region
 // is taken over those nodes, the device's own region over them and the
-// device's node. It is always false in ModeLegacy and ModeShadow. Call it
-// only on a connect, never for background migration.
+// device's node; the near band (nearBand) measures regions the same way.
+// It is always false in ModeLegacy and ModeShadow. Call it only on a
+// connect, never for background migration. It only decides: the caller
+// counts a move that happened with RecordMove.
 func (s *Scheduler) ShouldMove(cands []Candidate, current Placement, r Request) (move bool, reason string) {
 	if s.mode != ModeGeo {
 		return false, ""
 	}
-	move, reason = shouldMove(cands, current, r, s.limits)
-	if move {
+	return shouldMove(cands, current, r, s.limits)
+}
+
+// RecordMove counts a move that a connect has made
+// (routevpn_scheduler_moves_total{reason}), once it is committed: a move
+// that was rolled back because no other node could take the peer is not
+// one. It counts only in ModeGeo and only the reasons ShouldMove returns
+// (anything else is ignored, so the label set stays fixed).
+func (s *Scheduler) RecordMove(reason string) {
+	if s.mode != ModeGeo {
+		return
+	}
+	switch reason {
+	case MoveIneligible, MoveLimits, MoveProbe, MoveDistance:
 		s.metrics.moves.WithLabelValues(reason).Inc()
 	}
-	return move, reason
 }
 
 func shouldMove(cands []Candidate, current Placement, r Request, l Limits) (bool, string) {

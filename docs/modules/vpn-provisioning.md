@@ -106,8 +106,11 @@ node → IPv4 pool → IPv6 pool**:
    while it locks the new one. The revocation and the new placement run in
    a savepoint and never use the device's own node: if no other node can
    take the peer after all, both are rolled back and the existing peer is
-   returned (`200`). Only a connect moves a device; nothing migrates peers
-   in the background.
+   returned (`200`). A placement that is no longer eligible takes the
+   ordinary path above, so another engine of the same node is still
+   preferred. `routevpn_scheduler_moves_total` counts a move once the
+   transaction has committed. Only a connect moves a device; nothing
+   migrates peers in the background.
 4. **Placement.**
    - The scheduler picks a node and engine, preferring the device's
      previous engine, then its previous node. The node must serve the

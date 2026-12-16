@@ -196,11 +196,11 @@ or node.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `routevpn_scheduler_decisions_total` | counter | mode (`legacy`, `shadow`, `geo`) | Placement decisions (one per node chosen for a new connection). |
-| `routevpn_scheduler_shadow_total` | counter | agree (`true`, `false`) | `shadow` mode: auto connects with a known location, by whether the `geo` choice is in the region `legacy` chose. |
+| `routevpn_scheduler_decisions_total` | counter | mode (`legacy`, `shadow`, `geo`) | Placement decisions (`Scheduler.Pick` calls): one per new connection, plus one per retry when the chosen node filled up between the choice and its lock, and in `geo` one for a move that was then rolled back (both rare). |
+| `routevpn_scheduler_shadow_total` | counter | agree (`true`, `false`) | `shadow` mode: placement decisions for auto connects with a known location (counted like `decisions_total`), by whether the `geo` choice is in the region `legacy` chose. |
 | `routevpn_scheduler_shadow_rtt_saved_ms` | histogram (1–320 ms) | — | `shadow` mode: estimated round trip the `geo` choice would save over the `legacy` one (0 when it saves none). |
 | `routevpn_scheduler_limits_relaxed_total` | counter | — | `geo` mode: placements where the CPU, memory and uplink limits excluded every eligible node, so the legacy placement was used. |
-| `routevpn_scheduler_moves_total` | counter | reason (`ineligible`, `limits`, `probe`, `distance`) | `geo` mode: connects that moved a device off its live node. `ineligible` also counts a device that asked for another region. Counted when the decision is made: in the rare case that no other node can take the peer after all, the device keeps its peer and the move is still counted. |
+| `routevpn_scheduler_moves_total` | counter | reason (`ineligible`, `limits`, `probe`, `distance`) | `geo` mode: connects that moved a device off its live node (counted once the connect has committed). `ineligible` also counts a device that asked for another region. A move that was rolled back because no other node could take the peer (the device keeps its peer) is not counted. |
 
 Reading them: in `shadow`, a high share of `agree="false"` with a large
 `shadow_rtt_saved_ms` is the case for switching to `geo`. In `geo`, a rising
