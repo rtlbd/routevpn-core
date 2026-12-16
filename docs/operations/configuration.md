@@ -218,8 +218,8 @@ re-hashed with the current ones at the user's next successful login.
 |---|---|---|---|
 | `NODE_PROBE_URL` | `PUBLIC_URL` + `/healthz` | absolute `http(s)` URL without credentials | Fetched through the probe's tunnel. Any HTTP answer passes. Empty (and no `PUBLIC_URL`) disables the probe: nodes set up with auto-enable then stay disabled. |
 | `NODE_PROBE_HANDSHAKE_TIMEOUT` | `30s` | 2s–5m | Wait for the tunnel's handshake |
-| `NODE_PROBE_TRAFFIC_TIMEOUT` | `15s` | 1s–5m | Wait for the HTTP answer through the tunnel |
-| `NODE_PROBE_INTERVAL` | `15s` | 1s–1h | How often the worker looks for nodes to probe |
+| `NODE_PROBE_TRAFFIC_TIMEOUT` | `45s` | 1s–5m | Wait for the HTTP answer through the tunnel; a refused or failed request is repeated every second until then. 3x-ui starts an AmneziaWG inbound's data path up to 30 s after its first client, so keep it above that. |
+| `NODE_PROBE_INTERVAL` | `15s` | 1s–1h | Pause between the worker's runs that look for nodes to probe. It does not limit a run: each probe has its own limit (the two timeouts above + 30 s) |
 
 ### Data retention (worker, Phase 7)
 

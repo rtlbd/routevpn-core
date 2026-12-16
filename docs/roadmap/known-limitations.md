@@ -181,6 +181,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   periodically. A node that stops carrying traffic while its Agent stays
   healthy is not detected. A permanent probe peer per node would avoid
   the reset; it is not built.
+- **A new node's data path starts late.** 3x-ui answers the tunnel at once
+  but carries its traffic only after restarting Xray, which its 30-second
+  check does after an inbound's first client is added. The probe waits up
+  to `NODE_PROBE_TRAFFIC_TIMEOUT` (45 s) for it; before that change it gave
+  up after one refused request, so a working node failed its test. A
+  customer who is the first client of an inbound can see the same delay.
 - **The probe proves the path from the worker**, not from every customer
   network. A node reachable from the Core's host but filtered elsewhere
   still passes.

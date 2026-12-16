@@ -334,7 +334,11 @@ For each node, the probe:
   pool's probe address;
 - adds a peer there with `EnsurePeer` and brings up a userspace AmneziaWG
   interface with the node's key and parameters;
-- waits for a handshake, then fetches `NODE_PROBE_URL` through the tunnel;
+- waits for a handshake, then fetches `NODE_PROBE_URL` through the tunnel,
+  repeating a refused or failed request every second until
+  `NODE_PROBE_TRAFFIC_TIMEOUT` (45 s): 3x-ui carries a new AmneziaWG
+  inbound's traffic only after it restarts Xray, up to 30 s after the
+  first client, and refuses connections through the tunnel until then;
 - revokes the peer.
 
 `Service.RecordProbe` stores the outcome:
@@ -355,7 +359,7 @@ Changing a node's state by hand clears `auto_enable`.
 | Task | Interval | Does |
 |---|---|---|
 | `node_health_sweep` | 10 s | Marks silent nodes unhealthy; refreshes the `routevpn_nodes` gauge |
-| `node_probe` | `NODE_PROBE_INTERVAL` (15 s) | Connection probes of new nodes and of requested ones; enables `auto_enable` nodes that pass |
+| `node_probe` | `NODE_PROBE_INTERVAL` (15 s) | Connection probes of new nodes and of requested ones (up to 4 a run, one after the other); enables `auto_enable` nodes that pass. A run may take longer than the interval: each probe has its own limit (handshake + traffic timeouts + 30 s), and the next run starts an interval after the last one ends |
 | `node_heartbeat_prune` | 1 h | Deletes heartbeats older than 7 days (batches of 10 000) and enrolment tokens expired more than 7 days ago |
 
 ## Audit and metrics

@@ -60,6 +60,14 @@ func freeUDPPort(t *testing.T) int {
 
 func newFakeNode(t *testing.T, serverParams []nodes.EngineParam) *fakeNode {
 	t.Helper()
+	return newFakeNodeServing(t, serverParams, 0, true)
+}
+
+// newFakeNodeServing is a node whose HTTP server inside the tunnel starts
+// after serveAfter, or never: until then a connection through the tunnel
+// is refused, as on a 3x-ui node until Xray carries the new inbound.
+func newFakeNodeServing(t *testing.T, serverParams []nodes.EngineParam, serveAfter time.Duration, serve bool) *fakeNode {
+	t.Helper()
 	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -83,15 +91,29 @@ func newFakeNode(t *testing.T, serverParams []nodes.EngineParam) *fakeNode {
 	if err := dev.Up(); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := tnet.ListenTCPAddrPort(netip.MustParseAddrPort("10.64.0.1:80"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	srv := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})}
-	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
+	addr := netip.MustParseAddrPort("10.64.0.1:80")
+	switch {
+	case !serve:
+	case serveAfter == 0:
+		ln, err := tnet.ListenTCPAddrPort(addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go func() { _ = srv.Serve(ln) }()
+	default:
+		// A late listener may find the test over and the tunnel closed;
+		// the test checks the probe's result, not this.
+		timer := time.AfterFunc(serveAfter, func() {
+			if ln, err := tnet.ListenTCPAddrPort(addr); err == nil {
+				_ = srv.Serve(ln)
+			}
+		})
+		t.Cleanup(func() { timer.Stop() })
+	}
 	return &fakeNode{t: t, dev: dev, port: port, pub: key.PublicKey().Bytes()}
 }
 
@@ -279,5 +301,40 @@ func TestUAPIConfig(t *testing.T) {
 	}
 	if !handshakeDone("public_key=x\nlast_handshake_time_sec=1700000000\n") || handshakeDone("last_handshake_time_sec=0\n") {
 		t.Error("handshakeDone")
+	}
+}
+
+// A node's tunnel can answer before its data path does: 3x-ui starts
+// carrying a new AmneziaWG inbound's traffic only once it has restarted
+// Xray. The probe keeps asking until the traffic timeout.
+func TestProbeWaitsForTheDataPath(t *testing.T) {
+	n := newFakeNodeServing(t, params, 3*time.Second, true)
+	p := &Prober{Commands: n, URL: "http://10.64.0.1/check", HandshakeTimeout: 15 * time.Second, TrafficTimeout: 20 * time.Second}
+	r := p.Run(context.Background(), n.target())
+	if !r.OK || r.Stage != StageDone || r.HTTPStatus != http.StatusNoContent {
+		t.Fatalf("result: %+v", r)
+	}
+}
+
+// A data path that never starts fails the traffic stage at its timeout,
+// with the last refusal and the number of attempts.
+func TestProbeTrafficTimesOut(t *testing.T) {
+	n := newFakeNodeServing(t, params, 0, false)
+	p := &Prober{Commands: n, URL: "http://10.64.0.1/check", HandshakeTimeout: 15 * time.Second, TrafficTimeout: 3 * time.Second}
+	started := time.Now()
+	r := p.Run(context.Background(), n.target())
+	if r.OK || r.Stage != StageTraffic {
+		t.Fatalf("result: %+v", r)
+	}
+	if !strings.Contains(r.Error, "no answer within 3s (") || !strings.Contains(r.Error, "attempts)") || !strings.Contains(r.Error, "refused") {
+		t.Fatalf("error: %q", r.Error)
+	}
+	if d := time.Since(started); d < 3*time.Second {
+		t.Fatalf("gave up after %s, before the traffic timeout", d)
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.revoked) != 1 {
+		t.Fatalf("the probe peer was not removed: %v", n.revoked)
 	}
 }

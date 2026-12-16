@@ -75,7 +75,7 @@ func TestNodeProbeSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p := c.NodeProbe; p.URL != "" || p.HandshakeTimeout != 30*time.Second || p.TrafficTimeout != 15*time.Second ||
+	if p := c.NodeProbe; p.URL != "" || p.HandshakeTimeout != 30*time.Second || p.TrafficTimeout != 45*time.Second ||
 		p.Interval != 15*time.Second {
 		t.Fatalf("defaults: %+v", p)
 	}
