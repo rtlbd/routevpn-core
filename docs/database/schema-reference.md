@@ -964,6 +964,9 @@ health sweep.
 | `last_heartbeat_at` | timestamptz | yes | | NULL before the first heartbeat after (re-)enrolment |
 | `agent_version` | text | yes | | `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]{1,32})?$` |
 | `capabilities` | text[] | no | `'{}'` | At most 32 elements (the application sorts and de-duplicates them) |
+| `os_name`, `kernel_release`, `architecture`, `cpu_model` | text | yes | | the latest heartbeat's host facts (`host_info`), ≤ 200 characters; NULL when not reported (00040) |
+| `cpu_cores` | integer | yes | | 1–4096; NULL when not reported (00040) |
+| `panel_version`, `xray_version` | text | yes | | the 3x-ui and Xray versions the Agent's panel reports, ≤ 200 characters (00040) |
 
 Constraints:
 
@@ -975,6 +978,8 @@ Constraints:
 | `vpn_node_status_consecutive_ok_range` | `consecutive_ok` 0…1000000 |
 | `vpn_node_status_agent_version_format` | `agent_version IS NULL` or the format above |
 | `vpn_node_status_capabilities_count` | `cardinality(capabilities) <= 32` |
+| `vpn_node_status_host_text_length` | the six host texts ≤ 200 characters (00040) |
+| `vpn_node_status_cpu_cores_valid` | `cpu_cores IS NULL OR cpu_cores BETWEEN 1 AND 4096` (00040) |
 
 Indexes:
 
@@ -1090,6 +1095,9 @@ Heartbeat samples (time series). Pruned after 7 days (see Retention below).
 | `active_peers` | integer | no | | ≥ 0 |
 | `uptime_seconds` | bigint | no | | ≥ 0 |
 | `round_trip_ms` | integer | yes | | the node's latency: how long the Agent's previous Heartbeat call took; NULL when not reported; 0–60000 (00038) |
+| `load_1m`, `load_5m`, `load_15m` | real | yes | | load averages, 0–10000 (00040) |
+| `swap_used_bytes`, `swap_total_bytes` | bigint | yes | | swap; total 0 when the host has none (00040) |
+| `disk_used_bytes`, `disk_total_bytes` | bigint | yes | | the root filesystem as df shows it (00040). The seven host columns are all NULL (not reported) or all set |
 
 Constraints:
 
@@ -1103,6 +1111,10 @@ Constraints:
 | `vpn_node_heartbeats_peers_valid` | `active_peers >= 0` |
 | `vpn_node_heartbeats_uptime_valid` | `uptime_seconds >= 0` |
 | `vpn_node_heartbeats_round_trip_valid` | `round_trip_ms IS NULL OR round_trip_ms BETWEEN 0 AND 60000` (`NOT VALID`, 00038) |
+| `vpn_node_heartbeats_host_complete` | the seven host columns are all NULL or all set (`NOT VALID`, 00040) |
+| `vpn_node_heartbeats_load_valid` | loads 0–10000 (`NOT VALID`, 00040) |
+| `vpn_node_heartbeats_swap_valid` | `0 <= swap_used_bytes <= swap_total_bytes` (`NOT VALID`, 00040) |
+| `vpn_node_heartbeats_disk_valid` | `disk_total_bytes > 0`, `0 <= disk_used_bytes <= disk_total_bytes` (`NOT VALID`, 00040) |
 
 Indexes:
 
@@ -2326,3 +2338,58 @@ holds no capacity and opens no session.
 (the worker inserts, updates and deletes rows; the node gateway reads
 the ids). **Down** drops the table: nothing is lost that a probe cannot
 make again, at the cost of one session reset per node on 3x-ui.
+
+## 00040_node_host_details
+
+File: `migrations/00040_node_host_details.sql`. Protocol:
+`NodeMetrics.host` and `HeartbeatRequest.host_info`
+([agent-protocol.md](../grpc/agent-protocol.md#host-details)); behaviour:
+[nodes.md](../modules/nodes.md#host-details-and-charts).
+
+### `vpn_node_heartbeats` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `load_1m`, `load_5m`, `load_15m` | real | yes | | load averages |
+| `swap_used_bytes`, `swap_total_bytes` | bigint | yes | | swap (total 0: no swap) |
+| `disk_used_bytes`, `disk_total_bytes` | bigint | yes | | the root filesystem: used, and used plus what unprivileged users may still use |
+
+All NULL when the heartbeat carried no `metrics.host` (an older Agent, or
+one that could not read all of them).
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_heartbeats_host_complete` | all seven NULL or all seven set |
+| `vpn_node_heartbeats_load_valid` | `load_1m IS NULL` or all three loads 0–10000 |
+| `vpn_node_heartbeats_swap_valid` | `swap_total_bytes IS NULL` or `0 <= swap_used_bytes <= swap_total_bytes` |
+| `vpn_node_heartbeats_disk_valid` | `disk_total_bytes IS NULL` or `disk_total_bytes > 0` and `0 <= disk_used_bytes <= disk_total_bytes` |
+
+All four are added `NOT VALID` (existing rows are all NULL), so the table
+is not scanned under a lock.
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `os_name` | text | yes | | os-release `PRETTY_NAME` |
+| `kernel_release` | text | yes | | |
+| `architecture` | text | yes | | as `uname -m` names it |
+| `cpu_model` | text | yes | | |
+| `cpu_cores` | integer | yes | | |
+| `panel_version` | text | yes | | 3x-ui |
+| `xray_version` | text | yes | | |
+
+Each heartbeat overwrites them, so a heartbeat without `host_info` clears
+them.
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_status_host_text_length` | each text ≤ 200 characters |
+| `vpn_node_status_cpu_cores_valid` | `cpu_cores IS NULL OR cpu_cores BETWEEN 1 AND 4096` |
+
+One row per node, so these are validated at once.
+
+The application (`internal/nodes`) validates every value first. No new
+grant. The previous release neither reads nor writes the columns.
+**Down** drops the constraints and columns (the stored host details are
+lost).

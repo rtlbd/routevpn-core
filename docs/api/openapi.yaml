@@ -2674,6 +2674,39 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/nodes/{nodeID}/metrics:
+    parameters:
+      - { $ref: "#/components/parameters/NodeID" }
+    get:
+      tags: [Admin]
+      operationId: adminNodeMetrics
+      summary: A node's heartbeats over time
+      description: |
+        Permission: `nodes:read`. The node's heartbeats averaged over time
+        buckets, for charts: 1-minute buckets over the last hour, 5-minute
+        buckets over 24 hours, 30-minute buckets over 7 days (heartbeats are
+        kept for 7 days).
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: ["1h", "24h", "7d"], default: "24h" }
+      responses:
+        "200":
+          description: The series.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/NodeMetricsSeries" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
   /api/v1/vpn/servers:
     get:
       tags: [VPN]
@@ -6837,7 +6870,7 @@ components:
     NodeHeartbeat:
       type: object
       additionalProperties: false
-      required: [received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_second, tx_bytes_per_second, active_peers, uptime_seconds, round_trip_ms]
+      required: [received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_second, tx_bytes_per_second, active_peers, uptime_seconds, round_trip_ms, host]
       properties:
         received_at: { type: string, format: date-time }
         engine_status: { type: string, enum: [ok, degraded, down] }
@@ -6845,10 +6878,24 @@ components:
         cpu_percent: { type: number, minimum: 0, maximum: 100 }
         memory_used_bytes: { type: integer, minimum: 0 }
         memory_total_bytes: { type: integer, minimum: 0 }
-        rx_bytes_per_second: { type: integer, minimum: 0 }
-        tx_bytes_per_second: { type: integer, minimum: 0 }
+        rx_bytes_per_second:
+          type: integer
+          minimum: 0
+          description: "Received by the host per second: every interface but loopback (VPN traffic included; the userspace engine has no interface of its own)."
+        tx_bytes_per_second:
+          type: integer
+          minimum: 0
+          description: "Sent by the host per second: every interface but loopback."
         active_peers: { type: integer, minimum: 0 }
         uptime_seconds: { type: integer, minimum: 0 }
+        host:
+          description: |
+            The host's load, swap and root filesystem. `null` when the Agent did
+            not report them (an Agent before 0.1.3, or one that could not read
+            them all).
+          oneOf:
+            - { $ref: "#/components/schemas/NodeHostMetrics" }
+            - { type: "null" }
         round_trip_ms:
           type: [integer, "null"]
           minimum: 0
@@ -6860,10 +6907,69 @@ components:
             one (an Agent before 0.1.3, its first heartbeat after starting, or
             after a failed call). Measured from the node to the Core, not from
             customers.
+    NodeHostMetrics:
+      type: object
+      additionalProperties: false
+      required: [load_1m, load_5m, load_15m, swap_used_bytes, swap_total_bytes, disk_used_bytes, disk_total_bytes]
+      properties:
+        load_1m: { type: number, minimum: 0, maximum: 10000, description: Load average over 1 minute. }
+        load_5m: { type: number, minimum: 0, maximum: 10000, description: Load average over 5 minutes. }
+        load_15m: { type: number, minimum: 0, maximum: 10000, description: Load average over 15 minutes. }
+        swap_used_bytes: { type: integer, minimum: 0 }
+        swap_total_bytes: { type: integer, minimum: 0, description: 0 without swap. }
+        disk_used_bytes: { type: integer, minimum: 0, description: "Used on the root filesystem, as `df` shows it." }
+        disk_total_bytes: { type: integer, minimum: 1, description: "Usable size of the root filesystem: used plus available (space reserved for root left out)." }
+    NodeSystem:
+      type: object
+      additionalProperties: false
+      description: What the node's Agent reports about its host. Unknown values are `null`.
+      required: [os_name, kernel_release, architecture, cpu_model, cpu_cores, panel_version, xray_version]
+      properties:
+        os_name: { type: [string, "null"], maxLength: 200, examples: ["Ubuntu 24.04.3 LTS"] }
+        kernel_release: { type: [string, "null"], maxLength: 200, examples: ["6.8.0-79-generic"] }
+        architecture: { type: [string, "null"], maxLength: 200, examples: ["x86_64"] }
+        cpu_model: { type: [string, "null"], maxLength: 200, examples: ["AMD EPYC 7543 32-Core Processor"] }
+        cpu_cores: { type: [integer, "null"], minimum: 1, maximum: 4096, description: Logical CPUs online. }
+        panel_version: { type: [string, "null"], maxLength: 200, description: The 3x-ui panel version., examples: ["3.12.0"] }
+        xray_version: { type: [string, "null"], maxLength: 200, examples: ["25.9.11"] }
+    NodeMetricsSeries:
+      type: object
+      additionalProperties: false
+      required: [range, step_seconds, from, to, points]
+      properties:
+        range: { type: string, enum: ["1h", "24h", "7d"] }
+        step_seconds: { type: integer, minimum: 1, description: "Width of a bucket: 60 (1h), 300 (24h) or 1800 (7d)." }
+        from: { type: string, format: date-time, description: Start of the window (a whole step). }
+        to: { type: string, format: date-time, description: End of the window (the time of the request). }
+        points:
+          type: array
+          description: |
+            Oldest first. A bucket without heartbeats is left out, so a gap
+            longer than `step_seconds` between two points means the node did not
+            report.
+          items: { $ref: "#/components/schemas/NodeMetricsPoint" }
+    NodeMetricsPoint:
+      type: object
+      additionalProperties: false
+      description: The average of a node's heartbeats in one bucket.
+      required: [at, samples, cpu_percent, memory_used_bytes, memory_total_bytes, rx_bytes_per_second, tx_bytes_per_second, active_peers, round_trip_ms, load_1m, disk_used_bytes, disk_total_bytes]
+      properties:
+        at: { type: string, format: date-time, description: Start of the bucket. }
+        samples: { type: integer, minimum: 1, description: Heartbeats in the bucket. }
+        cpu_percent: { type: number, minimum: 0, maximum: 100 }
+        memory_used_bytes: { type: integer, minimum: 0 }
+        memory_total_bytes: { type: integer, minimum: 0, description: The largest total in the bucket. }
+        rx_bytes_per_second: { type: integer, minimum: 0 }
+        tx_bytes_per_second: { type: integer, minimum: 0 }
+        active_peers: { type: number, minimum: 0 }
+        round_trip_ms: { type: [number, "null"], minimum: 0, description: "Average of the heartbeats that reported one; `null` when none did." }
+        load_1m: { type: [number, "null"], minimum: 0, description: "Average 1-minute load of the heartbeats that reported it; `null` when none did." }
+        disk_used_bytes: { type: [integer, "null"], minimum: 0, description: "The bucket's latest report; `null` when none." }
+        disk_total_bytes: { type: [integer, "null"], minimum: 1 }
     Node:
       type: object
       additionalProperties: false
-      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, tiers, engine, engines, auto_enable, probe, decommissioned_at, decommissioned_by, decommission_reason, created_by, created_at, updated_at]
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, system, tiers, engine, engines, auto_enable, probe, decommissioned_at, decommissioned_by, decommission_reason, created_by, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -6889,6 +6995,13 @@ components:
         latest_heartbeat:
           oneOf:
             - { $ref: "#/components/schemas/NodeHeartbeat" }
+            - { type: "null" }
+        system:
+          description: |
+            The node's host as its latest heartbeat described it (Agent 0.1.3 and
+            later); `null` when it described nothing.
+          oneOf:
+            - { $ref: "#/components/schemas/NodeSystem" }
             - { type: "null" }
         tiers: { type: array, items: { type: string }, description: Plan tiers the node serves. }
         engine:

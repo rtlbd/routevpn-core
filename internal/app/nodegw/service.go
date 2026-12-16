@@ -332,6 +332,8 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 		UptimeSeconds:    m.GetUptimeSeconds(),
 		SealingPublicKey: req.GetSealingPublicKey(),
 		RoundTrip:        roundTrip,
+		Host:             hostMetrics(m.GetHost()),
+		System:           hostInfo(req.GetHostInfo()),
 	})
 	if err != nil {
 		return nil, s.toStatus(ctx, err)
@@ -348,4 +350,30 @@ func (s *server) Heartbeat(ctx context.Context, req *agentv1.HeartbeatRequest) (
 func engineReport(e *agentv1.EngineInfo) nodes.EngineReport {
 	return nodes.EngineReport{ID: e.GetEngineId(), Kind: e.GetKind(), ServerPublicKey: e.GetServerPublicKey(), ListenPort: e.GetListenPort(),
 		IPv4Subnet: e.GetIpv4Subnet(), IPv6Subnet: e.GetIpv6Subnet(), Params: e.GetParams()}
+}
+
+// hostMetrics converts a heartbeat's host metrics (nil when unset); nodes
+// validates them.
+func hostMetrics(h *agentv1.HostMetrics) *nodes.HostMetricsInput {
+	if h == nil {
+		return nil
+	}
+	return &nodes.HostMetricsInput{Load1: h.GetLoad_1M(), Load5: h.GetLoad_5M(), Load15: h.GetLoad_15M(),
+		SwapUsedBytes: h.GetSwapUsedBytes(), SwapTotalBytes: h.GetSwapTotalBytes(),
+		DiskUsedBytes: h.GetDiskUsedBytes(), DiskTotalBytes: h.GetDiskTotalBytes()}
+}
+
+// hostInfo converts a heartbeat's host facts (nil when unset); nodes
+// validates them. A core count beyond the bound is passed on as such, so
+// that nodes refuses it.
+func hostInfo(h *agentv1.HostInfo) *nodes.HostInfo {
+	if h == nil {
+		return nil
+	}
+	cores := nodes.MaxCPUCores + 1
+	if c := h.GetCpuCores(); c <= nodes.MaxCPUCores {
+		cores = int(c)
+	}
+	return &nodes.HostInfo{OSName: h.GetOsName(), KernelRelease: h.GetKernelRelease(), Architecture: h.GetArchitecture(),
+		CPUModel: h.GetCpuModel(), CPUCores: cores, PanelVersion: h.GetPanelVersion(), XrayVersion: h.GetXrayVersion()}
 }

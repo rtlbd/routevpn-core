@@ -1959,6 +1959,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/nodes/{nodeID}/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * A node's heartbeats over time
+         * @description Permission: `nodes:read`. The node's heartbeats averaged over time
+         *     buckets, for charts: 1-minute buckets over the last hour, 5-minute
+         *     buckets over 24 hours, 30-minute buckets over 7 days (heartbeats are
+         *     kept for 7 days).
+         */
+        get: operations["adminNodeMetrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vpn/servers": {
         parameters: {
             query?: never;
@@ -4789,10 +4814,18 @@ export interface components {
             cpu_percent: number;
             memory_used_bytes: number;
             memory_total_bytes: number;
+            /** @description Received by the host per second: every interface but loopback (VPN traffic included; the userspace engine has no interface of its own). */
             rx_bytes_per_second: number;
+            /** @description Sent by the host per second: every interface but loopback. */
             tx_bytes_per_second: number;
             active_peers: number;
             uptime_seconds: number;
+            /**
+             * @description The host's load, swap and root filesystem. `null` when the Agent did
+             *     not report them (an Agent before 0.1.3, or one that could not read
+             *     them all).
+             */
+            host: components["schemas"]["NodeHostMetrics"] | null;
             /**
              * @description The node's latency: how long the Agent's previous heartbeat call to
              *     the Core took, in milliseconds, as the Agent measured it (TLS and
@@ -4802,6 +4835,87 @@ export interface components {
              *     customers.
              */
             round_trip_ms: number | null;
+        };
+        NodeHostMetrics: {
+            /** @description Load average over 1 minute. */
+            load_1m: number;
+            /** @description Load average over 5 minutes. */
+            load_5m: number;
+            /** @description Load average over 15 minutes. */
+            load_15m: number;
+            swap_used_bytes: number;
+            /** @description 0 without swap. */
+            swap_total_bytes: number;
+            /** @description Used on the root filesystem, as `df` shows it. */
+            disk_used_bytes: number;
+            /** @description Usable size of the root filesystem: used plus available (space reserved for root left out). */
+            disk_total_bytes: number;
+        };
+        /** @description What the node's Agent reports about its host. Unknown values are `null`. */
+        NodeSystem: {
+            /** @example Ubuntu 24.04.3 LTS */
+            os_name: string | null;
+            /** @example 6.8.0-79-generic */
+            kernel_release: string | null;
+            /** @example x86_64 */
+            architecture: string | null;
+            /** @example AMD EPYC 7543 32-Core Processor */
+            cpu_model: string | null;
+            /** @description Logical CPUs online. */
+            cpu_cores: number | null;
+            /**
+             * @description The 3x-ui panel version.
+             * @example 3.12.0
+             */
+            panel_version: string | null;
+            /** @example 25.9.11 */
+            xray_version: string | null;
+        };
+        NodeMetricsSeries: {
+            /** @enum {string} */
+            range: "1h" | "24h" | "7d";
+            /** @description Width of a bucket: 60 (1h), 300 (24h) or 1800 (7d). */
+            step_seconds: number;
+            /**
+             * Format: date-time
+             * @description Start of the window (a whole step).
+             */
+            from: string;
+            /**
+             * Format: date-time
+             * @description End of the window (the time of the request).
+             */
+            to: string;
+            /**
+             * @description Oldest first. A bucket without heartbeats is left out, so a gap
+             *     longer than `step_seconds` between two points means the node did not
+             *     report.
+             */
+            points: components["schemas"]["NodeMetricsPoint"][];
+        };
+        /** @description The average of a node's heartbeats in one bucket. */
+        NodeMetricsPoint: {
+            /**
+             * Format: date-time
+             * @description Start of the bucket.
+             */
+            at: string;
+            /** @description Heartbeats in the bucket. */
+            samples: number;
+            cpu_percent: number;
+            memory_used_bytes: number;
+            /** @description The largest total in the bucket. */
+            memory_total_bytes: number;
+            rx_bytes_per_second: number;
+            tx_bytes_per_second: number;
+            active_peers: number;
+            /** @description Average of the heartbeats that reported one; `null` when none did. */
+            round_trip_ms: number | null;
+            /** @description Average 1-minute load of the heartbeats that reported it; `null` when none did. */
+            load_1m: number | null;
+            /** @description The bucket's latest report; `null` when none. */
+            disk_used_bytes: number | null;
+            disk_total_bytes: number | null;
         };
         Node: {
             /** Format: uuid */
@@ -4836,6 +4950,11 @@ export interface components {
             agent_version: string | null;
             capabilities: string[];
             latest_heartbeat: components["schemas"]["NodeHeartbeat"] | null;
+            /**
+             * @description The node's host as its latest heartbeat described it (Agent 0.1.3 and
+             *     later); `null` when it described nothing.
+             */
+            system: components["schemas"]["NodeSystem"] | null;
             /** @description Plan tiers the node serves. */
             tiers: string[];
             /**
@@ -8712,6 +8831,38 @@ export interface operations {
                 content: {
                     "application/json": {
                         data: components["schemas"]["NodeHeartbeat"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminNodeMetrics: {
+        parameters: {
+            query?: {
+                range?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The series. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["NodeMetricsSeries"];
                         meta?: components["schemas"]["Meta"];
                     };
                 };

@@ -27,13 +27,84 @@ type heartbeatView struct {
 	ActivePeers      int                `json:"active_peers"`
 	UptimeSeconds    int64              `json:"uptime_seconds"`
 	RoundTripMs      *int               `json:"round_trip_ms"`
+	// Host is the host's load, swap and disk; null when not reported.
+	Host *hostMetricsView `json:"host"`
+}
+
+type hostMetricsView struct {
+	Load1m         float64 `json:"load_1m"`
+	Load5m         float64 `json:"load_5m"`
+	Load15m        float64 `json:"load_15m"`
+	SwapUsedBytes  int64   `json:"swap_used_bytes"`
+	SwapTotalBytes int64   `json:"swap_total_bytes"`
+	DiskUsedBytes  int64   `json:"disk_used_bytes"`
+	DiskTotalBytes int64   `json:"disk_total_bytes"`
 }
 
 func newHeartbeatView(h nodes.HeartbeatSample) heartbeatView {
-	return heartbeatView{ReceivedAt: h.ReceivedAt, EngineStatus: h.EngineStatus, EngineMessage: h.EngineMessage,
+	v := heartbeatView{ReceivedAt: h.ReceivedAt, EngineStatus: h.EngineStatus, EngineMessage: h.EngineMessage,
 		CPUPercent: h.CPUPercent, MemoryUsedBytes: h.MemoryUsedBytes, MemoryTotalBytes: h.MemoryTotalBytes,
 		RxBytesPerSecond: h.RxBytesPerSec, TxBytesPerSecond: h.TxBytesPerSec, ActivePeers: h.ActivePeers,
 		UptimeSeconds: h.UptimeSeconds, RoundTripMs: h.RoundTripMs}
+	if m := h.Host; m != nil {
+		v.Host = &hostMetricsView{Load1m: m.Load1, Load5m: m.Load5, Load15m: m.Load15, SwapUsedBytes: m.SwapUsedBytes,
+			SwapTotalBytes: m.SwapTotalBytes, DiskUsedBytes: m.DiskUsedBytes, DiskTotalBytes: m.DiskTotalBytes}
+	}
+	return v
+}
+
+// nodeSystemView describes the node's host; unknown values are null.
+type nodeSystemView struct {
+	OSName        *string `json:"os_name"`
+	KernelRelease *string `json:"kernel_release"`
+	Architecture  *string `json:"architecture"`
+	CPUModel      *string `json:"cpu_model"`
+	CPUCores      *int    `json:"cpu_cores"`
+	PanelVersion  *string `json:"panel_version"`
+	XrayVersion   *string `json:"xray_version"`
+}
+
+func newNodeSystemView(i *nodes.HostInfo) *nodeSystemView {
+	if i == nil {
+		return nil
+	}
+	str := func(s string) *string {
+		if s == "" {
+			return nil
+		}
+		return &s
+	}
+	v := &nodeSystemView{OSName: str(i.OSName), KernelRelease: str(i.KernelRelease), Architecture: str(i.Architecture),
+		CPUModel: str(i.CPUModel), PanelVersion: str(i.PanelVersion), XrayVersion: str(i.XrayVersion)}
+	if i.CPUCores > 0 {
+		c := i.CPUCores
+		v.CPUCores = &c
+	}
+	return v
+}
+
+// nodeMetricsView is a node's heartbeats averaged over time buckets.
+type nodeMetricsView struct {
+	Range       string                 `json:"range"`
+	StepSeconds int                    `json:"step_seconds"`
+	From        time.Time              `json:"from"`
+	To          time.Time              `json:"to"`
+	Points      []nodeMetricsPointView `json:"points"`
+}
+
+type nodeMetricsPointView struct {
+	At               time.Time `json:"at"`
+	Samples          int       `json:"samples"`
+	CPUPercent       float64   `json:"cpu_percent"`
+	MemoryUsedBytes  int64     `json:"memory_used_bytes"`
+	MemoryTotalBytes int64     `json:"memory_total_bytes"`
+	RxBytesPerSecond int64     `json:"rx_bytes_per_second"`
+	TxBytesPerSecond int64     `json:"tx_bytes_per_second"`
+	ActivePeers      float64   `json:"active_peers"`
+	RoundTripMs      *float64  `json:"round_trip_ms"`
+	Load1m           *float64  `json:"load_1m"`
+	DiskUsedBytes    *int64    `json:"disk_used_bytes"`
+	DiskTotalBytes   *int64    `json:"disk_total_bytes"`
 }
 
 type nodeView struct {
@@ -59,7 +130,10 @@ type nodeView struct {
 	AgentVersion            *string               `json:"agent_version"`
 	Capabilities            []string              `json:"capabilities"`
 	LatestHeartbeat         *heartbeatView        `json:"latest_heartbeat"`
-	Tiers                   []string              `json:"tiers"`
+	// System describes the node's host (Agent 0.1.3 and later); null when
+	// its latest heartbeat reported nothing.
+	System *nodeSystemView `json:"system"`
+	Tiers  []string        `json:"tiers"`
 	// Engine is the "default" engine (kept for clients of a single engine);
 	// Engines lists every engine, withdrawn ones included.
 	Engine  *engineView  `json:"engine"`
@@ -115,7 +189,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		Health: n.Status.Health, HealthReason: n.Status.HealthReason, HealthChangedAt: n.Status.HealthChangedAt,
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
-		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n),
+		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {
@@ -497,6 +571,34 @@ func (h *handlers) adminListNodeHeartbeats(w http.ResponseWriter, r *http.Reques
 	out := make([]heartbeatView, len(list))
 	for i, hb := range list {
 		out[i] = newHeartbeatView(hb)
+	}
+	return writeData(w, r, http.StatusOK, out)
+}
+
+func (h *handlers) adminNodeMetrics(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		rng = "24h"
+	}
+	m, err := h.Nodes.AdminMetrics(r.Context(), p, id, rng)
+	if err != nil {
+		return err
+	}
+	out := nodeMetricsView{Range: m.Range.Name, StepSeconds: int(m.Range.Step.Seconds()), From: m.From, To: m.To,
+		Points: make([]nodeMetricsPointView, len(m.Points))}
+	for i, pt := range m.Points {
+		out.Points[i] = nodeMetricsPointView{At: pt.At, Samples: pt.Samples, CPUPercent: pt.CPUPercent,
+			MemoryUsedBytes: pt.MemoryUsedBytes, MemoryTotalBytes: pt.MemoryTotalBytes, RxBytesPerSecond: pt.RxBytesPerSec,
+			TxBytesPerSecond: pt.TxBytesPerSec, ActivePeers: pt.ActivePeers, RoundTripMs: pt.RoundTripMs, Load1m: pt.Load1,
+			DiskUsedBytes: pt.DiskUsedBytes, DiskTotalBytes: pt.DiskTotalBytes}
 	}
 	return writeData(w, r, http.StatusOK, out)
 }

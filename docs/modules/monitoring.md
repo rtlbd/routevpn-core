@@ -94,6 +94,8 @@ All metrics carry the `routevpn_` prefix unless noted.
 | `routevpn_nodes` | gauge | health (`unknown`, `healthy`, `unhealthy`), admin_state (`enabled`, `disabled`, `maintenance`, `draining`) | worker (enrolled nodes that are not decommissioned, refreshed by `node_health_sweep` every 10 s; every combination is published, zeros included) |
 | `routevpn_nodes_tunnel_failing` | gauge | — | worker (enabled nodes whose routine connection probe failed twice in a row, ADR-0039; refreshed by `node_health_sweep`) |
 | `routevpn_nodes_latency_high` | gauge | — | worker (enabled nodes whose heartbeat round trip averaged above 500 ms over 5 minutes; refreshed by `node_health_sweep`) |
+| `routevpn_nodes_disk_high` | gauge | — | worker (enabled, healthy nodes whose latest heartbeat reports a root filesystem at least 90% full; refreshed by `node_health_sweep`) |
+| `routevpn_nodes_load_high` | gauge | — | worker (enabled, healthy nodes whose latest heartbeat reports a 15-minute load above their CPU cores; refreshed by `node_health_sweep`) |
 | `go_*`, `process_*` | standard | — | all |
 
 Cardinality rules: `route` is the chi route pattern (`unmatched` for 404s),
@@ -106,8 +108,9 @@ in `routevpn_nodegw_requests_total`.
 Node health runs on two worker periodic tasks
 (`routevpn_periodic_runs_total{task=…}`): `node_health_sweep` (every 10 s)
 marks nodes without a heartbeat for 45 s (3 × the 15 s interval) as
-`unhealthy` and refreshes `routevpn_nodes`, `routevpn_nodes_tunnel_failing` and
-`routevpn_nodes_latency_high`; `node_heartbeat_prune` (hourly)
+`unhealthy` and refreshes `routevpn_nodes`, `routevpn_nodes_tunnel_failing`,
+`routevpn_nodes_latency_high`, `routevpn_nodes_disk_high` and
+`routevpn_nodes_load_high`; `node_heartbeat_prune` (hourly)
 deletes heartbeat samples older than 7 days and enrolment tokens that
 expired more than 7 days ago. A node recovers after 3 consecutive good
 heartbeats.
@@ -198,7 +201,10 @@ the nodes (Phase 4): an enabled node unhealthy for 2 minutes
 for 5 minutes (`RouteVPNNodeNeverReported`), an enabled node failing the routine
 connection probe twice in a row (`RouteVPNNodeTunnelFailing`, ADR-0039), an
 enabled node with a round trip above 500 ms for 15 minutes
-(`RouteVPNNodeLatencyHigh`, info), a gateway certificate expiring within 14 days
+(`RouteVPNNodeLatencyHigh`, info), an enabled node with a root filesystem at
+least 90% full for 15 minutes (`RouteVPNNodeDiskFilling`), an enabled node
+with a 15-minute load above its CPU cores for 30 minutes
+(`RouteVPNNodeOverloaded`, info), a gateway certificate expiring within 14 days
 (`RouteVPNNodeGatewayCertificateExpiring`), more than 5 rejected node
 certificates in 15 minutes (`RouteVPNNodeAuthenticationFailures`) and more
 than 3 rejected enrolments in 15 minutes (`RouteVPNNodeEnrolmentRejected`). Phase 7 adds a broken audit

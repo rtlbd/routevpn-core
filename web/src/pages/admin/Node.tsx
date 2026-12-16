@@ -4,21 +4,20 @@ import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { bytes, date, dateTime, num, regionName, relative } from "@/lib/format";
+import { bytes, date, dateTime, decimal2, num, regionName, relative } from "@/lib/format";
+import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
 import { inSetup } from "@/lib/nodesetup";
 import { Badge, Button, Copy, cx, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
+import { NodeCharts } from "./NodeCharts";
 import { Latency, latencyOf, NodeForm } from "./Nodes";
 import { ProbeDetails, SetupPanel } from "./NodeSetup";
+import { NodeSystem, uptime } from "./NodeSystem";
 import { PeerTable } from "./Peers";
 
-const uptime = (s: number) => {
-  const d = Math.floor(s / 86400);
-  const h = Math.floor((s % 86400) / 3600);
-  return d ? `${d}d ${h}h` : `${h}h ${Math.floor((s % 3600) / 60)}m`;
-};
+const TABS = ["summary", "charts", "system", "peers", "heartbeats", "certificates"] as const;
 
 export default function Node() {
   const { t } = useTranslation();
@@ -27,7 +26,7 @@ export default function Node() {
   const { nodeId } = useParams({ strict: false }) as { nodeId: string };
   const [editing, setEditing] = useState(false);
   // Phones show one section at a time; wide screens show them all.
-  const [tab, setTab] = useState<"summary" | "peers" | "heartbeats" | "certificates">("summary");
+  const [tab, setTab] = useState<(typeof TABS)[number]>("summary");
   const section = (name: typeof tab) => (tab === name ? "" : "hidden md:block");
   const q = useQuery({
     queryKey: ["admin", "node", nodeId],
@@ -38,6 +37,9 @@ export default function Node() {
   const path = { params: { path: { nodeID: nodeId } } };
   const inv = [["admin", "node", nodeId], ["admin", "nodes"]];
   const hb = n?.latest_heartbeat;
+  const host = hb?.host ?? null;
+  const cores = n?.system?.cpu_cores ?? null;
+  const disk = diskPercent(host?.disk_used_bytes, host?.disk_total_bytes);
   // A decommissioned node is kept for history only: no actions.
   const gone = n?.decommissioned_at != null;
   const states = n && !gone && can("nodes:write") && (
@@ -108,12 +110,29 @@ export default function Node() {
             )}
           </div>
           {!gone && (inSetup(n) ? <SetupPanel node={n} /> : n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />)}
-          <StatRow>
+          <StatRow cols={4}>
             <Stat label={t("nodes.peers")} value={hb ? `${num(hb.active_peers)} / ${num(n.max_peers)}` : "—"} />
-            <Stat label={t("nodes.cpu")} value={hb ? `${Math.round(hb.cpu_percent)}%` : "—"} sub={hb ? t("nodes.memory", { used: bytes(hb.memory_used_bytes), total: bytes(hb.memory_total_bytes) }) : undefined} />
+            <Stat label={t("nodes.cpu")} value={hb ? `${num(Math.round(hb.cpu_percent))}%` : "—"} sub={cores ? t("nodes.cores", { count: cores, n: num(cores) }) : undefined} />
+            <Stat
+              label={t("nodes.memoryStat")}
+              value={hb && hb.memory_total_bytes ? `${num(Math.round((hb.memory_used_bytes / hb.memory_total_bytes) * 100))}%` : "—"}
+              sub={hb ? t("nodes.usedOf", { used: bytes(hb.memory_used_bytes), total: bytes(hb.memory_total_bytes) }) : undefined}
+            />
             <Stat label={t("nodes.throughput")} value={hb ? `${bytes(hb.tx_bytes_per_second)}/s` : "—"} sub={hb ? t("nodes.inbound", { v: `${bytes(hb.rx_bytes_per_second)}/s` }) : undefined} />
             <Stat label={t("nodes.lastSeen")} value={n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")} sub={hb ? t("nodes.uptime", { v: uptime(hb.uptime_seconds) }) : undefined} />
             <Stat label={t("nodes.latency")} value={<Latency ms={latencyOf(n)} />} sub={t("nodes.toCore")} />
+            <Stat
+              label={t("nodes.load")}
+              value={host ? decimal2(host.load_1m) : "—"}
+              tone={isLoadHigh(host?.load_1m, cores) ? "warn" : undefined}
+              sub={host ? t("nodes.loadSub", { m5: decimal2(host.load_5m), m15: decimal2(host.load_15m) }) : undefined}
+            />
+            <Stat
+              label={t("nodes.disk")}
+              value={disk == null ? "—" : `${num(Math.round(disk))}%`}
+              tone={isDiskHigh(disk) ? "warn" : undefined}
+              sub={host ? t("nodes.usedSlash", { used: bytes(host.disk_used_bytes), total: bytes(host.disk_total_bytes) }) : undefined}
+            />
           </StatRow>
           {(states || decommission || remove) && (
             <div className="mt-4 hidden flex-wrap gap-2 md:flex">
@@ -126,7 +145,7 @@ export default function Node() {
 
           <div className="sticky top-13 z-20 -mx-4 mt-5 border-b border-line bg-bg px-4 sm:-mx-6 sm:px-6 md:hidden" role="tablist" aria-label={t("nodes.sections")}>
             <div className="-mb-px flex gap-1 overflow-x-auto">
-              {(["summary", "peers", "heartbeats", "certificates"] as const).map((name) => (
+              {TABS.map((name) => (
                 <button
                   key={name}
                   type="button"
@@ -142,6 +161,11 @@ export default function Node() {
                 </button>
               ))}
             </div>
+          </div>
+
+          <div className="mt-5 grid gap-5 xl:grid-cols-[3fr_2fr] xl:items-start">
+            <NodeCharts nodeId={n.id} cores={cores} className={section("charts")} />
+            <NodeSystem node={n} className={section("system")} />
           </div>
 
           <div className={cx("mt-5 grid gap-5 lg:grid-cols-2", tab !== "summary" && "hidden md:grid")}>
