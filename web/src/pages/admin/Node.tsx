@@ -6,7 +6,7 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, date, dateTime, num, regionName, relative } from "@/lib/format";
 import { inSetup } from "@/lib/nodesetup";
-import { Badge, Button, Copy, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
+import { Badge, Button, Copy, cx, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
@@ -26,6 +26,9 @@ export default function Node() {
   const navigate = useNavigate();
   const { nodeId } = useParams({ strict: false }) as { nodeId: string };
   const [editing, setEditing] = useState(false);
+  // Phones show one section at a time; wide screens show them all.
+  const [tab, setTab] = useState<"summary" | "peers" | "heartbeats" | "certificates">("summary");
+  const section = (name: typeof tab) => (tab === name ? "" : "hidden md:block");
   const q = useQuery({
     queryKey: ["admin", "node", nodeId],
     queryFn: () => unwrap(api.GET("/api/v1/admin/nodes/{nodeID}", { params: { path: { nodeID: nodeId } } })).then((r) => r.data),
@@ -55,15 +58,16 @@ export default function Node() {
         <ActionButton label={t("nodes.disable")} variant="danger" title={t("nodes.disableTitle", { name: n.name })} body={t("nodes.disableBody")} reason reasonRequired={false}
           action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/disable", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
       )}
-      {can("nodes:enrol") && n.admin_state !== "enabled" && (
-        <ActionButton label={t("decommission.action")} variant="danger" title={t("decommission.title", { name: n.name })}
-          body={<p className="rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2.5 text-danger">{t("decommission.body")}</p>}
-          reason confirm={t("decommission.confirm")} done={t("decommission.done")}
-          action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/decommission", { ...path, body: { reason } }))} invalidate={inv} />
-      )}
-      {can("nodes:enrol") && n.admin_state === "enabled" && <p className="basis-full text-sm text-muted">{t("decommission.enabledHint")}</p>}
     </>
   );
+  const decommission = n && !gone && can("nodes:write") && can("nodes:enrol") && (n.admin_state !== "enabled" ? (
+    <ActionButton label={t("decommission.action")} variant="danger" title={t("decommission.title", { name: n.name })}
+      body={<p className="rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2.5 text-danger">{t("decommission.body")}</p>}
+      reason confirm={t("decommission.confirm")} done={t("decommission.done")}
+      action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/decommission", { ...path, body: { reason } }))} invalidate={inv} />
+  ) : (
+    <p className="basis-full text-sm text-muted">{t("decommission.enabledHint")}</p>
+  ));
   // Only a node no customer used can be deleted: one that never enrolled, or
   // a decommissioned one, without any connection. The API decides; the
   // connection list only hides a button that would be refused.
@@ -110,14 +114,36 @@ export default function Node() {
             <Stat label={t("nodes.throughput")} value={hb ? `${bytes(hb.tx_bytes_per_second)}/s` : "—"} sub={hb ? t("nodes.inbound", { v: `${bytes(hb.rx_bytes_per_second)}/s` }) : undefined} />
             <Stat label={t("nodes.lastSeen")} value={n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")} sub={hb ? t("nodes.uptime", { v: uptime(hb.uptime_seconds) }) : undefined} />
           </StatRow>
-          {(states || remove) && (
-            <div className="mt-4 flex flex-wrap gap-2">
+          {(states || decommission || remove) && (
+            <div className="mt-4 hidden flex-wrap gap-2 md:flex">
               {states}
+              {decommission}
               {remove}
             </div>
           )}
+          {states && <div className="mt-4 grid grid-cols-2 gap-2 md:hidden [&>button]:w-full">{states}</div>}
 
-          <div className="mt-5 grid gap-5 lg:grid-cols-2">
+          <div className="sticky top-13 z-20 -mx-4 mt-5 border-b border-line bg-bg px-4 sm:-mx-6 sm:px-6 md:hidden" role="tablist" aria-label={t("nodes.sections")}>
+            <div className="-mb-px flex gap-1 overflow-x-auto">
+              {(["summary", "peers", "heartbeats", "certificates"] as const).map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === name}
+                  onClick={() => setTab(name)}
+                  className={cx(
+                    "h-11 shrink-0 border-b-2 px-3 text-[14px]",
+                    tab === name ? "border-ink font-medium text-ink" : "border-transparent text-muted",
+                  )}
+                >
+                  {t(`nodes.tab.${name}`)}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={cx("mt-5 grid gap-5 lg:grid-cols-2", tab !== "summary" && "hidden md:grid")}>
             <Panel title={t("nodes.details")}>
               <DefList
                 items={[
@@ -141,11 +167,23 @@ export default function Node() {
             </Panel>
             <Pools node={n} readOnly={gone} />
           </div>
-          <Heartbeats nodeId={n.id} />
-          <Panel title={t("nav.peers")} flush className="mt-5">
+          {(decommission || remove) && (
+            <Panel title={t("nodes.danger")} className={cx("mt-5 md:hidden", tab !== "summary" && "hidden")}>
+              <div className="flex flex-col gap-2 [&>button]:w-full">
+                {decommission}
+                {remove}
+              </div>
+            </Panel>
+          )}
+          <div className={section("heartbeats")}>
+            <Heartbeats nodeId={n.id} />
+          </div>
+          <Panel title={t("nav.peers")} flush className={cx("mt-5", section("peers"))}>
             <NodePeers nodeId={n.id} />
           </Panel>
-          <Certificates nodeId={n.id} />
+          <div className={section("certificates")}>
+            <Certificates nodeId={n.id} />
+          </div>
         </>
       )}
       {q.error && <ErrorNote error={q.error} />}
