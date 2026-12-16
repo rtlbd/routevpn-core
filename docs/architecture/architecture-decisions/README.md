@@ -46,5 +46,6 @@ ADR-NNNN*.
 | [0037](0037-ci-deploy-over-ssh.md) | A release deploys the Core to production over SSH | Accepted |
 | [0038](0038-app-info-for-mobile-apps.md) | The links and texts the mobile apps show are stored in the Core | Accepted |
 | [0039](0039-permanent-probe-peer.md) | The connection probe keeps its own peer on the node, so enabled nodes are probed routinely | Accepted |
+| [0040](0040-location-and-health-aware-auto.md) | "Auto" places a device on a nearby, healthy node | Proposed |
 
 New ADRs: copy [template.md](template.md) and take the next number.
