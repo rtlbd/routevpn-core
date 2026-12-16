@@ -142,6 +142,22 @@ Click **Test connection** on the node's page to try again at once. On a
 node with customers, a test briefly interrupts their sessions (about 15 s,
 [ADR-0028](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md)).
 
+## Removing a node
+
+- **A setup you will not use** (the command was never run, or it failed
+  before the Agent enrolled): open the node and click **Delete**. The node,
+  its setup token and its address pool are removed, and the setup command
+  stops working.
+- **A node that enrolled but never had customers** (a test node): click
+  **Decommission**, then **Delete**.
+- **A node that had customers**: **Decommission** only. It is kept for
+  history and left out of the node list.
+
+Neither touches the server. If it is still running, remove the Agent
+there (the installer's `--uninstall`, then delete `/etc/routevpn-agent` and
+`/var/lib/routevpn-agent`) and 3x-ui (`x-ui uninstall`), or shut the server
+down ([nodes.md](../modules/nodes.md#deleting-an-unused-node)).
+
 ## Without the script
 
 The manual steps still work: create the node, set its pool, issue an

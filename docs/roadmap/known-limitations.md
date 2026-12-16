@@ -167,8 +167,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - Rotating the issuing CA or the trust bundle requires a gateway restart.
   With Compose file secrets, the gateway certificate must be overwritten in
   place to be hot-reloaded ([pki.md](../operations/pki.md)).
-- Nodes cannot be deleted (no endpoint); disable them. Heartbeat history is
-  kept 7 days.
+- Only a node no customer used can be deleted (`DELETE /admin/nodes/{id}`:
+  never enrolled, or decommissioned, and without peers, sessions or usage).
+  A node that had customers is decommissioned and kept for history.
+  Heartbeat history is kept 7 days.
 - A single gateway instance was tested; several replicas behind a TCP load
   balancer should work (no in-memory state besides the certificate cache)
   but were not tested.

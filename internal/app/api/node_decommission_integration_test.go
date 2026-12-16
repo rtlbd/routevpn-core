@@ -119,4 +119,46 @@ func TestNodeDecommissionHTTPFlow(t *testing.T) {
 		Scan(&audits); err != nil || audits != 1 {
 		t.Fatalf("audit entries: %d %v", audits, err)
 	}
+
+	// Delete: a node that had a customer stays, decommissioned or not.
+	s.expect(s.do("DELETE", "/api/v1/admin/nodes/"+oldNode, boss, nil), 409, "conflict")
+	s.expect(s.do("DELETE", "/api/v1/admin/nodes/"+newNode, boss, nil), 409, "conflict")
+	if n := s.do("GET", "/api/v1/admin/nodes/"+oldNode, support, nil); n.code != 200 {
+		t.Fatalf("a refused delete removed the node: %s", n.raw)
+	}
+}
+
+// TestNodeDeleteHTTPFlow deletes a node no customer used (one that never
+// enrolled) over the admin API.
+func TestNodeDeleteHTTPFlow(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	_, cust, _ := s.signUp("cust")
+	body := map[string]any{"name": "abandoned", "country_code": "sg", "city": "Singapore", "region_code": "sg",
+		"public_host": "abandoned.example.net", "vpn_port": 443, "max_peers": 100, "bandwidth_mbps": 1000}
+	r := s.do("POST", "/api/v1/admin/nodes", boss, body)
+	s.expect(r, 201, "")
+	id := r.data()["id"].(string)
+	path := "/api/v1/admin/nodes/" + id
+
+	s.expect(s.do("DELETE", path, "", nil), 401, "unauthenticated")
+	s.expect(s.do("DELETE", path, cust, nil), 403, "")
+	s.expect(s.do("DELETE", path, support, nil), 403, "forbidden")
+	s.expect(s.do("DELETE", "/api/v1/admin/nodes/not-a-uuid", boss, nil), 400, "invalid_request")
+	s.expect(s.do("DELETE", "/api/v1/admin/nodes/"+uuid.NewString(), boss, nil), 404, "not_found")
+
+	if d := s.do("DELETE", path, boss, nil); d.code != 204 || len(d.raw) != 0 {
+		t.Fatalf("delete: %d %s", d.code, d.raw)
+	}
+	s.expect(s.do("GET", path, support, nil), 404, "not_found")
+	s.expect(s.do("DELETE", path, boss, nil), 404, "not_found")
+	var audits int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'admin.node_deleted' AND target_id = $1
+		AND metadata->>'name' = 'abandoned'`, id).Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("audit entries: %d %v", audits, err)
+	}
+	// The name is free again.
+	s.expect(s.do("POST", "/api/v1/admin/nodes", boss, body), 201, "")
 }

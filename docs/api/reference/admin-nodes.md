@@ -12,6 +12,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `POST` | `/api/v1/admin/nodes` | [Add a VPN node](#add-a-vpn-node) |
 | `GET` | `/api/v1/admin/nodes/{nodeID}` | [Get a VPN node](#get-a-vpn-node) |
 | `PATCH` | `/api/v1/admin/nodes/{nodeID}` | [Edit a VPN node](#edit-a-vpn-node) |
+| `DELETE` | `/api/v1/admin/nodes/{nodeID}` | [Delete a node no customer used](#delete-a-node-no-customer-used) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/enable` | [Enable a node](#enable-a-node) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/disable` | [Disable a node](#disable-a-node) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/maintenance` | [Put a node into maintenance](#put-a-node-into-maintenance) |
@@ -939,6 +940,63 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Delete a node no customer used
+
+`DELETE /api/v1/admin/nodes/{nodeID}`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminDeleteNode` |
+
+Permission: `nodes:write`; the service also requires `nodes:enrol`
+(`403 forbidden` otherwise), as for decommissioning.
+Removes a node that never had a customer, such as a test node or a
+setup that was abandoned. Other nodes are decommissioned instead and
+kept for history. The node must:
+
+- never have completed enrolment, or be decommissioned (an enrolled
+  node is decommissioned first, so its certificates are revoked);
+  otherwise `409 conflict`;
+- never have had a connection (peer), a session or a usage record;
+  otherwise `409 conflict`.
+
+Its status, heartbeats, enrolment tokens, certificates, engines, IP
+pools and undelivered commands are deleted with it. The audit log
+keeps the entry `admin.node_deleted` (name, host, region) and the
+node's earlier entries. Deleting the server's software is up to the
+operator.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X DELETE "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`204 No Content`: Node deleted. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 

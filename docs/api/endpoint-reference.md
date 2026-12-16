@@ -1593,6 +1593,7 @@ its first client certificate (`RegisterNode`); the node is then
 | `POST /api/v1/admin/nodes/{nodeID}/maintenance` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/drain` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/decommission` | `nodes:write` (and `nodes:enrol`, checked by the service) | 200 node | — (naturally idempotent) |
+| `DELETE /api/v1/admin/nodes/{nodeID}` | `nodes:write` (and `nodes:enrol`, checked by the service) | 204; `409` unless the node never enrolled or is decommissioned, and never had a peer, session or usage | — |
 | `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` | `nodes:enrol` | 201 enrolment token | **no** (response holds a secret) |
 | `GET /api/v1/admin/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list | — |
 | `POST /api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` | `nodes:enrol` | 200 certificate | — |

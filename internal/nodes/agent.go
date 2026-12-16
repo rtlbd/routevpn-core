@@ -255,6 +255,11 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*Enrolment, e
 			return err
 		}
 		n, err := get(ctx, tx, nodeID, true)
+		if errors.Is(err, ErrNotFound) {
+			// Deleted between the two lookups, its tokens with it.
+			rejected = "unknown"
+			return nil
+		}
 		if err != nil {
 			return err
 		}

@@ -134,6 +134,26 @@ func TestDecommissionNodeNeedsAuthentication(t *testing.T) {
 	}
 }
 
+// TestDeleteNodeNeedsAuthentication: DELETE /admin/nodes/{id} is an admin
+// route declared with nodes:write (the service also requires nodes:enrol).
+func TestDeleteNodeNeedsAuthentication(t *testing.T) {
+	h, _ := newTestRouter(t, nil)
+	rec := do(h, http.MethodDelete, "/api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001")
+	var env httpx.ErrorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil || rec.Code != http.StatusUnauthorized || env.Error.Code != httpx.CodeUnauthenticated {
+		t.Fatalf("unauthenticated delete: %d %s", rec.Code, rec.Body.String())
+	}
+	var declared bool
+	for _, ar := range v1.AdminRoutes() {
+		if ar.Method == http.MethodDelete && ar.Pattern == "/nodes/{nodeID}" {
+			declared = ar.Permission == admin.PermNodesWrite
+		}
+	}
+	if !declared {
+		t.Fatal("DELETE /admin/nodes/{nodeID} must be declared with nodes:write")
+	}
+}
+
 func TestOversizedBodyRejected(t *testing.T) {
 	h, _ := newTestRouter(t, nil)
 	rec := httptest.NewRecorder()

@@ -132,6 +132,12 @@ var (
 	ErrDecommissioned = errors.New("nodes: the node is decommissioned")
 	// ErrStillEnabled refuses to decommission an enabled node.
 	ErrStillEnabled = errors.New("nodes: an enabled node cannot be decommissioned")
+	// ErrNotRetired refuses to delete an enrolled node that is not
+	// decommissioned.
+	ErrNotRetired = errors.New("nodes: an enrolled node must be decommissioned before it is deleted")
+	// ErrHasHistory refuses to delete a node that had peers, sessions or
+	// usage.
+	ErrHasHistory = errors.New("nodes: the node had customers and can only be decommissioned")
 )
 
 // Node is a VPN server in the fleet with its live status.
@@ -291,7 +297,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned, idle_clocks_restarted).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",

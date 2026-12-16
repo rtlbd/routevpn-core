@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (178)
+## All endpoints (179)
 
 ### [Operations](operations.md)
 
@@ -248,6 +248,7 @@ item.
 | `POST` | `/api/v1/admin/nodes` | [Add a VPN node](admin-nodes.md#add-a-vpn-node) | `nodes:write` |
 | `GET` | `/api/v1/admin/nodes/{nodeID}` | [Get a VPN node](admin-nodes.md#get-a-vpn-node) | `nodes:read` |
 | `PATCH` | `/api/v1/admin/nodes/{nodeID}` | [Edit a VPN node](admin-nodes.md#edit-a-vpn-node) | `nodes:write` |
+| `DELETE` | `/api/v1/admin/nodes/{nodeID}` | [Delete a node no customer used](admin-nodes.md#delete-a-node-no-customer-used) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/enable` | [Enable a node](admin-nodes.md#enable-a-node) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/disable` | [Disable a node](admin-nodes.md#disable-a-node) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/maintenance` | [Put a node into maintenance](admin-nodes.md#put-a-node-into-maintenance) | `nodes:write` |
