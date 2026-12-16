@@ -792,9 +792,6 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   node whose heartbeats go through an older gateway has no fresh load
   figures (treated as no data) and `booted_at` is not written, so the slow
   start after a restart does not apply to it.
-- **The compose files do not pass `SCHEDULER_*` yet** (`compose.yaml`,
-  `.env.example`): until they do, a deployment runs the default `legacy`
-  mode whatever `.env` says.
 - **No alert** on `routevpn_scheduler_limits_relaxed_total` or on the move
   rate yet; no Grafana panel.
 

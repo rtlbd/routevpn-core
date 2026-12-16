@@ -119,7 +119,9 @@ How the scheduler places a connect that asks for "auto" (`region_code`
 absent, empty or `auto`) and when a connect moves a device off its node
 ([scheduler.md](../modules/scheduler.md), ADR-0040). Only the API places
 peers, so only the API reads these. The scheduler validates them again at
-start; an invalid value stops the process.
+start; an invalid value stops the process. `compose.yaml` passes them from
+`.env` to the `api` service (with the defaults below; `.env.example` lists
+them), and the API logs the mode it runs at start.
 
 | Variable | Default | Range | Description |
 |---|---|---|---|
