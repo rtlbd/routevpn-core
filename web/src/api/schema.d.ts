@@ -1543,7 +1543,27 @@ export interface paths {
         get: operations["adminGetNode"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a node no customer used
+         * @description Permission: `nodes:write`; the service also requires `nodes:enrol`
+         *     (`403 forbidden` otherwise), as for decommissioning.
+         *     Removes a node that never had a customer, such as a test node or a
+         *     setup that was abandoned. Other nodes are decommissioned instead and
+         *     kept for history. The node must:
+         *
+         *     - never have completed enrolment, or be decommissioned (an enrolled
+         *       node is decommissioned first, so its certificates are revoked);
+         *       otherwise `409 conflict`;
+         *     - never have had a connection (peer), a session or a usage record;
+         *       otherwise `409 conflict`.
+         *
+         *     Its status, heartbeats, enrolment tokens, certificates, engines, IP
+         *     pools and undelivered commands are deleted with it. The audit log
+         *     keeps the entry `admin.node_deleted` (name, host, region) and the
+         *     node's earlier entries. Deleting the server's software is up to the
+         *     operator.
+         */
+        delete: operations["adminDeleteNode"];
         options?: never;
         head?: never;
         /**
@@ -8215,6 +8235,31 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    adminDeleteNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeID: components["parameters"]["NodeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Node deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     adminUpdateNode: {

@@ -358,6 +358,23 @@ func (h *handlers) adminNodeState(state nodes.AdminState) func(http.ResponseWrit
 	}
 }
 
+// adminDeleteNode removes a node no customer ever used (nodes.Service.Delete).
+func (h *handlers) adminDeleteNode(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	if err := h.Nodes.Delete(r.Context(), p, id); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 // adminDecommissionNode retires a node for good (nodes.Service.Decommission).
 func (h *handlers) adminDecommissionNode(w http.ResponseWriter, r *http.Request) error {
 	p, err := principal(r)

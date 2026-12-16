@@ -20,6 +20,7 @@ export function ActionButton({
   done,
   size,
   children,
+  onDone,
 }: {
   label: ReactNode;
   title: ReactNode;
@@ -35,6 +36,8 @@ export function ActionButton({
   size?: "sm" | "md";
   /** Extra fields rendered above the reason. */
   children?: ReactNode;
+  /** Called after a successful action (for example to leave a deleted item's page). */
+  onDone?: () => void;
 }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -48,6 +51,7 @@ export function ActionButton({
       toast(done ?? t("common.saved"));
       setOpen(false);
       setWhy("");
+      onDone?.();
     },
   });
   return (

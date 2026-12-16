@@ -687,6 +687,14 @@ const en = {
     since: "Decommissioned {{when}}",
     enabledHint: "To decommission this node, disable it, or put it into maintenance or draining, first.",
   },
+  nodeDelete: {
+    action: "Delete",
+    title: "Delete {{name}}?",
+    bodyPending: "This node never connected and no customer used it. It is removed with its setup token, address pool and settings, so the setup command stops working. The audit log keeps a record. This cannot be undone.",
+    bodyRetired: "No customer ever used this node. It is removed with its certificates, heartbeats, address pool and settings. The audit log keeps a record. This cannot be undone.",
+    confirm: "Delete for good",
+    done: "Node deleted",
+  },
   vpnSettings: {
     title: "VPN settings",
     lead: "The AmneziaWG values every managed server runs. The Core sends them to each server and keeps its key, so a reinstalled server comes back with the same identity.",

@@ -25,10 +25,11 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 | `vpn_node_certificates` | Every issued client certificate: serial, SHA-256 fingerprint (identity lookup), SPKI fingerprint (unique: a key is used once), validity, revocation |
 | `vpn_node_heartbeats` | Heartbeat samples (engine status, CPU, memory, throughput, active peers, uptime), kept 7 days |
 
-Nodes are never deleted: peers, sessions, the usage ledger and the audit
-log refer to them. A node that will not come back is
+A node that had customers is never deleted: peers, sessions, the usage
+ledger and the audit log refer to it. A node that will not come back is
 [decommissioned](#decommissioning) instead (migration 00033:
-`decommissioned_at`, `decommissioned_by`, `decommission_reason`).
+`decommissioned_at`, `decommissioned_by`, `decommission_reason`). Only a
+node no customer ever used can be [deleted](#deleting-an-unused-node).
 
 **Engine info (Phase 5).** The Agent reports its VPN engine in heartbeats.
 This is stored in `vpn_node_engines`:
@@ -249,6 +250,42 @@ No periodic cleanup is needed for peers left `revoking` on a decommissioned
 node: decommissioning revokes them in the same transaction, and no peer can
 be placed on a node that is not enabled.
 
+## Deleting an unused node
+
+`DELETE /api/v1/admin/nodes/{id}` (`Service.Delete`) removes a node that no
+customer ever used: an abandoned setup, a test node, a duplicate. It needs
+`nodes:write` (route) and `nodes:enrol` (service), as decommissioning does,
+and a node that
+
+- never completed enrolment (`enrolment_status = pending`: no Agent ever
+  held a certificate for it), or is decommissioned (its certificates and
+  tokens are revoked, so its Agent is refused). An enrolled node is
+  decommissioned first (`409 conflict`);
+- never had a peer, a session or a usage record (`409 conflict`). The probe
+  peer is not a `vpn_peers` row, so a probe leaves none.
+
+In one transaction it locks the node row (`FOR UPDATE`, which waits for an
+enrolment, heartbeat or peer insert in flight and then blocks them),
+re-checks both conditions, deletes the row and records
+`admin.node_deleted` (name, host, region, enrolment status, whether it was
+decommissioned, and how many certificates and heartbeats went with it).
+Its status, heartbeats, enrolment tokens, certificates, engines, IP pools,
+managed engine settings and Agent commands go with it (`ON DELETE
+CASCADE`); peers, sessions and the usage ledger are `ON DELETE RESTRICT`,
+so a row the checks missed refuses the delete (`409`) instead of losing
+history. Earlier audit entries keep the node's ID.
+
+- An Agent that enrols with the deleted node's token gets the answer of an
+  unknown token (`Unauthenticated`), also when the delete commits while
+  the enrolment runs (a concurrency test runs both).
+- Queued jobs for the node end without effect: the engine sync and the
+  reconciliation find no node (offline), and the node had no peers.
+- The Core does not touch the server: an operator uninstalls the Agent and
+  3x-ui there if it is still running.
+- In the dashboard the node page shows **Delete** under the same
+  conditions; with `peers:read` it hides the button for a node that has
+  connections.
+
 ## Admin API
 
 | Endpoint | Permission |
@@ -258,6 +295,7 @@ be placed on a node that is not enabled.
 | `GET`, `PATCH /api/v1/admin/nodes/{id}` | `nodes:read` / `nodes:write` |
 | `POST /api/v1/admin/nodes/{id}/enable` \| `disable` \| `maintenance` \| `drain` (optional `reason`) | `nodes:write` |
 | `POST /api/v1/admin/nodes/{id}/decommission` (`reason` required) | `nodes:write` and `nodes:enrol` |
+| `DELETE /api/v1/admin/nodes/{id}` (only a node no customer used; 204) | `nodes:write` and `nodes:enrol` |
 | `POST /api/v1/admin/nodes/{id}/enrolment-token` | `nodes:enrol` |
 | `GET /api/v1/admin/nodes/{id}/certificates` | `nodes:read` |
 | `POST /api/v1/admin/nodes/{id}/certificates/{certificateID}/revoke` | `nodes:enrol` |
@@ -368,14 +406,14 @@ Audit: `admin.node_created`, `admin.node_updated`, `admin.node_state_changed`,
 `admin.node_enrolment_token_issued`, `admin.node_certificate_revoked`,
 `nodes.enrolled`, `nodes.enrolment_rejected`, `nodes.certificate_renewed`,
 `nodes.identity_mismatch`, `admin.node_probe_requested`,
-`system.node_auto_enabled`, `admin.node_decommissioned`. A setup's `admin.node_created` carries `setup`,
+`system.node_auto_enabled`, `admin.node_decommissioned`, `admin.node_deleted`. A setup's `admin.node_created` carries `setup`,
 `ipv4_pool` and `auto_enable`; a manual state change that cancels
 auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions are not audited
 (logs and metrics instead).
 
 Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes that are not
 decommissioned), `routevpn_node_events_total{event}` (including
-`probe_succeeded`, `probe_failed`, `auto_enabled`, `decommissioned` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
+`probe_succeeded`, `probe_failed`, `auto_enabled`, `decommissioned`, `deleted` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
 gateway metrics in [monitoring.md](monitoring.md).
 
 ## Tests

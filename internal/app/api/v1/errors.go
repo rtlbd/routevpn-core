@@ -188,6 +188,10 @@ func apiError(err error) error {
 		return conflict("the node is decommissioned and can no longer be changed")
 	case errors.Is(err, nodes.ErrStillEnabled):
 		return conflict("disable the node, or put it into maintenance or draining, before decommissioning it")
+	case errors.Is(err, nodes.ErrNotRetired):
+		return conflict("an enrolled node must be decommissioned before it can be deleted")
+	case errors.Is(err, nodes.ErrHasHistory):
+		return conflict("the node has had peers, sessions or usage; it can be decommissioned but not deleted")
 	case errors.Is(err, vpn.ErrSubscriptionRequired):
 		return httpx.NewError(http.StatusForbidden, httpx.CodeSubscriptionRequired, "an active subscription is required")
 	case errors.Is(err, vpn.ErrNotConnected):

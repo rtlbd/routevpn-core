@@ -1024,9 +1024,11 @@ table (it is small and pruned).
 
 ### `vpn_node_certificates`
 
-Client certificates issued to nodes. Rows are never deleted by the
-application; revocation sets `revoked_at`, and `Authenticate` checks the row on
-every gateway call.
+Client certificates issued to nodes. Revocation sets `revoked_at`, and
+`Authenticate` checks the row on every gateway call. Rows are deleted only
+with their node, by `DELETE /admin/nodes/{id}`, which accepts only a node
+that never enrolled or is decommissioned (its certificates revoked) and that
+no customer used ([nodes.md](../modules/nodes.md#deleting-an-unused-node)).
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|

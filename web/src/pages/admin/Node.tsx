@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { useNavigate, useParams } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
@@ -23,6 +23,7 @@ const uptime = (s: number) => {
 export default function Node() {
   const { t } = useTranslation();
   const { can } = useAuth();
+  const navigate = useNavigate();
   const { nodeId } = useParams({ strict: false }) as { nodeId: string };
   const [editing, setEditing] = useState(false);
   const q = useQuery({
@@ -63,6 +64,22 @@ export default function Node() {
       {can("nodes:enrol") && n.admin_state === "enabled" && <p className="basis-full text-sm text-muted">{t("decommission.enabledHint")}</p>}
     </>
   );
+  // Only a node no customer used can be deleted: one that never enrolled, or
+  // a decommissioned one, without any connection. The API decides; the
+  // connection list only hides a button that would be refused.
+  const mayDelete = n != null && can("nodes:write") && can("nodes:enrol") && (gone || n.enrolment_status === "pending");
+  const peers = useQuery({
+    queryKey: ["admin", "peers", { node_id: nodeId, any: true }],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/peers", { params: { query: { node_id: nodeId, limit: 1 } } })).then((r) => r.data),
+    enabled: mayDelete && can("peers:read"),
+  });
+  const remove = mayDelete && !(peers.data && peers.data.length > 0) && (
+    <ActionButton label={t("nodeDelete.action")} variant="danger" title={t("nodeDelete.title", { name: n.name })}
+      body={<p className="rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2.5 text-danger">{t(gone ? "nodeDelete.bodyRetired" : "nodeDelete.bodyPending")}</p>}
+      confirm={t("nodeDelete.confirm")} done={t("nodeDelete.done")}
+      action={() => unwrap(api.DELETE("/api/v1/admin/nodes/{nodeID}", path))} invalidate={[["admin", "nodes"]]}
+      onDone={() => void navigate({ to: "/admin/nodes" })} />
+  );
   return (
     <>
       <PageHeader
@@ -93,7 +110,12 @@ export default function Node() {
             <Stat label={t("nodes.throughput")} value={hb ? `${bytes(hb.tx_bytes_per_second)}/s` : "—"} sub={hb ? t("nodes.inbound", { v: `${bytes(hb.rx_bytes_per_second)}/s` }) : undefined} />
             <Stat label={t("nodes.lastSeen")} value={n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")} sub={hb ? t("nodes.uptime", { v: uptime(hb.uptime_seconds) }) : undefined} />
           </StatRow>
-          {states && <div className="mt-4 flex flex-wrap gap-2">{states}</div>}
+          {(states || remove) && (
+            <div className="mt-4 flex flex-wrap gap-2">
+              {states}
+              {remove}
+            </div>
+          )}
 
           <div className="mt-5 grid gap-5 lg:grid-cols-2">
             <Panel title={t("nodes.details")}>

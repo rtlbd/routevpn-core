@@ -139,6 +139,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		// Also needs nodes:enrol (it revokes the node's credentials), checked
 		// by the service.
 		{http.MethodPost, "/nodes/{nodeID}/decommission", admin.PermNodesWrite, h.adminDecommissionNode},
+		{http.MethodDelete, "/nodes/{nodeID}", admin.PermNodesWrite, h.adminDeleteNode},
 		{http.MethodPost, "/nodes/{nodeID}/enrolment-token", admin.PermNodesEnrol, h.adminIssueEnrolmentToken},
 		{http.MethodGet, "/nodes/{nodeID}/certificates", admin.PermNodesRead, h.adminListNodeCertificates},
 		{http.MethodPost, "/nodes/{nodeID}/certificates/{certificateID}/revoke", admin.PermNodesEnrol, h.adminRevokeNodeCertificate},
