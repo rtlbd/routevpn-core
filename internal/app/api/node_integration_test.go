@@ -124,6 +124,18 @@ func TestNodeHTTPFlow(t *testing.T) {
 	}
 	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/heartbeats?limit=abc", support, nil), 422, "validation_failed")
 	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/heartbeats?limit=0", support, nil), 422, "validation_failed")
+	// The heartbeats over time, for the node page's charts.
+	if r := s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/metrics", support, nil); r.code != 200 {
+		t.Fatalf("metrics: %v", r.raw)
+	} else if d := r.body["data"].(map[string]any); d["range"] != "24h" || d["step_seconds"] != float64(300) || len(d["points"].([]any)) != 1 {
+		t.Fatalf("metrics: %v", r.raw)
+	}
+	if r := s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/metrics?range=1h", support, nil); r.code != 200 || r.body["data"].(map[string]any)["step_seconds"] != float64(60) {
+		t.Fatalf("metrics 1h: %v", r.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/metrics?range=30d", support, nil), 422, "validation_failed")
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/metrics", cust, nil), 403, "")
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/metrics", "", nil), 401, "unauthenticated")
 	if r := s.do("POST", "/api/v1/admin/nodes/"+nodeID+"/enable", boss, nil); r.code != 200 || r.data()["admin_state"] != "enabled" {
 		t.Fatalf("enable: %v", r.raw)
 	}

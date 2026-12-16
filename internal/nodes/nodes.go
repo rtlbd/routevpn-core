@@ -196,6 +196,28 @@ type Status struct {
 	AgentVersion    *string
 	Capabilities    []string
 	Probe           ProbeStatus
+	// System is what the latest heartbeat reported about the host (Agent
+	// 0.1.3 and later); nil when it reported nothing.
+	System *HostInfo
+}
+
+// HostInfo describes a node's host and its software. Empty strings and a
+// zero CPUCores mean unknown.
+type HostInfo struct {
+	OSName        string
+	KernelRelease string
+	Architecture  string
+	CPUModel      string
+	CPUCores      int
+	PanelVersion  string
+	XrayVersion   string
+}
+
+// HostMetrics is a heartbeat's load, swap and root filesystem.
+type HostMetrics struct {
+	Load1, Load5, Load15          float64
+	SwapUsedBytes, SwapTotalBytes int64
+	DiskUsedBytes, DiskTotalBytes int64
 }
 
 // ProbeStatus is the state of a node's connection probe (ADR-0030).
@@ -246,6 +268,8 @@ type HeartbeatSample struct {
 	// RoundTripMs is the node's latency: how long the Agent's previous
 	// Heartbeat call took. Nil when the Agent did not report it.
 	RoundTripMs *int
+	// Host is the host's load, swap and disk; nil when not reported.
+	Host *HostMetrics
 }
 
 // Certificate is a client certificate issued to a node.
@@ -289,6 +313,8 @@ type Service struct {
 	fleet      *prometheus.GaugeVec
 	// tunnelFailing and latencyHigh count enabled nodes (refreshFleet).
 	tunnelFailing, latencyHigh prometheus.Gauge
+	// diskHigh and loadHigh count enabled, healthy nodes (refreshFleet).
+	diskHigh, loadHigh prometheus.Gauge
 }
 
 // NewService returns a node service.
@@ -336,8 +362,16 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 		Namespace: "routevpn", Name: "nodes_latency_high",
 		Help: "Enabled, reporting nodes whose average heartbeat round trip over the last 5 minutes exceeds 500 ms (refreshed by the worker's health sweep).",
 	})
+	s.diskHigh = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes_disk_high",
+		Help: "Enabled, healthy nodes whose root filesystem is at least 90% full in their latest heartbeat (refreshed by the worker's health sweep).",
+	})
+	s.loadHigh = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes_load_high",
+		Help: "Enabled, healthy nodes whose 15-minute load average exceeds their CPU count in their latest heartbeat (refreshed by the worker's health sweep).",
+	})
 	if o.Registerer != nil {
-		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet, s.tunnelFailing, s.latencyHigh} {
+		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet, s.tunnelFailing, s.latencyHigh, s.diskHigh, s.loadHigh} {
 			if err := o.Registerer.Register(c); err != nil {
 				return nil, err
 			}
@@ -565,6 +599,8 @@ const nodeColumns = `
 	s.last_probe_ms, s.probe_failures, ` + probePeerInstalled + `,
 	h.received_at, h.engine_status, h.engine_message, h.cpu_percent, h.memory_used_bytes,
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds, h.round_trip_ms,
+	` + heartbeatHostColumns + `,
+	s.os_name, s.kernel_release, s.architecture, s.cpu_model, s.cpu_cores, s.panel_version, s.xray_version,
 	n.tiers,
 	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
 	n.decommissioned_at, n.decommissioned_by, n.decommission_reason,
@@ -596,6 +632,8 @@ func scanNode(row pgx.Row) (*Node, error) {
 		probeOK                           *bool
 		probeStage, probeErr              *string
 		probeMs                           *int32
+		host                              hostScan
+		sys                               systemScan
 	)
 	err := row.Scan(&n.ID, &n.Name, &n.CountryCode, &n.City, &n.RegionCode, &n.PublicHost, &n.VPNPort, &n.MaxPeers,
 		&n.BandwidthMbps, &n.EnrolmentStatus, &n.EnrolledAt, &n.AdminState, &n.AdminStateReason,
@@ -605,6 +643,8 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Status.Probe.RequestedAt, &n.Status.Probe.NextAt, &probeAt, &probeOK, &probeStage, &probeErr, &probeMs,
 		&n.Status.Probe.Failures, &n.Status.Probe.PeerInstalled,
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime, &roundTrip,
+		&host.l1, &host.l5, &host.l15, &host.swapU, &host.swapT, &host.diskU, &host.diskT,
+		&sys.os, &sys.kernel, &sys.arch, &sys.cpu, &sys.cores, &sys.panel, &sys.xray,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
 		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason,
@@ -633,7 +673,9 @@ func scanNode(row pgx.Row) (*Node, error) {
 			ms := int(*roundTrip)
 			n.Latest.RoundTripMs = &ms
 		}
+		n.Latest.Host = host.metrics()
 	}
+	n.Status.System = sys.info()
 	if n.Status.Capabilities == nil {
 		n.Status.Capabilities = []string{}
 	}
@@ -1077,8 +1119,9 @@ func (s *Service) AdminHeartbeats(ctx context.Context, actor *authctx.Principal,
 	}
 	rows, err := s.pool.Query(ctx, `
 		SELECT received_at, engine_status, engine_message, cpu_percent, memory_used_bytes, memory_total_bytes,
-		       rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds, round_trip_ms
-		FROM vpn_node_heartbeats WHERE node_id = $1 ORDER BY received_at DESC, id DESC LIMIT $2`, nodeID, limit)
+		       rx_bytes_per_sec, tx_bytes_per_sec, active_peers, uptime_seconds, round_trip_ms,
+		       `+heartbeatHostColumns+`
+		FROM vpn_node_heartbeats h WHERE h.node_id = $1 ORDER BY h.received_at DESC, h.id DESC LIMIT $2`, nodeID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -1087,12 +1130,60 @@ func (s *Service) AdminHeartbeats(ctx context.Context, actor *authctx.Principal,
 	for rows.Next() {
 		var h HeartbeatSample
 		var cpu float32
+		var host hostScan
 		if err := rows.Scan(&h.ReceivedAt, &h.EngineStatus, &h.EngineMessage, &cpu, &h.MemoryUsedBytes, &h.MemoryTotalBytes,
-			&h.RxBytesPerSec, &h.TxBytesPerSec, &h.ActivePeers, &h.UptimeSeconds, &h.RoundTripMs); err != nil {
+			&h.RxBytesPerSec, &h.TxBytesPerSec, &h.ActivePeers, &h.UptimeSeconds, &h.RoundTripMs,
+			&host.l1, &host.l5, &host.l15, &host.swapU, &host.swapT, &host.diskU, &host.diskT); err != nil {
 			return nil, err
 		}
 		h.CPUPercent = float64(cpu)
+		h.Host = host.metrics()
 		out = append(out, h)
 	}
 	return out, rows.Err()
+}
+
+// heartbeatHostColumns are a heartbeat's host metrics (alias h), in the
+// order hostScan scans them.
+const heartbeatHostColumns = `h.load_1m, h.load_5m, h.load_15m, h.swap_used_bytes, h.swap_total_bytes, h.disk_used_bytes, h.disk_total_bytes`
+
+// hostScan receives heartbeatHostColumns.
+type hostScan struct {
+	l1, l5, l15                *float32
+	swapU, swapT, diskU, diskT *int64
+}
+
+// metrics is nil unless the heartbeat reported host metrics (the columns
+// are all NULL or all set, vpn_node_heartbeats_host_complete).
+func (h hostScan) metrics() *HostMetrics {
+	if h.l1 == nil || h.l5 == nil || h.l15 == nil || h.swapU == nil || h.swapT == nil || h.diskU == nil || h.diskT == nil {
+		return nil
+	}
+	return &HostMetrics{Load1: float64(*h.l1), Load5: float64(*h.l5), Load15: float64(*h.l15),
+		SwapUsedBytes: *h.swapU, SwapTotalBytes: *h.swapT, DiskUsedBytes: *h.diskU, DiskTotalBytes: *h.diskT}
+}
+
+// systemScan receives a status row's host facts.
+type systemScan struct {
+	os, kernel, arch, cpu, panel, xray *string
+	cores                              *int32
+}
+
+// info is nil when the latest heartbeat reported no host facts.
+func (s systemScan) info() *HostInfo {
+	str := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	i := HostInfo{OSName: str(s.os), KernelRelease: str(s.kernel), Architecture: str(s.arch), CPUModel: str(s.cpu),
+		PanelVersion: str(s.panel), XrayVersion: str(s.xray)}
+	if s.cores != nil {
+		i.CPUCores = int(*s.cores)
+	}
+	if i == (HostInfo{}) {
+		return nil
+	}
+	return &i
 }

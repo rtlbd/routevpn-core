@@ -170,7 +170,13 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - Only a node no customer used can be deleted (`DELETE /admin/nodes/{id}`:
   never enrolled, or decommissioned, and without peers, sessions or usage).
   A node that had customers is decommissioned and kept for history.
-  Heartbeat history is kept 7 days.
+  Heartbeat history is kept 7 days, so the node charts reach back at most
+  a week.
+- Load, swap, disk and the system facts need Agent 0.1.3 or later; older
+  Agents' nodes show them as not reported. The node's network rates count
+  every interface but loopback (the userspace AmneziaWG engine has no
+  interface of its own), so they include the node's other traffic. Only the
+  root filesystem is measured.
 - A single gateway instance was tested; several replicas behind a TCP load
   balancer should work (no in-memory state besides the certificate cache)
   but were not tested.

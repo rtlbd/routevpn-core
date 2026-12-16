@@ -196,7 +196,7 @@ Accounting and limit enforcement lag by that interval.
 |---|---|---|---|
 | `RegisterNode` | not required | `enrolment_token`, `csr_der` (PKCS#10, ECDSA P-256/P-384 or Ed25519), `agent_version`, `capabilities` | `node_id`, `certificate` (leaf DER, chain DER, `not_after`, `renew_after`), `heartbeat_interval` |
 | `RenewCertificate` | required | `csr_der` for a **new** key pair | `certificate` |
-| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second, active peers, uptime), `capabilities`, `engine` or `engines` (optional, see above), `previous_round_trip` (optional, see below) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
+| `Heartbeat` | required | `agent_version`, `engine_status` (`OK`, `DEGRADED`, `DOWN`), `engine_message` (≤ 200 characters, no secrets), `metrics` (CPU %, memory used/total, rx/tx bytes per second over all interfaces but loopback, active peers, uptime; optional `host`: load, swap, disk), `host_info` (optional, see below), `capabilities`, `engine` or `engines` (optional, see above), `previous_round_trip` (optional, see below) | `server_time`, `heartbeat_interval`, `admin_state`, `health`, `certificate_renew_after` |
 
 The Core ignores everything in a CSR except its public key: subject, SANs
 and extensions of the issued certificate are set by the Core.
@@ -275,3 +275,32 @@ No capability gates it: the Core sends nothing new and depends on nothing
 new, so an Agent that never sets the field keeps working and its latency
 shows as unknown. Agent side: `routevpn-agent` 0.1.3 and later measure
 and send it.
+
+## Host details
+
+`NodeMetrics.host` (field 8, `HostMetrics`) carries the host's load
+averages (1, 5 and 15 minutes), swap used/total and the root filesystem
+used/total as df shows it (total = used + what unprivileged users may
+still use). The Agent sends it only when it read all of them.
+`HeartbeatRequest.host_info` (field 10, `HostInfo`) describes the host:
+os-release `PRETTY_NAME`, kernel release, architecture (as `uname -m`),
+CPU model and cores, and the 3x-ui and Xray versions the panel reports.
+Both go with every heartbeat.
+
+The Core rejects a heartbeat (`InvalidArgument`) whose load is negative,
+NaN or above 10000, whose swap or disk used exceeds its total, whose disk
+total is 0, whose core count is above 4096, or whose texts are longer
+than 200 characters, not UTF-8 or contain control characters. Empty texts
+and 0 cores mean unknown. It stores the metrics with the heartbeat
+(`vpn_node_heartbeats`) and the facts on `vpn_node_status`, which every
+heartbeat overwrites. The admin API returns them as `latest_heartbeat.host`
+and `system` on a node, and in the heartbeat history and
+`GET /api/v1/admin/nodes/{nodeID}/metrics`.
+
+`rx_bytes_per_sec`/`tx_bytes_per_sec` count every interface but loopback:
+the AmneziaWG engine runs in userspace inside 3x-ui (no TUN device,
+ADR-0006), so there is no separate VPN interface to count.
+
+No capability gates them, as with latency: an Agent that never sets them
+keeps working and its host details show as not reported. Agent side:
+`routevpn-agent` 0.1.3 and later send them.

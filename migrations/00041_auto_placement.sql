@@ -1,4 +1,4 @@
--- Migration 00040: what location- and health-aware auto placement reads
+-- Migration 00041: what location- and health-aware auto placement reads
 --
 -- ADR-0040: when a customer asks for "auto", the scheduler prefers a nearby
 -- region and, inside it, a node that is not overloaded. It needs each

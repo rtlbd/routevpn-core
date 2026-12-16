@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (179)
+## All endpoints (180)
 
 ### [Operations](operations.md)
 
@@ -261,6 +261,7 @@ item.
 | `GET` | `/api/v1/admin/nodes/{nodeID}/certificates` | [List a node's certificates](admin-nodes.md#list-a-nodes-certificates) | `nodes:read` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/certificates/{certificateID}/revoke` | [Revoke a node certificate](admin-nodes.md#revoke-a-node-certificate) | `nodes:enrol` |
 | `GET` | `/api/v1/admin/nodes/{nodeID}/heartbeats` | [Recent heartbeats of a node](admin-nodes.md#recent-heartbeats-of-a-node) | `nodes:read` |
+| `GET` | `/api/v1/admin/nodes/{nodeID}/metrics` | [A node's heartbeats over time](admin-nodes.md#a-nodes-heartbeats-over-time) | `nodes:read` |
 | `GET` | `/api/v1/admin/nodes/{nodeID}/ip-pool` | [A node's tunnel address pool](admin-nodes.md#a-nodes-tunnel-address-pool) | `nodes:read` |
 | `PUT` | `/api/v1/admin/nodes/{nodeID}/ip-pool` | [Set a node's tunnel address pool](admin-nodes.md#set-a-nodes-tunnel-address-pool) | `nodes:write` |
 | `GET` | `/api/v1/admin/nodes/{nodeID}/ip-pools` | [All tunnel address pools of a node](admin-nodes.md#all-tunnel-address-pools-of-a-node) | `nodes:read` |

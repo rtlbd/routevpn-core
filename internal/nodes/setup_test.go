@@ -535,3 +535,53 @@ func TestLatencyHighGauge(t *testing.T) {
 		t.Fatalf("old samples: %v", g)
 	}
 }
+
+// Enabled, healthy nodes with a nearly full disk or a load above their CPU
+// count are counted for the alerts.
+func TestDiskAndLoadGauges(t *testing.T) {
+	f := newFixture(t)
+	a := f.setup("de-1", false)
+	f.online(a)
+	id := a.Node.ID
+	if _, err := f.svc.SetAdminState(f.ctx, f.boss, id, nodes.StateEnabled, nil); err != nil {
+		t.Fatal(err)
+	}
+	gauges := func() (disk, load float64) {
+		t.Helper()
+		if _, err := f.svc.Sweep(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		return metric(t, f.reg, "routevpn_nodes_disk_high", nil), metric(t, f.reg, "routevpn_nodes_load_high", nil)
+	}
+	if d, l := gauges(); d != 0 || l != 0 {
+		t.Fatalf("no host metrics: %v %v", d, l)
+	}
+	set := func(q string) {
+		t.Helper()
+		if _, err := f.pool.Exec(f.ctx, q, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(`UPDATE vpn_node_heartbeats SET load_1m = 9, load_5m = 9, load_15m = 3, swap_used_bytes = 0, swap_total_bytes = 0,
+	        disk_used_bytes = 89, disk_total_bytes = 100 WHERE node_id = $1`)
+	set(`UPDATE vpn_node_status SET cpu_cores = 4 WHERE node_id = $1`)
+	if d, l := gauges(); d != 0 || l != 0 {
+		t.Fatalf("below the thresholds: %v %v", d, l)
+	}
+	set(`UPDATE vpn_node_heartbeats SET load_15m = 4.5, disk_used_bytes = 90 WHERE node_id = $1`)
+	if d, l := gauges(); d != 1 || l != 1 {
+		t.Fatalf("above the thresholds: %v %v", d, l)
+	}
+	// Without a known CPU count the load does not count; a disabled node
+	// does not count at all.
+	set(`UPDATE vpn_node_status SET cpu_cores = NULL WHERE node_id = $1`)
+	if d, l := gauges(); d != 1 || l != 0 {
+		t.Fatalf("unknown cores: %v %v", d, l)
+	}
+	if _, err := f.svc.SetAdminState(f.ctx, f.boss, id, nodes.StateDisabled, nil); err != nil {
+		t.Fatal(err)
+	}
+	if d, l := gauges(); d != 0 || l != 0 {
+		t.Fatalf("disabled: %v %v", d, l)
+	}
+}

@@ -19,8 +19,8 @@ Migration 00011 ([schema-reference.md](../database/schema-reference.md)):
 
 | Table | Holds |
 |---|---|
-| `vpn_nodes` | Inventory and administrative state: unique `name`, `country_code` (ISO 3166-1 alpha-2), `city`, `region_code` (same format as plan regions), `public_host` (DNS name or IP address), `vpn_port`, capacity (`max_peers`, `bandwidth_mbps`), `tiers` (Phase 8), `latitude` / `longitude` (00040, optional), enrolment status, `admin_state` with reason |
-| `vpn_node_status` | Live state, one row per node: `health`, `health_reason`, `consecutive_ok`, `last_heartbeat_at`, the Agent's version and capabilities, and (00040) the smoothed load figures auto placement reads ([below](#position-and-load-adr-0040)). Separate so heartbeats never rewrite the inventory row. |
+| `vpn_nodes` | Inventory and administrative state: unique `name`, `country_code` (ISO 3166-1 alpha-2), `city`, `region_code` (same format as plan regions), `public_host` (DNS name or IP address), `vpn_port`, capacity (`max_peers`, `bandwidth_mbps`), `tiers` (Phase 8), `latitude` / `longitude` (00041, optional), enrolment status, `admin_state` with reason |
+| `vpn_node_status` | Live state, one row per node: `health`, `health_reason`, `consecutive_ok`, `last_heartbeat_at`, the Agent's version and capabilities, and (00041) the smoothed load figures auto placement reads ([below](#position-and-load-adr-0040)). Separate so heartbeats never rewrite the inventory row. |
 | `vpn_node_enrolment_tokens` | SHA-256 of single-use tokens, expiry, used or revoked time |
 | `vpn_node_certificates` | Every issued client certificate: serial, SHA-256 fingerprint (identity lookup), SPKI fingerprint (unique: a key is used once), validity, revocation |
 | `vpn_node_heartbeats` | Heartbeat samples (engine status, CPU, memory, throughput, active peers, uptime), kept 7 days |
@@ -151,7 +151,7 @@ stateDiagram-v2
 ### Position and load (ADR-0040)
 
 Auto placement ([ADR-0040](../architecture/architecture-decisions/0040-location-and-health-aware-auto.md))
-reads two things about a node besides its health (migration 00040):
+reads two things about a node besides its health (migration 00041):
 
 - **Position.** `vpn_nodes.latitude` and `longitude`, set by an
   administrator on create, update or setup (both numbers, or both `null`
@@ -322,6 +322,7 @@ history. Earlier audit entries keep the node's ID.
 | `GET /api/v1/admin/nodes/{id}/certificates` | `nodes:read` |
 | `POST /api/v1/admin/nodes/{id}/certificates/{certificateID}/revoke` | `nodes:enrol` |
 | `GET /api/v1/admin/nodes/{id}/heartbeats?limit=` (1–500, default 100) | `nodes:read` |
+| `GET /api/v1/admin/nodes/{id}/metrics?range=` (`1h`, `24h` default, `7d`; [charts](#host-details-and-charts)) | `nodes:read` |
 | `GET /api/v1/admin/nodes/{id}/ip-pools`; `PUT`, `DELETE /api/v1/admin/nodes/{id}/engines/{engineID}/ip-pools/{family}` (Phase 8, [ipam.md](ipam.md)) | `nodes:read` / `nodes:write` |
 | `POST /api/v1/admin/nodes/setup` (one-command setup) | `nodes:write` and `nodes:enrol` |
 | `POST /api/v1/admin/nodes/{id}/setup-command` | `nodes:enrol` |
@@ -450,6 +451,35 @@ For each node, the probe:
 
 Changing a node's state by hand clears `auto_enable`.
 
+## Host details and charts
+
+Each heartbeat carries the node's CPU, memory, network rates, active peers,
+uptime and latency, and from Agent 0.1.3 its load averages, swap and root
+filesystem (`latest_heartbeat.host`) and facts about the host: operating
+system, kernel, architecture, CPU model and cores, and the 3x-ui and Xray
+versions (`system` on the node, overwritten by every heartbeat;
+[agent-protocol.md](../grpc/agent-protocol.md#host-details)). Network rates
+count all interfaces but loopback: the AmneziaWG engine runs in userspace
+inside 3x-ui, so VPN traffic has no interface of its own.
+
+`GET /api/v1/admin/nodes/{id}/metrics?range=` returns the stored heartbeats
+of the last hour, day or week in buckets (60 s, 5 min, 30 min; aligned to
+the bucket, so the first may be partial): the average CPU, memory used
+(with the largest memory total), rx/tx, peers, latency and 1-minute load,
+and the bucket's latest disk use. The charts' "max" is the largest bucket
+average. Buckets without heartbeats are left
+out, and host values are `null` in buckets without them. The node page
+draws them as charts (CPU, memory, throughput, peers, latency, load with
+the core count) and shows a System panel; the node list shows CPU, memory,
+load and disk per node and marks a disk at 85% or more and a 1-minute load
+above the core count.
+
+The health sweep counts enabled, healthy nodes whose latest heartbeat has a
+root filesystem at least 90% full (`routevpn_nodes_disk_high`) or a
+15-minute load above their core count (`routevpn_nodes_load_high`); the
+alerts `RouteVPNNodeDiskFilling` and `RouteVPNNodeOverloaded` follow them
+([monitoring](../operations/monitoring.md)).
+
 ## Agent API (node gateway)
 
 `RegisterNode`, `RenewCertificate`, `Heartbeat` — see
@@ -459,7 +489,7 @@ Changing a node's state by hand clears `auto_enable`.
 
 | Task | Interval | Does |
 |---|---|---|
-| `node_health_sweep` | 10 s | Marks silent nodes unhealthy; refreshes the `routevpn_nodes`, `routevpn_nodes_tunnel_failing` and `routevpn_nodes_latency_high` gauges |
+| `node_health_sweep` | 10 s | Marks silent nodes unhealthy; refreshes the `routevpn_nodes`, `routevpn_nodes_tunnel_failing`, `routevpn_nodes_latency_high`, `routevpn_nodes_disk_high` and `routevpn_nodes_load_high` gauges |
 | `node_probe` | `NODE_PROBE_INTERVAL` (15 s) | Connection probes of new nodes, of requested ones and, every `NODE_PROBE_EVERY` (30 min), of enabled nodes with a probe peer (up to 4 a run, one after the other); enables `auto_enable` nodes that pass. A run may take longer than the interval: each probe has its own limit (handshake + traffic timeouts + 50 s), and the next run starts an interval after the last one ends |
 | `node_heartbeat_prune` | 1 h | Deletes heartbeats older than 7 days (batches of 10 000) and enrolment tokens expired more than 7 days ago |
 
@@ -477,7 +507,7 @@ auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions a
 Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes that are not
 decommissioned), `routevpn_node_events_total{event}` (including
 `probe_succeeded`, `probe_failed`, `tunnel_failing`, `auto_enabled`, `decommissioned`, `deleted` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
-`routevpn_nodes_tunnel_failing` and `routevpn_nodes_latency_high` (refreshed by the health sweep),
+`routevpn_nodes_tunnel_failing`, `routevpn_nodes_latency_high`, `routevpn_nodes_disk_high` and `routevpn_nodes_load_high` (refreshed by the health sweep),
 gateway metrics in [monitoring.md](monitoring.md).
 
 ## Tests

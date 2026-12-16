@@ -10,7 +10,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 )
 
-// TestAutoPlacementConstraints: migration 00040 keeps a node's position a
+// TestAutoPlacementConstraints: migration 00041 keeps a node's position a
 // pair in range and its load figures in range and consistent.
 func TestAutoPlacementConstraints(t *testing.T) {
 	pool, _ := dbtest.NewMigratedPool(t)

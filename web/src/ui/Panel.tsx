@@ -69,7 +69,15 @@ export function Stat({ label, value, sub, tone }: { label: ReactNode; value: Rea
  * A row of stats separated by hairlines; wraps to two columns on phones,
  * where an odd last stat takes the full width.
  */
-export function StatRow({ children }: { children: ReactNode }) {
+export function StatRow({ children, cols }: { children: ReactNode; cols?: 4 }) {
+  if (cols === 4) {
+    // Rows of four from md up, for pages with more stats than fit one line.
+    return (
+      <div className="grid grid-cols-2 [&>*:last-child:nth-child(odd)]:col-span-2 md:[&>*:last-child:nth-child(odd)]:col-span-1 rounded-[var(--radius-md)] border border-line bg-surface md:grid-cols-4 [&>*:nth-child(n+3)]:border-t [&>*:nth-child(n+3)]:border-line md:[&>*:nth-child(-n+4)]:border-t-0 [&>*:nth-child(even)]:border-l [&>*:nth-child(even)]:border-line md:[&>*:nth-child(4n+3)]:border-l md:[&>*:nth-child(4n+3)]:border-line">
+        {children}
+      </div>
+    );
+  }
   return (
     <div className="grid grid-cols-2 [&>*:last-child:nth-child(odd)]:col-span-2 md:[&>*:last-child:nth-child(odd)]:col-span-1 divide-line rounded-[var(--radius-md)] border border-line bg-surface md:auto-cols-fr md:grid-flow-col md:grid-cols-none md:divide-x [&>*:nth-child(n+3)]:border-t [&>*:nth-child(n+3)]:border-line md:[&>*:nth-child(n+3)]:border-t-0 [&>*:nth-child(even)]:border-l [&>*:nth-child(even)]:border-line md:[&>*:nth-child(even)]:border-l-0">
       {children}

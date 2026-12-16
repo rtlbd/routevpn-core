@@ -101,8 +101,27 @@ func (s *Service) refreshFleet(ctx context.Context) error {
 	}
 	s.tunnelFailing.Set(float64(failing))
 	s.latencyHigh.Set(float64(slow))
+	var disk, load int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT
+		  count(*) FILTER (WHERE h.disk_used_bytes::double precision >= h.disk_total_bytes * $1::double precision),
+		  count(*) FILTER (WHERE h.load_15m > s.cpu_cores)
+		FROM vpn_nodes n JOIN vpn_node_status s ON s.node_id = n.id
+		CROSS JOIN LATERAL (
+		    SELECT hb.disk_used_bytes, hb.disk_total_bytes, hb.load_15m FROM vpn_node_heartbeats hb
+		    WHERE hb.node_id = n.id ORDER BY hb.received_at DESC, hb.id DESC LIMIT 1) h
+		WHERE n.enrolment_status = 'enrolled' AND n.decommissioned_at IS NULL AND n.admin_state = 'enabled'
+		  AND s.health = 'healthy'`, HighDiskUse).Scan(&disk, &load); err != nil {
+		return err
+	}
+	s.diskHigh.Set(float64(disk))
+	s.loadHigh.Set(float64(load))
 	return nil
 }
+
+// HighDiskUse is the share of a node's root filesystem in use from which
+// it counts as nearly full (routevpn_nodes_disk_high).
+const HighDiskUse = 0.9
 
 // HighLatency is the heartbeat round trip above which a node's latency
 // counts as high (routevpn_nodes_latency_high; the dashboard uses the same

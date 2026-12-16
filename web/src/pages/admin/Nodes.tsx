@@ -5,7 +5,8 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { bytes, num, regionName, relative } from "@/lib/format";
+import { bytes, decimal2, num, regionName, relative } from "@/lib/format";
+import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
 import { coordinate, coordinateText } from "@/lib/position";
 import { NODE_HEALTH, NODE_STATES, validateNodesSearch } from "@/lib/search";
 import { Badge, Button, cx, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, Stat, StatRow } from "@/ui";
@@ -43,8 +44,46 @@ export const HIGH_LATENCY_MS = 500;
  * stopped reporting and the figure is history.
  */
 export function latencyOf(n: Schemas["Node"]): number | null {
+  return currentBeat(n)?.round_trip_ms ?? null;
+}
+
+/**
+ * The node's latest heartbeat while it is current: null when the node
+ * stopped reporting (its figures are history) or never reported.
+ */
+export function currentBeat(n: Schemas["Node"]): Schemas["NodeHeartbeat"] | null {
   if (n.decommissioned_at || n.health_reason === "heartbeat_missed" || n.health === "unknown") return null;
-  return n.latest_heartbeat?.round_trip_ms ?? null;
+  return n.latest_heartbeat;
+}
+
+/**
+ * CPU, memory, load and disk of a reporting node in one line; load and disk
+ * read "—" until its Agent reports them (0.1.3). High values carry a
+ * warning sign with a text equivalent.
+ */
+export function HostFigures({ n }: { n: Schemas["Node"] }) {
+  const { t } = useTranslation();
+  const hb = currentBeat(n);
+  if (!hb) return <span className="text-muted">—</span>;
+  const mem = hb.memory_total_bytes ? Math.round((hb.memory_used_bytes / hb.memory_total_bytes) * 100) : null;
+  const disk = diskPercent(hb.host?.disk_used_bytes, hb.host?.disk_total_bytes);
+  const items: { label: string; value: string; high: boolean }[] = [
+    { label: t("nodes.hostShort.cpu"), value: `${num(Math.round(hb.cpu_percent))}%`, high: false },
+    { label: t("nodes.hostShort.ram"), value: mem == null ? "—" : `${num(mem)}%`, high: false },
+    { label: t("nodes.hostShort.load"), value: hb.host ? decimal2(hb.host.load_1m) : "—", high: isLoadHigh(hb.host?.load_1m, n.system?.cpu_cores) },
+    { label: t("nodes.hostShort.disk"), value: disk == null ? "—" : `${num(Math.round(disk))}%`, high: isDiskHigh(disk) },
+  ];
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12.5px] text-muted">
+      {items.map((i) => (
+        <span key={i.label} className={cx("inline-flex items-center gap-1 whitespace-nowrap", i.high && "text-warn")} title={i.high ? t("nodes.hostWarn") : undefined}>
+          {i.high && <AlertTriangle className="size-3 shrink-0" aria-hidden />}
+          {i.label} <span className={cx("num font-medium", !i.high && "text-ink-2")}>{i.value}</span>
+          {i.high && <span className="sr-only">({t("nodes.hostWarn")})</span>}
+        </span>
+      ))}
+    </span>
+  );
 }
 
 /** A latency in milliseconds; high values in the warning tone. */
@@ -122,6 +161,7 @@ function NodeCard({ n }: { n: Schemas["Node"] }) {
           </>
         )}
       </span>
+      {currentBeat(n) && <HostFigures n={n} />}
       <span className="flex items-center justify-between gap-3 text-[13.5px]">
         <NodeLoad n={n} />
         {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
@@ -282,6 +322,7 @@ export default function Nodes() {
             { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} /> },
             { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
             { key: "rtt", header: t("nodes.latency"), numeric: true, desktopOnly: true, sort: (n) => latencyOf(n), cell: (n) => <Latency ms={latencyOf(n)} /> },
+            { key: "sys", header: t("nodes.tab.system"), desktopOnly: true, cell: (n) => <HostFigures n={n} /> },
             { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
           ]}
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}
