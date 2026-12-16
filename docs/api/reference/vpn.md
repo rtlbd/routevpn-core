@@ -95,6 +95,16 @@ is revoked). Requires an active subscription and an active device.
 Accepts `Idempotency-Key`. Rate limits: 60 per hour per device, at
 most 240 per hour per account.
 
+Auto (`region_code` absent, empty or `auto`): depending on the
+deployment's placement mode (ADR-0040), the Core may use the
+approximate location of the caller's IP address, from Cloudflare,
+to prefer a nearby region and, within it, a healthy and lightly
+loaded server. The location is used for this choice only and is not
+stored. A connect in that mode may also move a device whose server
+has become clearly worse (overloaded, failing its checks, or much
+farther than the best region): the response is then `201` with the
+new connection, and the old one is revoked.
+
 ### Parameters
 
 | Name | In | Type | Required | Description |
@@ -106,7 +116,7 @@ most 240 per hour per account.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `device_id` | string (uuid) | yes |  |
-| `region_code` | string | no | Optional region (lower-cased). Must be included in the plan when the plan restricts regions. |
+| `region_code` | string | no | Optional region (lower-cased). Must be included in the plan when the plan restricts regions. Absent, empty or `auto` (any case) means auto: the Core chooses the server. |
 
 ### Example request
 

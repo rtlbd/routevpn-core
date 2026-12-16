@@ -84,6 +84,64 @@ connect path excludes that (node, engine) pair and tries again, up to
 peers, and as capacity the smaller of `max_peers` and its live peers plus
 the free room of its eligible engines.
 
+## Auto placement (ADR-0040)
+
+`SCHEDULER_AUTO_MODE` ([configuration.md](../operations/configuration.md#auto-placement-api-adr-0040))
+selects the algorithm of `Scheduler.Pick`
+([ADR-0040](../architecture/architecture-decisions/0040-location-and-health-aware-auto.md)):
+
+| Mode | Placement | Moves a device (`ShouldMove`) |
+|---|---|---|
+| `legacy` (default) | as above | never (only the eligibility rule above) |
+| `shadow` | as above; also computes the `geo` choice for auto requests with a known location and records only aggregates | never |
+| `geo` | two stages, below | yes, below |
+
+**Inputs.** The candidate query also reads, per node:
+- **position:** `vpn_nodes.latitude`/`longitude`, else the centroid of
+  `country_code` (`internal/geo`);
+- **load:** `vpn_node_status.cpu_ewma`, `memory_ratio` and
+  `uplink_ratio_ewma`, only when `load_updated_at` is under 90 s old
+  (`LoadFreshness`); older figures count as no data;
+- **probe:** `ProbeFailing` when the last routine probe failed (ADR-0039);
+- **restart:** `JustBooted` when `booted_at` is under 5 minutes ago
+  (`BootWindow`).
+
+The client's location (`Request.Client`) comes from the handler
+(Cloudflare's headers, [certificate-management.md](../security/certificate-management.md#visitor-location-headers-adr-0040))
+through `internal/vpn`, which drops it for requests from a node's address.
+It is used for one decision and never logged, stored or used as a metric
+label.
+
+**Stage A: regions** (only for auto with a known location). Each region's
+round trip is estimated from its nearest eligible node with a position:
+`2 × km / 100 + 10` ms. Stage B sees the regions within
+`SCHEDULER_NEAR_BAND_MS` of the best, widened in steps of that size until
+some node there is within the limits. Regions of unknown distance join
+only when no region with a position has such a node.
+
+**Stage B: nodes.** Eligibility as above, then the hard limits
+(`SCHEDULER_CPU_MAX`, `SCHEDULER_MEMORY_MAX`, `SCHEDULER_UPLINK_MAX`), then
+`score × cpu_f × mem_f × uplink_f × probe_f × uptime_f` (ADR-0040 §5), and
+the same weighted draw among the top 3. The previous engine or node is
+preferred only when it is in the band, within the limits and not failing
+its probe. If the limits exclude every eligible node, the legacy choice is
+used and `routevpn_scheduler_limits_relaxed_total` counts it: load never
+causes `no_server_available`.
+
+**Moves (`ShouldMove`, geo only, on connect only).** A device with a live
+peer moves when its placement is no longer eligible (`ineligible`, which
+includes asking for another region), or, if another node is eligible,
+within the limits and not failing its probe: its node is over a limit
+(`limits`), fails its probe (`probe`), or, for auto with a known location,
+its region is more than `SCHEDULER_MOVE_RTT_MS` above the best region
+(`distance`). `internal/vpn` calls it before locking the node
+([vpn-provisioning.md](vpn-provisioning.md#connect-post-apiv1vpnconnect-idempotency-key)).
+
+**Metrics:** `routevpn_scheduler_decisions_total{mode}`,
+`…_shadow_total{agree}`, `…_shadow_rtt_saved_ms`,
+`…_limits_relaxed_total`, `…_moves_total{reason}`
+([monitoring.md](monitoring.md#scheduler-auto-placement)).
+
 ## Tests
 
 - `internal/scheduler/scheduler_test.go`:
@@ -101,6 +159,16 @@ the free room of its eligible engines.
     shared by engines.
 - `internal/vpn/vpn_test.go` covers every condition through the database
   and concurrent connects against capacity (8 connects, 3 slots).
+- `internal/scheduler/placement_test.go` and `candidates_test.go`: modes,
+  limits, the two stages, band widening, relaxing, `ShouldMove`, shadow
+  metrics, and the extended candidate query against the database.
+- `internal/vpn/geo_test.go`: through `Connect` and the database, auto
+  (`auto`, any case, or empty) lands in the nearest region; distance and
+  probe moves; no move without a location or from a node's address; shadow
+  never moves. `internal/vpn/nodeaddrs_test.go`: the node address set
+  (fake resolver and clock: caching, failures, slow DNS, concurrency).
+- `internal/app/api/vpn_geo_integration_test.go`: the Cloudflare headers
+  steer placement over HTTP (needs Valkey).
 - `internal/vpn/engines_test.go` (`TestDualStackEnginesAndTiers`) covers,
   through the database: engines other than `default` used only with
   `engines.v1`; stickiness to an engine; an IPv6 mismatch taking an engine

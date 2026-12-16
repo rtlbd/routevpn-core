@@ -185,6 +185,30 @@ so `RouteVPNTargetsMissing` (`absent(up{job=...})` for the three jobs, for
 2 minutes) catches a service with no running replica; it has promtool
 tests.
 
+### Scheduler auto placement
+
+ADR-0040 metrics (api; [scheduler.md](scheduler.md),
+`SCHEDULER_AUTO_MODE` in
+[configuration.md](../operations/configuration.md#auto-placement-api-adr-0040)).
+Every series is created at start, so a dashboard reads 0 rather than no
+data. Labels are fixed sets: never a client's address, location, region
+or node.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `routevpn_scheduler_decisions_total` | counter | mode (`legacy`, `shadow`, `geo`) | Placement decisions (one per node chosen for a new connection). |
+| `routevpn_scheduler_shadow_total` | counter | agree (`true`, `false`) | `shadow` mode: auto connects with a known location, by whether the `geo` choice is in the region `legacy` chose. |
+| `routevpn_scheduler_shadow_rtt_saved_ms` | histogram (1–320 ms) | — | `shadow` mode: estimated round trip the `geo` choice would save over the `legacy` one (0 when it saves none). |
+| `routevpn_scheduler_limits_relaxed_total` | counter | — | `geo` mode: placements where the CPU, memory and uplink limits excluded every eligible node, so the legacy placement was used. |
+| `routevpn_scheduler_moves_total` | counter | reason (`ineligible`, `limits`, `probe`, `distance`) | `geo` mode: connects that moved a device off its live node. `ineligible` also counts a device that asked for another region. Counted when the decision is made: in the rare case that no other node can take the peer after all, the device keeps its peer and the move is still counted. |
+
+Reading them: in `shadow`, a high share of `agree="false"` with a large
+`shadow_rtt_saved_ms` is the case for switching to `geo`. In `geo`, a rising
+`limits_relaxed_total` means every eligible node is over a load limit (add
+capacity, or check the limits); `moves_total` should stay a small share of
+connects, since each move resets two inbounds for about 15 s (ADR-0028).
+No alert is defined yet.
+
 Dashboards are provisioned from `configs/grafana/dashboards`
 ([operations/monitoring.md](../operations/monitoring.md)).
 

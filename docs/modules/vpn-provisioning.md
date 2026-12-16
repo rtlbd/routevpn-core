@@ -65,6 +65,15 @@ Peers created before Phase 8 are on engine `default` and IPv4 only.
 
 ### Connect (`POST /api/v1/vpn/connect`, Idempotency-Key)
 
+`region_code` absent, empty or `auto` (any case) asks the Core to choose
+(`vpn.NormalizeRegion` maps `auto` to empty). Outside `legacy` mode, an auto
+connect carries the client's approximate location
+(`geo.FromHeaders`, put in the request context by the handler), unless the
+client address is one of the nodes' public addresses (a device calling
+through its tunnel): `vpn.NodeAddresses` keeps that set, resolving host
+names with a short timeout and caching them for 5 minutes, before the
+transaction begins. The location is never logged or stored.
+
 One transaction, in the lock order **user → subscription → device → peer →
 node → IPv4 pool → IPv6 pool**:
 
@@ -87,6 +96,18 @@ node → IPv4 pool → IPv6 pool**:
    is placed. The reason is `key_rotated` for a rotated key, `moved`
    otherwise. An existing peer is returned as it is: it does not gain an
    IPv6 address when its engine has become dual stack since.
+   With `SCHEDULER_AUTO_MODE=geo` the scheduler may also move a device whose
+   node is still eligible but clearly worse: over a load limit, failing its
+   routine probe, or (auto, location known) more than
+   `SCHEDULER_MOVE_RTT_MS` farther than the best region
+   (`Scheduler.ShouldMove`, ADR-0040 §6; [scheduler.md](scheduler.md#auto-placement-adr-0040)).
+   It decides from the candidates read in this transaction, before the
+   node is locked, so a moving connect never holds its old node's lock
+   while it locks the new one. The revocation and the new placement run in
+   a savepoint and never use the device's own node: if no other node can
+   take the peer after all, both are rolled back and the existing peer is
+   returned (`200`). Only a connect moves a device; nothing migrates peers
+   in the background.
 4. **Placement.**
    - The scheduler picks a node and engine, preferring the device's
      previous engine, then its previous node. The node must serve the
