@@ -58,7 +58,13 @@ func (f *fixture) online(r *nodes.SetupResult) {
 
 func (f *fixture) targets() map[uuid.UUID]*nodes.ProbeTarget {
 	f.t.Helper()
-	ts, err := f.svc.ProbeTargets(f.ctx, 10, provisioning.StreamFreshness)
+	return f.targetsEvery(0)
+}
+
+// targetsEvery is targets with the routine probe of enabled nodes on.
+func (f *fixture) targetsEvery(every time.Duration) map[uuid.UUID]*nodes.ProbeTarget {
+	f.t.Helper()
+	ts, err := f.svc.ProbeTargets(f.ctx, 10, provisioning.StreamFreshness, every)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -347,5 +353,152 @@ func TestSetupPoolReservesProbeAddress(t *testing.T) {
 	}
 	if ipam.PoolSize(a.Pool.Prefix) != 1<<16-4 {
 		t.Fatalf("size %d", ipam.PoolSize(a.Pool.Prefix))
+	}
+}
+
+// The routine probe: an enabled, healthy node is probed every so often; a
+// failure is retried sooner, and two in a row mark its tunnel as failing
+// (counted, and published for the alert) without disabling the node.
+func TestRoutineProbeOfEnabledNodes(t *testing.T) {
+	f := newFixture(t)
+	a := f.setup("de-1", false)
+	f.online(a)
+	id := a.Node.ID
+	if _, err := f.svc.SetAdminState(f.ctx, f.boss, id, nodes.StateEnabled, nil); err != nil {
+		t.Fatal(err)
+	}
+	every := 30 * time.Minute
+	if _, ok := f.targets()[id]; ok {
+		t.Fatal("an enabled node was chosen with the routine probe off")
+	}
+	tg, ok := f.targetsEvery(every)[id]
+	if !ok || !tg.Routine || tg.Requested || tg.Engine == nil {
+		t.Fatalf("never probed: %+v", tg)
+	}
+
+	// Probed now: not due again until the interval has passed.
+	if _, err := f.svc.RecordProbe(f.ctx, id, nodes.ProbeOutcome{StartedAt: time.Now(), OK: true, Stage: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.targetsEvery(every)[id]; ok {
+		t.Fatal("probed again at once")
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_status SET last_probe_at = now() - interval '31 minutes' WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.targetsEvery(every)[id]; !ok {
+		t.Fatal("not probed after the interval")
+	}
+
+	failing := func() (bool, float64) {
+		t.Helper()
+		n, err := f.svc.AdminGet(f.ctx, f.boss, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.svc.Sweep(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		return n.TunnelFailing(), metric(t, f.reg, "routevpn_nodes_tunnel_failing", nil)
+	}
+	fail := func() {
+		t.Helper()
+		if _, err := f.svc.RecordProbe(f.ctx, id, nodes.ProbeOutcome{StartedAt: time.Now(), Stage: "handshake", Error: "no handshake"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One failure: retried after ProbeRetryMin, not yet failing.
+	fail()
+	if bad, g := failing(); bad || g != 0 {
+		t.Fatalf("one failure: failing %v gauge %v", bad, g)
+	}
+	if _, ok := f.targetsEvery(every)[id]; ok {
+		t.Fatal("retried before the retry delay")
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_status SET probe_next_at = now() - interval '1 second' WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.targetsEvery(every)[id]; !ok {
+		t.Fatal("failed probe not retried")
+	}
+
+	// Two in a row: failing, counted once, still enabled.
+	fail()
+	if bad, g := failing(); !bad || g != 1 {
+		t.Fatalf("two failures: failing %v gauge %v", bad, g)
+	}
+	fail()
+	if c := metric(t, f.reg, "routevpn_node_events_total", map[string]string{"event": "tunnel_failing"}); c != 1 {
+		t.Fatalf("tunnel_failing counted %v times", c)
+	}
+	if n, _ := f.svc.AdminGet(f.ctx, f.boss, id); n.AdminState != nodes.StateEnabled {
+		t.Fatalf("node state %s", n.AdminState)
+	}
+
+	// A success ends it.
+	if _, err := f.svc.RecordProbe(f.ctx, id, nodes.ProbeOutcome{StartedAt: time.Now(), OK: true, Stage: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	if bad, g := failing(); bad || g != 0 {
+		t.Fatalf("after success: failing %v gauge %v", bad, g)
+	}
+	if c := f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND probe_next_at IS NULL AND probe_failures = 0`, id); c != 1 {
+		t.Fatal("success left a retry or failures behind")
+	}
+
+	// Unhealthy, disabled or silent nodes get no routine probe.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_status SET last_probe_at = now() - interval '2 hours' WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_status SET stream_seen_at = now() - interval '1 hour' WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.targetsEvery(every)[id]; ok {
+		t.Fatal("a node without a command stream was chosen")
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_status SET stream_seen_at = now() WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SetAdminState(f.ctx, f.boss, id, nodes.StateMaintenance, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.targetsEvery(every)[id]; ok {
+		t.Fatal("a node under maintenance was chosen")
+	}
+}
+
+// The high-latency gauge: enabled, healthy nodes whose round trip over the
+// last 5 minutes averages above HighLatency.
+func TestLatencyHighGauge(t *testing.T) {
+	f := newFixture(t)
+	a := f.setup("de-1", false)
+	f.online(a)
+	id := a.Node.ID
+	if _, err := f.svc.SetAdminState(f.ctx, f.boss, id, nodes.StateEnabled, nil); err != nil {
+		t.Fatal(err)
+	}
+	gauge := func() float64 {
+		t.Helper()
+		if _, err := f.svc.Sweep(f.ctx); err != nil {
+			t.Fatal(err)
+		}
+		return metric(t, f.reg, "routevpn_nodes_latency_high", nil)
+	}
+	if g := gauge(); g != 0 {
+		t.Fatalf("no round trips: %v", g)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_heartbeats SET round_trip_ms = 900 WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if g := gauge(); g != 1 {
+		t.Fatalf("slow: %v", g)
+	}
+	// Older samples do not count.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_heartbeats SET received_at = now() - interval '10 minutes' WHERE node_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if g := gauge(); g != 0 {
+		t.Fatalf("old samples: %v", g)
 	}
 }

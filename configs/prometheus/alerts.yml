@@ -106,6 +106,23 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $value }} enabled VPN node(s) have not sent a heartbeat since enrolment"
+      - alert: RouteVPNNodeTunnelFailing
+        # The worker's routine connection probe (NODE_PROBE_EVERY) failed at
+        # least twice in a row on an enabled node whose Agent still reports:
+        # customers probably cannot connect (UDP blocked, engine broken).
+        # The node is not disabled automatically.
+        expr: max without (instance) (routevpn_nodes_tunnel_failing) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} enabled VPN node(s) fail the connection probe although their Agent reports; see the node page"
+      - alert: RouteVPNNodeLatencyHigh
+        # Average heartbeat round trip to the Core above 500 ms over 5
+        # minutes, for 15 minutes (Agent 0.1.3 and later report it).
+        expr: max without (instance) (routevpn_nodes_latency_high) > 0
+        for: 15m
+        labels: { severity: info }
+        annotations:
+          summary: "{{ $value }} enabled VPN node(s) have a round trip to the Core above 500 ms"
       - alert: RouteVPNNodeGatewayCertificateExpiring
         expr: routevpn_nodegw_certificate_expiry_timestamp_seconds - time() < 14 * 86400
         for: 1h

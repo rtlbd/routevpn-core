@@ -17,9 +17,10 @@ import (
 const perRun = 4
 
 // Task returns the worker's node_probe task: it probes the nodes that wait
-// to be enabled and the nodes an operator asked to probe, records each
+// to be enabled, the nodes an operator asked to probe and, with every > 0,
+// each enabled node every so often (the routine probe), records each
 // outcome, and so enables the nodes whose probe succeeded.
-func Task(svc *nodes.Service, p *Prober, interval time.Duration, log *slog.Logger) periodic.Task {
+func Task(svc *nodes.Service, p *Prober, interval, every time.Duration, log *slog.Logger) periodic.Task {
 	return periodic.Task{
 		Name:     "node_probe",
 		Interval: interval,
@@ -28,7 +29,7 @@ func Task(svc *nodes.Service, p *Prober, interval time.Duration, log *slog.Logge
 		// the first probe short.
 		Timeout: perRun * p.budget(),
 		Run: func(ctx context.Context) error {
-			targets, err := svc.ProbeTargets(ctx, perRun, provisioning.StreamFreshness)
+			targets, err := svc.ProbeTargets(ctx, perRun, provisioning.StreamFreshness, every)
 			if err != nil {
 				return err
 			}
@@ -69,7 +70,7 @@ func probeOne(ctx context.Context, svc *nodes.Service, p *Prober, t *nodes.Probe
 		StartedAt: started, OK: res.OK, Stage: res.Stage, Error: res.Error, Duration: res.Duration,
 	})
 	attrs := []any{slog.String("node_id", t.NodeID.String()), slog.Bool("ok", res.OK), slog.String("stage", res.Stage),
-		slog.Duration("duration", res.Duration), slog.Bool("requested", t.Requested)}
+		slog.Duration("duration", res.Duration), slog.Bool("requested", t.Requested), slog.Bool("routine", t.Routine)}
 	switch {
 	case err != nil:
 		return err

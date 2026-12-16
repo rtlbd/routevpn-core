@@ -104,7 +104,7 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 	}
 
 	p := &Prober{Commands: node, URL: "http://10.64.0.1/", HandshakeTimeout: 10 * time.Second, TrafficTimeout: 10 * time.Second}
-	task := Task(svc, p, time.Second, logger.Discard())
+	task := Task(svc, p, time.Second, 10*time.Minute, logger.Discard())
 	runner, err := periodic.New(pool, []periodic.Task{task}, logger.Discard(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -133,8 +133,31 @@ func TestTaskEnablesANodeAfterARealConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	node.mu.Lock()
-	defer node.mu.Unlock()
 	if len(node.ensured) != 1 {
+		node.mu.Unlock()
 		t.Fatal("an enabled node was probed again: " + strconv.Itoa(len(node.ensured)))
+	}
+	node.mu.Unlock()
+
+	// The routine probe: once the interval has passed, the enabled node is
+	// probed again through a real tunnel and stays enabled.
+	if _, err := pool.Exec(ctx, `UPDATE vpn_node_status SET last_probe_at = now() - interval '11 minutes', stream_seen_at = now() WHERE node_id = $1`,
+		r.Node.ID); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if err := task.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n, err = svc.AdminGet(ctx, boss, r.Node.ID); err != nil {
+		t.Fatal(err)
+	}
+	if last := n.Status.Probe.Last; last == nil || !last.OK || last.At.Before(before.Add(-time.Second)) || n.AdminState != nodes.StateEnabled {
+		t.Fatalf("routine probe: %+v state %s", last, n.AdminState)
+	}
+	node.mu.Lock()
+	defer node.mu.Unlock()
+	if len(node.ensured) != 2 || len(node.revoked) != 2 {
+		t.Fatalf("routine probe peer: ensured %v revoked %v", node.ensured, node.revoked)
 	}
 }

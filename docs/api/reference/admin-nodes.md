@@ -222,7 +222,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
           "stage": "prepare",
           "error": null,
           "duration_ms": 0
-        }
+        },
+        "failing": false
       },
       "decommissioned_at": null,
       "decommissioned_by": null,
@@ -464,7 +465,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -676,7 +678,8 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -914,7 +917,8 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1195,7 +1199,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1419,7 +1424,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1642,7 +1648,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -1865,7 +1872,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -2110,7 +2118,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,
@@ -2422,7 +2431,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
           "stage": "prepare",
           "error": null,
           "duration_ms": 0
-        }
+        },
+        "failing": false
       },
       "decommissioned_at": null,
       "decommissioned_by": null,
@@ -2645,7 +2655,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
           "stage": "prepare",
           "error": null,
           "duration_ms": 0
-        }
+        },
+        "failing": false
       },
       "decommissioned_at": null,
       "decommissioned_by": null,
@@ -2867,7 +2878,8 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
         "stage": "prepare",
         "error": null,
         "duration_ms": 0
-      }
+      },
+      "failing": false
     },
     "decommissioned_at": null,
     "decommissioned_by": null,

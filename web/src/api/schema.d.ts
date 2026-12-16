@@ -4874,7 +4874,9 @@ export interface components {
         /**
          * @description The connection probe (ADR-0030): the Core adds a temporary peer to the node,
          *     connects to the node's public endpoint with a real AmneziaWG tunnel, sends
-         *     an HTTP request through it, and removes the peer.
+         *     an HTTP request through it, and removes the peer. It runs when an
+         *     operator asks, before a node set up with auto-enable is enabled, and
+         *     on enabled, healthy nodes every `NODE_PROBE_EVERY` (the routine probe).
          */
         NodeProbe: {
             /**
@@ -4884,11 +4886,20 @@ export interface components {
             requested_at: string | null;
             /**
              * Format: date-time
-             * @description When a node waiting to be enabled is probed again after a failure.
+             * @description When a failed probe is repeated (a node waiting to be enabled
              */
             next_at: string | null;
             consecutive_failures: number;
             last: components["schemas"]["NodeProbeResult"] | null;
+            /**
+             * @description The node is enabled and its last two or more probes failed in a
+             *     row: customers probably cannot connect although its Agent reports.
+             *     The node is not disabled for it; operators are alerted
+             *     (`RouteVPNNodeTunnelFailing`). The worker probes enabled, healthy
+             *     nodes every `NODE_PROBE_EVERY` (30 minutes by default) and repeats
+             *     a failed probe sooner.
+             */
+            failing: boolean;
         };
         NodeProbeResult: {
             /** Format: date-time */

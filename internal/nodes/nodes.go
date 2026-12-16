@@ -206,6 +206,14 @@ type ProbeStatus struct {
 	Failures int
 }
 
+// TunnelFailing reports whether the node is enabled and its last
+// ProbeFailingAfter (or more) probes failed: customers probably cannot
+// connect although its Agent reports.
+func (n *Node) TunnelFailing() bool {
+	p := n.Status.Probe
+	return n.AdminState == StateEnabled && n.DecommissionedAt == nil && p.Last != nil && !p.Last.OK && p.Failures >= ProbeFailingAfter
+}
+
 // ProbeResult is one completed probe.
 type ProbeResult struct {
 	At       time.Time
@@ -271,6 +279,8 @@ type Service struct {
 	events     *prometheus.CounterVec
 	transition *prometheus.CounterVec
 	fleet      *prometheus.GaugeVec
+	// tunnelFailing and latencyHigh count enabled nodes (refreshFleet).
+	tunnelFailing, latencyHigh prometheus.Gauge
 }
 
 // NewService returns a node service.
@@ -300,7 +310,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, tunnel_failing, auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",
@@ -310,8 +320,16 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 		Namespace: "routevpn", Name: "nodes",
 		Help: "Enrolled nodes by health and administrative state (refreshed by the worker's health sweep).",
 	}, []string{"health", "admin_state"})
+	s.tunnelFailing = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes_tunnel_failing",
+		Help: "Enabled nodes whose last connection probes failed (ProbeFailingAfter or more in a row; refreshed by the worker's health sweep).",
+	})
+	s.latencyHigh = prometheus.NewGauge(prometheus.GaugeOpts{
+		Namespace: "routevpn", Name: "nodes_latency_high",
+		Help: "Enabled, reporting nodes whose average heartbeat round trip over the last 5 minutes exceeds 500 ms (refreshed by the worker's health sweep).",
+	})
 	if o.Registerer != nil {
-		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet} {
+		for _, c := range []prometheus.Collector{s.events, s.transition, s.fleet, s.tunnelFailing, s.latencyHigh} {
 			if err := o.Registerer.Register(c); err != nil {
 				return nil, err
 			}

@@ -214,7 +214,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("the node connection probe is not configured (NODE_PROBE_URL or PUBLIC_URL): nodes set up with auto-enable stay disabled")
 	}
 	tasks, err := periodic.New(pool, append(PeriodicTasks(pool, subsSvc, nodesSvc, prov, sess, paySvc, ret, observers, log),
-		nodeprobe.Task(nodesSvc, prober, cfg.NodeProbe.Interval, log)), log, reg)
+		nodeprobe.Task(nodesSvc, prober, cfg.NodeProbe.Interval, cfg.NodeProbe.Every, log)), log, reg)
 	if err != nil {
 		return err
 	}

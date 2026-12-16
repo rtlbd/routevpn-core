@@ -84,6 +84,7 @@ type nodeProbeView struct {
 	NextAt      *time.Time           `json:"next_at"`
 	Failures    int                  `json:"consecutive_failures"`
 	Last        *nodeProbeResultView `json:"last"`
+	Failing     bool                 `json:"failing"`
 }
 
 type nodeProbeResultView struct {
@@ -94,8 +95,9 @@ type nodeProbeResultView struct {
 	DurationMS int64     `json:"duration_ms"`
 }
 
-func newNodeProbeView(p nodes.ProbeStatus) nodeProbeView {
-	v := nodeProbeView{RequestedAt: p.RequestedAt, NextAt: p.NextAt, Failures: p.Failures}
+func newNodeProbeView(n *nodes.Node) nodeProbeView {
+	p := n.Status.Probe
+	v := nodeProbeView{RequestedAt: p.RequestedAt, NextAt: p.NextAt, Failures: p.Failures, Failing: n.TunnelFailing()}
 	if l := p.Last; l != nil {
 		v.Last = &nodeProbeResultView{At: l.At, OK: l.OK, Stage: l.Stage, Error: l.Error, DurationMS: l.Duration.Milliseconds()}
 	}
@@ -110,7 +112,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		Health: n.Status.Health, HealthReason: n.Status.HealthReason, HealthChangedAt: n.Status.HealthChangedAt,
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
-		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n.Status.Probe),
+		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {

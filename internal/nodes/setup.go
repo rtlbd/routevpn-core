@@ -232,14 +232,28 @@ type ProbeTarget struct {
 	ProbeAddressTaken bool
 	AutoEnable        bool
 	Requested         bool
+	// Routine is set for an enabled node's routine probe (NODE_PROBE_EVERY).
+	Routine bool
 }
 
-// ProbeTargets returns up to limit nodes due for a probe: nodes whose
-// probe an operator requested, and nodes waiting to be enabled whose Agent
-// is connected and healthy (after the retry delay of a failed probe).
-func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness time.Duration) ([]*ProbeTarget, error) {
+// ProbeFailingAfter consecutive failed probes of an enabled node mean its
+// tunnel is failing: customers probably cannot connect although the Agent
+// reports. The node is not disabled for it (a false alarm would move every
+// customer); operators are alerted.
+const ProbeFailingAfter = 2
+
+// ProbeTargets returns up to limit nodes due for a probe, in this order:
+//
+//   - nodes whose probe an operator requested;
+//   - nodes waiting to be enabled whose Agent is connected and healthy
+//     (after the retry delay of a failed probe);
+//   - with every > 0, enabled nodes whose Agent is connected and healthy and
+//     whose last probe is older than every, or whose failed probe is due
+//     for its retry (the routine probe), the longest unprobed first.
+func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness, every time.Duration) ([]*ProbeTarget, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT n.id, n.public_host, n.vpn_port, n.auto_enable, s.probe_requested_at IS NOT NULL, p4.cidr, p6.cidr,
+		SELECT n.id, n.public_host, n.vpn_port, n.auto_enable, s.probe_requested_at IS NOT NULL,
+		       s.probe_requested_at IS NULL AND n.admin_state = 'enabled', p4.cidr, p6.cidr,
 		       EXISTS (SELECT 1 FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking')
 		               AND (v.address = set_masklen(broadcast(p4.cidr) - 1, 32)
 		                    OR (p6.cidr IS NOT NULL AND v.address_v6 = set_masklen(broadcast(p6.cidr), 128))))
@@ -249,12 +263,17 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness t
 		LEFT JOIN ip_pools p6 ON p6.node_id = n.id AND p6.engine_id = 'default' AND p6.family = 6
 		WHERE n.enrolment_status = 'enrolled' AND n.decommissioned_at IS NULL AND (
 		      s.probe_requested_at IS NOT NULL
-		   OR (n.auto_enable AND n.admin_state = 'disabled' AND s.health = 'healthy'
+		   OR (s.health = 'healthy'
 		       AND COALESCE(s.stream_seen_at > now() - make_interval(secs => $2), false)
 		       AND EXISTS (SELECT 1 FROM vpn_node_engines e WHERE e.node_id = n.id AND e.engine_id = 'default' AND e.withdrawn_at IS NULL)
-		       AND (s.probe_next_at IS NULL OR s.probe_next_at <= now())))
-		ORDER BY s.probe_requested_at NULLS LAST, n.id
-		LIMIT $1`, limit, streamFreshness.Seconds())
+		       AND (    (n.auto_enable AND n.admin_state = 'disabled'
+		                 AND (s.probe_next_at IS NULL OR s.probe_next_at <= now()))
+		             OR ($3 > 0 AND n.admin_state = 'enabled'
+		                 AND (s.probe_next_at <= now()
+		                      OR (s.probe_next_at IS NULL
+		                          AND (s.last_probe_at IS NULL OR s.last_probe_at <= now() - make_interval(secs => $3))))))))
+		ORDER BY s.probe_requested_at NULLS LAST, n.admin_state = 'enabled', s.last_probe_at NULLS FIRST, n.id
+		LIMIT $1`, limit, streamFreshness.Seconds(), every.Seconds())
 	if err != nil {
 		return nil, err
 	}
@@ -262,7 +281,7 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness t
 	for rows.Next() {
 		var t ProbeTarget
 		var p4, p6 *netip.Prefix
-		if err := rows.Scan(&t.NodeID, &t.PublicHost, &t.VPNPort, &t.AutoEnable, &t.Requested, &p4, &p6, &t.ProbeAddressTaken); err != nil {
+		if err := rows.Scan(&t.NodeID, &t.PublicHost, &t.VPNPort, &t.AutoEnable, &t.Requested, &t.Routine, &p4, &p6, &t.ProbeAddressTaken); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -309,8 +328,11 @@ func probeRetry(failures int) time.Duration {
 }
 
 // RecordProbe stores a probe's outcome. A successful probe of a node
-// waiting to be enabled enables it (audited as the system); a failed one
-// schedules the next attempt. It reports whether the node was enabled.
+// waiting to be enabled enables it (audited as the system). A failed probe
+// of a node waiting to be enabled, or of an enabled node, schedules the
+// next attempt (an enabled node's routine probe retries sooner than its
+// interval, so a failing tunnel is confirmed quickly). It reports whether
+// the node was enabled.
 func (s *Service) RecordProbe(ctx context.Context, nodeID uuid.UUID, o ProbeOutcome) (enabled bool, err error) {
 	var errText *string
 	if !o.OK {
@@ -321,7 +343,9 @@ func (s *Service) RecordProbe(ctx context.Context, nodeID uuid.UUID, o ProbeOutc
 		errText = &e
 	}
 	ms := min(max(o.Duration.Milliseconds(), 0), 600_000)
+	failing := false
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		failing = false
 		n, err := get(ctx, tx, nodeID, true)
 		if err != nil {
 			return err
@@ -330,10 +354,11 @@ func (s *Service) RecordProbe(ctx context.Context, nodeID uuid.UUID, o ProbeOutc
 		var next *time.Time
 		if !o.OK {
 			failures = min(n.Status.Probe.Failures+1, 1_000_000)
-			if n.AutoEnable {
+			if n.AutoEnable || n.AdminState == StateEnabled {
 				t := time.Now().Add(probeRetry(failures))
 				next = &t
 			}
+			failing = n.AdminState == StateEnabled && failures == ProbeFailingAfter
 		}
 		// A request that arrived while the probe ran stays pending.
 		if _, err := tx.Exec(ctx, `
@@ -362,6 +387,10 @@ func (s *Service) RecordProbe(ctx context.Context, nodeID uuid.UUID, o ProbeOutc
 		s.events.WithLabelValues("probe_succeeded").Inc()
 	} else {
 		s.events.WithLabelValues("probe_failed").Inc()
+	}
+	if failing {
+		// Counted once per episode, when an enabled node starts failing.
+		s.events.WithLabelValues("tunnel_failing").Inc()
 	}
 	if enabled {
 		s.events.WithLabelValues("auto_enabled").Inc()
