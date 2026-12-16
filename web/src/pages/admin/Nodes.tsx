@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
-import { AlertTriangle } from "lucide-react";
+import { AlertTriangle, SlidersHorizontal } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { num, regionName, relative } from "@/lib/format";
+import { bytes, num, regionName, relative } from "@/lib/format";
 import { NODE_HEALTH, NODE_STATES, validateNodesSearch } from "@/lib/search";
-import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select } from "@/ui";
+import { Badge, Button, cx, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, Stat, StatRow } from "@/ui";
 import { Status } from "../status";
 import { Filters } from "./common";
 import { SetupForm } from "./NodeSetup";
@@ -56,6 +56,63 @@ export function NodeLoad({ n }: { n: Schemas["Node"] }) {
   );
 }
 
+/** A node as a phone card: name and health, where and when last seen, load and state. */
+function NodeCard({ n }: { n: Schemas["Node"] }) {
+  const { t } = useTranslation();
+  return (
+    <span className="flex flex-col gap-1.5">
+      <span className="flex items-center justify-between gap-3">
+        <span className="min-w-0 truncate font-medium">{n.name}</span>
+        {n.enrolment_status === "pending" ? <Status value="pending" /> : <Status value={n.health} />}
+      </span>
+      <span className="truncate text-[13px] text-muted">
+        {n.city} · <span className="font-mono">{n.region_code}</span> · {n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")}
+      </span>
+      <span className="flex items-center justify-between gap-3 text-[13.5px]">
+        <NodeLoad n={n} />
+        {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
+      </span>
+    </span>
+  );
+}
+
+/**
+ * The fleet at a glance, from the complete (never paginated) node list.
+ * Load and traffic add up only nodes whose last heartbeat is current: a silent
+ * node's last report is history, not load.
+ */
+function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
+  const { t } = useTranslation();
+  const live = nodes.filter((n) => !n.decommissioned_at);
+  const enrolled = live.filter((n) => n.enrolment_status === "enrolled");
+  const enabled = enrolled.filter((n) => n.admin_state === "enabled").length;
+  const pending = live.length - enrolled.length;
+  const unhealthy = enrolled.filter((n) => n.health === "unhealthy").length;
+  const silent = enrolled.filter((n) => n.health_reason === "heartbeat_missed").length;
+  const reporting = enrolled.filter((n) => n.latest_heartbeat && n.health_reason !== "heartbeat_missed" && n.health !== "unknown");
+  const sum = (f: (hb: Schemas["NodeHeartbeat"]) => number) => reporting.reduce((a, n) => a + (n.latest_heartbeat ? f(n.latest_heartbeat) : 0), 0);
+  const peers = sum((hb) => hb.active_peers);
+  const capacity = enrolled.filter((n) => n.admin_state === "enabled").reduce((a, n) => a + n.max_peers, 0);
+  const pct = capacity ? Math.round((peers / capacity) * 100) : 0;
+  return (
+    <StatRow>
+      <Stat label={t("nodes.overview.nodes")} value={num(live.length)} sub={t("nodes.overview.nodesSub", { enabled: num(enabled), pending: num(pending) })} />
+      <Stat
+        label={t("nodes.overview.problems")}
+        value={num(unhealthy)}
+        tone={unhealthy ? "danger" : undefined}
+        sub={silent ? t("nodes.overview.silent", { n: num(silent) }) : t("nodes.overview.allReporting")}
+      />
+      <Stat label={t("nodes.peers")} value={num(peers)} sub={t("nodes.overview.capacity", { total: num(capacity), pct: num(pct) })} />
+      <Stat
+        label={t("nodes.throughput")}
+        value={`${bytes(sum((hb) => hb.tx_bytes_per_second))}/s`}
+        sub={t("nodes.inbound", { v: `${bytes(sum((hb) => hb.rx_bytes_per_second))}/s` })}
+      />
+    </StatRow>
+  );
+}
+
 const route = getRouteApi("/authed/admin/nodes");
 
 export default function Nodes() {
@@ -67,12 +124,25 @@ export default function Nodes() {
   const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateNodesSearch({ ...prev, ...patch }), replace: true });
   const [creating, setCreating] = useState(false);
   const nodes = useQuery(nodesQuery({ health, admin_state: state, include_decommissioned: gone }));
+  // Counts for the phone's health chips come from the unfiltered list (the
+  // node list is never paginated, so they are complete).
+  const all = useQuery(nodesQuery({ include_decommissioned: gone }));
+  const [filtering, setFiltering] = useState(false);
+  const healthOf = (n: Schemas["Node"]) => (n.enrolment_status === "pending" ? "pending" : n.health);
+  const count = (h: string) => all.data?.filter((n) => (h === "unknown" ? n.health === "unknown" : healthOf(n) === h)).length;
+  const chips: [string, number | undefined][] = [["", all.data?.length], ["healthy", count("healthy")], ["unhealthy", count("unhealthy")], ["unknown", count("unknown")]];
+  const extra = (state ? 1 : 0) + (gone ? 1 : 0);
   return (
     <>
-      <PageHeader title={t("nav.nodes")} description={t("nodes.lead")} actions={can("nodes:write") && <Button variant="primary" onClick={() => setCreating(true)}>{t("nodes.add")}</Button>} />
-      <Panel
-        flush
-        actions={
+      <PageHeader title={t("nav.nodes")} description={<span className="hidden sm:inline">{t("nodes.lead")}</span>} actions={can("nodes:write") && <Button variant="primary" onClick={() => setCreating(true)}>{t("nodes.add")}</Button>} />
+      {all.data && all.data.length > 0 && (
+        <div className="mb-5">
+          <FleetOverview nodes={all.data} />
+        </div>
+      )}
+      <Panel flush>
+        <div className="hidden min-h-12 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5 md:flex">
+          <div className="flex flex-wrap items-center gap-2">
           <Filters>
             <Select value={health} onChange={(e) => update({ health: e.target.value })} className="h-9 w-auto" aria-label={t("nodes.health")}>
               <option value="">{t("nodes.anyHealth")}</option>
@@ -87,9 +157,33 @@ export default function Nodes() {
               {t("decommission.show")}
             </label>
           </Filters>
-        }
-      >
+          </div>
+        </div>
+        <div className="flex items-center gap-2 border-b border-line px-3 py-2 md:hidden">
+          <div className="-my-1 flex min-w-0 flex-1 gap-1.5 overflow-x-auto py-1" role="group" aria-label={t("nodes.health")}>
+            {chips.map(([h, c]) => (
+              <button
+                key={h || "all"}
+                type="button"
+                aria-pressed={health === h}
+                onClick={() => update({ health: h })}
+                className={cx(
+                  "inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13.5px]",
+                  health === h ? "border-ink bg-ink text-bg" : "border-line-strong bg-surface text-ink-2",
+                )}
+              >
+                {h ? t(`status.${h}`) : t("nodes.all")}
+                {c !== undefined && <span className="num opacity-70">{num(c)}</span>}
+              </button>
+            ))}
+          </div>
+          <Button onClick={() => setFiltering(true)} aria-label={t("nodes.filters")} className="shrink-0">
+            <SlidersHorizontal size={15} aria-hidden />
+            {extra > 0 && <span className="num">{num(extra)}</span>}
+          </Button>
+        </div>
         <DataTable
+          card={(n) => <NodeCard n={n} />}
           rows={nodes.data}
           loading={nodes.isLoading}
           error={nodes.error}
@@ -125,6 +219,26 @@ export default function Nodes() {
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}
         />
       </Panel>
+      <Dialog open={filtering} onOpenChange={setFiltering} title={t("nodes.filters")}>
+        <div className="flex flex-col gap-4">
+          <Field label={t("nodes.state")}>
+            {(p) => (
+              <Select {...p} value={state} onChange={(e) => update({ state: e.target.value })}>
+                <option value="">{t("nodes.anyState")}</option>
+                {NODE_STATES.map((s) => <option key={s} value={s}>{t(`status.${s}`)}</option>)}
+              </Select>
+            )}
+          </Field>
+          <label className="flex min-h-10 items-center gap-3 text-[15px]">
+            <input type="checkbox" className="size-5" checked={gone} onChange={(e) => update({ gone: e.target.checked || undefined })} />
+            {t("decommission.show")}
+          </label>
+          <DialogActions>
+            {extra > 0 && <Button onClick={() => update({ state: "", gone: undefined })}>{t("nodes.clearFilters")}</Button>}
+            <Button variant="primary" onClick={() => setFiltering(false)}>{t("nodes.showNodes")}</Button>
+          </DialogActions>
+        </div>
+      </Dialog>
       {creating && (can("nodes:enrol")
         ? <SetupForm onClose={() => setCreating(false)} onCreated={(id) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: id } })} />
         : <NodeForm onClose={() => setCreating(false)} onCreated={(id) => void navigate({ to: "/admin/nodes/$nodeId", params: { nodeId: id } })} />)}

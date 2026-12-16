@@ -50,6 +50,16 @@ describe("DataTable", () => {
     expect(names()).toEqual(["beta", "alpha", "node-10", "node-9"]);
   });
 
+  it("renders a custom phone card in place of the primary column and field list", () => {
+    const { container } = render(<DataTable rows={rows.slice(0, 2)} columns={columns} rowKey={(r) => r.id} card={(r) => <span data-testid="card">{`card ${r.name}`}</span>} />);
+    const cards = screen.getAllByTestId("card").map((c) => c.textContent);
+    expect(cards).toEqual(["card beta", "card alpha"]);
+    // The desktop table keeps its columns.
+    expect(names()).toEqual(["beta", "alpha"]);
+    // No two-column field list on the phone cards.
+    expect(container.querySelectorAll("li dl")).toHaveLength(0);
+  });
+
   it("puts empty values last in both directions", () => {
     render(<DataTable rows={rows} columns={columns} rowKey={(r) => r.id} />);
     const header = table().getByRole("button", { name: /Load/ });

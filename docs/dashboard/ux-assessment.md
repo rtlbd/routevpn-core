@@ -129,7 +129,18 @@ contract unless stated, and ships with tests and both translations.
 6. **Aggregate statistics endpoint** (backend, needs an API design and an
    ADR). It would replace client-side counting on the overview. Only
    after 1–5.
+7. **Done.** **Phone layout of the node pages.** The node list opens with a
+   fleet overview (nodes, problems, active peers against the capacity of
+   enabled nodes, traffic; load and traffic add up only nodes whose
+   heartbeat is current). On phones its filters become health chips with
+   counts plus a filter sheet, and each node is a three-line card (name and
+   health; city, region and last heartbeat; load and state). The node page
+   puts its sections behind sticky tabs (summary, peers, heartbeats,
+   certificates), shows state buttons full width, and moves decommission and
+   delete into a "Danger zone" panel at the end of the summary. Desktop
+   layouts are unchanged. `DataTable` gained an optional `card` render for
+   the phone list.
 
-Steps 1–5 need no backend change. Validate each with the commands in
+Steps 1–5 and 7 need no backend change. Validate each with the commands in
 [CLAUDE.md](../../CLAUDE.md#testing-requirements) and with the Playwright
 suite at both desktop and phone sizes.

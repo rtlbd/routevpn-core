@@ -58,6 +58,7 @@ export function DataTable<T>({
   onRetry,
   defaultSort,
   footer,
+  card,
 }: {
   rows: T[] | undefined;
   columns: Column<T>[];
@@ -74,6 +75,11 @@ export function DataTable<T>({
   onRetry?: () => void;
   defaultSort?: Sort;
   footer?: ReactNode;
+  /**
+   * The body of a row's phone card, in place of the primary column and the
+   * two-column list (for lists whose rows read better as a compact summary).
+   */
+  card?: (row: T) => ReactNode;
 }) {
   const { t } = useTranslation();
   const sortId = useId();
@@ -213,7 +219,9 @@ export function DataTable<T>({
       )}
       <ul className="divide-y divide-line md:hidden">
         {sorted.map((r) => {
-          const body = (
+          const body = card ? (
+            card(r)
+          ) : (
             <>
               <div className="mb-1.5 font-medium [&_.text-muted]:font-normal">{primary.cell(r)}</div>
               <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13.5px]">

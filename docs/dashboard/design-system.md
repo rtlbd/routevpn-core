@@ -67,7 +67,7 @@ the sizes listed above; do not add new ones.
 | `Stat`, `StatRow` | labelled figures in a hairline-divided row | **no trend arrows**: the API has no history to back them |
 | `DefList` | key/value list for detail views | |
 | `Empty` | empty state with title, explanation and action | |
-| `DataTable`, `LoadMore` | table on `md+`, card list on phones; `primary`, `numeric`, `desktopOnly` columns | skeleton rows while the first load runs; `error` + `onRetry` show `ErrorNote` (in place of the empty state, or above stale rows); a column's `sort` accessor makes its header a sort button (asc, desc, off) and adds a sort select on phones; clickable rows are focusable and open with Enter or Space |
+| `DataTable`, `LoadMore` | table on `md+`, card list on phones; `primary`, `numeric`, `desktopOnly` columns; optional `card(row)` replaces the phone card's body | skeleton rows while the first load runs; `error` + `onRetry` show `ErrorNote` (in place of the empty state, or above stale rows); a column's `sort` accessor makes its header a sort button (asc, desc, off) and adds a sort select on phones; clickable rows are focusable and open with Enter or Space |
 | `Badge` (`Tone`) | status pill with a dot | tones `ok`, `warn`, `danger`, `info`, `neutral` |
 | `Dialog`, `DialogActions` | Radix dialog: centred on `sm+`, bottom sheet on phones | `wide` for forms |
 | `useToast` / `ToastProvider` | transient confirmation (`ok`) or failure (`danger`) | at most three visible |
