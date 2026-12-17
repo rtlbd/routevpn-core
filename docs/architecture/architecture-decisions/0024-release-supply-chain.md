@@ -111,3 +111,39 @@ gate and generates an SBOM for each before pushing either, so a finding in
 one publishes neither. Each gets its own provenance and SBOM attestation,
 and the run summary gives both digests. Production pins both:
 `ROUTEVPN_IMAGE` and `ROUTEVPN_WEB_IMAGE`.
+
+## Amendment (2026-12-17): prepared releases
+
+Until now a person wrote each release by hand on the Releases page, and the
+notes were GitHub's list of pull requests. Two workflows now prepare it:
+
+- **prepare-release** (run by hand on `main`) chooses the next version,
+  writes the notes with `scripts/release.sh` and opens the pull request
+  `release/vX.Y.Z`. That pull request sets the version in
+  `web/package.json` and `web/package-lock.json` and adds the notes to
+  `CHANGELOG.md`.
+- **release-draft** (on the merge of such a pull request) creates the draft
+  release on the merge commit with those notes.
+
+The trust model of the release itself does not change. The tag is created
+only when a person publishes the draft, and the tag still runs
+`release.yml`, which checks that the tag is on `main`. The workflows add no
+permission to `release.yml`.
+
+- prepare-release writes only its own `release/` branch, using
+  `--force-with-lease` against the commit it read. Its pull request goes
+  through the same checks and review as any other.
+- release-draft runs only for a merged pull request from this repository's
+  `release/vX.Y.Z` branch. It checks the version pattern, the
+  `web/package.json` version and that the tag does not exist yet, and it
+  never changes a published release.
+- To start the checks on its pull request, prepare-release needs a token
+  that is not `GITHUB_TOKEN`: a GitHub App's (preferred: scoped to this
+  repository, one hour) or a fine-grained personal access token. Both are
+  limited to Contents and Pull requests. Without either, it falls back to
+  `GITHUB_TOKEN` and warns that a person must reopen the pull request.
+- The App token comes from `actions/create-github-app-token`, pinned to a
+  commit like every other action.
+
+Details and the repository settings:
+[deployment.md](../../operations/deployment.md#preparing-a-release).

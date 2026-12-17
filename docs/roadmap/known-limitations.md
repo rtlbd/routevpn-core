@@ -777,6 +777,16 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   can then deploy the tag to one host (ADR-0037; see "CI deploy" above for
   what was and was not tested); it is off until `DEPLOY_ENABLED` is set.
   `dast.yml` runs daily (first run 2026-11-30).
+- **Prepared releases** (ADR-0024, amendment of 2026-12-17). The
+  prepare-release and release-draft workflows have not run on GitHub yet:
+  their scripts are tested (`make test-release`) and their steps were run
+  locally against a stand-in `gh` and a local remote, not against GitHub's
+  API. Run prepare-release with `dry_run` first. The notes group pull
+  requests by their title or branch name, so a change named neither way
+  lands under "Other"; they come from merge commits and squash-merge
+  titles, and name no authors. The version is kept only in the tags and
+  `web/package.json`; the Go binaries take theirs from the tag at build
+  time.
 - Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.
 - GitHub Actions are pinned to commit SHAs (Phase 7). Docker images in workflows and compose are pinned by tag, not digest.
 - **OpenAPI 3.2 features are not usable yet.** The contract is OpenAPI

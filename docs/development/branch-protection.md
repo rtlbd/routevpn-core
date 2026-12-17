@@ -107,7 +107,9 @@ GitHub matches them exactly. All come from the GitHub Actions app
 - `Off-host backup round trip` (`backups.yml`) runs on pull requests only
   when backup files change. A required check that never starts blocks the
   merge for ever.
-- `dast.yml` (daily) and `release.yml` (tags) do not run on pull requests.
+- `dast.yml` (daily), `release.yml` (tags) and `prepare-release.yml`
+  (started by hand) do not run on pull requests; `release-draft.yml` runs
+  only when a pull request is closed.
 - `update-go_modules-graph` is GitHub's dependency graph, not a check.
 
 `End-to-end with the Agent` checks out `routevpn-agent` at `main`. A break
@@ -179,7 +181,10 @@ runs on your machines.
     end-to-end workflow uses an action from the other, and a public
     repository cannot use an action from a private one.
 
-  Never give pull-request jobs secrets. The workflows use none today.
+  Never give pull-request jobs secrets. No pull-request workflow uses one;
+  only `prepare-release.yml`, started by hand on `main`, reads the release
+  token (`RELEASE_APP_PRIVATE_KEY` or `RELEASE_PR_TOKEN`,
+  [deployment.md](../operations/deployment.md#preparing-a-release)).
 - **Releases:** `release.yml` runs on a fresh GitHub-hosted virtual machine,
   so a pull request cannot poison it
   ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).

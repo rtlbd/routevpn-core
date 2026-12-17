@@ -1,0 +1,117 @@
+# Draft the release when a release pull request is merged: a pull request
+# from this repository's branch release/vX.Y.Z (prepare-release.yml) into
+# main. The draft is vX.Y.Z on the merge commit. Its notes are the version's
+# section of CHANGELOG.md as merged (edits made in the pull request
+# included), followed by any change that reached main after the pull
+# request was prepared (scripts/release.sh missing).
+#
+# A draft creates no tag. Publishing it (Releases → the draft → Publish)
+# creates the tag on the merge commit, and the tag runs release.yml as
+# before (build, scan, push, deploy). Running again for the same version
+# updates its draft; a published release is never changed.
+# docs/operations/deployment.md#preparing-a-release.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["ubuntu-latest"] (GitHub-hosted). Only GITHUB_TOKEN is used
+# (contents: write, for the draft). The pull request's branch name reaches
+# the script through the environment only, and is checked before use.
+
+name: release-draft
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-draft
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: Draft the release
+    if: >-
+      github.event.pull_request.merged == true &&
+      startsWith(github.event.pull_request.head.ref, 'release/v') &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Draft the release
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${HEAD_REF#release/}
+          if ! [[ $version =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$HEAD_REF is not a release branch (release/vX.Y.Z)."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$MERGE_SHA" origin/main; then
+            echo "::error::The merge commit $MERGE_SHA is not on main."
+            exit 1
+          fi
+          have=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' web/package.json)
+          if [ "$have" != "${version#v}" ]; then
+            echo "::error::web/package.json has version $have, not ${version#v}."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+            echo "::error::The tag $version exists already."
+            exit 1
+          fi
+
+          scripts/release.sh section "$version" >"$RUNNER_TEMP/section.md"
+          scripts/release.sh notes "$version" "$MERGE_SHA" >"$RUNNER_TEMP/notes.md"
+          scripts/release.sh missing "$RUNNER_TEMP/notes.md" "$RUNNER_TEMP/section.md" >"$RUNNER_TEMP/missing.md"
+          body=$RUNNER_TEMP/body.md
+          {
+            cat "$RUNNER_TEMP/section.md"
+            if [ -s "$RUNNER_TEMP/missing.md" ]; then
+              echo
+              echo "### Also in this release"
+              echo
+              echo "Merged after the release pull request was prepared, so not in CHANGELOG.md:"
+              echo
+              cat "$RUNNER_TEMP/missing.md"
+            fi
+          } >"$body"
+
+          # $version passed the pattern above, so it is safe inside the filter.
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$version\") | \"\(.id) \(.draft)\"" | head -n1)
+          if [ -n "$release" ] && [ "${release#* }" != true ]; then
+            echo "::error::$version is already published; it is not changed."
+            exit 1
+          fi
+          if [ -n "$release" ]; then
+            id=${release%% *}
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f "target_commitish=$MERGE_SHA" \
+              -f "name=$version" -F "body=@$body" >/dev/null
+            what=updated
+          else
+            id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$version" -f "target_commitish=$MERGE_SHA" \
+              -f "name=$version" -F "body=@$body" -F draft=true --jq .id)
+            what=created
+          fi
+          {
+            echo "Draft release $version $what from #$PR_NUMBER (commit $MERGE_SHA)."
+            echo
+            echo "Publish it under $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases to create the tag and run release.yml."
+            if [ -s "$RUNNER_TEMP/missing.md" ]; then
+              echo
+              echo "Changes merged after the release pull request was prepared were added under \"Also in this release\"."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"

@@ -19,5 +19,7 @@ The full process (branches, commits, pull requests, review, merging) is in
 - One logical change per PR, with code, tests, docs and OpenAPI together.
 - Never commit secrets. If one is committed, rotate it immediately.
   Rewriting history does not un-leak it.
-- Releases: annotated tags `vMAJOR.MINOR.PATCH`. The image is tagged with the
-  version and deployed by digest.
+- Releases: tags `vMAJOR.MINOR.PATCH` on `main`, created by publishing the
+  draft release that the prepare-release workflow's pull request leads to
+  ([deployment.md](../operations/deployment.md#preparing-a-release)).
+  The image is tagged with the version and deployed by digest.
