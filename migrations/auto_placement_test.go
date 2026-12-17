@@ -24,15 +24,18 @@ func TestAutoPlacementConstraints(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, nodeID); err != nil {
 		t.Fatal(err)
 	}
-	for name, q := range map[string]string{
-		"no position":    `UPDATE vpn_nodes SET latitude = NULL, longitude = NULL WHERE id = $1`,
-		"bounds":         `UPDATE vpn_nodes SET latitude = -90, longitude = 180 WHERE id = $1`,
-		"load figures":   `UPDATE vpn_node_status SET cpu_ewma = 100, memory_ratio = 1, uplink_ratio_ewma = 0, load_updated_at = now(), booted_at = now() WHERE node_id = $1`,
-		"no memory":      `UPDATE vpn_node_status SET memory_ratio = NULL WHERE node_id = $1`,
-		"no load at all": `UPDATE vpn_node_status SET cpu_ewma = NULL, uplink_ratio_ewma = NULL, load_updated_at = NULL, booted_at = NULL WHERE node_id = $1`,
+	// In this order: the checks below start from a node with no load at all
+	// (a map's random order left the load figures set now and then, and a
+	// statement that should break a check then satisfied it).
+	for _, c := range []struct{ name, q string }{
+		{"no position", `UPDATE vpn_nodes SET latitude = NULL, longitude = NULL WHERE id = $1`},
+		{"bounds", `UPDATE vpn_nodes SET latitude = -90, longitude = 180 WHERE id = $1`},
+		{"load figures", `UPDATE vpn_node_status SET cpu_ewma = 100, memory_ratio = 1, uplink_ratio_ewma = 0, load_updated_at = now(), booted_at = now() WHERE node_id = $1`},
+		{"no memory", `UPDATE vpn_node_status SET memory_ratio = NULL WHERE node_id = $1`},
+		{"no load at all", `UPDATE vpn_node_status SET cpu_ewma = NULL, uplink_ratio_ewma = NULL, load_updated_at = NULL, booted_at = NULL WHERE node_id = $1`},
 	} {
-		if _, err := pool.Exec(ctx, q, nodeID); err != nil {
-			t.Fatalf("%s rejected: %v", name, err)
+		if _, err := pool.Exec(ctx, c.q, nodeID); err != nil {
+			t.Fatalf("%s rejected: %v", c.name, err)
 		}
 	}
 	bad := map[string]string{
