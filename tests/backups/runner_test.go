@@ -97,7 +97,7 @@ func (s *suite) call(method, path string, body any) response {
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
 	out := response{status: resp.StatusCode, raw: string(b)}
 	if len(b) > 0 && strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
@@ -139,6 +139,15 @@ func validEnvName(name string) bool {
 		}
 	}
 	return name != ""
+}
+
+// asRoot runs a command as root, as the runner is: what it writes (umask
+// 077) only root can read.
+func asRoot(args ...string) ([]byte, error) {
+	if os.Geteuid() != 0 {
+		args = append([]string{"sudo", "--"}, args...)
+	}
+	return exec.Command(args[0], args[1:]...).Output()
 }
 
 // runner runs scripts/backup-runner.sh once, as root.
@@ -247,11 +256,7 @@ func TestBackupRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		args := []string{"rm", "-rf", "--", work}
-		if os.Geteuid() != 0 {
-			args = append([]string{"sudo"}, args...)
-		}
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+		if out, err := asRoot("rm", "-rf", "--", work); err != nil {
 			t.Errorf("removing %s: %v: %s", work, err, out)
 		}
 	})
@@ -297,12 +302,12 @@ func TestBackupRunner(t *testing.T) {
 		"routevpn-backup.service":         "BACKUP_KEEP_DAYS=9 scripts/backup.sh",
 		"routevpn-offsite-wal.timer":      "OnCalendar=*:0/7",
 	} {
-		b, err := os.ReadFile(filepath.Join(work, "systemd", unit+".d", "50-dashboard.conf"))
+		b, err := asRoot("cat", filepath.Join(work, "systemd", unit+".d", "50-dashboard.conf"))
 		if err != nil || !strings.Contains(string(b), want) {
 			t.Fatalf("%s drop-in: %v %q; want %q", unit, err, b, want)
 		}
 	}
-	if b, _ := os.ReadFile(filepath.Join(work, "systemctl.log")); !strings.HasPrefix(string(b), "daemon-reload\ntry-restart ") {
+	if b, _ := asRoot("cat", filepath.Join(work, "systemctl.log")); !strings.HasPrefix(string(b), "daemon-reload\ntry-restart ") {
 		t.Fatalf("systemctl calls: %q", b)
 	}
 	runner = s.must(s.call("GET", "/api/v1/admin/backups", nil), 200, "").data()["runner"].(map[string]any)
@@ -405,7 +410,8 @@ func TestBackupRunner(t *testing.T) {
 		t.Fatal("the previous database was not kept")
 	}
 	// Nothing of the operation is left in the runner's tmpfs.
-	if left, _ := filepath.Glob(filepath.Join(env(t, "BACKUP_RUNNER_RUN_DIR"), "op-*")); len(left) != 0 {
-		t.Fatalf("left in the run directory: %v", left)
+	left, err := asRoot("find", env(t, "BACKUP_RUNNER_RUN_DIR"), "-mindepth", "1", "-maxdepth", "1", "-name", "op-*")
+	if err != nil || len(bytes.TrimSpace(left)) != 0 {
+		t.Fatalf("left in the run directory: %v %s", err, left)
 	}
 }
