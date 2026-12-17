@@ -27,6 +27,14 @@ The page:
   supported. The secret key is entered once and never shown again. Each
   destination can be tested (a small object under `connection-test/`) and
   listed. Every enabled destination receives every copy;
+  An endpoint behind Cloudflare's proxy (RouteS3 at `s3.rtlbd.com` is one)
+  works: Cloudflare rewrites `Accept-Encoding` and compresses text
+  responses, so rclone leaves that header out of the signature and uploads
+  every object as `application/octet-stream` (`scripts/lib/offsite.sh`).
+  Each part of an upload is 16 MiB, below Cloudflare's 100 MB limit on a
+  request body, and an uploaded object is not read back with a HEAD (Garage
+  can refuse one sent the moment an upload completes; the base backups'
+  sha256 is checked when they are fetched);
 - sets the **schedule and retention**: the full-backup day, the times of
   the base backup, pruning, the dump and the daily copy, the full chains
   and days of dumps to keep, and the WAL copy interval;

@@ -54,8 +54,26 @@ offsite_init() {
   # Write-only credentials are enough: never create the bucket or HEAD it.
   export RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET=true
   # Streamed uploads of unknown size use multipart parts of this size, at
-  # most 10 000 of them: 32 MiB parts allow objects up to 320 GiB.
-  export RCLONE_CONFIG_OFFSITE_CHUNK_SIZE=32M
+  # most 10 000 of them: 16 MiB parts allow objects up to 160 GiB, and each
+  # part is one request well below a CDN's limit on a request body
+  # (Cloudflare: 100 MB) and short enough for a slow uplink.
+  export RCLONE_CONFIG_OFFSITE_CHUNK_SIZE=16M
+  # No HEAD of an uploaded object: Garage can answer 403 to a HEAD sent the
+  # moment a multipart upload completes, which failed a streamed base backup
+  # that had arrived whole. The upload's own response is checked; the base
+  # backups' metadata records a sha256 that offsite-fetch.sh verifies.
+  export RCLONE_CONFIG_OFFSITE_NO_HEAD=true
+  # Accept-Encoding stays out of the signature: a CDN in front of the
+  # endpoint (Cloudflare in front of a Garage such as RouteS3) rewrites it on
+  # the way to the origin, which then refuses the request ("Invalid
+  # signature"). An unsigned header is allowed by every S3 server.
+  export RCLONE_CONFIG_OFFSITE_SIGN_ACCEPT_ENCODING=false
+  # Every object is uploaded as application/octet-stream: such a CDN
+  # compresses text types such as the .json metadata, drops their
+  # Content-Length, and rclone then reads a size of 0 and takes a good upload
+  # for a corrupted one. The data is encrypted or metadata read by these
+  # scripts only; no browser needs another type.
+  export RCLONE_HEADER_UPLOAD="Content-Type: application/octet-stream"
   offsite_dest="offsite:$OFFSITE_S3_BUCKET${offsite_prefix:+/$offsite_prefix}"
 
   # rclone runs as the caller and without capabilities (rc). That is enough
@@ -94,7 +112,8 @@ rc() {
     -e RCLONE_CONFIG_OFFSITE_TYPE -e RCLONE_CONFIG_OFFSITE_PROVIDER -e RCLONE_CONFIG_OFFSITE_ENV_AUTH \
     -e RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID -e RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY \
     -e RCLONE_CONFIG_OFFSITE_REGION -e RCLONE_CONFIG_OFFSITE_ENDPOINT \
-    -e RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET -e RCLONE_CONFIG_OFFSITE_CHUNK_SIZE \
+    -e RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET -e RCLONE_CONFIG_OFFSITE_CHUNK_SIZE -e RCLONE_CONFIG_OFFSITE_SIGN_ACCEPT_ENCODING \
+    -e RCLONE_CONFIG_OFFSITE_NO_HEAD -e RCLONE_HEADER_UPLOAD \
     "${opts[@]}" "${OFFSITE_RCLONE_IMAGE:-rclone/rclone:1.76.0}" --config /dev/null --retries 5 --low-level-retries 10 "$@"
 }
 

@@ -174,8 +174,19 @@ copy_wal() {
 }
 
 # --- Base backups --------------------------------------------------------------
+# base_landed ARCHIVE BYTES: the bucket lists pitr/base/ARCHIVE with BYTES
+# bytes, within about half a minute.
+base_landed() {
+  local try
+  for try in 1 2 3 4 5 6; do
+    sleep 5
+    grep -qxF -- "$2 $1" < <(rc lsf --files-only --format sp --separator ' ' "$offsite_dest/pitr/base/" 2>/dev/null) && return 0
+    [ "$try" -lt 6 ] || return 1
+  done
+}
+
 copy_base() {
-  local complete listing remote id meta sum archive n
+  local complete listing remote id meta sum size archive n sum_pid size_pid status
   need_pg base
   # shellcheck disable=SC2016 # expanded in the container
   complete=$(pg 'cd /archive/base && for j in *.json; do b=${j%.json}; [ -d "$b" ] && echo "$b"; done; true' |
@@ -197,18 +208,33 @@ copy_base() {
     [ "$n" -eq 1 ] || echo "$offsite_name: base: $id: an earlier copy was interrupted; this one is $archive"
     # shellcheck disable=SC2016 # expanded in the container
     meta=$(pg 'cat "/archive/base/$1.json"' "$id")
-    rm -f "$stage/sum.fifo"
-    mkfifo "$stage/sum.fifo"
+    rm -f "$stage/sum.fifo" "$stage/size.fifo"
+    mkfifo "$stage/sum.fifo" "$stage/size.fifo"
     sha256sum < "$stage/sum.fifo" | cut -c1-64 > "$stage/sum" &
+    sum_pid=$!
+    wc -c < "$stage/size.fifo" | tr -d ' ' > "$stage/size" &
+    size_pid=$!
     # The base backup may be removed by pitr-prune.sh while it is read; the
     # systemd units share one lock, and a failed run is retried the next day.
     # shellcheck disable=SC2016 # expanded in the container
     pg 'cd /archive/base && exec tar -cf - "$1" "$1.json"' "$id" |
-      age -r "$BACKUP_AGE_RECIPIENT" | tee "$stage/sum.fifo" |
-      rc rcat "$offsite_dest/pitr/base/$archive"
-    wait $!
-    sum=$(cat "$stage/sum")
+      age -r "$BACKUP_AGE_RECIPIENT" | tee "$stage/sum.fifo" "$stage/size.fifo" |
+      rc rcat "$offsite_dest/pitr/base/$archive" && status=(0 0 0 0) || status=("${PIPESTATUS[@]}")
+    wait "$sum_pid" "$size_pid"
+    sum=$(cat "$stage/sum") size=$(cat "$stage/size")
     [ ${#sum} -eq 64 ] || offsite_fail "base $id: no checksum"
+    [[ $size =~ ^[0-9]+$ ]] || offsite_fail "base $id: no size"
+    if [ "${status[*]}" != "0 0 0 0" ]; then
+      # Reading, encrypting or counting failed: the stream may be cut short.
+      [ "${status[*]:0:3}" = "0 0 0" ] || offsite_fail "base $id: reading or encrypting failed (exit ${status[*]})"
+      # Only rclone failed. After a streamed upload it asks for the object
+      # (HEAD) to learn its size, and Garage can answer 403 or 404 for a
+      # moment after the upload completes. The upload is whole if the bucket
+      # lists the object with every byte that was sent.
+      base_landed "$archive" "$size" ||
+        offsite_fail "base $id: the upload failed (rclone exit ${status[3]})"
+      echo "$offsite_name: base: $archive: rclone could not read it back at once; the bucket lists all $size bytes"
+    fi
     # The metadata is written last: it marks the copy complete. From a file,
     # not from a stream: rclone uploads a file whole or not at all, so an
     # interrupted run cannot leave empty metadata that would pass for a
