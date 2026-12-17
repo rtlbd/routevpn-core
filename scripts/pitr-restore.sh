@@ -26,7 +26,8 @@
 #
 # Afterwards: take a new full backup (the new timeline needs one), reconcile
 # every node, and re-apply revocations made after the target time.
-# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES, POSTGRES_SERVICE.
+# Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES, POSTGRES_SERVICE,
+# RESTORE_KEEP_EDGE=1 (keep nginx running; the backup runner sets it).
 set -euo pipefail
 
 # -P: the real path, also when started through /opt/routevpn/current, so that
@@ -156,8 +157,12 @@ on_exit() {
 }
 trap on_exit EXIT
 
-echo "pitr-restore: stopping api, worker, nodegw, nginx, then $pgsvc"
-dc stop api worker nodegw nginx
+# With RESTORE_KEEP_EDGE=1 (the backup runner, ADR-0042) nginx keeps
+# running and answers 503 for the API until the stack is back.
+stopped=(api worker nodegw)
+[ "${RESTORE_KEEP_EDGE:-}" = 1 ] || stopped+=(nginx)
+echo "pitr-restore: stopping ${stopped[*]}, then $pgsvc"
+dc stop "${stopped[@]}"
 # With the old cluster still running, archive its newest WAL first, so that
 # the restore can reach everything written until the services stopped
 # (otherwise up to archive_timeout of WAL is only in the old data directory).

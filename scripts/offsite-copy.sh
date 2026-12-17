@@ -42,6 +42,12 @@
 # keeps two copies from running together), OFFSITE_STAGE_DIR (default
 # /var/tmp: encrypted WAL before upload), COMPOSE_PROJECT_NAME,
 # COMPOSE_FILES, POSTGRES_SERVICE.
+#
+# A destination managed from the dashboard (ADR-0042) is copied to by the
+# backup runner (scripts/backup-runner.sh), which sets OFFSITE_DESTINATION_ID
+# to its ID and OFFSITE_STATE_DIR to a directory of its own: the runs are
+# then recorded with backup_runs.destination_id and labels ending in the ID,
+# so each destination has its own rows and its own WAL bookkeeping.
 set -euo pipefail
 
 # -P: the real path, also when started through /opt/routevpn/current, so that
@@ -59,6 +65,11 @@ dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
 # shellcheck source=scripts/lib/offsite.sh
 . scripts/lib/offsite.sh
 offsite_init
+destination=${OFFSITE_DESTINATION_ID:-}
+if [ -n "$destination" ]; then
+  [[ $destination =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    offsite_fail "OFFSITE_DESTINATION_ID must be a destination ID (a lower-case UUID)"
+fi
 [ -n "${BACKUP_AGE_RECIPIENT:-}" ] || offsite_fail "BACKUP_AGE_RECIPIENT is required: nothing leaves the host unencrypted"
 export BACKUP_AGE_RECIPIENT
 logical_dir=${OFFSITE_LOGICAL_DIR:-/var/backups/routevpn}
@@ -295,13 +306,26 @@ record() {
   started_iso=$(date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ)
   catalog=$(POSTGRES_SERVICE='' pg_primary 2>/dev/null) || catalog=$pgsvc
   # shellcheck disable=SC2016 # expanded in the container
+  # A dashboard destination: its own label, and the destination's ID
+  # (00043; a destination deleted meanwhile records none).
+  if [ -n "$destination" ]; then label="$label-$destination"; fi
   if ! dc exec -T "$catalog" sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-    -v kind="$1" -v label="$2" -v started="$3" -v bytes="$4"' -- "$kind" "$label" "$started_iso" "$(bytes_total)" <<'SQL'
-SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog \gset
+    -v kind="$1" -v label="$2" -v started="$3" -v bytes="$4" -v destination="$5"' -- \
+    "$kind" "$label" "$started_iso" "$(bytes_total)" "$destination" <<'SQL'
+SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog,
+       EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'backup_runs' AND column_name = 'destination_id') AS has_destination \gset
 \if :has_catalog
+\if :has_destination
+INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes, destination_id)
+SELECT :'kind', :'label', :'started'::timestamptz, now(), :'bytes'::bigint,
+       (SELECT id FROM backup_destinations WHERE id::text = nullif(:'destination', ''))
+ON CONFLICT (label) DO UPDATE SET finished_at = EXCLUDED.finished_at, bytes = backup_runs.bytes + EXCLUDED.bytes;
+\else
 INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes)
 VALUES (:'kind', :'label', :'started'::timestamptz, now(), :'bytes'::bigint)
 ON CONFLICT (label) DO UPDATE SET finished_at = EXCLUDED.finished_at, bytes = backup_runs.bytes + EXCLUDED.bytes;
+\endif
 \endif
 SQL
   then

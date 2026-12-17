@@ -618,7 +618,10 @@ say "the backup units are in $systemd_dir"
 # (the pruning one, to keep older base backups) stays off, and the closing
 # list shows the state of each. The two off-host ones need their settings and
 # a recipient first (docs/operations/backup-restore.md#off-host-copies).
-local_timers=(routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer)
+# routevpn-backup-runner.timer keeps the dashboard's backup runner running
+# (ADR-0042).
+local_timers=(routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer
+  routevpn-backup-runner.timer)
 offsite_timers=(routevpn-offsite-wal.timer routevpn-offsite.timer)
 timers=("${local_timers[@]}")
 offsite=''

@@ -1,0 +1,14 @@
+# Starts routevpn-backup-runner.service when it is not running: after the
+# first deploy (its drop-in waits for /opt/routevpn/current) and after a
+# stop. Starting a running service does nothing.
+[Unit]
+Description=Keep the RouteVPN backup runner running
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+OnCalendar=*:0/5
+Unit=routevpn-backup-runner.service
+
+[Install]
+WantedBy=timers.target

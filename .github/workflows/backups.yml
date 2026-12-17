@@ -29,6 +29,8 @@ on:
       - "configs/postgres/**"
       - "migrations/**"
       - "internal/backups/**"
+      - "cmd/admin/**"
+      - "tests/backups/**"
       - "compose*.yaml"
       - ".github/workflows/backups.yml"
   workflow_dispatch:
@@ -292,6 +294,27 @@ jobs:
           got=$(sql "SELECT string_agg(v, ',' ORDER BY v) FROM ci_marker")
           echo "markers after recovery: $got"
           [ "$got" = "A,B" ]
+      - name: The dashboard's backups through scripts/backup-runner.sh, ending with a restore
+        # ADR-0042: the admin API queues, the runner (as root) carries out:
+        # schedule drop-ins, a destination's connection test, a dump, a copy
+        # to the destination, its listing, and a restore from it with the
+        # step-up. tests/backups/runner_test.go.
+        env:
+          ROUTEVPN_BACKUPS_RUNNER_TEST: "1"
+          ROUTEVPN_E2E_BASE_URL: http://127.0.0.1:28080
+          ROUTEVPN_E2E_ADMIN_EMAIL: backups-runner@example.com
+        run: |
+          pw="ci-$(openssl rand -hex 12)"
+          echo "::add-mask::$pw"
+          printf '%s' "$pw" | docker compose run --rm -T admin create-superadmin --email "$ROUTEVPN_E2E_ADMIN_EMAIL"
+          r="$WORK/runner"
+          mkdir -p "$r/backups" "$r/run" "$r/state" "$r/offsite"
+          ROUTEVPN_E2E_ADMIN_PASSWORD=$pw \
+          ROUTEVPN_BACKUPS_S3_ENDPOINT=$OFFSITE_S3_ENDPOINT ROUTEVPN_BACKUPS_S3_BUCKET=$OFFSITE_S3_BUCKET \
+          ROUTEVPN_BACKUPS_S3_PREFIX=$OFFSITE_S3_PREFIX/dashboard \
+          BACKUP_DIR=$r/backups BACKUP_RUNNER_RUN_DIR=$r/run BACKUP_RUNNER_STATE_DIR=$r/state \
+          BACKUP_RUNNER_OFFSITE_STATE_DIR=$r/offsite BACKUP_RUNNER_LOCK=$r/lock \
+            go test -tags e2e -count=1 -v -timeout 15m ./tests/backups/
       - name: Dump logs on failure
         if: failure()
         run: |
@@ -304,4 +327,6 @@ jobs:
           docker rm -f "$S3_NAME" || true
           docker network rm "$S3_NETWORK" || true
           docker rmi "$ROUTEVPN_IMAGE" "$ROUTEVPN_WEB_IMAGE" || true
+          # The runner wrote there as root.
+          sudo rm -rf "$WORK/runner" || true
           rm -rf "$WORK"

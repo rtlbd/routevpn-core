@@ -19,7 +19,8 @@
 # Afterwards: reconcile every node, and re-apply revocations made after the
 # backup (see the procedure). Environment: COMPOSE_PROJECT_NAME, COMPOSE_FILES,
 # AGE_IDENTITY_FILE (to decrypt a .dump.age), POSTGRES_SERVICE (default: the
-# current primary, scripts/lib/postgres.sh).
+# current primary, scripts/lib/postgres.sh), RESTORE_KEEP_EDGE=1 (keep nginx
+# running).
 #
 # If a step before the swap fails, the current database is untouched and the
 # stopped services are started again. The SHA-256 check detects corruption,
@@ -81,10 +82,16 @@ on_exit() {
 }
 trap on_exit EXIT
 
-echo "restore: stopping api, worker, nodegw, nginx"
-dc stop api worker nodegw nginx
+# With RESTORE_KEEP_EDGE=1 (the backup runner, ADR-0042) nginx keeps
+# running: the dashboard stays reachable and the API answers 503 until the
+# stack is back. The API, worker and node gateway, which use the database,
+# always stop.
+stopped=(api worker nodegw)
+[ "${RESTORE_KEEP_EDGE:-}" = 1 ] || stopped+=(nginx)
+echo "restore: stopping ${stopped[*]}"
+dc stop "${stopped[@]}"
 running=$(dc ps --status running --services)
-for svc in api worker nodegw nginx; do
+for svc in "${stopped[@]}"; do
   if grep -qx "$svc" <<<"$running"; then
     echo "restore: $svc is still running" >&2
     exit 1
