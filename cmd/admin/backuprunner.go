@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,8 +69,10 @@ func backupRunner(ctx context.Context, d deps, args []string, out io.Writer) err
 	if dir == "" {
 		return errUsage
 	}
-	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+	if root, err := os.OpenRoot(dir); err != nil {
 		return fmt.Errorf("--dir %s is not a directory", dir)
+	} else {
+		_ = root.Close() // only opened to check it
 	}
 	switch sub {
 	case "secrets":
@@ -135,9 +136,14 @@ func backupRunner(ctx context.Context, d deps, args []string, out io.Writer) err
 }
 
 // readRunnerFile reads DIR/name (at most maxRunnerFile bytes); a missing
-// optional file reads as empty.
+// optional file reads as empty. name cannot leave dir (os.Root).
 func readRunnerFile(dir, name string, required bool) ([]byte, error) {
-	f, err := os.Open(filepath.Join(dir, name))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }() // read-only
+	f, err := root.Open(name)
 	if errors.Is(err, os.ErrNotExist) && !required {
 		return nil, nil
 	}

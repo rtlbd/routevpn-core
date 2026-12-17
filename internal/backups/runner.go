@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -36,9 +35,15 @@ func rcloneProvider(p string) string {
 }
 
 // writeSecretFile writes data to dir/name, readable by its owner only, and
-// refuses to follow or replace anything that is there.
+// refuses to follow or replace anything that is there. name cannot leave
+// dir (os.Root).
 func writeSecretFile(dir, name string, data []byte) error {
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }() // the file's own Close reports write errors
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

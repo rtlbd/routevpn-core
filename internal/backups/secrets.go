@@ -23,9 +23,9 @@ import (
 // additional data names the table and the row, so a sealed value copied to
 // another row or table does not open. `admin rotate-totp-key` re-seals them.
 
-// secretLabel is the HKDF label. Never change it: stored secrets would no
+// sealLabel is the HKDF label. Never change it: stored secrets would no
 // longer open.
-const secretLabel = "routevpn backup secrets v1"
+const sealLabel = "routevpn backup secrets v1"
 
 // maxSecretLen bounds a sealed value's plaintext (the columns' CHECKs).
 const maxSecretLen = 256
@@ -45,7 +45,7 @@ func NewSecretBox(serverSecret []byte) (*SecretBox, error) {
 	if len(serverSecret) < 32 {
 		return nil, errors.New("backups: the sealing secret must be at least 32 bytes")
 	}
-	k, err := hkdf.Key(sha256.New, serverSecret, nil, secretLabel, 32)
+	k, err := hkdf.Key(sha256.New, serverSecret, nil, sealLabel, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +82,7 @@ func (b *SecretBox) seal(t sealTable, id uuid.UUID, plain []byte) ([]byte, error
 		return nil, err
 	}
 	// The nonce is random (read above), not a fixed IV.
-	return b.aead.Seal(nonce, nonce, plain, additional(t, id)), nil //nolint:gosec // G407: false positive, the nonce is random
+	return b.aead.Seal(nonce, nonce, plain, additional(t, id)), nil
 }
 
 func (b *SecretBox) open(t sealTable, id uuid.UUID, sealed []byte) ([]byte, error) {
