@@ -10,7 +10,7 @@ import (
 )
 
 // Permissions. The catalogue below is the source of truth; migrations 00004,
-// 00010, 00012, 00014, 00019, 00030, 00037 and 00042 seed the same rows
+// 00010, 00012, 00014, 00019, 00030, 00037, 00042 and 00043 seed the same rows
 // (TestCatalogueMatchesDatabase keeps them equal). New permissions are added
 // by a migration together with this list.
 const (
@@ -53,6 +53,10 @@ const (
 
 	PermAppRead  authctx.Permission = "app:read"
 	PermAppWrite authctx.Permission = "app:write"
+
+	PermBackupsRead    authctx.Permission = "backups:read"
+	PermBackupsManage  authctx.Permission = "backups:manage"
+	PermBackupsRestore authctx.Permission = "backups:restore"
 )
 
 // Definition describes one permission.
@@ -96,6 +100,9 @@ var catalogue = []Definition{
 	{PermUsageRead, "View users' traffic usage"},
 	{PermAppRead, "View the links and texts the mobile apps show"},
 	{PermAppWrite, "Change the links and texts the mobile apps show"},
+	{PermBackupsRead, "See backups, off-host destinations, the backup runner and backup operations"},
+	{PermBackupsManage, "Start backups and off-host copies, manage destinations and the backup schedule"},
+	{PermBackupsRestore, "Restore the database from a backup (with password and authenticator code)"},
 }
 
 // Catalogue returns every permission definition.

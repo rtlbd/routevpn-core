@@ -22,10 +22,13 @@ package main
 //   - vpn_probe_peers.private_key_sealed: AES-256-GCM under HKDF(key,
 //     "routevpn probe peer private keys v1"), additional data the row's ID
 //     (internal/devices.NewProbeKeySealer, ADR-0039).
+//   - backup_destinations.secret_sealed and backup_operations.secret_sealed:
+//     AES-256-GCM under HKDF(key, "routevpn backup secrets v1"), additional
+//     data the table and the row's ID (internal/backups.SecretBox, ADR-0042).
 //
 // Everything is verified, then rewritten, in one transaction that holds
-// EXCLUSIVE locks on user_totp, cards, device_keys, vpn_managed_engines and
-// vpn_probe_peers:
+// EXCLUSIVE locks on user_totp, cards, device_keys, vpn_managed_engines,
+// vpn_probe_peers, backup_destinations and backup_operations:
 // either every row is under the new key or none is. The API and the worker
 // both hold the key, so both must be stopped.
 
@@ -48,6 +51,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/backups"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/engines"
@@ -170,14 +174,16 @@ type rotationResult struct {
 	devices devices.KeyRotation
 	engines devices.KeyRotation
 	probes  devices.KeyRotation
+	backups backups.KeyRotation
 }
 
 func (r rotationResult) pending() int {
-	return r.totp.Current + r.cards.Current + r.devices.Current + r.engines.Current + r.probes.Current
+	return r.totp.Current + r.cards.Current + r.devices.Current + r.engines.Current + r.probes.Current + r.backups.Current
 }
 
 func (r rotationResult) unreadable() int {
-	return r.totp.Unreadable + r.cards.Unreadable + r.devices.Unreadable + r.engines.Unreadable + r.probes.Unreadable
+	return r.totp.Unreadable + r.cards.Unreadable + r.devices.Unreadable + r.engines.Unreadable + r.probes.Unreadable +
+		r.backups.Unreadable
 }
 
 // auditEvent is recorded with an applied rotation. Metadata keys avoid
@@ -196,7 +202,9 @@ func (r rotationResult) auditEvent() audit.Event {
 		With("engine_keys_resealed", r.engines.Current).
 		With("engine_keys_already_rotated", r.engines.New).
 		With("probe_keys_resealed", r.probes.Current).
-		With("probe_keys_already_rotated", r.probes.New)
+		With("probe_keys_already_rotated", r.probes.New).
+		With("backup_values_resealed", r.backups.Current).
+		With("backup_values_already_rotated", r.backups.New)
 }
 
 func (r rotationResult) print(out io.Writer, header string) {
@@ -216,6 +224,9 @@ func (r rotationResult) print(out io.Writer, header string) {
 	pr := r.probes
 	_, _ = fmt.Fprintf(out, "  vpn_probe_peers.private_key_sealed %d rows: %d under the configured key, %d already under the new key, %d unreadable\n",
 		pr.Keys, pr.Current, pr.New, pr.Unreadable)
+	b := r.backups
+	_, _ = fmt.Fprintf(out, "  backup_destinations, backup_operations secret_sealed %d values: %d under the configured key, %d already under the new key, %d unreadable\n",
+		b.Values, b.Current, b.New, b.Unreadable)
 }
 
 const nextSteps = `next steps:
@@ -267,6 +278,14 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 	if err != nil {
 		return err
 	}
+	backupsFrom, err := backups.NewSecretBox(current)
+	if err != nil {
+		return err
+	}
+	backupsTo, err := backups.NewSecretBox(next)
+	if err != nil {
+		return err
+	}
 	same := subtle.ConstantTimeCompare(current, next) == 1
 
 	if o.dryRun || same {
@@ -286,7 +305,10 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			if r.engines, err = devices.PlanTableKeyRotation(ctx, tx, devices.EngineKeys, enginesFrom, enginesTo); err != nil {
 				return err
 			}
-			r.probes, err = devices.PlanTableKeyRotation(ctx, tx, devices.ProbeKeys, probesFrom, probesTo)
+			if r.probes, err = devices.PlanTableKeyRotation(ctx, tx, devices.ProbeKeys, probesFrom, probesTo); err != nil {
+				return err
+			}
+			r.backups, err = backups.PlanKeyRotation(ctx, tx, backupsFrom, backupsTo)
 			return err
 		})
 		if err != nil {
@@ -320,7 +342,7 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return fmt.Errorf("set lock timeout: %w", err)
 		}
 		// Lock order: user_totp, cards, device_keys, vpn_managed_engines,
-		// vpn_probe_peers.
+		// vpn_probe_peers, backup_destinations, backup_operations.
 		if err := auth.LockTOTPForRotation(ctx, tx); err != nil {
 			return lockError(err)
 		}
@@ -334,6 +356,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return lockError(err)
 		}
 		if err := devices.LockTableForKeyRotation(ctx, tx, devices.ProbeKeys); err != nil {
+			return lockError(err)
+		}
+		if err := backups.LockForKeyRotation(ctx, tx); err != nil {
 			return lockError(err)
 		}
 		// Verify everything before writing anything.
@@ -351,6 +376,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 			return err
 		}
 		if r.probes, err = devices.PlanTableKeyRotation(ctx, tx, devices.ProbeKeys, probesFrom, probesTo); err != nil {
+			return err
+		}
+		if r.backups, err = backups.PlanKeyRotation(ctx, tx, backupsFrom, backupsTo); err != nil {
 			return err
 		}
 		if err := refusal(r, o); err != nil {
@@ -374,6 +402,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 		if r.probes, err = devices.RotateTableKeys(ctx, tx, devices.ProbeKeys, probesFrom, probesTo); err != nil {
 			return err
 		}
+		if r.backups, err = backups.RotateKey(ctx, tx, backupsFrom, backupsTo); err != nil {
+			return err
+		}
 		rewritten = true
 		return audit.Record(ctx, tx, r.auditEvent())
 	})
@@ -394,9 +425,9 @@ func rotateTOTPKey(ctx context.Context, pool *pgxpool.Pool, current, next []byte
 // refusal reports why the rotation must not be written, or nil.
 func refusal(r rotationResult, o rotateOptions) error {
 	if n := r.unreadable(); n > 0 {
-		return fmt.Errorf("refusing to rotate: %d user_totp rows, %d cards, %d device keys, %d engine keys and %d probe peer keys open "+
+		return fmt.Errorf("refusing to rotate: %d user_totp rows, %d cards, %d device keys, %d engine keys, %d probe peer keys and %d backup secrets open "+
 			"under neither the configured nor the new key (is AUTH_TOTP_ENCRYPTION_KEY the key the data was written with?)",
-			r.totp.Unreadable, r.cards.Unreadable, r.devices.Unreadable, r.engines.Unreadable, r.probes.Unreadable)
+			r.totp.Unreadable, r.cards.Unreadable, r.devices.Unreadable, r.engines.Unreadable, r.probes.Unreadable, r.backups.Unreadable)
 	}
 	if r.cards.UnsealedLive > 0 && !o.abandonUnsealedCards {
 		return fmt.Errorf("refusing to rotate: %d cards in batches that are not removed have no sealed number (made before "+

@@ -5690,6 +5690,333 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/backups:
+    get:
+      tags: [Admin]
+      operationId: adminBackupOverview
+      summary: Backups, off-host destinations, the backup runner and recent operations
+      description: |
+        Permission: `backups:read` (ADR-0042). The state of WAL archiving and
+        the newest recorded backup of each kind (as the backup alerts see
+        them), what the backup runner on the database host last reported (its
+        heartbeat, the dumps and base backups on the host), the schedule and
+        retention, the off-host destinations (never their secret key) and the
+        ten newest operations. `runner` is `null` until the runner has run
+        once; `runner.online` is false when it has not reported for two
+        minutes, and then no operation can be started. `database` is the
+        name a restore must be confirmed with.
+      responses:
+        "200":
+          description: The backups page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BackupOverview" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+
+  /api/v1/admin/backups/operations:
+    get:
+      tags: [Admin]
+      operationId: adminListBackupOperations
+      summary: Backup and restore operations
+      description: "Permission: `backups:read`. Newest first; `before` is the last ID of the previous page."
+      parameters:
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Operations.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/BackupOperation" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Admin]
+      operationId: adminStartBackupOperation
+      summary: Start a backup, an off-host copy, or a test or listing of a destination
+      description: |
+        Permission: `backups:manage`. Queues the operation for the backup
+        runner, which runs one operation at a time with the backup scripts
+        (`backup_logical`: scripts/backup.sh; `backup_full` and
+        `backup_incremental`: scripts/pitr-backup.sh; `offsite_copy`:
+        scripts/offsite-copy.sh to `destination_id`, or to every enabled
+        destination when it is omitted; `destination_test`: writes a small
+        object to the destination; `destination_list`: lists the backups in
+        it, into `result`). `destination_id` is required for a test or a
+        listing. `409` when the runner is not running. Audited as
+        `backups.operation_queued`. Accepts `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind:
+                  type: string
+                  enum: [backup_logical, backup_full, backup_incremental, offsite_copy, destination_test, destination_list]
+                destination_id: { type: string, format: uuid }
+      responses:
+        "202": { $ref: "#/components/responses/BackupOperation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/backups/operations/{operationID}:
+    get:
+      tags: [Admin]
+      operationId: adminGetBackupOperation
+      summary: One backup or restore operation
+      description: "Permission: `backups:read`. The operation with its step and the end of its log, for following it while it runs."
+      parameters:
+        - { name: operationID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { $ref: "#/components/responses/BackupOperation" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/backups/operations/{operationID}/cancel:
+    post:
+      tags: [Admin]
+      operationId: adminCancelBackupOperation
+      summary: Cancel a queued operation
+      description: |
+        Permission: `backups:manage`, or `backups:restore` for a restore (the
+        route needs `backups:read`; the service checks which). Only a
+        `queued` operation can be cancelled (`409` otherwise); a restore's
+        one-time identity is wiped with it. Audited as
+        `backups.operation_cancelled`.
+      parameters:
+        - { name: operationID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200": { $ref: "#/components/responses/BackupOperation" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/backups/restores:
+    post:
+      tags: [Admin]
+      operationId: adminStartRestore
+      summary: Restore the database from a backup
+      description: |
+        Permission: `backups:restore` (ADR-0042). Replaces the whole database:
+        everything written after the backup's point in time is lost, and the
+        service stops while the runner restores. Queued for the backup
+        runner, which first takes a logical backup of the current database,
+        keeps the database being replaced (renamed, or its data directory
+        moved aside) and starts the stack again.
+
+        - `method` `logical` restores the dump `dump` (as
+          scripts/restore.sh); `pitr` replays the WAL archive to
+          `target_time`, or to its end with `target` `latest` (as
+          scripts/pitr-restore.sh).
+        - `source` `local` uses the backups on the database host (a dump
+          must be in the runner's inventory); `destination` first fetches
+          them from the off-host destination `destination_id`.
+        - `age_identity` (`AGE-SECRET-KEY-1...`) opens encrypted backups:
+          required for an off-host source and an encrypted dump. It is
+          sealed, given to the runner once and wiped; it is never stored in
+          clear, logged or returned.
+
+        The caller confirms with their `password`, a current authenticator
+        `code` (not a recovery code; it is used up), the name of the
+        database in `confirm_database` (`GET /admin/backups` gives it) and a
+        `reason`. Everything else is checked before the code is used. `401`
+        with `invalid_credentials` or `invalid_mfa_code` for a wrong password
+        or code (the access token stays valid); `409` when the runner is not
+        running or another restore is waiting or running. Audited as
+        `backups.restore_requested`; every superadmin and the caller are
+        e-mailed (`database_restore`) now and when the restore ends.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [method, source, reason, confirm_database, password, code]
+              properties:
+                method: { type: string, enum: [logical, pitr] }
+                source: { type: string, enum: [local, destination] }
+                destination_id: { type: string, format: uuid }
+                dump: { type: string, pattern: "^routevpn-[0-9]{8}T[0-9]{6}Z$", examples: ["routevpn-20261216T034500Z"] }
+                target: { type: string, enum: [latest, time] }
+                target_time: { type: string, format: date-time, description: "With `target` `time`: in the past; whole seconds." }
+                reason: { type: string, minLength: 1, maxLength: 500, examples: ["Restore drill"] }
+                confirm_database: { type: string, maxLength: 63, examples: ["routevpn"] }
+                password: { type: string, format: password, maxLength: 1024 }
+                code: { type: string, maxLength: 32, examples: ["123456"] }
+                age_identity: { type: string, format: password, pattern: "^AGE-SECRET-KEY-1[0-9A-Z]{58}$" }
+      responses:
+        "202": { $ref: "#/components/responses/BackupOperation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/backups/destinations:
+    post:
+      tags: [Admin]
+      operationId: adminCreateBackupDestination
+      summary: Add an off-host destination
+      description: |
+        Permission: `backups:manage`. An S3-compatible bucket the runner
+        copies the encrypted backups to: `cloudflare_r2`, `garage` (such as
+        our own RouteS3) or any other `s3`. At most 8. The secret access key
+        is sealed at rest and never returned; give the bucket's write
+        credentials (listing is needed for `destination_list` and restores).
+        `region` defaults to `auto` for R2, `garage` for Garage and
+        `us-east-1` otherwise; `prefix` to `routevpn`. Audited as
+        `backups.destination_created` (without the secret). Accepts
+        `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupDestinationInput" }
+      responses:
+        "201": { $ref: "#/components/responses/BackupDestination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/backups/destinations/{destinationID}:
+    put:
+      tags: [Admin]
+      operationId: adminUpdateBackupDestination
+      summary: Change an off-host destination
+      description: |
+        Permission: `backups:manage`. Replaces every field; omit
+        `secret_access_key` to keep the stored one. `base_version` is the
+        `version` the edit started from (`409` if it changed meanwhile).
+        Audited as `backups.destination_updated`.
+      parameters:
+        - { name: destinationID, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - { $ref: "#/components/schemas/BackupDestinationInput" }
+                - type: object
+                  required: [base_version]
+                  properties:
+                    base_version: { type: integer, minimum: 1, examples: [1] }
+      responses:
+        "200": { $ref: "#/components/responses/BackupDestination" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    delete:
+      tags: [Admin]
+      operationId: adminDeleteBackupDestination
+      summary: Remove an off-host destination
+      description: |
+        Permission: `backups:manage`. Nothing in the bucket is deleted; the
+        copies recorded for it stay in the catalogue. Audited as
+        `backups.destination_deleted`.
+      parameters:
+        - { name: destinationID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "204": { description: Removed. }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/backups/settings:
+    put:
+      tags: [Admin]
+      operationId: adminSaveBackupSettings
+      summary: Change the backup schedule and retention
+      description: |
+        Permission: `backups:manage`. Times are `HH:MM` in the database
+        host's time zone. The weekly full base backup runs on `full_weekday`
+        (0 = Sunday) at `pitr_time`, incremental ones on the other days; then
+        the base backup retention (`pitr_keep_full` full chains) at
+        `prune_time`, the logical dump at `logical_time` (dumps older than
+        `logical_keep_days` are removed), the daily off-host copy at
+        `offsite_time`, and the WAL copy every `offsite_wal_minutes`. The
+        runner applies them to the systemd timers within a minute
+        (`runner.settings_version`, `runner.settings_error`).
+        `base_version` is the `version` the edit started from (`409` if it
+        changed meanwhile). Audited as `backups.settings_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_version, logical_keep_days, pitr_keep_full, full_weekday, pitr_time, prune_time, logical_time, offsite_time, offsite_wal_minutes]
+              properties:
+                base_version: { type: integer, minimum: 1, examples: [1] }
+                logical_keep_days: { type: integer, minimum: 1, maximum: 365, examples: [14] }
+                pitr_keep_full: { type: integer, minimum: 1, maximum: 52, examples: [2] }
+                full_weekday: { type: integer, minimum: 0, maximum: 6, examples: [0] }
+                pitr_time: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples: ["02:30"] }
+                prune_time: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples: ["03:15"] }
+                logical_time: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples: ["03:45"] }
+                offsite_time: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", examples: ["04:15"] }
+                offsite_wal_minutes: { type: integer, minimum: 1, maximum: 60, examples: [5] }
+      responses:
+        "200":
+          description: The saved settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/BackupSettings" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
 components:
   securitySchemes:
     bearerAuth:
@@ -6200,7 +6527,7 @@ components:
       required: [id, template, channel, data, status, created_at, sent_at, read_at]
       properties:
         id: { type: string, format: uuid }
-        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused, vpn_configuration_changed] }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused, vpn_configuration_changed, database_restore] }
         channel: { type: string, enum: [email, push] }
         data:
           type: object
@@ -7729,7 +8056,180 @@ components:
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
+    BackupDestinationInput:
+      type: object
+      additionalProperties: false
+      required: [name, provider, endpoint, bucket, access_key_id]
+      properties:
+        name: { type: string, pattern: "^[A-Za-z0-9][A-Za-z0-9 ._-]{0,39}$", examples: ["RouteS3"] }
+        provider: { type: string, enum: [cloudflare_r2, garage, s3] }
+        endpoint:
+          type: string
+          maxLength: 300
+          description: "`http(s)://host[:port]`, without a path; `https` for R2."
+          examples: ["https://s3.example.net"]
+        bucket: { type: string, pattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", examples: ["routevpn-backups"] }
+        prefix: { type: string, maxLength: 200, description: "Key prefix in the bucket (default `routevpn`).", examples: ["routevpn"] }
+        region: { type: string, pattern: "^[a-z0-9-]{0,32}$", examples: ["garage"] }
+        access_key_id: { type: string, pattern: "^[A-Za-z0-9+/=_.-]{1,128}$", examples: ["GK31c2f218a2e44f485b94239e"] }
+        secret_access_key:
+          type: string
+          format: password
+          writeOnly: true
+          pattern: "^[A-Za-z0-9+/=_.~-]{8,128}$"
+          description: Required when creating; omit to keep the stored key. Never returned.
+        enabled: { type: boolean, default: true }
+    BackupDestination:
+      type: object
+      required: [id, name, provider, endpoint, bucket, prefix, region, access_key_id, enabled, version, created_at, updated_at, last_copy_at, last_wal_copy_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, examples: ["RouteS3"] }
+        provider: { type: string, enum: [cloudflare_r2, garage, s3] }
+        endpoint: { type: string, examples: ["https://s3.example.net"] }
+        bucket: { type: string, examples: ["routevpn-backups"] }
+        prefix: { type: string, examples: ["routevpn"] }
+        region: { type: string, examples: ["garage"] }
+        access_key_id: { type: string, examples: ["GK31c2f218a2e44f485b94239e"] }
+        enabled: { type: boolean }
+        version: { type: integer, examples: [1] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        last_copy_at: { type: [string, "null"], format: date-time, description: The newest daily copy recorded to it. }
+        last_wal_copy_at: { type: [string, "null"], format: date-time, description: The newest WAL copy recorded to it. }
+    BackupSettings:
+      type: object
+      required: [logical_keep_days, pitr_keep_full, full_weekday, pitr_time, prune_time, logical_time, offsite_time, offsite_wal_minutes, version, updated_at, updated_by]
+      properties:
+        logical_keep_days: { type: integer, examples: [14] }
+        pitr_keep_full: { type: integer, examples: [2] }
+        full_weekday: { type: integer, minimum: 0, maximum: 6, examples: [0] }
+        pitr_time: { type: string, examples: ["02:30"] }
+        prune_time: { type: string, examples: ["03:15"] }
+        logical_time: { type: string, examples: ["03:45"] }
+        offsite_time: { type: string, examples: ["04:15"] }
+        offsite_wal_minutes: { type: integer, examples: [5] }
+        version: { type: integer, examples: [1] }
+        updated_at: { type: string, format: date-time }
+        updated_by: { type: [string, "null"], format: uuid }
+    BackupOperation:
+      type: object
+      required: [id, kind, params, status, step, log_tail, result, error, reason, requested_by, requested_by_email, created_at, started_at, finished_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        kind:
+          type: string
+          enum: [backup_logical, backup_full, backup_incremental, offsite_copy, destination_test, destination_list, restore_logical, restore_pitr]
+        params:
+          type: object
+          properties:
+            destination_id: { type: string, format: uuid }
+            source: { type: string, enum: [local, destination] }
+            dump: { type: string, examples: ["routevpn-20261216T034500Z"] }
+            target: { type: string, enum: [latest, time] }
+            target_time: { type: string, format: date-time }
+            pre_backup: { type: boolean, description: A logical backup of the current database is taken first. }
+        status: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+        step: { type: [string, "null"], description: "What the runner is doing (or did last), in its words.", examples: ["fetching from the destination"] }
+        log_tail: { type: [string, "null"], description: The end of the scripts' output. }
+        result:
+          description: "`destination_list`: `{logical: [names], base: [IDs]}`; `destination_test`: `{bytes, seconds}`; else null."
+          oneOf:
+            - type: "null"
+            - type: object
+              additionalProperties: true
+        error: { type: [string, "null"] }
+        reason: { type: [string, "null"] }
+        requested_by: { type: [string, "null"], format: uuid }
+        requested_by_email: { type: [string, "null"], format: email }
+        created_at: { type: string, format: date-time }
+        started_at: { type: [string, "null"], format: date-time }
+        finished_at: { type: [string, "null"], format: date-time }
+        updated_at: { type: string, format: date-time }
+    BackupLocalDump:
+      type: object
+      required: [name, bytes, encrypted, modified_at]
+      properties:
+        name: { type: string, examples: ["routevpn-20261216T034500Z"] }
+        bytes: { type: integer, format: int64, examples: [52428800] }
+        encrypted: { type: boolean }
+        modified_at: { type: string, format: date-time }
+    BackupLocalBase:
+      type: object
+      required: [id, kind, modified_at]
+      properties:
+        id: { type: string, examples: ["20261213T023000Z-full"] }
+        kind: { type: string, enum: [full, incremental] }
+        modified_at: { type: string, format: date-time }
+    BackupRunner:
+      type: object
+      required: [online, heartbeat_at, started_at, hostname, version, age_recipient, settings_version, settings_error, inventory]
+      properties:
+        online: { type: boolean, description: Reported within the last two minutes. }
+        heartbeat_at: { type: string, format: date-time }
+        started_at: { type: string, format: date-time }
+        hostname: { type: string, examples: ["db-1"] }
+        version: { type: string, examples: ["1"] }
+        age_recipient: { type: [string, "null"], description: "The public key backups are encrypted to (BACKUP_AGE_RECIPIENT on the host).", examples: ["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p"] }
+        settings_version: { type: [integer, "null"], description: The settings version applied to the timers. }
+        settings_error: { type: [string, "null"], description: "Why the settings could not be applied, if they could not." }
+        inventory:
+          type: object
+          required: [logical, base]
+          properties:
+            logical: { type: array, items: { $ref: "#/components/schemas/BackupLocalDump" } }
+            base: { type: array, items: { $ref: "#/components/schemas/BackupLocalBase" } }
+            backup_dir_free_bytes: { type: integer, format: int64 }
+            archive_free_bytes: { type: integer, format: int64 }
+    BackupOverview:
+      type: object
+      required: [database, archive, runner, settings, destinations, active, recent]
+      properties:
+        database: { type: string, examples: ["routevpn"] }
+        archive:
+          type: object
+          required: [archiving, last_archive_at, last_failure_at, failures, last_backup_at]
+          properties:
+            archiving: { type: boolean }
+            last_archive_at: { type: [string, "null"], format: date-time }
+            last_failure_at: { type: [string, "null"], format: date-time }
+            failures: { type: integer, format: int64 }
+            last_backup_at:
+              type: object
+              description: The newest recorded backup of each kind (full, incremental, logical, offsite, offsite_wal); null if none.
+              additionalProperties: { type: [string, "null"], format: date-time }
+        runner:
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/BackupRunner"
+        settings: { $ref: "#/components/schemas/BackupSettings" }
+        destinations: { type: array, items: { $ref: "#/components/schemas/BackupDestination" } }
+        active:
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/BackupOperation"
+        recent: { type: array, items: { $ref: "#/components/schemas/BackupOperation" } }
   responses:
+    BackupOperation:
+      description: A backup or restore operation.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/BackupOperation" }
+              meta: { $ref: "#/components/schemas/Meta" }
+    BackupDestination:
+      description: An off-host destination (never its secret key).
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: "#/components/schemas/BackupDestination" }
+              meta: { $ref: "#/components/schemas/Meta" }
     PaymentProviderUnavailable:
       description: "`payment_provider_unavailable`: no payment provider is configured, or the provider failed. Has `Retry-After`."
       headers:

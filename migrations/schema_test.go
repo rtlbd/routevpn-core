@@ -366,12 +366,20 @@ var appendOnly = map[string]bool{
 }
 
 // readOnly lists the tables the application may only read: the schema
-// version, and the backup catalogue the backup scripts write (00022).
-var readOnly = map[string]bool{"goose_db_version": true, "backup_runs": true}
+// version, the backup catalogue the backup scripts write (00022) and the
+// backup runner's state (00043).
+var readOnly = map[string]bool{"goose_db_version": true, "backup_runs": true, "backup_runner_state": true}
 
 // updateOnly lists the tables the application may read and update but
-// never insert into or delete from: the seeded app_info row (00037).
-var updateOnly = map[string]bool{"app_info": true}
+// never insert into or delete from: the seeded app_info row (00037) and
+// backup_settings row (00043).
+var updateOnly = map[string]bool{"app_info": true, "backup_settings": true}
+
+// noDelete lists the tables the application may read, insert into and
+// update but never delete from: the backup operations queue (00043), whose
+// rows are the record of every backup and restore started from the
+// dashboard.
+var noDelete = map[string]bool{"backup_operations": true}
 
 // TestAppRolePrivileges pins the application role's privileges on every
 // table (ADR-0022). A new append-only table must be added to appendOnly and
@@ -408,6 +416,8 @@ func TestAppRolePrivileges(t *testing.T) {
 			want = [4]bool{true, true, false, false}
 		case updateOnly[name]:
 			want = [4]bool{true, false, true, false}
+		case noDelete[name]:
+			want = [4]bool{true, true, true, false}
 		}
 		if got := [4]bool{sel, ins, upd, del}; got != want || trunc || refs || trig {
 			t.Errorf("%s: SELECT/INSERT/UPDATE/DELETE = %v (want %v), TRUNCATE %t, REFERENCES %t, TRIGGER %t",

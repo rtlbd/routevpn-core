@@ -52,6 +52,10 @@ const (
 	// VPNConfigurationChanged: the VPN settings changed (ADR-0035) and the
 	// customer's configurations stop working.
 	VPNConfigurationChanged Template = "vpn_configuration_changed"
+	// DatabaseRestore: a database restore was requested from the dashboard,
+	// or ended (ADR-0042). Sent to every superadmin and to the requester.
+	// outcome is requested, succeeded or failed; method is logical or pitr.
+	DatabaseRestore Template = "database_restore"
 )
 
 // params lists the parameters each template accepts (all required).
@@ -67,6 +71,7 @@ var params = map[Template][]string{
 	NewSignIn:               {"occurred_at", "ip", "device"},
 	RefreshTokenReused:      {"occurred_at"},
 	VPNConfigurationChanged: {"occurred_at"},
+	DatabaseRestore:         {"occurred_at", "outcome", "method", "requested_by", "operation_id"},
 }
 
 // KindSend delivers one notification.

@@ -13,6 +13,9 @@
 //	                                          key (see rotate.go; stop the API)
 //	admin pki <command>                       create the Core <-> Agent PKI
 //	                                          (no database needed; see pki.go)
+//	admin backup-runner <command>             used by the backup runner
+//	                                          (scripts/backup-runner.sh; see
+//	                                          backuprunner.go)
 //
 // The password must be piped (never passed as an argument, which would leave
 // it in shell history and the process list):
@@ -62,6 +65,8 @@ commands:
                                       docs/operations/key-rotation.md)
   pki <command>                       create the Core <-> Agent PKI (run "admin pki"
                                       for its commands; needs no database)
+  backup-runner secrets|restore-finished ...
+                                      used by scripts/backup-runner.sh (ADR-0042)
 `
 
 func main() {
@@ -127,7 +132,7 @@ type deps struct {
 	pool   *pgxpool.Pool
 	hasher *auth.Hasher
 	// totpKey returns the configured AUTH_TOTP_ENCRYPTION_KEY; only
-	// rotate-totp-key calls it.
+	// rotate-totp-key and backup-runner secrets call it.
 	totpKey func() ([]byte, error)
 }
 
@@ -177,6 +182,8 @@ func execute(ctx context.Context, d deps, args []string, stdin io.Reader, out io
 		}
 		defer clear(current)
 		return rotateTOTPKey(ctx, pool, current, next, o, out)
+	case "backup-runner":
+		return backupRunner(ctx, d, args[1:], out)
 	default:
 		return errUsage
 	}
