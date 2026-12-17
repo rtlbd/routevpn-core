@@ -67,6 +67,9 @@ async function doRefresh(): Promise<boolean> {
       body: "{}",
       credentials: "same-origin",
     });
+    // The API is away (a restore stops it, ADR-0042; a deploy restarts it):
+    // like a network failure, not a refused refresh.
+    if (res.status >= 500) return accessToken !== null;
     if (!res.ok) {
       session.clear();
       return false;
@@ -101,6 +104,22 @@ export function refreshAccess(): Promise<boolean> {
 }
 
 const isAuthPath = (url: string) => new URL(url, location.origin).pathname.startsWith("/api/v1/auth/");
+
+/**
+ * Whether a 401 means the access token is no longer good. A wrong password or
+ * authenticator code in a step-up (2FA settings, a restore) is a 401 too, with
+ * its own code: refreshing and sending it again would only repeat the
+ * failure (and count against the attempts).
+ */
+async function sessionExpired(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.clone().json();
+    const err = typeof body === "object" && body !== null ? (body as { error?: { code?: unknown } }).error : undefined;
+    return err?.code === undefined || err.code === "unauthenticated";
+  } catch {
+    return true;
+  }
+}
 const retries = new WeakMap<Request, Request>();
 
 const auth: Middleware = {
@@ -116,7 +135,7 @@ const auth: Middleware = {
     return request;
   },
   async onResponse({ request, response }) {
-    if (response.status !== 401 || isAuthPath(request.url)) return response;
+    if (response.status !== 401 || isAuthPath(request.url) || !(await sessionExpired(response))) return response;
     const retry = retries.get(request);
     if (!retry || !(await refreshAccess())) {
       if (!accessToken) listeners.forEach((fn) => fn());

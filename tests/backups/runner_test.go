@@ -306,7 +306,7 @@ func TestBackupRunner(t *testing.T) {
 	// Write A, a logical dump, a copy to the destination; write B.
 	s.sql("CREATE TABLE ci_runner_marker (v text PRIMARY KEY)")
 	s.sql("INSERT INTO ci_runner_marker VALUES ('A')")
-	s.operation(map[string]any{"kind": "backup_logical"})
+	dumpOp := s.operation(map[string]any{"kind": "backup_logical"})
 	inv := s.must(s.call("GET", "/api/v1/admin/backups", nil), 200, "").data()["runner"].(map[string]any)["inventory"].(map[string]any)
 	logical, _ := inv["logical"].([]any)
 	if len(logical) == 0 {
@@ -360,6 +360,9 @@ func TestBackupRunner(t *testing.T) {
 		t.Fatalf("markers after the restore: %q", got)
 	}
 	op = s.finished(restoreID)
+	// The dump holds its own operation as running; the runner writes back
+	// that it succeeded.
+	s.finished(dumpOp["id"].(string))
 	if op["reason"] != "runner test" || op["requested_by_email"] != email {
 		t.Fatalf("restore record: %v", op)
 	}

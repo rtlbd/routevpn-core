@@ -499,6 +499,29 @@ SQL
   [ ! -d "$fetch_dir" ] || rm -rf -- "$fetch_dir"
 }
 
+# The outcome of the last operations, kept on the host: a restored database
+# holds a dump's own operation as still running (the dump was made while it
+# ran), and a restore marks such operations interrupted. Afterwards their
+# outcome is written back from here.
+finished_file="$state_dir/finished"
+remember() {
+  printf '%s %s\n' "$1" "$2" >> "$finished_file"
+  tail -n 100 "$finished_file" > "$finished_file.tmp" && mv -f "$finished_file.tmp" "$finished_file"
+}
+replay_finished() {
+  local id status
+  [ -f "$finished_file" ] || return 0
+  while read -r id status; do
+    [[ $id =~ $uuid_re && $status =~ ^(succeeded|failed)$ ]] || continue
+    sql -v id="$id" -v status="$status" <<'SQL' >/dev/null 2>&1 || true
+UPDATE backup_operations SET status = :'status', step = 'done', updated_at = now(),
+    error = CASE WHEN :'status' = 'succeeded' THEN NULL ELSE 'failed; the details went with the database the restore replaced' END,
+    log_tail = 'Recorded again after a restore: the log went with the database the restore replaced.'
+WHERE id = :'id' AND status = 'failed' AND error LIKE 'interrupted:%';
+SQL
+  done < "$finished_file"
+}
+
 # finish_restore STATUS ERROR LOG: records the restore in the database the
 # restore left, as the admin CLI (audit, e-mail); falls back to a plain
 # update when that fails.
@@ -508,6 +531,7 @@ finish_restore() {
   chown "$app_uid:$app_uid" "$xfer/error" "$xfer/log" 2>/dev/null || true
   pgsvc=$(pg_target) || true
   if admin backup-runner restore-finished --dir /xfer --status "$1"; then
+    replay_finished
     return 0
   fi
   say "operation $op_id: could not record the restore with the admin CLI; recording it directly"
@@ -585,7 +609,10 @@ run_op() {
   [ ! -d "$backup_dir/restore-$op_id" ] || rm -rf -- "$backup_dir/restore-$op_id"
   case $op_kind in
     restore_*) finish_restore "$status" "$err" "$log" ;;
-    *) op_finish "$op_id" "$status" "$err" "$result" "$log" || say "operation $op_id: could not record the result" ;;
+    *)
+      op_finish "$op_id" "$status" "$err" "$result" "$log" || say "operation $op_id: could not record the result"
+      remember "$op_id" "$status"
+      ;;
   esac
   say "operation $op_id: $op_kind $status"
   drop_opdir
