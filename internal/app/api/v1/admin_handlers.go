@@ -12,6 +12,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -67,9 +68,9 @@ func (h *handlers) adminSearchUsers(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	out := make([]adminUserView, len(list))
-	for i, u := range list {
-		out[i] = newAdminUserView(u)
+	out, err := h.adminUserViews(r, p, list...)
+	if err != nil {
+		return err
 	}
 	meta := &httpx.Meta{Pagination: &httpx.Pagination{Limit: limit}}
 	if next != nil {
@@ -101,7 +102,7 @@ func (h *handlers) adminInviteUser(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	w.Header().Set("Location", "/api/v1/admin/users/"+u.ID.String())
-	return writeData(w, r, http.StatusCreated, newAdminUserView(u))
+	return h.writeAdminUser(w, r, p, http.StatusCreated, u)
 }
 
 func (h *handlers) adminGetUser(w http.ResponseWriter, r *http.Request) error {
@@ -117,7 +118,7 @@ func (h *handlers) adminGetUser(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newAdminUserView(u))
+	return h.writeAdminUser(w, r, p, http.StatusOK, u)
 }
 
 func (h *handlers) adminUpdateUser(w http.ResponseWriter, r *http.Request) error {
@@ -158,7 +159,7 @@ func (h *handlers) adminUpdateUser(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newAdminUserView(u))
+	return h.writeAdminUser(w, r, p, http.StatusOK, u)
 }
 
 func (h *handlers) adminDeleteUser(w http.ResponseWriter, r *http.Request) error {
@@ -200,7 +201,7 @@ func (h *handlers) adminSuspendUser(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newAdminUserView(u))
+	return h.writeAdminUser(w, r, p, http.StatusOK, u)
 }
 
 func (h *handlers) adminReactivateUser(w http.ResponseWriter, r *http.Request) error {
@@ -216,7 +217,7 @@ func (h *handlers) adminReactivateUser(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newAdminUserView(u))
+	return h.writeAdminUser(w, r, p, http.StatusOK, u)
 }
 
 func (h *handlers) adminGetUserRoles(w http.ResponseWriter, r *http.Request) error {
@@ -492,4 +493,39 @@ func (h *handlers) adminListAudit(w http.ResponseWriter, r *http.Request) error 
 		}
 	}
 	return httpx.WriteData(w, r, http.StatusOK, out, meta)
+}
+
+// adminUserViews answers accounts to an administrator: a card account
+// names its first card (serial, last digits, batch; ADR-0041) for a caller
+// with cards:read.
+func (h *handlers) adminUserViews(r *http.Request, p *authctx.Principal, list ...*users.User) ([]adminUserView, error) {
+	out := make([]adminUserView, len(list))
+	var ids []uuid.UUID
+	for i, u := range list {
+		out[i] = newAdminUserView(u)
+		if u.Kind == users.KindCard {
+			ids = append(ids, u.ID)
+		}
+	}
+	if len(ids) == 0 || h.Cards == nil || !p.Has(cards.PermRead) {
+		return out, nil
+	}
+	found, err := h.Cards.AccountCards(r.Context(), p, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if c, ok := found[out[i].ID]; ok {
+			out[i].Card = &accountCardView{ID: c.ID, Serial: c.Serial, Hint: c.Hint, BatchID: c.BatchID, BatchName: c.BatchName}
+		}
+	}
+	return out, nil
+}
+
+func (h *handlers) writeAdminUser(w http.ResponseWriter, r *http.Request, p *authctx.Principal, status int, u *users.User) error {
+	v, err := h.adminUserViews(r, p, u)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, status, v[0])
 }

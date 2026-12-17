@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (180)
+## All endpoints (183)
 
 ### [Operations](operations.md)
 
@@ -312,6 +312,9 @@ item.
 | `GET` | `/api/v1/admin/cards` | [List cards](admin-cards.md#list-cards) | `cards:read` |
 | `POST` | `/api/v1/admin/cards/reset` | [Reset a card, by number](admin-cards.md#reset-a-card-by-number) | `cards:write` |
 | `POST` | `/api/v1/admin/cards/{cardID}/reset` | [Reset a card, by ID](admin-cards.md#reset-a-card-by-id) | `cards:write` |
+| `POST` | `/api/v1/admin/cards/{cardID}/reveal` | [Show a card's full number](admin-cards.md#show-a-cards-full-number) | `cards:reveal` |
+| `POST` | `/api/v1/admin/cards/{cardID}/suspend` | [Suspend one card](admin-cards.md#suspend-one-card) | `cards:write` |
+| `POST` | `/api/v1/admin/cards/{cardID}/reactivate` | [Reactivate one card](admin-cards.md#reactivate-one-card) | `cards:write` |
 
 ### [Admin: resellers](admin-resellers.md)
 

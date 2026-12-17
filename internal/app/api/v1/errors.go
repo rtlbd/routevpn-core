@@ -284,6 +284,10 @@ func apiError(err error) error {
 		return conflict("the card batch was removed")
 	case errors.Is(err, cards.ErrBatchState):
 		return conflict("not allowed in the card batch's current state")
+	case errors.Is(err, cards.ErrCardState):
+		return conflict("not allowed in the card's current state")
+	case errors.Is(err, cards.ErrNumberUnavailable):
+		return conflict("the card was made before card numbers were kept, so its number cannot be shown")
 	case errors.Is(err, cards.ErrPlanArchived):
 		return conflict("the plan is archived")
 	case errors.Is(err, cards.ErrCardInUse):

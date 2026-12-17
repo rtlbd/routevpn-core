@@ -37,7 +37,9 @@ export function BatchDetail({ mode, batch: initial, onClose }: { mode: Mode; bat
             [t("overview.plan"), `${x.plan_name} · ${t("cards.days", { count: x.plan_duration_days })}`],
             [t("cards.reseller"), x.reseller_name ?? t("cards.staff")],
             [t("cards.createdAt"), dateTime(x.created_at)],
-            ...(x.approved_at && !x.reseller_id ? ([[t("cards.approvedAt"), dateTime(x.approved_at)]] as [ReactNode, ReactNode][]) : []),
+            ...(x.approved_at && !x.reseller_id
+              ? ([[t("cards.approvedAt"), x.self_approved ? `${dateTime(x.approved_at)} · ${t("cards.selfApproved")}` : dateTime(x.approved_at)]] as [ReactNode, ReactNode][])
+              : []),
             ...(x.suspended_at ? ([[t("cards.suspendedAt"), `${dateTime(x.suspended_at)} · ${x.suspend_reason ?? ""}`]] as [ReactNode, ReactNode][]) : []),
             ...(x.removed_at ? ([[t("cards.removedAt"), `${dateTime(x.removed_at)} · ${x.remove_reason ?? ""}`]] as [ReactNode, ReactNode][]) : []),
           ]}

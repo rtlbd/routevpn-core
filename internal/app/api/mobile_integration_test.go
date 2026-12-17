@@ -680,13 +680,13 @@ func TestResendCodeIsLimitedPerAddress(t *testing.T) {
 func (s *stack) cardNumbers(n int) []string {
 	s.t.Helper()
 	boss, _ := s.staffWithMFA("cboss", admin.RoleSuperadmin)
-	checker, _ := s.staffWithMFA("cchecker", admin.RoleAdmin)
+	maker, _ := s.staffWithMFA("cmaker", admin.RoleAdmin)
 	plan := s.do("POST", "/api/v1/admin/plans", boss, map[string]any{"code": "app", "name": "App", "duration_days": 30, "device_limit": 3,
 		"prices": []map[string]any{{"currency": "BDT", "amount_minor": 30000}}})
 	s.expect(plan, 201, "")
-	r := s.do("POST", "/api/v1/admin/card-batches", boss, map[string]any{"name": "App", "plan_id": plan.data()["id"], "count": n})
+	r := s.do("POST", "/api/v1/admin/card-batches", maker, map[string]any{"name": "App", "plan_id": plan.data()["id"], "count": n})
 	s.expect(r, 201, "")
-	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+r.data()["batch"].(map[string]any)["id"].(string)+"/approve", checker,
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+r.data()["batch"].(map[string]any)["id"].(string)+"/approve", boss,
 		map[string]string{"reason": "counted"}), 200, "")
 	var out []string
 	for _, v := range r.data()["numbers"].([]any) {

@@ -19,7 +19,7 @@ export function BatchBadge({ status }: { status: BatchStatus }) {
 
 export function SearchBox({ value, onChange, placeholder, label }: { value: string; onChange: (v: string) => void; placeholder: string; label: string }) {
   return (
-    <label className="relative flex min-w-0 flex-1 items-center sm:max-w-xs">
+    <label className="relative flex min-w-0 flex-1 basis-full items-center sm:basis-auto sm:max-w-xs">
       <span className="sr-only">{label}</span>
       <Search className="pointer-events-none absolute left-2.5 size-4 text-muted" aria-hidden />
       <Input value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} className="pl-8" type="search" />

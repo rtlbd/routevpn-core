@@ -44,8 +44,10 @@
 | `payments:read` | View invoices, payments and the transaction ledger (Phase 6) |
 | `payments:write` | Record manual payments and approve payments held for review (Phase 6) |
 | `payments:refund` | Refund payments, or return payments held for review (Phase 6) |
-| `cards:read` | View scratch card batches, cards and their statistics, never numbers (ADR-0032; was `vouchers:read`) |
-| `cards:write` | Create, approve, suspend, reactivate and remove card batches, and reset cards (ADR-0032; was `vouchers:write`). A staff batch needs a second holder to approve it (migration 00032). |
+| `cards:read` | View scratch card batches, cards and their statistics, and which card made a card account; never numbers (ADR-0032; was `vouchers:read`) |
+| `cards:write` | Create, approve, suspend, reactivate and remove card batches; reset, suspend and reactivate one card (ADR-0032, ADR-0041; was `vouchers:write`). A staff batch needs a second holder to approve it (migration 00032), unless its creator holds `cards:approve_own`. Suspending a card in use also suspends its subscription, which needs `subscriptions:write`. |
+| `cards:reveal` | Show the full number of any card, one at a time with a reason; audited and limited to 20 an hour (ADR-0041, migration 00042) |
+| `cards:approve_own` | Make staff card batches that are approved when they are made, and approve one's own pending batch (ADR-0041, migration 00042) |
 | `resellers:read` | View resellers, their wallets, plans and customers (Phase 6) |
 | `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans (Phase 6) |
 | `usage:read` | View users' traffic usage (Phase 6) |
@@ -55,7 +57,7 @@
 | System role | Permissions |
 |---|---|
 | `superadmin` | all |
-| `admin` | all except `roles:write` |
+| `admin` | all except `roles:write` and `cards:approve_own` |
 | `support` | `users:read`, `sessions:read`, `sessions:revoke`, `plans:read`, `subscriptions:read`, `devices:read`, `devices:revoke`, `nodes:read`, `peers:read`, `peers:revoke`, `payments:read`, `cards:read`, `resellers:read`, `usage:read` |
 | `reseller` | none. Reseller access comes from a `resellers` record, not from a permission ([reseller.md](reseller.md)). |
 

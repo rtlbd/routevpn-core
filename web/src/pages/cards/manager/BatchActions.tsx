@@ -21,14 +21,15 @@ function batchAction(id: string, action: "approve" | "suspend" | "reactivate" | 
 
 export function BatchActions({ batch, size = "sm" }: { batch: Batch; size?: "sm" | "md" }) {
   const { t } = useTranslation();
-  const { profile } = useAuth();
+  const { profile, can } = useAuth();
   if (batch.status === "removed") return null;
   const inv = [["admin", "cards"]];
   return (
     <span className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
       {batch.status === "pending" ? (
-        // A second administrator approves a staff batch; its creator cannot.
-        profile && batch.created_by !== profile.id ? (
+        // A second administrator approves a staff batch; its creator cannot,
+        // unless they hold cards:approve_own (superadmin, ADR-0041).
+        profile && (batch.created_by !== profile.id || can("cards:approve_own")) ? (
           <ActionButton size={size} variant="primary" label={t("cards.approve")} title={t("cards.approveTitle", { name: batch.name })}
             body={t("cards.approveBody", { n: num(batch.counts.pending) })} reason action={(r) => batchAction(batch.id, "approve", r)} invalidate={inv}
             done={t("cards.approved")} />

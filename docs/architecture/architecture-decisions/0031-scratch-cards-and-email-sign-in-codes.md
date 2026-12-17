@@ -1,6 +1,6 @@
 # ADR-0031: Scratch cards bound to one device, and e-mail sign-in codes
 
-- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager), by the amendment of 2026-12-12 below (the mobile app) and by the amendment of 2026-12-13 below (a code makes its user the owner of an unconfirmed account)
+- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager), by the amendment of 2026-12-12 below (the mobile app) and by the amendment of 2026-12-13 below (a code makes its user the owner of an unconfirmed account), and by [ADR-0041](0041-administrators-control-each-card.md) (administrators can see a card's number and suspend one card)
 - **Date:** 2026-12-11
 
 ## Context

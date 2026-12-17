@@ -85,10 +85,13 @@ drawer (focus trap, Escape, focus back to the menu button).
 The staff test (`e2e/cards.spec.ts`, desktop only) needs two superadmins
 made with `admin create-superadmin`, neither with 2FA yet:
 `ROUTEVPN_E2E_ADMIN_EMAIL`/`_PASSWORD` creates a card batch in the
-browser, and `ROUTEVPN_E2E_APPROVER_EMAIL`/`_PASSWORD` approves it through
-the API (a staff batch needs a second administrator). The test turns 2FA
-on for both, creates a hidden plan of its own, runs the card manager end
-to end and opens the sessions page. It skips when either account is not
+browser (a superadmin's batch is approved at once), and
+`ROUTEVPN_E2E_APPROVER_EMAIL`/`_PASSWORD` then makes the creator an admin
+and approves the admin's next batch through the API (an admin's batch
+needs a second administrator). The test turns 2FA on for both, creates a
+hidden plan of its own, runs the card manager end to end (including
+showing one card's number and suspending one card) and opens the sessions
+page. It skips when either account is not
 set. Use new accounts for each run, and never the one `make e2e` uses: the
 Go tests skip when their superadmin already has 2FA. CI makes them.
 

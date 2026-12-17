@@ -706,6 +706,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-batches" \
       "created_at": "2026-12-11T09:30:00Z",
       "approved_at": "2026-12-11T09:30:00Z",
       "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
       "suspended_at": null,
       "suspend_reason": null,
       "removed_at": "2026-12-11T09:30:00Z",
@@ -792,6 +793,7 @@ curl -sS -X POST "$API/api/v1/reseller/card-batches" \
       "created_at": "2026-12-11T09:30:00Z",
       "approved_at": "2026-12-11T09:30:00Z",
       "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
       "suspended_at": null,
       "suspend_reason": null,
       "removed_at": "2026-12-11T09:30:00Z",
@@ -895,6 +897,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-batches/0193e609-c4b5-7daf-8126-d356f
     "created_at": "2026-12-11T09:30:00Z",
     "approved_at": "2026-12-11T09:30:00Z",
     "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+    "self_approved": false,
     "suspended_at": null,
     "suspend_reason": null,
     "removed_at": "2026-12-11T09:30:00Z",
@@ -980,6 +983,7 @@ curl -sS -X POST "$API/api/v1/reseller/card-batches/0193e609-c4b5-7daf-8126-d356
       "created_at": "2026-12-11T09:30:00Z",
       "approved_at": "2026-12-11T09:30:00Z",
       "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
       "suspended_at": null,
       "suspend_reason": null,
       "removed_at": "2026-12-11T09:30:00Z",
@@ -1065,7 +1069,13 @@ curl -sS -X GET "$API/api/v1/reseller/cards" \
       "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
       "subscription_ends_at": "2026-12-11T09:30:00Z",
       "reset_count": 3,
-      "rebind_pending": false
+      "rebind_pending": false,
+      "suspended_at": null,
+      "suspend_reason": null,
+      "number_kept": false,
+      "revealed_at": "2026-12-11T09:30:00Z",
+      "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
+      "reveal_count": 3
     }
   ],
   "meta": {
@@ -1101,7 +1111,7 @@ For a customer who lost the device a card is bound to (ADR-0031):
 the card account's devices are revoked (their peers are removed), its
 sessions end, and the card can be activated once more on a new
 device, keeping the account and its subscription. An unused card is
-`404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+`404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
 limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
 
 ### Request body
@@ -1175,7 +1185,7 @@ For a customer who lost the device a card is bound to (ADR-0031):
 the card account's devices are revoked (their peers are removed), its
 sessions end, and the card can be activated once more on a new
 device, keeping the account and its subscription. An unused card is
-`404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+`404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
 limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
 
 ### Parameters

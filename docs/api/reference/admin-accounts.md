@@ -71,6 +71,7 @@ curl -sS -X GET "$API/api/v1/admin/users" \
   "data": [
     {
       "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "kind": "email",
       "email": "customer@example.com",
       "email_verified_at": "2026-12-11T09:30:00Z",
       "status": "pending_verification",
@@ -84,7 +85,14 @@ curl -sS -X GET "$API/api/v1/admin/users" \
       "suspended_reason": null,
       "deleted_at": null,
       "created_at": "2026-12-11T09:30:00Z",
-      "updated_at": "2026-12-11T09:30:00Z"
+      "updated_at": "2026-12-11T09:30:00Z",
+      "card": {
+        "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+        "serial": 100001,
+        "hint": "1234",
+        "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+        "batch_name": "December retail"
+      }
     }
   ],
   "meta": {
@@ -147,6 +155,7 @@ curl -sS -X POST "$API/api/v1/admin/users" \
 {
   "data": {
     "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified_at": "2026-12-11T09:30:00Z",
     "status": "pending_verification",
@@ -160,7 +169,14 @@ curl -sS -X POST "$API/api/v1/admin/users" \
     "suspended_reason": null,
     "deleted_at": null,
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "card": {
+      "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "serial": 100001,
+      "hint": "1234",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -218,6 +234,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983" \
 {
   "data": {
     "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified_at": "2026-12-11T09:30:00Z",
     "status": "pending_verification",
@@ -231,7 +248,14 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983" \
     "suspended_reason": null,
     "deleted_at": null,
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "card": {
+      "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "serial": 100001,
+      "hint": "1234",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -305,6 +329,7 @@ curl -sS -X PATCH "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983"
 {
   "data": {
     "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified_at": "2026-12-11T09:30:00Z",
     "status": "pending_verification",
@@ -318,7 +343,14 @@ curl -sS -X PATCH "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983"
     "suspended_reason": null,
     "deleted_at": null,
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "card": {
+      "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "serial": 100001,
+      "hint": "1234",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -430,6 +462,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/s
 {
   "data": {
     "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified_at": "2026-12-11T09:30:00Z",
     "status": "pending_verification",
@@ -443,7 +476,14 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/s
     "suspended_reason": null,
     "deleted_at": null,
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "card": {
+      "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "serial": 100001,
+      "hint": "1234",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -502,6 +542,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/r
 {
   "data": {
     "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "kind": "email",
     "email": "customer@example.com",
     "email_verified_at": "2026-12-11T09:30:00Z",
     "status": "pending_verification",
@@ -515,7 +556,14 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/r
     "suspended_reason": null,
     "deleted_at": null,
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "card": {
+      "id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "serial": 100001,
+      "hint": "1234",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",

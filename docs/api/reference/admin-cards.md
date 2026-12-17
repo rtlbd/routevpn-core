@@ -20,6 +20,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/cards` | [List cards](#list-cards) |
 | `POST` | `/api/v1/admin/cards/reset` | [Reset a card, by number](#reset-a-card-by-number) |
 | `POST` | `/api/v1/admin/cards/{cardID}/reset` | [Reset a card, by ID](#reset-a-card-by-id) |
+| `POST` | `/api/v1/admin/cards/{cardID}/reveal` | [Show a card's full number](#show-a-cards-full-number) |
+| `POST` | `/api/v1/admin/cards/{cardID}/suspend` | [Suspend one card](#suspend-one-card) |
+| `POST` | `/api/v1/admin/cards/{cardID}/reactivate` | [Reactivate one card](#reactivate-one-card) |
 
 ## Card manager statistics
 
@@ -139,6 +142,7 @@ curl -sS -X GET "$API/api/v1/admin/card-batches" \
       "created_at": "2026-12-11T09:30:00Z",
       "approved_at": "2026-12-11T09:30:00Z",
       "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
       "suspended_at": null,
       "suspend_reason": null,
       "removed_at": "2026-12-11T09:30:00Z",
@@ -175,7 +179,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `cards:write` |
 | Operation ID | `adminCreateCardBatch` |
 
-Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made. Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
 
 ### Request body
 
@@ -228,6 +232,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches" \
       "created_at": "2026-12-11T09:30:00Z",
       "approved_at": "2026-12-11T09:30:00Z",
       "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
       "suspended_at": null,
       "suspend_reason": null,
       "removed_at": "2026-12-11T09:30:00Z",
@@ -332,6 +337,7 @@ curl -sS -X GET "$API/api/v1/admin/card-batches/0193e609-c4b5-7daf-8126-d356f419
     "created_at": "2026-12-11T09:30:00Z",
     "approved_at": "2026-12-11T09:30:00Z",
     "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+    "self_approved": false,
     "suspended_at": null,
     "suspend_reason": null,
     "removed_at": "2026-12-11T09:30:00Z",
@@ -368,7 +374,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `cards:write` |
 | Operation ID | `adminApproveCardBatch` |
 
-Permission: `cards:write`. Makes a pending staff batch's cards usable. A second administrator must approve it: `403` (`forbidden`) for the administrator who created it. `409` if it is approved already or removed. To reject a pending batch, remove it. Audited (`admin.card_batch_approved`).
+Permission: `cards:write`. Makes a pending staff batch's cards usable. A second administrator must approve it: `403` (`forbidden`) for the administrator who created it, unless they hold `cards:approve_own` (superadmin; the batch is then `self_approved`, ADR-0041). `409` if it is approved already or removed. To reject a pending batch, remove it. Audited (`admin.card_batch_approved`).
 
 ### Parameters
 
@@ -420,6 +426,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches/0193e609-c4b5-7daf-8126-d356f41
     "created_at": "2026-12-11T09:30:00Z",
     "approved_at": "2026-12-11T09:30:00Z",
     "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+    "self_approved": false,
     "suspended_at": null,
     "suspend_reason": null,
     "removed_at": "2026-12-11T09:30:00Z",
@@ -513,6 +520,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches/0193e609-c4b5-7daf-8126-d356f41
     "created_at": "2026-12-11T09:30:00Z",
     "approved_at": "2026-12-11T09:30:00Z",
     "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+    "self_approved": false,
     "suspended_at": null,
     "suspend_reason": null,
     "removed_at": "2026-12-11T09:30:00Z",
@@ -606,6 +614,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches/0193e609-c4b5-7daf-8126-d356f41
     "created_at": "2026-12-11T09:30:00Z",
     "approved_at": "2026-12-11T09:30:00Z",
     "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+    "self_approved": false,
     "suspended_at": null,
     "suspend_reason": null,
     "removed_at": "2026-12-11T09:30:00Z",
@@ -699,6 +708,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches/0193e609-c4b5-7daf-8126-d356f41
     "created_at": "2026-12-11T09:30:00Z",
     "approved_at": "2026-12-11T09:30:00Z",
     "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+    "self_approved": false,
     "suspended_at": null,
     "suspend_reason": null,
     "removed_at": "2026-12-11T09:30:00Z",
@@ -790,6 +800,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches/0193e609-c4b5-7daf-8126-d356f41
       "created_at": "2026-12-11T09:30:00Z",
       "approved_at": "2026-12-11T09:30:00Z",
       "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
       "suspended_at": null,
       "suspend_reason": null,
       "removed_at": "2026-12-11T09:30:00Z",
@@ -877,7 +888,13 @@ curl -sS -X GET "$API/api/v1/admin/cards" \
       "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
       "subscription_ends_at": "2026-12-11T09:30:00Z",
       "reset_count": 3,
-      "rebind_pending": false
+      "rebind_pending": false,
+      "suspended_at": null,
+      "suspend_reason": null,
+      "number_kept": false,
+      "revealed_at": "2026-12-11T09:30:00Z",
+      "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
+      "reveal_count": 3
     }
   ],
   "meta": {
@@ -914,7 +931,7 @@ Permission: `cards:write`. For a customer who lost the device a card is bound to
 the card account's devices are revoked (their peers are removed), its
 sessions end, and the card can be activated once more on a new
 device, keeping the account and its subscription. An unused card is
-`404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+`404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
 limit: 60 per hour per caller.
 
 ### Request body
@@ -989,7 +1006,7 @@ Permission: `cards:write`. For a customer who lost the device a card is bound to
 the card account's devices are revoked (their peers are removed), its
 sessions end, and the card can be activated once more on a new
 device, keeping the account and its subscription. An unused card is
-`404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+`404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
 limit: 60 per hour per caller.
 
 ### Parameters
@@ -1050,6 +1067,291 @@ curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/r
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Show a card's full number
+
+`POST /api/v1/admin/cards/{cardID}/reveal`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `cards:reveal` |
+| Operation ID | `adminRevealCard` |
+
+Permission: `cards:reveal` (superadmin and admin; ADR-0041). The full
+12-digit number of one card, whatever its state (active cards
+included), for support. A reason is required. Every reveal is
+audited (`admin.card_revealed`, with the reason, never the number)
+and counted on the card (`revealed_at`, `revealed_by`,
+`reveal_count`). Rate limit: 20 per hour per administrator (fails
+closed). `409` for a card made before numbers were sealed
+(`number_kept` false). The answer is sent with
+`Cache-Control: no-store`, is never idempotent-cached, and must not
+be kept by a client.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cardID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/reveal" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The number.
+
+```json
+{
+  "data": {
+    "card": {
+      "id": "0193bbd0-b456-7114-8bbb-f39bf6ef7f69",
+      "serial": 100001,
+      "hint": "4821",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail",
+      "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
+      "status": "not_active",
+      "activated_at": "2026-12-11T09:30:00Z",
+      "account_id": "01932166-b11d-7a2e-891c-05bfd919d6c2",
+      "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
+      "subscription_ends_at": "2026-12-11T09:30:00Z",
+      "reset_count": 3,
+      "rebind_pending": false,
+      "suspended_at": null,
+      "suspend_reason": null,
+      "number_kept": false,
+      "revealed_at": "2026-12-11T09:30:00Z",
+      "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
+      "reveal_count": 3
+    },
+    "number": "431448376033"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Suspend one card
+
+`POST /api/v1/admin/cards/{cardID}/suspend`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `cards:write` |
+| Operation ID | `adminSuspendCard` |
+
+Permission: `cards:write` (ADR-0041). The card can be neither
+activated, redeemed nor used to sign in, and cannot be reset. If it
+was activated or redeemed and its subscription is active, the
+subscription is suspended too and the account's VPN peers are
+revoked (that also needs `subscriptions:write` and the right to
+manage the account; the period keeps running). `409` if the card is
+suspended already, or is an unused card of a removed batch. Audited
+(`admin.card_suspended`).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cardID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/suspend" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The card.
+
+```json
+{
+  "data": {
+    "id": "0193bbd0-b456-7114-8bbb-f39bf6ef7f69",
+    "serial": 100001,
+    "hint": "4821",
+    "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+    "batch_name": "December retail",
+    "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
+    "status": "not_active",
+    "activated_at": "2026-12-11T09:30:00Z",
+    "account_id": "01932166-b11d-7a2e-891c-05bfd919d6c2",
+    "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
+    "subscription_ends_at": "2026-12-11T09:30:00Z",
+    "reset_count": 3,
+    "rebind_pending": false,
+    "suspended_at": null,
+    "suspend_reason": null,
+    "number_kept": false,
+    "revealed_at": "2026-12-11T09:30:00Z",
+    "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
+    "reveal_count": 3
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Reactivate one card
+
+`POST /api/v1/admin/cards/{cardID}/reactivate`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `cards:write` |
+| Operation ID | `adminReactivateCard` |
+
+Permission: `cards:write` (ADR-0041). Lifts the card's suspension. If
+suspending the card suspended its subscription and that subscription
+is still suspended, it is reactivated as well (or ends, if its period
+ran out meanwhile). `409` if the card is not suspended. Audited
+(`admin.card_reactivated`).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cardID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/reactivate" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The card.
+
+```json
+{
+  "data": {
+    "id": "0193bbd0-b456-7114-8bbb-f39bf6ef7f69",
+    "serial": 100001,
+    "hint": "4821",
+    "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+    "batch_name": "December retail",
+    "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
+    "status": "not_active",
+    "activated_at": "2026-12-11T09:30:00Z",
+    "account_id": "01932166-b11d-7a2e-891c-05bfd919d6c2",
+    "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
+    "subscription_ends_at": "2026-12-11T09:30:00Z",
+    "reset_count": 3,
+    "rebind_pending": false,
+    "suspended_at": null,
+    "suspend_reason": null,
+    "number_kept": false,
+    "revealed_at": "2026-12-11T09:30:00Z",
+    "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
+    "reveal_count": 3
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

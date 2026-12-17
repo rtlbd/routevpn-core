@@ -10,6 +10,7 @@ import { EMAIL_PREFIX_MAX, USER_STATUSES, useDebouncedParam, validateUsersSearch
 import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, LoadMore, PageHeader, Panel, Select, useToast } from "@/ui";
 import { Status } from "../status";
 import { Filters } from "./common";
+import { cardAccountName } from "./user/CardPanel";
 
 const route = getRouteApi("/authed/admin/users");
 
@@ -73,7 +74,14 @@ export default function Users() {
               primary: true,
               cell: (u) => (
                 <span className="flex flex-col">
-                  <span className="font-medium">{u.email}</span>
+                  {u.kind === "card" ? (
+                    <>
+                      <span className="font-medium">{u.card ? t("cards.accountTitle", { name: cardAccountName(u.card) }) : t("cards.accountKindValue")}</span>
+                      {u.card && <span className="text-[12.5px] text-muted">{u.card.batch_name}</span>}
+                    </>
+                  ) : (
+                    <span className="font-medium">{u.email}</span>
+                  )}
                   {u.display_name && <span className="text-[12.5px] text-muted">{u.display_name}</span>}
                 </span>
               ),

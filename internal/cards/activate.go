@@ -32,9 +32,10 @@ const (
 const SignInMethod = "card"
 
 // usableSQL is true for a card that can be activated or redeemed: unused,
-// in a batch that is approved and neither suspended nor removed. Legacy
-// batches keep an expiry date, which still applies.
-const usableSQL = `c.status = 'available' AND b.approved_at IS NOT NULL AND b.suspended_at IS NULL AND b.removed_at IS NULL
+// not suspended itself (ADR-0041), in a batch that is approved and neither
+// suspended nor removed. Legacy batches keep an expiry date, which still
+// applies.
+const usableSQL = `c.status = 'available' AND c.suspended_at IS NULL AND b.approved_at IS NOT NULL AND b.suspended_at IS NULL AND b.removed_at IS NULL
 	AND (b.expires_at IS NULL OR b.expires_at > now())`
 
 // Activation is the result of activating a card.
@@ -69,7 +70,8 @@ type Activation struct {
 //     keeps one device. This is limited per card (ruleSignInCard);
 //   - a card redeemed by an e-mail account gives ErrCardInUse.
 //
-// Every other number gives ErrInvalidCard. Activation is rate limited per
+// Every other number, a suspended card's included (ADR-0041), gives
+// ErrInvalidCard. Activation is rate limited per
 // client address and by the fleet-wide budget of failed attempts
 // (ruleFailedAnonymous), and fails closed.
 func (s *Service) Activate(ctx context.Context, input string, dev devices.Input) (*Activation, error) {
@@ -100,10 +102,12 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 			redeemedBy      *uuid.UUID
 			rebindAllowedAt *time.Time
 			usable          bool
+			suspended       bool
 		)
-		err := tx.QueryRow(ctx, `SELECT c.id, b.plan_id, c.status, c.redeemed_by, c.rebind_allowed_at, `+usableSQL+`
+		err := tx.QueryRow(ctx, `SELECT c.id, b.plan_id, c.status, c.redeemed_by, c.rebind_allowed_at, `+usableSQL+`,
+			    c.suspended_at IS NOT NULL
 			FROM cards c JOIN card_batches b ON b.id = c.batch_id WHERE c.code_hash = $1 FOR UPDATE OF c`,
-			numberHash(s.key, number)).Scan(&id, &planID, &status, &redeemedBy, &rebindAllowedAt, &usable)
+			numberHash(s.key, number)).Scan(&id, &planID, &status, &redeemedBy, &rebindAllowedAt, &usable, &suspended)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrInvalidCard
 		}
@@ -111,6 +115,10 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 			return err
 		}
 		switch {
+		case suspended:
+			// A suspended card neither activates nor signs in (ADR-0041);
+			// the answer is the uniform one.
+			return ErrInvalidCard
 		case usable:
 			out, err = s.activateNew(ctx, tx, id, planID, dev)
 			return err
@@ -471,10 +479,11 @@ func (s *Service) reset(ctx context.Context, actorID, resellerID uuid.UUID, wher
 			hint       string
 			redeemedBy *uuid.UUID
 			batchRes   *uuid.UUID
+			suspended  bool
 		)
-		err := tx.QueryRow(ctx, `SELECT c.id, c.code_hint, c.redeemed_by, b.reseller_id
+		err := tx.QueryRow(ctx, `SELECT c.id, c.code_hint, c.redeemed_by, b.reseller_id, c.suspended_at IS NOT NULL
 			FROM cards c JOIN card_batches b ON b.id = c.batch_id
-			WHERE `+where+` AND c.status = 'redeemed' FOR UPDATE OF c`, key).Scan(&id, &hint, &redeemedBy, &batchRes)
+			WHERE `+where+` AND c.status = 'redeemed' FOR UPDATE OF c`, key).Scan(&id, &hint, &redeemedBy, &batchRes, &suspended)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrCardNotFound
 		}
@@ -483,6 +492,11 @@ func (s *Service) reset(ctx context.Context, actorID, resellerID uuid.UUID, wher
 		}
 		if resellerID != uuid.Nil && (batchRes == nil || *batchRes != resellerID) {
 			return ErrCardNotFound
+		}
+		// A suspended card cannot be moved to a new device: it could not
+		// sign the new one in.
+		if suspended {
+			return ErrCardState
 		}
 		u, err := users.GetByIDForUpdate(ctx, tx, *redeemedBy)
 		if err != nil {

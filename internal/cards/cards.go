@@ -2,11 +2,13 @@
 // card numbers for a plan, activated from the app without an account and
 // bound to one device (ADR-0031), and the card manager for administrators
 // and resellers (ADR-0032): statistics, batch suspension and removal, and
-// card resets.
+// card resets. Administrators also suspend single cards and show a card's
+// full number, one at a time with a reason (ADR-0041).
 //
 // A card number is shown when its batch is created. It is stored as a keyed
 // hash, to look it up, and sealed (AES-GCM), so the unused cards of a batch
-// can be exported again; a number is never stored in the clear. Activation
+// can be exported again and an administrator with cards:reveal can show one
+// card's number; a number is never stored in the clear. Activation
 // and redemption are single-use under concurrency (a conditional update on a card locked in the same
 // transaction), rate limited, and answer the same error for every number
 // that cannot be used.
@@ -45,6 +47,11 @@ import (
 const (
 	PermRead  authctx.Permission = "cards:read"
 	PermWrite authctx.Permission = "cards:write"
+	// PermReveal shows one card's full number (ADR-0041).
+	PermReveal authctx.Permission = "cards:reveal"
+	// PermApproveOwn approves the staff batches its holder makes when they
+	// are made (ADR-0041).
+	PermApproveOwn authctx.Permission = "cards:approve_own"
 )
 
 // Limits.
@@ -86,6 +93,12 @@ var (
 	// ErrBatchState is returned when a batch is not in the state an
 	// operation needs (suspending a suspended batch, reactivating an active one).
 	ErrBatchState = errors.New("cards: not allowed in the batch's current state")
+	// ErrCardState is returned when a card is not in the state an
+	// operation needs (suspending a suspended card, resetting one).
+	ErrCardState = errors.New("cards: not allowed in the card's current state")
+	// ErrNumberUnavailable is returned when a card's number cannot be
+	// shown: the card was made before numbers were sealed (migration 00031).
+	ErrNumberUnavailable = errors.New("cards: the card's number was not kept")
 )
 
 var (
@@ -103,6 +116,9 @@ var (
 	ruleDeleteUser = ratelimit.Rule{Name: "cards.delete.user", Limit: 5, Window: time.Hour}
 	// ruleExportActor limits exports of unused card numbers per user.
 	ruleExportActor = ratelimit.Rule{Name: "cards.export.user", Limit: 30, Window: time.Hour}
+	// ruleRevealActor limits how many card numbers one administrator can
+	// show (ADR-0041): enough for support, not for copying a batch.
+	ruleRevealActor = ratelimit.Rule{Name: "cards.reveal.user", Limit: 20, Window: time.Hour}
 )
 
 // The fleet-wide budget of failed attempts. The limits above are per
@@ -185,7 +201,8 @@ const (
 	Expired Status = "expired"
 	// Pending: not activated, and its batch waits for approval.
 	Pending Status = "pending"
-	// Suspended: not activated, and its batch is suspended.
+	// Suspended: the card itself is suspended (ADR-0041), or it was not
+	// activated and its batch is suspended.
 	Suspended Status = "suspended"
 	// Removed: not activated, and its batch was removed.
 	Removed Status = "removed"
@@ -201,8 +218,11 @@ func ValidStatus(s Status) bool {
 }
 
 // statusSQL derives a card's Status from c (cards), b (card_batches) and s
-// (the card's subscription, LEFT JOINed).
+// (the card's subscription, LEFT JOINed). A suspended card is suspended
+// whether it was activated or not, unless it is an unused card of a
+// removed batch.
 const statusSQL = `CASE
+	WHEN c.suspended_at IS NOT NULL AND c.status <> 'revoked' AND (c.status = 'redeemed' OR b.removed_at IS NULL) THEN 'suspended'
 	WHEN c.status = 'redeemed' THEN
 		CASE WHEN s.status IN ('active', 'suspended') AND s.ends_at > now() THEN 'active' ELSE 'expired' END
 	WHEN c.status = 'revoked' OR b.removed_at IS NOT NULL THEN 'removed'
@@ -232,8 +252,11 @@ type Batch struct {
 	// ApprovedAt is nil while a staff batch waits for approval. ApprovedBy
 	// is nil for a reseller's batch (approved when made) and for batches
 	// made before approvals existed.
-	ApprovedAt    *time.Time
-	ApprovedBy    *uuid.UUID
+	ApprovedAt *time.Time
+	ApprovedBy *uuid.UUID
+	// SelfApproved: a holder of cards:approve_own approved the batch they
+	// made (ADR-0041).
+	SelfApproved  bool
 	SuspendedAt   *time.Time
 	SuspendReason *string
 	RemovedAt     *time.Time
@@ -258,6 +281,18 @@ type Card struct {
 	ResetCount         int
 	// RebindPending: reset, waiting to be activated on a new device.
 	RebindPending bool
+	// SuspendedAt and SuspendReason are set while the card itself is
+	// suspended (not its batch).
+	SuspendedAt   *time.Time
+	SuspendReason *string
+	// NumberKept: the number is stored sealed and can be shown
+	// (cards:reveal); false for cards made before migration 00031.
+	NumberKept bool
+	// RevealedAt and RevealedBy: the last time the full number was shown,
+	// and by whom; RevealCount how often.
+	RevealedAt  *time.Time
+	RevealedBy  *uuid.UUID
+	RevealCount int
 }
 
 // Stats summarise batches that were not removed.
@@ -351,7 +386,7 @@ func NewService(c Config) (*Service, error) {
 		rejected: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "rejected_total",
 			Help: "Activation and redemption attempts with a number that cannot be used (guessing shows here)."}),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "events_total",
-			Help: "Card events: activated, rebound, signed_in_again, redeemed, reset, in_use, batch_created, batch_suspended, batch_reactivated, batch_removed, numbers_exported."},
+			Help: "Card events: activated, rebound, signed_in_again, redeemed, reset, in_use, batch_created, batch_approved, batch_suspended, batch_reactivated, batch_removed, numbers_exported, number_revealed, card_suspended, card_reactivated."},
 			[]string{"event"}),
 		failed: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "failed_attempts_total",
 			Help: "Activations and redemptions that failed with invalid_card, counted against the fleet-wide budget, by endpoint."},
@@ -380,6 +415,10 @@ type NewBatch struct {
 	PlanID     uuid.UUID
 	Count      int
 	ResellerID *uuid.UUID
+	// SelfApproved approves a staff batch when it is made, by its creator
+	// (CreateBatch sets it for holders of cards:approve_own). Ignored for a
+	// reseller's batch, which is always approved when made.
+	SelfApproved bool
 }
 
 // ValidateName checks a batch name and returns it trimmed.
@@ -423,10 +462,12 @@ func (s *Service) CreateBatchTx(ctx context.Context, tx pgx.Tx, n NewBatch, crea
 		return nil, nil, err
 	}
 	// A reseller's batch is paid from its wallet and usable at once; a
-	// staff batch waits for another administrator's approval (ApproveBatch).
-	if _, err := tx.Exec(ctx, `INSERT INTO card_batches (id, name, plan_id, reseller_id, count, created_by, approved_at)
-		VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::uuid IS NULL THEN NULL ELSE now() END)`,
-		id, n.Name, n.PlanID, n.ResellerID, n.Count, createdBy); err != nil {
+	// staff batch waits for another administrator's approval (ApproveBatch),
+	// unless its creator may approve their own (ADR-0041).
+	self := n.SelfApproved && n.ResellerID == nil
+	if _, err := tx.Exec(ctx, `INSERT INTO card_batches (id, name, plan_id, reseller_id, count, created_by, approved_at, approved_by, self_approved)
+		VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4::uuid IS NOT NULL OR $7 THEN now() END, CASE WHEN $7 THEN $6::uuid END, $7)`,
+		id, n.Name, n.PlanID, n.ResellerID, n.Count, createdBy, self); err != nil {
 		return nil, nil, fmt.Errorf("cards: insert batch: %w", err)
 	}
 	numbers := make([]string, 0, n.Count)
@@ -520,12 +561,14 @@ func (s *Service) insertNumbers(ctx context.Context, tx pgx.Tx, batchID uuid.UUI
 
 // CreateBatch creates a staff batch (cards:write): no reseller, no wallet.
 // The batch is pending: its cards work once another administrator approves
-// it (ApproveBatch).
+// it (ApproveBatch). A holder of cards:approve_own (superadmin) makes it
+// approved at once, by themselves (ADR-0041); the audit records that.
 func (s *Service) CreateBatch(ctx context.Context, actor *authctx.Principal, n NewBatch) (*Batch, []string, error) {
 	if !actor.Has(PermWrite) {
 		return nil, nil, ErrForbidden
 	}
 	n.ResellerID = nil
+	n.SelfApproved = actor.Has(PermApproveOwn)
 	var b *Batch
 	var numbers []string
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -534,7 +577,7 @@ func (s *Service) CreateBatch(ctx context.Context, actor *authctx.Principal, n N
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_batch_created").Target("card_batch", b.ID.String()).
-			With("name", b.Name).With("plan_id", n.PlanID.String()).With("count", n.Count))
+			With("name", b.Name).With("plan_id", n.PlanID.String()).With("count", n.Count).With("self_approved", n.SelfApproved))
 	})
 	if err != nil {
 		return nil, nil, err
@@ -564,7 +607,7 @@ func (i Issuer) where(col string, args *[]any) string {
 }
 
 const batchSelect = `SELECT b.id, b.name, b.plan_id, p.name, p.duration_days, b.reseller_id, r.name, b.count,
-	b.created_by, b.created_at, b.approved_at, b.approved_by, b.suspended_at, b.suspend_reason, b.removed_at, b.remove_reason,
+	b.created_by, b.created_at, b.approved_at, b.approved_by, b.self_approved, b.suspended_at, b.suspend_reason, b.removed_at, b.remove_reason,
 	k.not_active, k.active, k.expired, k.pending, k.suspended, k.removed
 FROM card_batches b
 JOIN plans p ON p.id = b.plan_id
@@ -579,7 +622,7 @@ CROSS JOIN LATERAL (
 func scanBatch(row pgx.Row) (*Batch, error) {
 	var b Batch
 	err := row.Scan(&b.ID, &b.Name, &b.PlanID, &b.PlanName, &b.PlanDays, &b.ResellerID, &b.ResellerName, &b.Count,
-		&b.CreatedBy, &b.CreatedAt, &b.ApprovedAt, &b.ApprovedBy, &b.SuspendedAt, &b.SuspendReason, &b.RemovedAt, &b.RemoveReason,
+		&b.CreatedBy, &b.CreatedAt, &b.ApprovedAt, &b.ApprovedBy, &b.SelfApproved, &b.SuspendedAt, &b.SuspendReason, &b.RemovedAt, &b.RemoveReason,
 		&b.Counts.NotActive, &b.Counts.Active, &b.Counts.Expired, &b.Counts.Pending, &b.Counts.Suspended, &b.Counts.Removed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
@@ -695,14 +738,16 @@ type CardFilter struct {
 }
 
 const cardSelect = `SELECT c.id, c.serial, c.code_hint, c.batch_id, b.name, b.reseller_id, ` + statusSQL + `,
-	c.redeemed_at, c.redeemed_by, c.subscription_id, s.ends_at, c.reset_count, c.rebind_allowed_at IS NOT NULL
+	c.redeemed_at, c.redeemed_by, c.subscription_id, s.ends_at, c.reset_count, c.rebind_allowed_at IS NOT NULL,
+	c.suspended_at, c.suspend_reason, c.code_sealed IS NOT NULL, c.revealed_at, c.revealed_by, c.reveal_count
 FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN subscriptions s ON s.id = c.subscription_id`
 
 func scanCard(row pgx.Row) (*Card, error) {
 	var c Card
 	var st string
 	err := row.Scan(&c.ID, &c.Serial, &c.Hint, &c.BatchID, &c.BatchName, &c.ResellerID, &st, &c.ActivatedAt, &c.AccountID,
-		&c.SubscriptionID, &c.SubscriptionEndsAt, &c.ResetCount, &c.RebindPending)
+		&c.SubscriptionID, &c.SubscriptionEndsAt, &c.ResetCount, &c.RebindPending,
+		&c.SuspendedAt, &c.SuspendReason, &c.NumberKept, &c.RevealedAt, &c.RevealedBy, &c.RevealCount)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrCardNotFound
 	}
@@ -936,7 +981,8 @@ func lockBatch(ctx context.Context, tx pgx.Tx, id uuid.UUID) (batchState, error)
 
 // ApproveBatch makes a pending staff batch's cards usable (cards:write).
 // The administrator who created the batch cannot approve it: two people
-// have to agree before staff-made cards are worth anything.
+// have to agree before staff-made cards are worth anything. A holder of
+// cards:approve_own may (ADR-0041); the batch is then self-approved.
 func (s *Service) ApproveBatch(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Batch, error) {
 	return s.changeBatch(ctx, actor, id, reason, "batch_approved", func(ctx context.Context, tx pgx.Tx, st batchState, _ string) error {
 		if st.removed {
@@ -947,10 +993,12 @@ func (s *Service) ApproveBatch(ctx context.Context, actor *authctx.Principal, id
 		}
 		// created_by is NULL only once the creator's account is gone, and
 		// then anyone else may approve.
-		if st.createdBy != nil && *st.createdBy == actor.UserID {
+		self := st.createdBy != nil && *st.createdBy == actor.UserID
+		if self && !actor.Has(PermApproveOwn) {
 			return ErrSelfApproval
 		}
-		_, err := tx.Exec(ctx, `UPDATE card_batches SET approved_at = now(), approved_by = $2 WHERE id = $1`, id, actor.UserID)
+		_, err := tx.Exec(ctx, `UPDATE card_batches SET approved_at = now(), approved_by = $2, self_approved = $3 WHERE id = $1`,
+			id, actor.UserID, self)
 		return err
 	})
 }

@@ -16,6 +16,7 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
 	support, _ := s.staffWithMFA("support", admin.RoleSupport)
 	checker, _ := s.staffWithMFA("checker", admin.RoleAdmin)
+	maker, _ := s.staffWithMFA("maker", admin.RoleAdmin)
 	_, cust, _ := s.signUp("cust")
 	custID := s.do("GET", "/api/v1/profile", cust, nil).data()["id"].(string)
 
@@ -81,7 +82,8 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	s.expect(s.do("POST", "/api/v1/admin/payments/"+payID+"/refund", boss, map[string]any{"amount_minor": 30000, "reason": "too much"}), 422, "validation_failed")
 
 	// Scratch cards: the card manager.
-	r = s.do("POST", "/api/v1/admin/card-batches", boss, map[string]any{"name": "Counter", "plan_id": planID, "count": 2})
+	// An administrator's staff batch waits for a second one.
+	r = s.do("POST", "/api/v1/admin/card-batches", maker, map[string]any{"name": "Counter", "plan_id": planID, "count": 2})
 	s.expect(r, 201, "")
 	numbers := r.data()["numbers"].([]any)
 	batch := r.data()["batch"].(map[string]any)
@@ -105,7 +107,7 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	}
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/suspend", boss, map[string]string{"reason": "x"}), 409, "conflict")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", support, map[string]string{"reason": "x"}), 403, "forbidden")
-	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", boss, map[string]string{"reason": "mine"}), 403, "forbidden")
+	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", maker, map[string]string{"reason": "mine"}), 403, "forbidden")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", checker, map[string]string{}), 422, "validation_failed")
 	r = s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/approve", checker, map[string]string{"reason": "counted"})
 	s.expect(r, 200, "")
@@ -145,11 +147,72 @@ func TestBusinessHTTPFlow(t *testing.T) {
 		t.Fatalf("cards by serial: %s", c.raw)
 	}
 	s.expect(s.do("GET", "/api/v1/admin/cards?serial=0", support, nil), 422, "validation_failed")
+
+	// One card (ADR-0041): show its number, suspend and reactivate it.
+	cardID := func(serial string) string {
+		c := s.do("GET", "/api/v1/admin/cards?batch_id="+batchID+"&serial="+serial, support, nil)
+		s.expect(c, 200, "")
+		return c.body["data"].([]any)[0].(map[string]any)["id"].(string)
+	}
+	used, unused := cardID("1"), cardID("2")
+	reveal := "/api/v1/admin/cards/" + unused + "/reveal"
+	s.expect(s.do("POST", reveal, "", map[string]string{"reason": "x"}), 401, "unauthenticated")
+	s.expect(s.do("POST", reveal, support, map[string]string{"reason": "x"}), 403, "forbidden")
+	s.expect(s.do("POST", reveal, checker, map[string]string{}), 422, "validation_failed")
+	s.expect(s.do("POST", "/api/v1/admin/cards/"+uuid.NewString()+"/reveal", checker, map[string]string{"reason": "x"}), 404, "not_found")
+	rv := s.do("POST", reveal, checker, map[string]string{"reason": "customer lost the card"})
+	s.expect(rv, 200, "")
+	if rv.data()["number"] != numbers[1] || rv.header.Get("Cache-Control") != "no-store" ||
+		rv.data()["card"].(map[string]any)["reveal_count"].(float64) != 1 {
+		t.Fatalf("reveal: %s %v", rv.raw, rv.header)
+	}
+	// An active card's number too.
+	if rv = s.do("POST", "/api/v1/admin/cards/"+used+"/reveal", boss, map[string]string{"reason": "support call"}); rv.code != 200 ||
+		rv.data()["number"] != numbers[0] || rv.data()["card"].(map[string]any)["status"] != "active" {
+		t.Fatalf("reveal active: %s", rv.raw)
+	}
+	suspend := "/api/v1/admin/cards/" + unused + "/suspend"
+	s.expect(s.do("POST", suspend, "", map[string]string{"reason": "x"}), 401, "unauthenticated")
+	s.expect(s.do("POST", suspend, support, map[string]string{"reason": "x"}), 403, "forbidden")
+	s.expect(s.do("POST", suspend, checker, map[string]string{}), 422, "validation_failed")
+	if c := s.do("POST", suspend, checker, map[string]string{"reason": "stolen"}); c.code != 200 || c.data()["status"] != "suspended" ||
+		c.data()["suspend_reason"] != "stolen" {
+		t.Fatalf("suspend card: %s", c.raw)
+	}
+	s.expect(s.do("POST", suspend, checker, map[string]string{"reason": "again"}), 409, "conflict")
+	_, third, _ := s.signUp("third")
+	s.expect(s.do("POST", "/api/v1/cards/redeem", third, map[string]string{"code": numbers[1].(string)}), 422, "invalid_card")
+	s.expect(s.do("POST", "/api/v1/admin/cards/"+unused+"/reactivate", support, map[string]string{"reason": "x"}), 403, "forbidden")
+	if c := s.do("POST", "/api/v1/admin/cards/"+unused+"/reactivate", checker, map[string]string{"reason": "found"}); c.code != 200 ||
+		c.data()["status"] != "not_active" {
+		t.Fatalf("reactivate card: %s", c.raw)
+	}
+	s.expect(s.do("POST", "/api/v1/admin/cards/"+unused+"/reactivate", checker, map[string]string{"reason": "again"}), 409, "conflict")
+
+	// A superadmin's staff batch is approved when it is made.
+	r = s.do("POST", "/api/v1/admin/card-batches", boss, map[string]any{"name": "Instant", "plan_id": planID, "count": 1})
+	s.expect(r, 201, "")
+	if b := r.data()["batch"].(map[string]any); b["status"] != "active" || b["self_approved"] != true {
+		t.Fatalf("superadmin batch: %v", b)
+	}
+	// The card account it makes is named by its card in the users list.
+	act := s.do("POST", "/api/v1/cards/activate", "", map[string]any{"code": r.data()["numbers"].([]any)[0],
+		"device": map[string]string{"name": "Phone", "platform": "android", "public_key": wgKey(t)}})
+	s.expect(act, 201, "")
+	cardAccount := s.do("GET", "/api/v1/profile", accessOf(act), nil).data()["id"].(string)
+	if u := s.do("GET", "/api/v1/admin/users/"+cardAccount, support, nil); u.code != 200 || u.data()["kind"] != "card" ||
+		u.data()["card"].(map[string]any)["serial"].(float64) != 1 || u.data()["card"].(map[string]any)["batch_name"] != "Instant" {
+		t.Fatalf("card account view: %s", u.raw)
+	}
+	if u := s.do("GET", "/api/v1/admin/users/"+custID, support, nil); u.code != 200 || u.data()["kind"] != "email" || u.data()["card"] != nil {
+		t.Fatalf("e-mail account view: %s", u.raw)
+	}
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/suspend", boss, map[string]string{"reason": "check"}), 200, "")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/suspend", boss, map[string]string{"reason": "check"}), 409, "conflict")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/reactivate", boss, map[string]string{"reason": "ok"}), 200, "")
 	s.expect(s.do("POST", "/api/v1/admin/card-batches/"+batchID+"/remove", boss, map[string]string{"reason": "misprint"}), 200, "")
-	if l := s.do("GET", "/api/v1/admin/card-batches", support, nil); l.code != 200 || len(l.body["data"].([]any)) != 0 {
+	if l := s.do("GET", "/api/v1/admin/card-batches", support, nil); l.code != 200 || len(l.body["data"].([]any)) != 1 ||
+		l.body["data"].([]any)[0].(map[string]any)["name"] != "Instant" {
 		t.Fatalf("removed batch listed: %s", l.raw)
 	}
 
@@ -158,6 +221,9 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	_, plainAccess, _ := s.signUp("plain")
 	s.expect(s.do("GET", "/api/v1/reseller/account", plainAccess, nil), 403, "mfa_enrollment_required")
 	s.expect(s.do("GET", "/api/v1/reseller/account", resellerAccess, nil), 403, "forbidden")
+	// Nor can a reseller show or suspend any card through the admin API.
+	s.expect(s.do("POST", "/api/v1/admin/cards/"+unused+"/reveal", resellerAccess, map[string]string{"reason": "x"}), 403, "forbidden")
+	s.expect(s.do("POST", "/api/v1/admin/cards/"+unused+"/suspend", resellerAccess, map[string]string{"reason": "x"}), 403, "forbidden")
 	r = s.doH("POST", "/api/v1/admin/resellers", boss, map[string]string{"user_id": resellerID, "name": "Partner", "currency": "BDT"},
 		map[string]string{"Idempotency-Key": "rs-" + uuid.NewString()})
 	s.expect(r, 201, "")

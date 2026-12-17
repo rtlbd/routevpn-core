@@ -87,7 +87,9 @@ type fixture struct {
 	svc     *cards.Service
 	lim     *memLimiter
 	boss    *authctx.Principal
-	checker *authctx.Principal // a second administrator, who approves boss's batches
+	// maker is an administrator whose batches wait for a second one.
+	maker   *authctx.Principal
+	checker *authctx.Principal // a second administrator, who approves maker's batches
 	plan    *plans.Plan
 	ipN     int
 }
@@ -130,6 +132,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.boss = f.staff(admin.RoleSuperadmin)
 	f.checker = f.staff(admin.RoleAdmin)
+	f.maker = f.staff(admin.RoleAdmin)
 	name, days, limit := "Monthly", 30, 3
 	if f.plan, err = plans.NewService(pool).Create(ctx, f.boss, "monthly", plans.Fields{Name: &name, DurationDays: &days,
 		DeviceLimit: &limit}); err != nil {
@@ -173,7 +176,7 @@ func (f *fixture) ctx() context.Context {
 // batch makes an approved staff batch of n cards.
 func (f *fixture) batch(n int) (*cards.Batch, []string) {
 	f.t.Helper()
-	b, numbers, err := f.svc.CreateBatch(context.Background(), f.boss, cards.NewBatch{Name: "Test", PlanID: f.plan.ID, Count: n})
+	b, numbers, err := f.svc.CreateBatch(context.Background(), f.maker, cards.NewBatch{Name: "Test", PlanID: f.plan.ID, Count: n})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -186,7 +189,7 @@ func (f *fixture) batch(n int) (*cards.Batch, []string) {
 func TestBatchNeedsASecondAdministrator(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	b, numbers, err := f.svc.CreateBatch(ctx, f.boss, cards.NewBatch{Name: "Unchecked", PlanID: f.plan.ID, Count: 3})
+	b, numbers, err := f.svc.CreateBatch(ctx, f.maker, cards.NewBatch{Name: "Unchecked", PlanID: f.plan.ID, Count: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +221,7 @@ func TestBatchNeedsASecondAdministrator(t *testing.T) {
 	if _, err := f.svc.SuspendBatch(ctx, f.checker, b.ID, "x"); !errors.Is(err, cards.ErrBatchState) {
 		t.Fatalf("suspend a pending batch: %v", err)
 	}
-	if _, err := f.svc.ApproveBatch(ctx, f.boss, b.ID, "mine"); !errors.Is(err, cards.ErrSelfApproval) {
+	if _, err := f.svc.ApproveBatch(ctx, f.maker, b.ID, "mine"); !errors.Is(err, cards.ErrSelfApproval) {
 		t.Fatalf("self-approval: %v", err)
 	}
 	if _, err := f.svc.ApproveBatch(ctx, f.staff(admin.RoleSupport), b.ID, "x"); !errors.Is(err, cards.ErrForbidden) {
@@ -247,7 +250,7 @@ func TestBatchNeedsASecondAdministrator(t *testing.T) {
 		t.Fatalf("approval audit entries %d %v", n, err)
 	}
 	// Removing a pending batch rejects it; a removed batch cannot be approved.
-	r, _, err := f.svc.CreateBatch(ctx, f.boss, cards.NewBatch{Name: "Wrong plan", PlanID: f.plan.ID, Count: 1})
+	r, _, err := f.svc.CreateBatch(ctx, f.maker, cards.NewBatch{Name: "Wrong plan", PlanID: f.plan.ID, Count: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
