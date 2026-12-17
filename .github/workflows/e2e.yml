@@ -95,7 +95,7 @@ jobs:
             -e ROUTEVPN_E2E_APPROVER_PASSWORD="$E2E_WEB_APPROVER_PASSWORD" \
             -e ROUTEVPN_E2E_BACKUPS_EMAIL="$E2E_WEB_BACKUPS_EMAIL" \
             -e ROUTEVPN_E2E_BACKUPS_PASSWORD="$E2E_WEB_BACKUPS_PASSWORD" \
-            mcr.microsoft.com/playwright:v1.65.2-noble \
+            mcr.microsoft.com/playwright:v1.66.0-noble \
             sh -euc 'npm ci --no-audit --no-fund && npx playwright test --trace off')
           docker network connect "${COMPOSE_PROJECT_NAME}_egress" "$id"
           rc=0; docker start -a "$id" || rc=$?
