@@ -85,7 +85,9 @@ rc() {
   fi
   # As the caller: files it downloads belong to them, and it reads only what
   # they can. No capabilities, except the one a caller adds for root
-  # (offsite_as_root, above).
+  # (offsite_as_root, above). The remote comes from the environment:
+  # --config /dev/null keeps rclone's configuration in memory, without a
+  # NOTICE about a missing file in every log.
   docker run --rm -i --user "$(id -u):$(id -g)" --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /tmp:size=64m -e HOME=/tmp -e XDG_CONFIG_HOME=/tmp -e XDG_CACHE_HOME=/tmp \
     ${OFFSITE_DOCKER_NETWORK:+--network "$OFFSITE_DOCKER_NETWORK"} \
@@ -93,7 +95,7 @@ rc() {
     -e RCLONE_CONFIG_OFFSITE_ACCESS_KEY_ID -e RCLONE_CONFIG_OFFSITE_SECRET_ACCESS_KEY \
     -e RCLONE_CONFIG_OFFSITE_REGION -e RCLONE_CONFIG_OFFSITE_ENDPOINT \
     -e RCLONE_CONFIG_OFFSITE_NO_CHECK_BUCKET -e RCLONE_CONFIG_OFFSITE_CHUNK_SIZE \
-    "${opts[@]}" "${OFFSITE_RCLONE_IMAGE:-rclone/rclone:1.76.0}" --retries 5 --low-level-retries 10 "$@"
+    "${opts[@]}" "${OFFSITE_RCLONE_IMAGE:-rclone/rclone:1.76.0}" --config /dev/null --retries 5 --low-level-retries 10 "$@"
 }
 
 # rc_names WHAT RC-ARGUMENTS... runs an "rclone lsf" through rc and prints
