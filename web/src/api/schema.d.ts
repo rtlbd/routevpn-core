@@ -3842,6 +3842,245 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Backups, off-host destinations, the backup runner and recent operations
+         * @description Permission: `backups:read` (ADR-0042). The state of WAL archiving and
+         *     the newest recorded backup of each kind (as the backup alerts see
+         *     them), what the backup runner on the database host last reported (its
+         *     heartbeat, the dumps and base backups on the host), the schedule and
+         *     retention, the off-host destinations (never their secret key) and the
+         *     ten newest operations. `runner` is `null` until the runner has run
+         *     once; `runner.online` is false when it has not reported for two
+         *     minutes, and then no operation can be started. `database` is the
+         *     name a restore must be confirmed with.
+         */
+        get: operations["adminBackupOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Backup and restore operations
+         * @description Permission: `backups:read`. Newest first; `before` is the last ID of the previous page.
+         */
+        get: operations["adminListBackupOperations"];
+        put?: never;
+        /**
+         * Start a backup, an off-host copy, or a test or listing of a destination
+         * @description Permission: `backups:manage`. Queues the operation for the backup
+         *     runner, which runs one operation at a time with the backup scripts
+         *     (`backup_logical`: scripts/backup.sh; `backup_full` and
+         *     `backup_incremental`: scripts/pitr-backup.sh; `offsite_copy`:
+         *     scripts/offsite-copy.sh to `destination_id`, or to every enabled
+         *     destination when it is omitted; `destination_test`: writes a small
+         *     object to the destination; `destination_list`: lists the backups in
+         *     it, into `result`). `destination_id` is required for a test or a
+         *     listing. `409` when the runner is not running. Audited as
+         *     `backups.operation_queued`. Accepts `Idempotency-Key`.
+         */
+        post: operations["adminStartBackupOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/operations/{operationID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One backup or restore operation
+         * @description Permission: `backups:read`. The operation with its step and the end of its log, for following it while it runs.
+         */
+        get: operations["adminGetBackupOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/operations/{operationID}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a queued operation
+         * @description Permission: `backups:manage`, or `backups:restore` for a restore (the
+         *     route needs `backups:read`; the service checks which). Only a
+         *     `queued` operation can be cancelled (`409` otherwise); a restore's
+         *     one-time identity is wiped with it. Audited as
+         *     `backups.operation_cancelled`.
+         */
+        post: operations["adminCancelBackupOperation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/restores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Restore the database from a backup
+         * @description Permission: `backups:restore` (ADR-0042). Replaces the whole database:
+         *     everything written after the backup's point in time is lost, and the
+         *     service stops while the runner restores. Queued for the backup
+         *     runner, which first takes a logical backup of the current database,
+         *     keeps the database being replaced (renamed, or its data directory
+         *     moved aside) and starts the stack again.
+         *
+         *     - `method` `logical` restores the dump `dump` (as
+         *       scripts/restore.sh); `pitr` replays the WAL archive to
+         *       `target_time`, or to its end with `target` `latest` (as
+         *       scripts/pitr-restore.sh).
+         *     - `source` `local` uses the backups on the database host (a dump
+         *       must be in the runner's inventory); `destination` first fetches
+         *       them from the off-host destination `destination_id`.
+         *     - `age_identity` (`AGE-SECRET-KEY-1...`) opens encrypted backups:
+         *       required for an off-host source and an encrypted dump. It is
+         *       sealed, given to the runner once and wiped; it is never stored in
+         *       clear, logged or returned.
+         *
+         *     The caller confirms with their `password`, a current authenticator
+         *     `code` (not a recovery code; it is used up), the name of the
+         *     database in `confirm_database` (`GET /admin/backups` gives it) and a
+         *     `reason`. Everything else is checked before the code is used. `401`
+         *     with `invalid_credentials` or `invalid_mfa_code` for a wrong password
+         *     or code (the access token stays valid); `409` when the runner is not
+         *     running or another restore is waiting or running. Audited as
+         *     `backups.restore_requested`; every superadmin and the caller are
+         *     e-mailed (`database_restore`) now and when the restore ends.
+         */
+        post: operations["adminStartRestore"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/destinations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add an off-host destination
+         * @description Permission: `backups:manage`. An S3-compatible bucket the runner
+         *     copies the encrypted backups to: `cloudflare_r2`, `garage` (such as
+         *     our own RouteS3) or any other `s3`. At most 8. The secret access key
+         *     is sealed at rest and never returned; give the bucket's write
+         *     credentials (listing is needed for `destination_list` and restores).
+         *     `region` defaults to `auto` for R2, `garage` for Garage and
+         *     `us-east-1` otherwise; `prefix` to `routevpn`. Audited as
+         *     `backups.destination_created` (without the secret). Accepts
+         *     `Idempotency-Key`.
+         */
+        post: operations["adminCreateBackupDestination"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/destinations/{destinationID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change an off-host destination
+         * @description Permission: `backups:manage`. Replaces every field; omit
+         *     `secret_access_key` to keep the stored one. `base_version` is the
+         *     `version` the edit started from (`409` if it changed meanwhile).
+         *     Audited as `backups.destination_updated`.
+         */
+        put: operations["adminUpdateBackupDestination"];
+        post?: never;
+        /**
+         * Remove an off-host destination
+         * @description Permission: `backups:manage`. Nothing in the bucket is deleted; the
+         *     copies recorded for it stay in the catalogue. Audited as
+         *     `backups.destination_deleted`.
+         */
+        delete: operations["adminDeleteBackupDestination"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change the backup schedule and retention
+         * @description Permission: `backups:manage`. Times are `HH:MM` in the database
+         *     host's time zone. The weekly full base backup runs on `full_weekday`
+         *     (0 = Sunday) at `pitr_time`, incremental ones on the other days; then
+         *     the base backup retention (`pitr_keep_full` full chains) at
+         *     `prune_time`, the logical dump at `logical_time` (dumps older than
+         *     `logical_keep_days` are removed), the daily off-host copy at
+         *     `offsite_time`, and the WAL copy every `offsite_wal_minutes`. The
+         *     runner applies them to the systemd timers within a minute
+         *     (`runner.settings_version`, `runner.settings_error`).
+         *     `base_version` is the `version` the edit started from (`409` if it
+         *     changed meanwhile). Audited as `backups.settings_changed`.
+         */
+        put: operations["adminSaveBackupSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4217,7 +4456,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -5825,8 +6064,238 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        BackupDestinationInput: {
+            /** @example RouteS3 */
+            name: string;
+            /** @enum {string} */
+            provider: "cloudflare_r2" | "garage" | "s3";
+            /**
+             * @description `http(s)://host[:port]`, without a path; `https` for R2.
+             * @example https://s3.example.net
+             */
+            endpoint: string;
+            /** @example routevpn-backups */
+            bucket: string;
+            /**
+             * @description Key prefix in the bucket (default `routevpn`).
+             * @example routevpn
+             */
+            prefix?: string;
+            /** @example garage */
+            region?: string;
+            /** @example GK31c2f218a2e44f485b94239e */
+            access_key_id: string;
+            /**
+             * Format: password
+             * @description Required when creating; omit to keep the stored key. Never returned.
+             */
+            secret_access_key?: string;
+            /** @default true */
+            enabled: boolean;
+        };
+        BackupDestination: {
+            /** Format: uuid */
+            id: string;
+            /** @example RouteS3 */
+            name: string;
+            /** @enum {string} */
+            provider: "cloudflare_r2" | "garage" | "s3";
+            /** @example https://s3.example.net */
+            endpoint: string;
+            /** @example routevpn-backups */
+            bucket: string;
+            /** @example routevpn */
+            prefix: string;
+            /** @example garage */
+            region: string;
+            /** @example GK31c2f218a2e44f485b94239e */
+            access_key_id: string;
+            enabled: boolean;
+            /** @example 1 */
+            version: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description The newest daily copy recorded to it.
+             */
+            last_copy_at: string | null;
+            /**
+             * Format: date-time
+             * @description The newest WAL copy recorded to it.
+             */
+            last_wal_copy_at: string | null;
+        };
+        BackupSettings: {
+            /** @example 14 */
+            logical_keep_days: number;
+            /** @example 2 */
+            pitr_keep_full: number;
+            /** @example 0 */
+            full_weekday: number;
+            /** @example 02:30 */
+            pitr_time: string;
+            /** @example 03:15 */
+            prune_time: string;
+            /** @example 03:45 */
+            logical_time: string;
+            /** @example 04:15 */
+            offsite_time: string;
+            /** @example 5 */
+            offsite_wal_minutes: number;
+            /** @example 1 */
+            version: number;
+            /** Format: date-time */
+            updated_at: string;
+            /** Format: uuid */
+            updated_by: string | null;
+        };
+        BackupOperation: {
+            /** Format: uuid */
+            id: string;
+            /** @enum {string} */
+            kind: "backup_logical" | "backup_full" | "backup_incremental" | "offsite_copy" | "destination_test" | "destination_list" | "restore_logical" | "restore_pitr";
+            params: {
+                /** Format: uuid */
+                destination_id?: string;
+                /** @enum {string} */
+                source?: "local" | "destination";
+                /** @example routevpn-20261216T034500Z */
+                dump?: string;
+                /** @enum {string} */
+                target?: "latest" | "time";
+                /** Format: date-time */
+                target_time?: string;
+                /** @description A logical backup of the current database is taken first. */
+                pre_backup?: boolean;
+            };
+            /** @enum {string} */
+            status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
+            /**
+             * @description What the runner is doing (or did last), in its words.
+             * @example fetching from the destination
+             */
+            step: string | null;
+            /** @description The end of the scripts' output. */
+            log_tail: string | null;
+            /** @description `destination_list`: `{logical: [names], base: [IDs]}`; `destination_test`: `{bytes, seconds}`; else null. */
+            result: null | {
+                [key: string]: unknown;
+            };
+            error: string | null;
+            reason: string | null;
+            /** Format: uuid */
+            requested_by: string | null;
+            /** Format: email */
+            requested_by_email: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            started_at: string | null;
+            /** Format: date-time */
+            finished_at: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        BackupLocalDump: {
+            /** @example routevpn-20261216T034500Z */
+            name: string;
+            /**
+             * Format: int64
+             * @example 52428800
+             */
+            bytes: number;
+            encrypted: boolean;
+            /** Format: date-time */
+            modified_at: string;
+        };
+        BackupLocalBase: {
+            /** @example 20261213T023000Z-full */
+            id: string;
+            /** @enum {string} */
+            kind: "full" | "incremental";
+            /** Format: date-time */
+            modified_at: string;
+        };
+        BackupRunner: {
+            /** @description Reported within the last two minutes. */
+            online: boolean;
+            /** Format: date-time */
+            heartbeat_at: string;
+            /** Format: date-time */
+            started_at: string;
+            /** @example db-1 */
+            hostname: string;
+            /** @example 1 */
+            version: string;
+            /**
+             * @description The public key backups are encrypted to (BACKUP_AGE_RECIPIENT on the host).
+             * @example age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p
+             */
+            age_recipient: string | null;
+            /** @description The settings version applied to the timers. */
+            settings_version: number | null;
+            /** @description Why the settings could not be applied, if they could not. */
+            settings_error: string | null;
+            inventory: {
+                logical: components["schemas"]["BackupLocalDump"][];
+                base: components["schemas"]["BackupLocalBase"][];
+                /** Format: int64 */
+                backup_dir_free_bytes?: number;
+                /** Format: int64 */
+                archive_free_bytes?: number;
+            };
+        };
+        BackupOverview: {
+            /** @example routevpn */
+            database: string;
+            archive: {
+                archiving: boolean;
+                /** Format: date-time */
+                last_archive_at: string | null;
+                /** Format: date-time */
+                last_failure_at: string | null;
+                /** Format: int64 */
+                failures: number;
+                /** @description The newest recorded backup of each kind (full, incremental, logical, offsite, offsite_wal); null if none. */
+                last_backup_at: {
+                    [key: string]: string | null;
+                };
+            };
+            runner: null | components["schemas"]["BackupRunner"];
+            settings: components["schemas"]["BackupSettings"];
+            destinations: components["schemas"]["BackupDestination"][];
+            active: null | components["schemas"]["BackupOperation"];
+            recent: components["schemas"]["BackupOperation"][];
+        };
     };
     responses: {
+        /** @description A backup or restore operation. */
+        BackupOperation: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["BackupOperation"];
+                    meta?: components["schemas"]["Meta"];
+                };
+            };
+        };
+        /** @description An off-host destination (never its secret key). */
+        BackupDestination: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": {
+                    data: components["schemas"]["BackupDestination"];
+                    meta?: components["schemas"]["Meta"];
+                };
+            };
+        };
         /** @description `payment_provider_unavailable`: no payment provider is configured, or the provider failed. Has `Retry-After`. */
         PaymentProviderUnavailable: {
             headers: {
@@ -12176,6 +12645,330 @@ export interface operations {
         };
         responses: {
             200: components["responses"]["AppInfo"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminBackupOverview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The backups page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["BackupOverview"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminListBackupOperations: {
+        parameters: {
+            query?: {
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeID"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Operations. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["BackupOperation"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminStartBackupOperation: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    kind: "backup_logical" | "backup_full" | "backup_incremental" | "offsite_copy" | "destination_test" | "destination_list";
+                    /** Format: uuid */
+                    destination_id?: string;
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["BackupOperation"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminGetBackupOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operationID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["BackupOperation"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminCancelBackupOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operationID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["BackupOperation"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminStartRestore: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    method: "logical" | "pitr";
+                    /** @enum {string} */
+                    source: "local" | "destination";
+                    /** Format: uuid */
+                    destination_id?: string;
+                    /** @example routevpn-20261216T034500Z */
+                    dump?: string;
+                    /** @enum {string} */
+                    target?: "latest" | "time";
+                    /**
+                     * Format: date-time
+                     * @description With `target` `time`: in the past; whole seconds.
+                     */
+                    target_time?: string;
+                    /** @example Restore drill */
+                    reason: string;
+                    /** @example routevpn */
+                    confirm_database: string;
+                    /** Format: password */
+                    password: string;
+                    /** @example 123456 */
+                    code: string;
+                    /** Format: password */
+                    age_identity?: string;
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["BackupOperation"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminCreateBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupDestinationInput"];
+            };
+        };
+        responses: {
+            201: components["responses"]["BackupDestination"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminUpdateBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                destinationID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupDestinationInput"] & {
+                    /** @example 1 */
+                    base_version: number;
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["BackupDestination"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminDeleteBackupDestination: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                destinationID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminSaveBackupSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example 1 */
+                    base_version: number;
+                    /** @example 14 */
+                    logical_keep_days: number;
+                    /** @example 2 */
+                    pitr_keep_full: number;
+                    /** @example 0 */
+                    full_weekday: number;
+                    /** @example 02:30 */
+                    pitr_time: string;
+                    /** @example 03:15 */
+                    prune_time: string;
+                    /** @example 03:45 */
+                    logical_time: string;
+                    /** @example 04:15 */
+                    offsite_time: string;
+                    /** @example 5 */
+                    offsite_wal_minutes: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The saved settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["BackupSettings"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
