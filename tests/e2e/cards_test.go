@@ -25,14 +25,20 @@ func TestScratchCardsAndEmailCodes(t *testing.T) {
 	adminToken, _ := adminSession(t)
 	plan := must(t, call(t, "POST", "/api/v1/admin/plans", adminToken, map[string]any{"code": "e2e-card-" + randomSuffix(),
 		"name": "E2E cards", "duration_days": 30, "device_limit": 3}), 201, "").data()
-	// A staff batch stays pending, its cards unusable, until a second
-	// administrator approves it.
-	pending := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": "E2E pending",
+	// An admin's staff batch stays pending, its cards unusable, until a
+	// second administrator approves it; its creator cannot (migration 00032).
+	admin2 := checker(t)
+	pending := must(t, call(t, "POST", "/api/v1/admin/card-batches", admin2, map[string]any{"name": "E2E pending",
 		"plan_id": plan["id"], "count": 1}), 201, "").data()
-	if pending["batch"].(map[string]any)["status"] != "pending" {
-		t.Fatalf("new batch %v", pending["batch"])
+	pendingBatch := pending["batch"].(map[string]any)
+	if pendingBatch["status"] != "pending" || pendingBatch["self_approved"] != false {
+		t.Fatalf("new batch %v", pendingBatch)
 	}
 	must(t, activate(t, pending["numbers"].([]any)[0].(string)), 422, "invalid_card")
+	pendingID := pendingBatch["id"].(string)
+	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+pendingID+"/approve", admin2, map[string]string{"reason": "mine"}), 403, "forbidden")
+	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+pendingID+"/approve", adminToken, map[string]string{"reason": "e2e check"}), 200, "")
+	// A superadmin's batch is approved when it is made (ADR-0041).
 	batch, codes := approvedBatch(t, "E2E cards", plan["id"].(string), 2)
 	if batch["status"] != "active" || batch["plan_duration_days"].(float64) != 30 {
 		t.Fatalf("batch %v", batch)
@@ -87,6 +93,24 @@ func TestScratchCardsAndEmailCodes(t *testing.T) {
 	}
 	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+batch["id"].(string)+"/suspend", adminToken, map[string]string{"reason": "e2e"}), 200, "")
 	must(t, call(t, "GET", "/api/v1/subscriptions/current", access, nil), 200, "")
+
+	// An administrator shows one card's full number, with a reason, even
+	// while it is in use (ADR-0041); the response is never cached.
+	listed := must(t, call(t, "GET", "/api/v1/admin/cards?batch_id="+batch["id"].(string)+"&q="+card[8:], adminToken, nil), 200, "")
+	rows, _ := listed.body["data"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("cards ending in %s: %v", card[8:], listed.raw)
+	}
+	cardID := rows[0].(map[string]any)["id"].(string)
+	must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reveal", adminToken, map[string]string{}), 422, "validation_failed")
+	shown := must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reveal", adminToken, map[string]string{"reason": "e2e customer lost the card"}), 200, "")
+	if shown.data()["number"] != card || shown.header.Get("Cache-Control") != "no-store" {
+		t.Fatalf("reveal %v %v", shown.data()["number"] == card, shown.header.Get("Cache-Control"))
+	}
+	// Suspending the card stops it signing in; reactivating lifts that.
+	must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/suspend", adminToken, map[string]string{"reason": "e2e stolen"}), 200, "")
+	must(t, activate(t, card), 422, "invalid_card")
+	must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reactivate", adminToken, map[string]string{"reason": "e2e found"}), 200, "")
 
 	// E-mail sign-in code: no password; the first code creates the account.
 	email := uniqueEmail("e2e-code")

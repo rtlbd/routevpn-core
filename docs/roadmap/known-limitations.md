@@ -84,6 +84,20 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     format the column as text.
   - Card states are derived on every read; lists and statistics stay quick
     for tens of thousands of cards, but have not been measured at millions.
+  - **Administrators can see any card's number** (ADR-0041): superadmin and
+    admin can reveal the number of a card in any state, one at a time with
+    a reason, audited and limited to 20 an hour. That number signs the
+    card's account in on another phone (threat model A21). Cards made
+    before migration 00031 cannot be revealed.
+  - **A superadmin's batches need no second approver** (ADR-0041,
+    `cards:approve_own`); an admin's still do (threat model A22).
+  - **Suspending one card does not pause its plan:** the subscription's
+    period keeps running, and reactivating after the end date ends it.
+  - A card account's view names only its **first** card. The card list
+    cannot be filtered by account: the other cards it redeemed are found by
+    their digits or serial.
+  - Resellers cannot suspend one card or reveal numbers; they use reset
+    and ask staff.
 - **Usage.**
   - Accounting and enforcement depend on the Agent's `PeerUsage` reports.
     The Agent sends them; the `agent-e2e` test checks the bytes of a

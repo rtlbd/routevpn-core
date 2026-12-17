@@ -20,7 +20,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
   const [planId, setPlanId] = useState("");
   const [resellerId, setResellerId] = useState(defaultReseller);
   const [format, setFormat] = useState<ExportFormat>("pdf");
-  const [result, setResult] = useState<{ sheet: CardSheet; id: string; pending: boolean } | null>(null);
+  const [result, setResult] = useState<{ sheet: CardSheet; id: string; pending: boolean; selfApproved: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
   useEffect(() => setResellerId(defaultReseller), [defaultReseller]);
 
@@ -79,7 +79,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
       void qc.invalidateQueries({ queryKey: [mode, "cards"] });
       void qc.invalidateQueries({ queryKey: admin ? ["admin", "resellers"] : ["reseller"] });
       const sheet: CardSheet = { cards: d.numbers.map((number, i) => ({ serial: i + 1, number })), batchName: d.batch.name, planName: d.batch.plan_name, planDays: d.batch.plan_duration_days };
-      setResult({ sheet, id: d.batch.id, pending: d.batch.status === "pending" });
+      setResult({ sheet, id: d.batch.id, pending: d.batch.status === "pending", selfApproved: d.batch.self_approved });
       toast(t("cards.created", { count: d.numbers.length }));
       setName("");
       await exportAs(format, sheet, d.batch.id);
@@ -179,6 +179,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
         <Dialog open onOpenChange={(o) => !o && setResult(null)} title={t("cards.readyTitle", { count: result.sheet.cards.length })} wide>
           <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("cards.onceOnly")}</p>
           {result.pending && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.pendingNote")}</p>}
+          {result.selfApproved && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.selfApprovedNote")}</p>}
           <ol className="mt-3 grid max-h-64 grid-cols-2 gap-y-1 overflow-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[13px] sm:grid-cols-3">
             {result.sheet.cards.slice(0, 300).map((c) => (
               <li key={c.number}>

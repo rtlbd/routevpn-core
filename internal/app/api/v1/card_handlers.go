@@ -44,6 +44,7 @@ type cardBatchView struct {
 	CreatedAt     time.Time      `json:"created_at"`
 	ApprovedAt    *time.Time     `json:"approved_at"`
 	ApprovedBy    *uuid.UUID     `json:"approved_by"`
+	SelfApproved  bool           `json:"self_approved"`
 	SuspendedAt   *time.Time     `json:"suspended_at"`
 	SuspendReason *string        `json:"suspend_reason"`
 	RemovedAt     *time.Time     `json:"removed_at"`
@@ -55,7 +56,7 @@ func newCardBatchView(b *cards.Batch) cardBatchView {
 		ResellerName: b.ResellerName, Count: b.Count, Status: string(b.Status),
 		Counts: cardCountsView{NotActive: b.Counts.NotActive, Active: b.Counts.Active, Expired: b.Counts.Expired,
 			Pending: b.Counts.Pending, Suspended: b.Counts.Suspended},
-		CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, ApprovedAt: b.ApprovedAt, ApprovedBy: b.ApprovedBy, SuspendedAt: b.SuspendedAt, SuspendReason: b.SuspendReason,
+		CreatedBy: b.CreatedBy, CreatedAt: b.CreatedAt, ApprovedAt: b.ApprovedAt, ApprovedBy: b.ApprovedBy, SelfApproved: b.SelfApproved, SuspendedAt: b.SuspendedAt, SuspendReason: b.SuspendReason,
 		RemovedAt: b.RemovedAt, RemoveReason: b.RemoveReason}
 }
 
@@ -81,14 +82,31 @@ type cardView struct {
 	SubscriptionEndsAt *time.Time `json:"subscription_ends_at"`
 	ResetCount         int        `json:"reset_count"`
 	RebindPending      bool       `json:"rebind_pending"`
+	SuspendedAt        *time.Time `json:"suspended_at"`
+	SuspendReason      *string    `json:"suspend_reason"`
+	NumberKept         bool       `json:"number_kept"`
+	RevealedAt         *time.Time `json:"revealed_at"`
+	RevealedBy         *uuid.UUID `json:"revealed_by"`
+	RevealCount        int        `json:"reveal_count"`
 }
 
-func newCardViews(list []*cards.Card) []cardView {
+// newCardView: staff see when a card's number was last shown (ADR-0041);
+// a reseller's listing leaves it out (null and 0).
+func newCardView(c *cards.Card, staff bool) cardView {
+	v := cardView{ID: c.ID, Serial: c.Serial, Hint: c.Hint, BatchID: c.BatchID, BatchName: c.BatchName, ResellerID: c.ResellerID, Status: string(c.Status),
+		ActivatedAt: c.ActivatedAt, AccountID: c.AccountID, SubscriptionID: c.SubscriptionID, SubscriptionEndsAt: c.SubscriptionEndsAt,
+		ResetCount: c.ResetCount, RebindPending: c.RebindPending, SuspendedAt: c.SuspendedAt, SuspendReason: c.SuspendReason,
+		NumberKept: c.NumberKept}
+	if staff {
+		v.RevealedAt, v.RevealedBy, v.RevealCount = c.RevealedAt, c.RevealedBy, c.RevealCount
+	}
+	return v
+}
+
+func newCardViews(list []*cards.Card, staff bool) []cardView {
 	out := make([]cardView, len(list))
 	for i, c := range list {
-		out[i] = cardView{ID: c.ID, Serial: c.Serial, Hint: c.Hint, BatchID: c.BatchID, BatchName: c.BatchName, ResellerID: c.ResellerID, Status: string(c.Status),
-			ActivatedAt: c.ActivatedAt, AccountID: c.AccountID, SubscriptionID: c.SubscriptionID, SubscriptionEndsAt: c.SubscriptionEndsAt,
-			ResetCount: c.ResetCount, RebindPending: c.RebindPending}
+		out[i] = newCardView(c, staff)
 	}
 	return out
 }
@@ -440,7 +458,7 @@ func (h *handlers) adminListCards(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newCardViews(list))
+	return writeData(w, r, http.StatusOK, newCardViews(list, true))
 }
 
 type cardResetRequest struct {
@@ -498,6 +516,61 @@ func (h *handlers) adminResetCardByID(w http.ResponseWriter, r *http.Request) er
 		return err
 	}
 	return writeData(w, r, http.StatusOK, newCardResetView(res))
+}
+
+// adminRevealCard is POST /api/v1/admin/cards/{cardID}/reveal {reason}
+// (cards:reveal, ADR-0041): the card's full number, whatever its state.
+// POST, because it is audited and rate limited; the answer holds a card
+// number, so it is not idempotent-cached and must not be cached by a
+// client.
+func (h *handlers) adminRevealCard(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "cardID", "card ID")
+	if err != nil {
+		return err
+	}
+	reason, err := decodeReason(r)
+	if err != nil {
+		return err
+	}
+	rev, err := h.Cards.Reveal(r.Context(), p, id, reason)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return writeData(w, r, http.StatusOK, map[string]any{"card": newCardView(rev.Card, true), "number": rev.Number})
+}
+
+// adminCardAction is POST /api/v1/admin/cards/{cardID}/suspend or
+// /reactivate {reason} (cards:write, ADR-0041).
+func (h *handlers) adminCardAction(action string) func(w http.ResponseWriter, r *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		p, err := principal(r)
+		if err != nil {
+			return err
+		}
+		id, err := uuidParam(r, "cardID", "card ID")
+		if err != nil {
+			return err
+		}
+		reason, err := decodeReason(r)
+		if err != nil {
+			return err
+		}
+		var c *cards.Card
+		if action == "suspend" {
+			c, err = h.Cards.SuspendCard(r.Context(), p, id, reason)
+		} else {
+			c, err = h.Cards.ReactivateCard(r.Context(), p, id, reason)
+		}
+		if err != nil {
+			return err
+		}
+		return writeData(w, r, http.StatusOK, newCardView(c, true))
+	}
 }
 
 // --- reseller ------------------------------------------------------------------------------
@@ -598,7 +671,7 @@ func (h *handlers) resellerCards(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newCardViews(list))
+	return writeData(w, r, http.StatusOK, newCardViews(list, false))
 }
 
 // resellerResetCard is POST /api/v1/reseller/cards/reset {code, reason}.

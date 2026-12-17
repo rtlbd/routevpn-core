@@ -84,6 +84,7 @@ func newProfileView(u *users.User, p *authctx.Principal, roles []string) profile
 
 type adminUserView struct {
 	ID              uuid.UUID      `json:"id"`
+	Kind            users.Kind     `json:"kind"`
 	Email           string         `json:"email"`
 	EmailVerifiedAt *time.Time     `json:"email_verified_at"`
 	Status          users.Status   `json:"status"`
@@ -98,6 +99,18 @@ type adminUserView struct {
 	DeletedAt       *time.Time     `json:"deleted_at"`
 	CreatedAt       time.Time      `json:"created_at"`
 	UpdatedAt       time.Time      `json:"updated_at"`
+	// Card is the card that created a card account (ADR-0041), for
+	// callers with cards:read; null otherwise.
+	Card *accountCardView `json:"card"`
+}
+
+// accountCardView names a card account's first card.
+type accountCardView struct {
+	ID        uuid.UUID `json:"id"`
+	Serial    int       `json:"serial"`
+	Hint      string    `json:"hint"`
+	BatchID   uuid.UUID `json:"batch_id"`
+	BatchName string    `json:"batch_name"`
 }
 
 func newAdminUserView(u *users.User) adminUserView {
@@ -110,7 +123,7 @@ func newAdminUserView(u *users.User) adminUserView {
 		r := u.SuspendedReason
 		reason = &r
 	}
-	return adminUserView{ID: u.ID, Email: u.Email, EmailVerifiedAt: utcPtr(u.EmailVerifiedAt), Status: u.Status,
+	return adminUserView{ID: u.ID, Kind: u.Kind, Email: u.Email, EmailVerifiedAt: utcPtr(u.EmailVerifiedAt), Status: u.Status,
 		DisplayName: u.Profile.DisplayName, Locale: u.Profile.Locale, Timezone: u.Profile.Timezone, Metadata: md,
 		HasPassword: u.PasswordHash != users.NoPassword, LastLoginAt: utcPtr(u.LastLoginAt),
 		SuspendedAt: utcPtr(u.SuspendedAt), SuspendedReason: reason, DeletedAt: utcPtr(u.DeletedAt),

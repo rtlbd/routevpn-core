@@ -1,6 +1,6 @@
 # ADR-0032: Scratch cards replace vouchers; the card manager
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [ADR-0041](0041-administrators-control-each-card.md) (administrators can reveal one card's number; a superadmin's staff batches are approved when made)
 - **Date:** 2026-12-11
 - **Amends:** [ADR-0031](0031-scratch-cards-and-email-sign-in-codes.md)
 

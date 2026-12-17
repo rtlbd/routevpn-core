@@ -2,7 +2,8 @@
 
 - **Status:** Implemented, in `internal/cards`
   ([ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md),
-  [ADR-0032](../architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md)).
+  [ADR-0032](../architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md),
+  [ADR-0041](../architecture/architecture-decisions/0041-administrators-control-each-card.md)).
   Scratch cards replaced the legacy 26-character vouchers (migration 00030).
 - **Purpose:** Prepaid 12-digit card numbers that give one term of a plan,
   activated from the app without an account and bound to one device; and
@@ -28,7 +29,9 @@
 - **Serial.** Each card has a serial, its place in the batch from 1
   (`cards.serial`, unique per batch). The PDF prints it (`#00042`), the CSV
   has it, and the dashboard shows it and searches by it (`?serial=42`, or
-  `#42` in the search box), so a printed card can be matched to its state.
+  `#42` in the search box; `#42 1234` adds the last digits, `?serial=42&q=1234`,
+  to pick one card when several batches have a `#42`), so a printed card
+  can be matched to its state.
 - **Export.** The creation response has the numbers (in serial order); the
   dashboard turns it into the PDF or CSV in the browser. The creation routes
   do not accept `Idempotency-Key`, so no replay store ever holds numbers.
@@ -41,6 +44,24 @@
   cards made before 00031. Each export is audited
   (`cards.numbers_exported`, with the count) and limited to 30 per hour per
   caller.
+- **Reveal one number** (ADR-0041, migration 00042). `POST
+  /api/v1/admin/cards/{cardID}/reveal {reason}` (`cards:reveal`: superadmin
+  and admin) answers `{card, number}` for a card in **any** state, so
+  support can read the number of a card in use to a customer who lost it.
+  - One card per request, with a reason (1-500 characters).
+  - Audited as `admin.card_revealed`, with the reason, serial, batch and
+    state, never the number.
+  - Limited to 20 per hour per administrator (`cards.reveal.user`); fails
+    closed without Valkey.
+  - The answer has `Cache-Control: no-store`, and the route takes no
+    `Idempotency-Key`.
+  - The card records `revealed_at`, `revealed_by` and `reveal_count`, shown
+    as "shown N times, last on …".
+  - A card made before 00031 is `409 conflict` (`number_kept` is false).
+  - Resellers cannot reveal; their card views have the reveal fields empty.
+  - Whoever reads a number can sign in as that card's account on another
+    phone (the customer's phone is then signed out): see ADR-0041 and the
+    threat model.
 
 ## Batches
 
@@ -70,6 +91,17 @@
   is approved when it is made; batches made before 00032 count as approved.
   Audited as `admin.card_batch_approved` (`approved_at`, `approved_by` on
   the batch).
+  - **Superadmin (ADR-0041, migration 00042).** A holder of
+    `cards:approve_own` (superadmin only) makes staff batches that are
+    approved when they are made: `active`, `approved_by` = the creator,
+    `self_approved: true`. Audited as `admin.card_batch_created` with
+    `self_approved`. A holder may also approve their own pending batch.
+    The database allows `approved_by = created_by` only with
+    `self_approved` (`card_batches_not_self_approved`), and
+    `self_approved` only on an approved staff batch
+    (`card_batches_self_approval_consistency`). An admin's batch still
+    needs a second administrator. The creator still cannot redeem the
+    batch's cards on their own account.
   - **What it does not prevent:** the creator still sees the numbers once
     (to print them), so after approval they could activate one; and two
     administrators acting together can. Approval makes one person unable to
@@ -82,7 +114,7 @@
   duration), its reseller, and its cards counted by state. Resellers see
   their own: `GET /api/v1/reseller/card-batches[/{batchID}]`.
 - **Approve:** `POST .../{batchID}/approve {reason}` (`cards:write`, not
-  the creator); see Approval above.
+  the creator unless they hold `cards:approve_own`); see Approval above.
 - **Suspend / reactivate:** `POST .../{batchID}/suspend {reason}` and
   `.../reactivate {reason}` (`cards:write`). A suspended batch's unused
   cards cannot be activated or redeemed; activated cards keep working.
@@ -103,17 +135,53 @@ Derived from the card, its batch and the subscription it started:
 | `pending` | Not activated; its staff batch waits for approval. |
 | `active` | Activated, and its subscription is current. |
 | `expired` | Activated, and its subscription has ended. |
-| `suspended` | Not activated; its batch is suspended. |
+| `suspended` | The card itself is suspended (used or not), or it is not activated and its batch is suspended. |
 | `removed` | Not activated; its batch was removed (or a legacy voucher). |
 
 - **Cards:** `GET /api/v1/admin/cards` (`cards:read`) and `GET
   /api/v1/reseller/cards`, filtered by `reseller_id` (admin), `batch_id`,
-  `status` and `q` (the full number, or its last 1-4 digits). Each card has
-  its state, when it was activated, the account and subscription, and its
-  resets. Never the number.
+  `status`, `serial` and `q` (the full number, or its last 1-4 digits).
+  Each card has its state, when it was activated, the account and
+  subscription, its resets, its suspension (`suspended_at`,
+  `suspend_reason`), whether its number is kept (`number_kept`) and its
+  reveals (`revealed_at`, `revealed_by`, `reveal_count`). Never the number:
+  that is only revealed one card at a time (above).
+- **Card accounts in the user views.** `GET /api/v1/admin/users[/{userID}]`
+  gives each account's `kind` (`email` or `card`). For a caller with
+  `cards:read`, a card account also has `card`: the first card it redeemed
+  (`id`, `serial`, `hint`, `batch_id`, `batch_name`); otherwise `card` is
+  `null`.
 - **Statistics:** `GET /api/v1/admin/card-stats[?reseller_id=]` and `GET
   /api/v1/reseller/card-stats`: batches, cards, and cards by state, over
   batches that were not removed.
+
+## Suspending one card
+
+ADR-0041, migration 00042. `POST /api/v1/admin/cards/{cardID}/suspend
+{reason}` and `.../reactivate {reason}` (`cards:write`).
+
+- **A suspended card** cannot be activated, redeemed or used to sign in
+  again (`422 invalid_card`, like any unusable number), and cannot be reset
+  (`409`). Its state is `suspended`.
+- **Its service stops.** If the card was activated or redeemed and its
+  subscription is active and current, suspending the card suspends that
+  subscription in the same transaction. This needs `subscriptions:write`
+  and the right to manage the account, as a suspension from the user page
+  does. The reason is prefixed with "card suspended: ". The account's peers
+  are revoked (`vpn.revoke_peers`, reason `subscription_suspended`), and the
+  card records `subscription_suspended`.
+- **Reactivating** lifts the card's suspension. It also reactivates the
+  subscription if suspending the card suspended it and it is still
+  suspended. If its period ran out meanwhile, it ends instead: the period
+  is not paused. A suspension of the subscription made some other way is
+  left alone.
+- **Refused:** a card already suspended (`409`), an unused card of a
+  removed batch (`409`), reactivating a card that is not suspended
+  (`409`), an unknown card (`404`).
+- Audited as `admin.card_suspended` (with `subscription_suspended` and the
+  account) and `admin.card_reactivated` (with the subscription's result).
+- Rolling back 00042 is refused while a card is suspended: the earlier
+  release ignores the suspension.
 
 ## Activation and renewal
 
@@ -129,7 +197,7 @@ Derived from the card, its batch and the subscription it started:
   | redeemed by an active card account | **200** `rebound: true`: the account signs in on this device; its previous device is revoked and its sessions end (see below) |
   | redeemed by an e-mail account | **409 `card_in_use`** |
   | redeemed by a deleted or suspended card account | **422 `invalid_card`** |
-  | anything else (unknown, bad check digit, pending, suspended or removed batch) | **422 `invalid_card`** |
+  | anything else (unknown, bad check digit, the card suspended, pending, suspended or removed batch) | **422 `invalid_card`** |
 
   A used card whose account's term has ended (after a reset or not) still
   signs the account in, but registers no device: `device` and
@@ -220,7 +288,7 @@ limit: 60 per hour per caller. An unused, unknown or foreign card is `404`; a
 card an e-mail account redeemed is `409`; so is a card whose subscription is
 not current (ended or suspended): the reset would sign the card account out
 of its only device, and it could neither register a new one nor sign in to
-redeem a renewal. Such a card is left as it is; the customer renews on the
+redeem a renewal. A suspended card is `409` as well. Such a card is left as it is; the customer renews on the
 device they have, or activates a new card.
 
 ## Dashboard
@@ -232,9 +300,21 @@ balance before and after), the batches (search, status and reseller
 filters, approve, suspend, reactivate and remove with a confirmation; a
 pending batch shows **Approve** to every other administrator with
 `cards:write`, and its creator sees that another administrator must approve
-it) and the cards
-(search, state filter, reset). Exports, made in the browser from the
-creation response:
+it, unless they hold `cards:approve_own`; a self-approved batch says
+"approved by its creator") and the cards (search by number, last digits,
+`#serial` or `#serial last-digits`; state filter; reset, suspend and
+reactivate with a reason; **Show number** with `cards:reveal`, which asks
+for a reason, shows the grouped number with a copy button and forgets it
+when closed; a link from a used card to its account).
+
+On phones the batch list opens a batch on tap; its actions are on the
+batch's page.
+
+The admin **Users** list labels card accounts ("Card account · #00042 ·
+•••• 1234" and the batch); a card account's page is titled the same way and
+has a **Scratch card** panel with the card's state, plan dates, resets,
+reveals and actions. Exports, made in the browser from the creation
+response:
 
 - **PDF:** A4, ten bank-card-sized cards per page with cut guides. Each card
   has the RouteVPN mark, the plan's duration and name, the number inside a
@@ -252,11 +332,14 @@ creation response:
 
 - Audit: `admin.card_batch_created`, `reseller.cards_bought`,
   `admin.card_batch_approved`, `admin.card_batch_suspended`, `admin.card_batch_reactivated`,
-  `admin.card_batch_removed`, `cards.activated`, `cards.rebound`,
+  `admin.card_batch_removed`, `admin.card_revealed`, `admin.card_suspended`,
+  `admin.card_reactivated`, `cards.activated`, `cards.rebound`,
   `cards.signed_in_again`, `cards.redeemed`, `cards.reset`,
   `auth.registered` with `kind: card`, and `users.self_deleted` with
   `method: card`.
   Numbers are never logged or audited.
+  `routevpn_cards_events_total{event}` also counts `number_revealed`,
+  `card_suspended` and `card_reactivated`.
 - `routevpn_cards_redeemed_total`, `routevpn_cards_rejected_total`
   (activations and redemptions with an unusable number; the alert
   `RouteVPNCardGuessing` fires on bursts) and
@@ -289,6 +372,17 @@ creation response:
   `TestBatchNeedsASecondAdministrator` (a pending batch's cards neither
   activate nor redeem; the creator, support and a second approval are
   refused; the approval is audited; the database refuses a self-approval).
+- `internal/cards/control_test.go` (integration): a superadmin's batch is
+  active when made and self-approved, and an admin's is not; reveal
+  (forbidden without `cards:reveal`, reason required, unknown card, unused
+  and active cards, the audit has the reason and no number, a card without a
+  sealed copy, the 21st reveal in an hour is limited); suspending an unused
+  card; suspending an active card suspends its subscription, enqueues the
+  peers' revocation, refuses sign-in and reset, and reactivating restores
+  it but leaves a suspension made elsewhere alone; `AccountCards`.
+- `migrations/card_full_control_test.go`: grants, constraints, rolling back
+  refused while a card is suspended, rolling back forgets the approver of
+  self-approved batches, up/down/up.
 - `migrations/card_approval_test.go`: batches made before 00032 count as
   approved; the approval constraints; rolling back removes pending batches.
 - `internal/reseller/reseller_test.go`: batches, redemption, suspension,
@@ -296,4 +390,6 @@ creation response:
   (also by staff for a reseller), **10 parallel redemptions: one wins**,
   rate limits, reseller-scoped resets.
 - `web/src/pages/cards/export.test.ts`: the CSV and the PDF.
+- `web/src/pages/cards/manager/shared.test.ts`: the search box's parsing
+  (`#42 1234`).
 - The HTTP flow (`internal/app/api`) and the e2e tests cover the endpoints.

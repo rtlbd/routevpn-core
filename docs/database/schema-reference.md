@@ -2443,3 +2443,64 @@ previous release neither reads nor writes the columns (its heartbeats leave
 the figures alone; they start again after a gap). No new grant.
 **Down** drops the constraints and the columns (positions administrators
 entered are lost; the load figures come back with the next heartbeats).
+
+## 00042_card_full_control
+
+File: `migrations/00042_card_full_control.sql`. Decision:
+[ADR-0041](../architecture/architecture-decisions/0041-administrators-control-each-card.md);
+behaviour: [cards.md](../modules/cards.md#suspending-one-card).
+
+Administrators suspend one card, reveal one card's number, and a
+superadmin's staff batches are approved when they are made.
+
+### `cards` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `suspended_at` | timestamptz | yes | | When an administrator suspended this one card; NULL when it is not suspended. A suspended card can be neither activated, redeemed nor used to sign in, and cannot be reset. |
+| `suspended_by` | uuid | yes | | The administrator who suspended it (no foreign key, like the audit trail's actors) |
+| `suspend_reason` | text | yes | | 1–500 characters; set with `suspended_at` |
+| `subscription_suspended` | boolean | no | `false` | Suspending the card also suspended its subscription; reactivating the card reactivates that subscription (if it is still suspended) |
+| `revealed_at` | timestamptz | yes | | When an administrator last showed the full number (`cards:reveal`); NULL if never |
+| `revealed_by` | uuid | yes | | Who last showed it (no foreign key) |
+| `reveal_count` | integer | no | `0` | How many times the full number was shown; each reveal is also audited with its reason |
+
+| Constraint | Rule |
+|---|---|
+| `cards_suspension_consistency` | `suspended_at` and `suspend_reason` are NULL together; `suspended_by` and `subscription_suspended` only on a suspended card |
+| `cards_suspend_reason_length` | `suspend_reason` is 1–500 characters |
+| `cards_reveal_consistency` | `reveal_count >= 0`; `revealed_at` is NULL exactly when `reveal_count = 0`; `revealed_by` only with `revealed_at` |
+
+The three CHECKs are added `NOT VALID`: every existing row is NULL or
+default in the new columns and satisfies them, and `cards` is not scanned
+under a lock. New and changed rows are checked. No index: suspended cards
+are found through the card's derived state, as other states are.
+
+### `card_batches` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `self_approved` | boolean | no | `false` | A holder of `cards:approve_own` approved the staff batch they made, when it was made (or approved their own pending batch) |
+
+| Constraint | Rule |
+|---|---|
+| `card_batches_not_self_approved` (changed) | `approved_by IS NULL OR approved_by IS DISTINCT FROM created_by OR self_approved` |
+| `card_batches_self_approval_consistency` | `NOT self_approved OR (approved_at IS NOT NULL AND reseller_id IS NULL)`: only an approved staff batch |
+
+### Permissions (changed)
+
+| Permission | Roles | Meaning |
+|---|---|---|
+| `cards:reveal` | superadmin, admin | Show the full number of any card, one at a time with a reason |
+| `cards:approve_own` | superadmin | Make staff card batches that are approved when they are made |
+
+The previous release reads none of the new columns and never sets them, so
+it runs against this schema unchanged (a card suspended by this release
+would be usable by it). No new grant: `routevpn_app` already updates
+`cards` and `card_batches`.
+
+**Down** is refused while a card is suspended (reactivate it first). It
+removes the two permissions and their grants, sets `approved_by` to NULL on
+self-approved batches (the old constraint cannot name the creator; the
+audit log keeps it: `admin.card_batch_created` with `self_approved`),
+restores the old constraint and drops the columns (reveal counts are lost).

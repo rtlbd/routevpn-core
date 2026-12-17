@@ -24,7 +24,7 @@ func withMFA(t *testing.T, access string) {
 }
 
 // checkerSession is a second administrator (2FA enrolled, role "admin"),
-// made once per run, who approves the superadmin's card batches. It is
+// made once per run, whose card batches the superadmin approves. It is
 // invited rather than self-registered, so it does not spend the per-address
 // registration limit the other tests rely on.
 var checkerSession struct {
@@ -51,17 +51,18 @@ func checker(t *testing.T) string {
 	return checkerSession.access
 }
 
-// approvedBatch makes a staff card batch and has the second administrator
-// approve it. It returns the batch and its numbers.
+// approvedBatch makes a staff card batch as the superadmin, which is
+// approved when it is made (cards:approve_own, ADR-0041). It returns the
+// batch and its numbers.
 func approvedBatch(t *testing.T, name, planID string, count int) (map[string]any, []any) {
 	t.Helper()
 	adminToken, _ := adminSession(t)
 	created := must(t, call(t, "POST", "/api/v1/admin/card-batches", adminToken, map[string]any{"name": name, "plan_id": planID,
 		"count": count}), 201, "").data()
-	id := created["batch"].(map[string]any)["id"].(string)
-	// The creator cannot approve their own batch.
-	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+id+"/approve", adminToken, map[string]string{"reason": "mine"}), 403, "forbidden")
-	batch := must(t, call(t, "POST", "/api/v1/admin/card-batches/"+id+"/approve", checker(t), map[string]string{"reason": "e2e check"}), 200, "").data()
+	batch := created["batch"].(map[string]any)
+	if batch["status"] != "active" || batch["self_approved"] != true {
+		t.Fatalf("a superadmin's batch: %v", batch)
+	}
 	return batch, created["numbers"].([]any)
 }
 

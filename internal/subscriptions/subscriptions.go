@@ -296,25 +296,37 @@ func (s *Service) manage(ctx context.Context, actor *authctx.Principal, id uuid.
 		return ErrForbidden
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Authorise against the owner first (locks the user row), then lock
-		// the subscription: the same order as Grant, so no deadlock.
-		var owner uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT user_id FROM subscriptions WHERE id = $1`, id).Scan(&owner); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
-		}
-		if _, err := s.manager.CheckManage(ctx, tx, actor, owner, PermWrite); err != nil {
-			return err
-		}
-		sub, due, err := lock(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		return fn(tx, sub, due)
+		return s.manageTx(ctx, tx, actor, id, fn)
 	})
 }
+
+// manageTx is manage inside the caller's transaction.
+func (s *Service) manageTx(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, id uuid.UUID, fn func(tx pgx.Tx, sub *Subscription, due bool) error) error {
+	if !actor.Has(PermWrite) {
+		return ErrForbidden
+	}
+	// Authorise against the owner first (locks the user row), then lock
+	// the subscription: the same order as Grant, so no deadlock.
+	var owner uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT user_id FROM subscriptions WHERE id = $1`, id).Scan(&owner); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if _, err := s.manager.CheckManage(ctx, tx, actor, owner, PermWrite); err != nil {
+		return err
+	}
+	sub, due, err := lock(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	return fn(tx, sub, due)
+}
+
+// Observe counts a subscription event (Suspended, Reactivated) after the
+// caller's transaction committed: SuspendTx and ReactivateTx do not.
+func (s *Service) Observe(event string) { s.observe(event) }
 
 // Extend adds days to a current subscription. The extension counts from the
 // later of now and the current end, so a subscription whose period ran out
@@ -360,12 +372,32 @@ func (s *Service) Extend(ctx context.Context, actor *authctx.Principal, id uuid.
 // Suspend pauses an active subscription and revokes the user's VPN peers.
 // The period keeps running while suspended.
 func (s *Service) Suspend(ctx context.Context, actor *authctx.Principal, id uuid.UUID, reason string) (*Subscription, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	var out *Subscription
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		out, err = s.SuspendTx(ctx, tx, actor, id, reason)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.observe("suspended")
+	return out, nil
+}
+
+// SuspendTx is Suspend inside the caller's transaction (a card suspension,
+// ADR-0041). The caller counts the event with Observe("suspended") once
+// the transaction committed.
+func (s *Service) SuspendTx(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, id uuid.UUID, reason string) (*Subscription, error) {
 	reason, err := validReason(reason, true)
 	if err != nil {
 		return nil, err
 	}
 	var out *Subscription
-	err = s.manage(ctx, actor, id, func(tx pgx.Tx, sub *Subscription, _ bool) error {
+	err = s.manageTx(ctx, tx, actor, id, func(tx pgx.Tx, sub *Subscription, _ bool) error {
 		if sub.Status != StatusActive {
 			return ErrInvalidState
 		}
@@ -390,7 +422,6 @@ func (s *Service) Suspend(ctx context.Context, actor *authctx.Principal, id uuid
 	if err != nil {
 		return nil, err
 	}
-	s.observe("suspended")
 	return out, nil
 }
 
@@ -422,9 +453,30 @@ func end(ctx context.Context, tx pgx.Tx, sub *Subscription, endReason string, ac
 // subscription expires instead (or is cancelled, if cancellation at period
 // end was scheduled).
 func (s *Service) Reactivate(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Subscription, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
 	var out *Subscription
 	var event string
-	err := s.manage(ctx, actor, id, func(tx pgx.Tx, sub *Subscription, due bool) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		out, event, err = s.ReactivateTx(ctx, tx, actor, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.observe(event)
+	return out, nil
+}
+
+// ReactivateTx is Reactivate inside the caller's transaction. It returns
+// the event to count with Observe once the transaction committed
+// (reactivated, expired or cancelled).
+func (s *Service) ReactivateTx(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, id uuid.UUID) (*Subscription, string, error) {
+	var out *Subscription
+	var event string
+	err := s.manageTx(ctx, tx, actor, id, func(tx pgx.Tx, sub *Subscription, due bool) error {
 		if sub.Status != StatusSuspended {
 			return ErrInvalidState
 		}
@@ -454,10 +506,9 @@ func (s *Service) Reactivate(ctx context.Context, actor *authctx.Principal, id u
 			With("user_id", sub.UserID.String()).With("result", string(out.Status)))
 	})
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	s.observe(event)
-	return out, nil
+	return out, event, nil
 }
 
 // Cancel ends a current subscription now, or schedules the end for the end

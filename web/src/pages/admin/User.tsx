@@ -8,6 +8,7 @@ import { Badge, DefList, ErrorNote, PageHeader, Panel } from "@/ui";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
+import { CardPanel, cardAccountName } from "./user/CardPanel";
 import { CustomerPrices } from "./user/CustomerPrices";
 import { Devices } from "./user/Devices";
 import { Payments } from "./user/Payments";
@@ -32,7 +33,7 @@ export default function User() {
     <>
       <PageHeader
         back={<BackLink to="/admin/users" label={t("nav.users")} />}
-        title={u?.email ?? "…"}
+        title={u ? (u.card ? t("cards.accountTitle", { name: cardAccountName(u.card) }) : u.email) : "…"}
         description={u?.display_name ?? undefined}
         actions={
           u &&
@@ -81,6 +82,7 @@ export default function User() {
             <DefList
               items={[
                 [t("common.status"), <span className="flex flex-wrap items-center gap-2"><Status value={u.status} />{u.suspended_reason && <span className="text-[13px] text-muted">{u.suspended_reason}</span>}</span>],
+                ...(u.kind === "card" ? ([[t("cards.accountKind"), t("cards.accountKindValue")]] as [string, string][]) : []),
                 [t("auth.email"), u.email_verified_at ? <>{u.email} <Badge tone="ok">{t("account.verified")}</Badge></> : <>{u.email} <Badge tone="warn">{t("account.unverified")}</Badge></>],
                 [t("admin.lastLogin"), u.last_login_at ? dateTime(u.last_login_at) : t("devices.never")],
                 [t("admin.created"), dateTime(u.created_at)],
@@ -89,6 +91,7 @@ export default function User() {
               ]}
             />
           </Panel>
+          {u.card && <CardPanel userId={userId} card={u.card} />}
           {can("roles:read") && <Roles userId={userId} self={self} />}
           {can("subscriptions:read") && <SubscriptionPanel userId={userId} self={self} />}
           {can("usage:read") && <UsagePanel userId={userId} />}

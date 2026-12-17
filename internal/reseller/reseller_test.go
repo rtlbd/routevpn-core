@@ -381,11 +381,15 @@ func TestConcurrentPurchasesNeverOverdraw(t *testing.T) {
 	f.reconciled()
 }
 
-// staffBatch makes a staff batch, which a second administrator approves.
+// staffBatch makes a staff batch, which a second administrator approves
+// (a superadmin's is approved when it is made, ADR-0041).
 func (f *fixture) staffBatch(actor *authctx.Principal, name string, planID uuid.UUID, n int) (*cards.Batch, []string, error) {
 	b, numbers, err := f.cards.CreateBatch(f.ctx, actor, cards.NewBatch{Name: name, PlanID: planID, Count: n})
 	if err != nil {
 		return nil, nil, err
+	}
+	if b.Status != cards.BatchPending {
+		return b, numbers, nil
 	}
 	if b, err = f.cards.ApproveBatch(f.ctx, f.staff(admin.RoleAdmin), b.ID, "checked"); err != nil {
 		return nil, nil, err

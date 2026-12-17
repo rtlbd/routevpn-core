@@ -188,6 +188,11 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/cards", admin.PermCardsRead, h.adminListCards},
 		{http.MethodPost, "/cards/reset", admin.PermCardsWrite, h.adminResetCard},
 		{http.MethodPost, "/cards/{cardID}/reset", admin.PermCardsWrite, h.adminResetCardByID},
+		// One card (ADR-0041): show its number (audited, rate limited),
+		// suspend or reactivate it.
+		{http.MethodPost, "/cards/{cardID}/reveal", admin.PermCardsReveal, h.adminRevealCard},
+		{http.MethodPost, "/cards/{cardID}/suspend", admin.PermCardsWrite, h.adminCardAction("suspend")},
+		{http.MethodPost, "/cards/{cardID}/reactivate", admin.PermCardsWrite, h.adminCardAction("reactivate")},
 
 		{http.MethodGet, "/resellers", admin.PermResellersRead, h.adminListResellers},
 		{http.MethodPost, "/resellers", admin.PermResellersWrite, h.adminCreateReseller},
@@ -238,8 +243,8 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/resellers/{resellerID}/adjust":         true,
 	// Not POST .../enrolment-token, POST /admin/nodes/setup, POST
 	// .../setup-command, POST /admin/card-batches, POST
-	// /reseller/card-batches, POST .../card-batches/{batchID}/export or POST
-	// /cards/activate: their responses hold
+	// /reseller/card-batches, POST .../card-batches/{batchID}/export, POST
+	// /admin/cards/{cardID}/reveal or POST /cards/activate: their responses hold
 	// secrets (an enrolment token, card numbers, session tokens) that must
 	// never be stored.
 }

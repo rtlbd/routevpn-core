@@ -3,19 +3,23 @@ import { readFileSync } from "node:fs";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
 /*
- * The card manager (ADR-0032) as staff use it. Two superadmins made with
- * `admin create-superadmin`, neither with two-factor authentication yet:
+ * The card manager (ADR-0032, ADR-0041) as staff use it. Two superadmins
+ * made with `admin create-superadmin`, neither with two-factor
+ * authentication yet:
  *
  *   ROUTEVPN_E2E_ADMIN_EMAIL / _PASSWORD        creates the batch in the browser
- *   ROUTEVPN_E2E_APPROVER_EMAIL / _PASSWORD     approves it through the API
+ *   ROUTEVPN_E2E_APPROVER_EMAIL / _PASSWORD     approves through the API
  *
  * Both turn 2FA on through the API. The creator signs in to the dashboard,
  * generates a batch, downloads the CSV and the PDF, and sees that the batch
- * waits for another administrator; the approver approves it (a staff batch
- * needs two people, migration 00032). Then the creator downloads the unused
- * cards again, finds a card by the serial printed on it, and suspends and
- * removes the batch. Both accounts are left with 2FA on: use new ones for
- * each run, and not the account the Go e2e tests sign in with.
+ * works at once (a superadmin's batch is approved when made, ADR-0041).
+ * The approver then makes the creator an admin: an admin's batch waits for
+ * a second administrator (migration 00032), which the approver is. Then
+ * the creator downloads the unused cards again, finds a card by the serial
+ * printed on it, shows its number, suspends it, and suspends and removes
+ * the batch. Both accounts are left with 2FA on, and the creator as an
+ * admin: use new ones for each run, and not the account the Go e2e tests
+ * sign in with.
  *
  * The test brings its own plan (a fresh database has none), so it depends on
  * nothing but the two accounts.
@@ -80,7 +84,7 @@ async function signIn(page: Page, secret: Buffer) {
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
 }
 
-test("staff generate, approve, export, export again, suspend and remove a batch of scratch cards", async ({ page, request }, info) => {
+test("staff generate, approve, export, export again, reveal, suspend and remove scratch cards", async ({ page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_ADMIN_EMAIL / ROUTEVPN_E2E_ADMIN_PASSWORD are not set");
   test.skip(!APPROVER_EMAIL || !APPROVER_PASSWORD, "ROUTEVPN_E2E_APPROVER_EMAIL / ROUTEVPN_E2E_APPROVER_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the accounts");
@@ -115,8 +119,9 @@ test("staff generate, approve, export, export again, suspend and remove a batch 
   for (const row of csv.slice(1)) expect(row).toMatch(/^"=""\d{12}""",.*,#\d{5}$/);
   const numbers = csv.slice(1).map((r) => r.match(/\d{12}/)![0]);
   await expect(page.getByText("12 cards created.")).toBeVisible();
-  // A staff batch does not work until a second administrator approves it.
-  await expect(page.getByText("another administrator has to approve the batch", { exact: false })).toBeVisible();
+  // A superadmin's staff batch is approved when it is made.
+  await expect(page.getByText("As a superadmin, your batch is approved at once", { exact: false })).toBeVisible();
+  await expect(page.getByText("another administrator has to approve the batch", { exact: false })).toHaveCount(0);
 
   // The same numbers as a printable PDF, from the result window.
   const pdfDownload = page.waitForEvent("download");
@@ -126,25 +131,33 @@ test("staff generate, approve, export, export again, suspend and remove a batch 
   await page.screenshot({ path: test.info().outputPath("result.png") });
   await page.getByRole("button", { name: "I have saved the file" }).click();
 
-  // The batch is listed as awaiting approval; its creator cannot approve it.
+  // The batch is listed as active, with nothing to approve.
   const row = page.getByRole("row").filter({ hasText: name });
   await expect(row).toContainText("12");
-  await expect(row).toContainText("Awaiting approval");
-  await expect(row.getByText("Another administrator must approve it.")).toBeVisible();
-  await expect(row.getByRole("button", { name: "Approve" })).toHaveCount(0);
-
-  // The second administrator approves it.
-  const list = await request.get(`/api/v1/admin/card-batches?status=pending&q=${encodeURIComponent(name)}`, { headers: approver.auth });
-  expect(list.status(), await list.text()).toBe(200);
-  const batches = (await list.json()).data as { id: string; name: string }[];
-  const batchId = batches.find((b) => b.name === name)!.id;
-  const approve = await request.post(`/api/v1/admin/card-batches/${batchId}/approve`, { headers: approver.auth, data: { reason: "e2e second administrator" } });
-  expect(approve.status(), await approve.text()).toBe(200);
-  await page.reload();
-  await expect(row).not.toContainText("Awaiting approval");
   await expect(row).toContainText("Active");
-  await expect(row.getByText("Another administrator must approve it.")).toHaveCount(0);
+  await expect(row).not.toContainText("Awaiting approval");
+  await expect(row.getByRole("button", { name: "Approve" })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("card-manager.png"), fullPage: true });
+
+  // An admin's batch still needs a second administrator: the approver makes
+  // the creator an admin, the creator's next batch waits, the creator cannot
+  // approve it, and the approver can.
+  const me = await request.get("/api/v1/profile", { headers: auth });
+  expect(me.status(), await me.text()).toBe(200);
+  const creatorId = (await me.json()).data.id as string;
+  const demote = await request.put(`/api/v1/admin/users/${creatorId}/roles`, { headers: approver.auth, data: { roles: ["admin"] } });
+  expect(demote.status(), await demote.text()).toBe(200);
+  const second = await request.post("/api/v1/admin/card-batches", { headers: auth, data: { name: `E2E pending ${Date.now()}`, plan_id: planId, count: 1 } });
+  expect(second.status(), await second.text()).toBe(201);
+  const pending = (await second.json()).data.batch as { id: string; status: string; self_approved: boolean };
+  expect(pending.status).toBe("pending");
+  expect(pending.self_approved).toBe(false);
+  const own = await request.post(`/api/v1/admin/card-batches/${pending.id}/approve`, { headers: auth, data: { reason: "e2e own batch" } });
+  expect(own.status(), await own.text()).toBe(403);
+  const approve = await request.post(`/api/v1/admin/card-batches/${pending.id}/approve`, { headers: approver.auth, data: { reason: "e2e second administrator" } });
+  expect(approve.status(), await approve.text()).toBe(200);
+  const tidy = await request.post(`/api/v1/admin/card-batches/${pending.id}/remove`, { headers: auth, data: { reason: "e2e cleanup" } });
+  expect(tidy.status(), await tidy.text()).toBe(200);
 
   // A lost file: the batch gives its unused cards again, the same numbers.
   await row.getByText(name).click();
@@ -158,8 +171,30 @@ test("staff generate, approve, export, export again, suspend and remove a batch 
   await dialog.getByRole("searchbox").fill("#7");
   await expect(dialog.getByRole("row").filter({ hasText: /#\d{5}/ })).toHaveCount(1);
   await expect(dialog.getByRole("row").filter({ hasText: "#00007" })).toHaveCount(1);
-  await expect(dialog.getByRole("row").filter({ hasText: numbers[6]!.slice(-4) })).toContainText("Not active");
+  const card7 = dialog.getByRole("row").filter({ hasText: "#00007" });
+  await expect(card7).toContainText(numbers[6]!.slice(-4));
+  await expect(card7).toContainText("Not active");
   await page.screenshot({ path: test.info().outputPath("batch-detail.png") });
+
+  // An admin shows the full number of one card, with a reason.
+  await card7.getByRole("button", { name: "Show number" }).click();
+  const reveal = page.getByRole("dialog", { name: "Show the number of card #00007" });
+  await reveal.getByLabel("Reason").fill("e2e customer lost the card");
+  await reveal.getByRole("button", { name: "Show number" }).click();
+  await expect(reveal).toContainText(numbers[6]!.replace(/(\d{4})(?=\d)/g, "$1 "));
+  await reveal.getByRole("button", { name: "Close" }).first().click();
+  await expect(reveal).toHaveCount(0);
+
+  // One card is suspended, with a reason, and no longer works.
+  await card7.getByRole("button", { name: "Suspend" }).click();
+  const confirm = page.getByRole("dialog", { name: "Suspend card #00007?" });
+  await confirm.getByLabel("Reason").fill("e2e card reported stolen");
+  await confirm.getByRole("button", { name: "Suspend card" }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(card7).toContainText("Suspended");
+  await expect(card7).toContainText("e2e card reported stolen");
+  const stolen = await request.post("/api/v1/cards/activate", { data: { code: numbers[6], device: { name: "e2e phone", platform: "android" } } });
+  expect(stolen.status(), await stolen.text()).toBe(422);
   await dialog.getByRole("button", { name: "Close" }).last().click();
 
   // Suspend, then remove, each confirmed with a reason.

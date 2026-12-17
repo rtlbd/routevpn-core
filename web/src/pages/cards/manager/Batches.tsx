@@ -62,7 +62,7 @@ export function Batches({ mode, reseller, onOpen }: { mode: Mode; reseller: stri
           { key: "exp", header: t("cards.status.expired"), numeric: true, cell: (b) => num(b.counts.expired) },
           { key: "st", header: t("cards.batchStatusLabel"), cell: (b) => <BatchBadge status={b.status} /> },
           { key: "at", header: t("cards.createdAt"), cell: (b) => date(b.created_at), desktopOnly: true },
-          ...(admin && can("cards:write") ? [{ key: "x", header: <span className="sr-only">{t("common.actions")}</span>, cell: (b: Batch) => <BatchActions batch={b} /> }] : []),
+          ...(admin && can("cards:write") ? [{ key: "x", header: <span className="sr-only">{t("common.actions")}</span>, cell: (b: Batch) => <BatchActions batch={b} />, desktopOnly: true }] : []),
         ]}
         empty={<Empty title={query || status ? t("cards.noMatch") : t("cards.noBatches")}>{!query && !status ? t("cards.noBatchesBody") : undefined}</Empty>}
         footer={<LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />}

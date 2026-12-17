@@ -2956,7 +2956,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerResetCard"];
@@ -2981,7 +2981,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerResetCardByID"];
@@ -3199,7 +3199,7 @@ export interface paths {
         put?: never;
         /**
          * Create a batch of scratch cards
-         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made. Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
          */
         post: operations["adminCreateCardBatch"];
         delete?: never;
@@ -3239,7 +3239,7 @@ export interface paths {
         put?: never;
         /**
          * Approve a staff card batch
-         * @description Permission: `cards:write`. Makes a pending staff batch's cards usable. A second administrator must approve it: `403` (`forbidden`) for the administrator who created it. `409` if it is approved already or removed. To reject a pending batch, remove it. Audited (`admin.card_batch_approved`).
+         * @description Permission: `cards:write`. Makes a pending staff batch's cards usable. A second administrator must approve it: `403` (`forbidden`) for the administrator who created it, unless they hold `cards:approve_own` (superadmin; the batch is then `self_approved`, ADR-0041). `409` if it is approved already or removed. To reject a pending batch, remove it. Audited (`admin.card_batch_approved`).
          */
         post: operations["adminApproveCardBatch"];
         delete?: never;
@@ -3370,7 +3370,7 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller.
          */
         post: operations["adminResetCard"];
@@ -3395,10 +3395,90 @@ export interface paths {
          *     the card account's devices are revoked (their peers are removed), its
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
-         *     `404`; a card an e-mail account redeemed as a renewal, or one whose subscription is not current (ended or suspended), is `409`. Rate
+         *     `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
          *     limit: 60 per hour per caller.
          */
         post: operations["adminResetCardByID"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/cards/{cardID}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show a card's full number
+         * @description Permission: `cards:reveal` (superadmin and admin; ADR-0041). The full
+         *     12-digit number of one card, whatever its state (active cards
+         *     included), for support. A reason is required. Every reveal is
+         *     audited (`admin.card_revealed`, with the reason, never the number)
+         *     and counted on the card (`revealed_at`, `revealed_by`,
+         *     `reveal_count`). Rate limit: 20 per hour per administrator (fails
+         *     closed). `409` for a card made before numbers were sealed
+         *     (`number_kept` false). The answer is sent with
+         *     `Cache-Control: no-store`, is never idempotent-cached, and must not
+         *     be kept by a client.
+         */
+        post: operations["adminRevealCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/cards/{cardID}/suspend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Suspend one card
+         * @description Permission: `cards:write` (ADR-0041). The card can be neither
+         *     activated, redeemed nor used to sign in, and cannot be reset. If it
+         *     was activated or redeemed and its subscription is active, the
+         *     subscription is suspended too and the account's VPN peers are
+         *     revoked (that also needs `subscriptions:write` and the right to
+         *     manage the account; the period keeps running). `409` if the card is
+         *     suspended already, or is an unused card of a removed batch. Audited
+         *     (`admin.card_suspended`).
+         */
+        post: operations["adminSuspendCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/cards/{cardID}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reactivate one card
+         * @description Permission: `cards:write` (ADR-0041). Lifts the card's suspension. If
+         *     suspending the card suspended its subscription and that subscription
+         *     is still suspended, it is reactivated as well (or ends, if its period
+         *     ran out meanwhile). `409` if the card is not suspended. Audited
+         *     (`admin.card_reactivated`).
+         */
+        post: operations["adminReactivateCard"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3871,7 +3951,7 @@ export interface components {
             expired: number;
             /** @description Not activated, batch waiting for approval. */
             pending: number;
-            /** @description Not activated, batch suspended. */
+            /** @description Suspended: the card itself (ADR-0041), or not activated and its batch suspended. */
             suspended: number;
         };
         CardBatch: {
@@ -3909,6 +3989,8 @@ export interface components {
              * @description The approving administrator; null for a reseller's batch (approved when made) and for batches made before approvals existed.
              */
             approved_by: string | null;
+            /** @description True when its creator approved it, as a holder of `cards:approve_own` (superadmin), when it was made (ADR-0041). */
+            self_approved: boolean;
             /** Format: date-time */
             suspended_at: string | null;
             suspend_reason: string | null;
@@ -3939,7 +4021,10 @@ export interface components {
             batch_name: string;
             /** Format: uuid */
             reseller_id: string | null;
-            /** @enum {string} */
+            /**
+             * @description `suspended`: the card itself is suspended (`suspended_at` set), or it was not activated and its batch is suspended.
+             * @enum {string}
+             */
             status: "not_active" | "active" | "expired" | "pending" | "suspended" | "removed";
             /** Format: date-time */
             activated_at: string | null;
@@ -3955,6 +4040,26 @@ export interface components {
             reset_count: number;
             /** @description Reset, waiting to be activated on a new device. */
             rebind_pending: boolean;
+            /**
+             * Format: date-time
+             * @description Set while this card itself is suspended (ADR-0041): it can be neither activated, redeemed nor used to sign in.
+             */
+            suspended_at: string | null;
+            suspend_reason: string | null;
+            /** @description The number is stored sealed and can be shown (`POST /admin/cards/{cardID}/reveal`); false for cards made before numbers were sealed. */
+            number_kept: boolean;
+            /**
+             * Format: date-time
+             * @description When an administrator last showed the full number. Null in a reseller's listing.
+             */
+            revealed_at: string | null;
+            /**
+             * Format: uuid
+             * @description Who last showed it. Null in a reseller's listing.
+             */
+            revealed_by: string | null;
+            /** @description How often the number was shown. 0 in a reseller's listing. */
+            reveal_count: number;
         };
         CardExport: {
             batch: components["schemas"]["CardBatch"];
@@ -4326,6 +4431,11 @@ export interface components {
         AdminUser: {
             /** Format: uuid */
             id: string;
+            /**
+             * @description `card` for an account created by activating a scratch card (ADR-0031): `email` is a placeholder in the reserved `.invalid` domain.
+             * @enum {string}
+             */
+            kind: "email" | "card";
             email: string;
             /** Format: date-time */
             email_verified_at: string | null;
@@ -4348,6 +4458,21 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            /** @description A card account's first card, the one that created it (ADR-0041): what support reads to tell card accounts apart. `null` for an e-mail account, and when the caller lacks `cards:read`. Never the number. */
+            card: null | {
+                /** Format: uuid */
+                id: string;
+                /** @description Printed on the card (#00042). */
+                serial: number;
+                /**
+                 * @description The last four digits.
+                 * @example 1234
+                 */
+                hint: string;
+                /** Format: uuid */
+                batch_id: string;
+                batch_name: string;
+            };
         };
         AdminUserEnvelope: {
             data: components["schemas"]["AdminUser"];
@@ -11274,6 +11399,128 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminRevealCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cardID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The number. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            card: components["schemas"]["Card"];
+                            /** @example 431448376033 */
+                            number: string;
+                        };
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminSuspendCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cardID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The card. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Card"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminReactivateCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cardID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The card. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Card"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

@@ -10,7 +10,7 @@ import (
 )
 
 // Permissions. The catalogue below is the source of truth; migrations 00004,
-// 00010, 00012, 00014, 00019, 00030 and 00037 seed the same rows
+// 00010, 00012, 00014, 00019, 00030, 00037 and 00042 seed the same rows
 // (TestCatalogueMatchesDatabase keeps them equal). New permissions are added
 // by a migration together with this list.
 const (
@@ -40,14 +40,16 @@ const (
 	PermPeersRead   authctx.Permission = "peers:read"
 	PermPeersRevoke authctx.Permission = "peers:revoke"
 
-	PermPaymentsRead   authctx.Permission = "payments:read"
-	PermPaymentsWrite  authctx.Permission = "payments:write"
-	PermPaymentsRefund authctx.Permission = "payments:refund"
-	PermCardsRead      authctx.Permission = "cards:read"
-	PermCardsWrite     authctx.Permission = "cards:write"
-	PermResellersRead  authctx.Permission = "resellers:read"
-	PermResellersWrite authctx.Permission = "resellers:write"
-	PermUsageRead      authctx.Permission = "usage:read"
+	PermPaymentsRead    authctx.Permission = "payments:read"
+	PermPaymentsWrite   authctx.Permission = "payments:write"
+	PermPaymentsRefund  authctx.Permission = "payments:refund"
+	PermCardsRead       authctx.Permission = "cards:read"
+	PermCardsWrite      authctx.Permission = "cards:write"
+	PermCardsReveal     authctx.Permission = "cards:reveal"
+	PermCardsApproveOwn authctx.Permission = "cards:approve_own"
+	PermResellersRead   authctx.Permission = "resellers:read"
+	PermResellersWrite  authctx.Permission = "resellers:write"
+	PermUsageRead       authctx.Permission = "usage:read"
 
 	PermAppRead  authctx.Permission = "app:read"
 	PermAppWrite authctx.Permission = "app:write"
@@ -87,6 +89,8 @@ var catalogue = []Definition{
 	{PermPaymentsRefund, "Refund payments"},
 	{PermCardsRead, "View scratch card batches, cards and their statistics"},
 	{PermCardsWrite, "Create, approve, suspend, reactivate and remove card batches, and reset cards"},
+	{PermCardsReveal, "Show the full number of any card, one at a time with a reason"},
+	{PermCardsApproveOwn, "Make staff card batches that are approved when they are made"},
 	{PermResellersRead, "View resellers, their wallets, plans and customers"},
 	{PermResellersWrite, "Create, suspend and edit resellers, credit or adjust their wallets and set their plans"},
 	{PermUsageRead, "View users' traffic usage"},
