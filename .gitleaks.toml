@@ -83,3 +83,42 @@ targetRules = ["github-pat"]
 condition = "AND"
 paths = ['''^tests/deploy/make-up-test\.sh$''']
 regexes = ['''^ghp_TESTONLYnotarealtoken0123456789abcde$''']
+
+# False positive: the made-up age identity the API reference shows for a
+# restore (ADR-0042): `AGE-SECRET-KEY-1` followed by "EXAMPLE" repeated and
+# "EX", 74 characters like a real identity but not bech32 (no checksum, and
+# "E", "X", "A", "M", "P", "L" repeated), so no age tool accepts it. Allowlisted
+# only for exactly this value AND only in the generator, the spec and its
+# copy, and the generated reference.
+[[allowlists]]
+description = "made-up age identity in the generated API reference"
+targetRules = ["age-secret-key"]
+condition = "AND"
+paths = [
+  '''^docs/api/reference/[a-z-]+\.md$''',
+  '''^internal/app/api/apidoc/example\.go$''',
+  '''^(api/openapi|docs/api)/openapi\.yaml$''',
+]
+regexes = ['''^AGE-SECRET-KEY-1(EXAMPLE){8}EX$''']
+
+# False positive: the backup tests' stand-in age identity, `AGE-SECRET-KEY-1`
+# and 58 "Q"s: the shape the API checks, with no valid bech32 checksum, so it
+# opens nothing. The tests check that it is sealed, wiped and never returned.
+# Allowlisted only for exactly this value AND only in that test file.
+[[allowlists]]
+description = "stand-in age identity in the backup service tests"
+targetRules = ["age-secret-key"]
+condition = "AND"
+paths = ['''^internal/backups/manage_db_test\.go$''']
+regexes = ['''^AGE-SECRET-KEY-1Q{58}$''']
+
+# False positive: the stand-in secret key of a backup destination in the
+# HTTP test (`garage-secret-key-0123`), sent to a test database only; the
+# test checks that the API never returns it. Allowlisted only for exactly this
+# value AND only in that test file.
+[[allowlists]]
+description = "stand-in destination secret key in the backups HTTP test"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^internal/app/api/backups_integration_test\.go$''']
+regexes = ['''^garage-secret-key-0123$''']
