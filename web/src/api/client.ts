@@ -67,6 +67,9 @@ async function doRefresh(): Promise<boolean> {
       body: "{}",
       credentials: "same-origin",
     });
+    // The API is away (a restore stops it, ADR-0042; a deploy restarts it):
+    // like a network failure, not a refused refresh.
+    if (res.status >= 500) return accessToken !== null;
     if (!res.ok) {
       session.clear();
       return false;
@@ -101,6 +104,22 @@ export function refreshAccess(): Promise<boolean> {
 }
 
 const isAuthPath = (url: string) => new URL(url, location.origin).pathname.startsWith("/api/v1/auth/");
+
+/**
+ * Whether a 401 means the access token is no longer good. A wrong password or
+ * authenticator code in a step-up (2FA settings, a restore) is a 401 too, with
+ * its own code: refreshing and sending it again would only repeat the
+ * failure (and count against the attempts).
+ */
+async function sessionExpired(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.clone().json();
+    const err = typeof body === "object" && body !== null ? (body as { error?: { code?: unknown } }).error : undefined;
+    return err?.code === undefined || err.code === "unauthenticated";
+  } catch {
+    return true;
+  }
+}
 const retries = new WeakMap<Request, Request>();
 
 const auth: Middleware = {
@@ -116,7 +135,7 @@ const auth: Middleware = {
     return request;
   },
   async onResponse({ request, response }) {
-    if (response.status !== 401 || isAuthPath(request.url)) return response;
+    if (response.status !== 401 || isAuthPath(request.url) || !(await sessionExpired(response))) return response;
     const retry = retries.get(request);
     if (!retry || !(await refreshAccess())) {
       if (!accessToken) listeners.forEach((fn) => fn());
@@ -146,5 +165,20 @@ export async function unwrap<T>(p: Promise<Result<T>>): Promise<T> {
   return r.data as T;
 }
 
+/**
+ * A random (version 4) UUID. crypto.randomUUID exists only in a secure
+ * context (HTTPS or localhost): a dashboard opened over plain HTTP by
+ * another name would fail every POST before sending it. getRandomValues
+ * exists everywhere.
+ */
+export function randomUUID(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16));
+  b[6] = ((b[6] ?? 0) & 0x0f) | 0x40;
+  b[8] = ((b[8] ?? 0) & 0x3f) | 0x80;
+  const h = Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
 /** Fresh Idempotency-Key header for a retry-safe POST. */
-export const idem = () => ({ "Idempotency-Key": crypto.randomUUID() });
+export const idem = () => ({ "Idempotency-Key": randomUUID() });

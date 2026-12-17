@@ -62,6 +62,7 @@ var adminPages = []struct {
 	{"admin-cards.md", "Admin: scratch cards", "Card batches (creation, two-person approval, export, PDF), single cards and card statistics.", []string{"card-batches", "cards", "card-stats"}},
 	{"admin-resellers.md", "Admin: resellers", "Reseller accounts, their wallets, prices and customers.", []string{"resellers"}},
 	{"admin-app.md", "Admin: mobile app", "The links and texts the mobile apps show (ADR-0038).", []string{"app-info"}},
+	{"admin-backups.md", "Admin: backups and restores", "Backups, off-host destinations, the backup runner, the schedule and restores (ADR-0042).", []string{"backups"}},
 }
 
 // tagPages are the pages for the non-admin tags, in reading order.

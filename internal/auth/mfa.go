@@ -255,6 +255,46 @@ func (s *Service) RegenerateRecoveryCodes(ctx context.Context, p *authctx.Princi
 	return codes, nil
 }
 
+// ConfirmStaffAction re-checks the caller's password and a current
+// authenticator code before an action that is hard to undo, such as a
+// database restore (ADR-0042). Only an authenticator code counts, not a
+// recovery code, and its time step is consumed, so the same code cannot
+// confirm a second action. Two-factor must be enabled (ErrMFANotEnabled).
+func (s *Service) ConfirmStaffAction(ctx context.Context, p *authctx.Principal, password, code string) error {
+	if err := s.hit(ctx, ruleMFAManageUser, "user:"+p.UserID.String()); err != nil {
+		return err
+	}
+	if err := s.checkPassword(ctx, p, password); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// The users row first (the lock order of claim.go).
+		if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		if err := s.requireLiveSession(ctx, tx, p); err != nil {
+			return err
+		}
+		t, err := s.repo.lockTOTP(ctx, tx, p.UserID)
+		if err != nil {
+			return err
+		}
+		if t == nil || !t.Enabled {
+			return ErrMFANotEnabled
+		}
+		secret, err := s.box.Open(p.UserID, t.Sealed)
+		if err != nil {
+			return err
+		}
+		step, ok := ValidateTOTP(secret, code, s.now(), t.LastUsedStep)
+		clear(secret)
+		if !ok {
+			return ErrInvalidMFACode
+		}
+		return s.repo.useTOTPStep(ctx, tx, p.UserID, step, false)
+	})
+}
+
 // checkPassword re-verifies the caller's password for a sensitive action.
 func (s *Service) checkPassword(ctx context.Context, p *authctx.Principal, password string) error {
 	_, err := s.verifyPassword(ctx, p, password)

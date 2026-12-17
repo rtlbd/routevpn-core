@@ -42,6 +42,12 @@
 # keeps two copies from running together), OFFSITE_STAGE_DIR (default
 # /var/tmp: encrypted WAL before upload), COMPOSE_PROJECT_NAME,
 # COMPOSE_FILES, POSTGRES_SERVICE.
+#
+# A destination managed from the dashboard (ADR-0042) is copied to by the
+# backup runner (scripts/backup-runner.sh), which sets OFFSITE_DESTINATION_ID
+# to its ID and OFFSITE_STATE_DIR to a directory of its own: the runs are
+# then recorded with backup_runs.destination_id and labels ending in the ID,
+# so each destination has its own rows and its own WAL bookkeeping.
 set -euo pipefail
 
 # -P: the real path, also when started through /opt/routevpn/current, so that
@@ -59,6 +65,11 @@ dc() { docker compose ${COMPOSE_FILES:-} "$@"; }
 # shellcheck source=scripts/lib/offsite.sh
 . scripts/lib/offsite.sh
 offsite_init
+destination=${OFFSITE_DESTINATION_ID:-}
+if [ -n "$destination" ]; then
+  [[ $destination =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    offsite_fail "OFFSITE_DESTINATION_ID must be a destination ID (a lower-case UUID)"
+fi
 [ -n "${BACKUP_AGE_RECIPIENT:-}" ] || offsite_fail "BACKUP_AGE_RECIPIENT is required: nothing leaves the host unencrypted"
 export BACKUP_AGE_RECIPIENT
 logical_dir=${OFFSITE_LOGICAL_DIR:-/var/backups/routevpn}
@@ -163,8 +174,19 @@ copy_wal() {
 }
 
 # --- Base backups --------------------------------------------------------------
+# base_landed ARCHIVE BYTES: the bucket lists pitr/base/ARCHIVE with BYTES
+# bytes, within about half a minute.
+base_landed() {
+  local try
+  for try in 1 2 3 4 5 6; do
+    sleep 5
+    grep -qxF -- "$2 $1" < <(rc lsf --files-only --format sp --separator ' ' "$offsite_dest/pitr/base/" 2>/dev/null) && return 0
+    [ "$try" -lt 6 ] || return 1
+  done
+}
+
 copy_base() {
-  local complete listing remote id meta sum archive n
+  local complete listing remote id meta sum size archive n sum_pid size_pid status
   need_pg base
   # shellcheck disable=SC2016 # expanded in the container
   complete=$(pg 'cd /archive/base && for j in *.json; do b=${j%.json}; [ -d "$b" ] && echo "$b"; done; true' |
@@ -186,18 +208,33 @@ copy_base() {
     [ "$n" -eq 1 ] || echo "$offsite_name: base: $id: an earlier copy was interrupted; this one is $archive"
     # shellcheck disable=SC2016 # expanded in the container
     meta=$(pg 'cat "/archive/base/$1.json"' "$id")
-    rm -f "$stage/sum.fifo"
-    mkfifo "$stage/sum.fifo"
+    rm -f "$stage/sum.fifo" "$stage/size.fifo"
+    mkfifo "$stage/sum.fifo" "$stage/size.fifo"
     sha256sum < "$stage/sum.fifo" | cut -c1-64 > "$stage/sum" &
+    sum_pid=$!
+    wc -c < "$stage/size.fifo" | tr -d ' ' > "$stage/size" &
+    size_pid=$!
     # The base backup may be removed by pitr-prune.sh while it is read; the
     # systemd units share one lock, and a failed run is retried the next day.
     # shellcheck disable=SC2016 # expanded in the container
     pg 'cd /archive/base && exec tar -cf - "$1" "$1.json"' "$id" |
-      age -r "$BACKUP_AGE_RECIPIENT" | tee "$stage/sum.fifo" |
-      rc rcat "$offsite_dest/pitr/base/$archive"
-    wait $!
-    sum=$(cat "$stage/sum")
+      age -r "$BACKUP_AGE_RECIPIENT" | tee "$stage/sum.fifo" "$stage/size.fifo" |
+      rc rcat "$offsite_dest/pitr/base/$archive" && status=(0 0 0 0) || status=("${PIPESTATUS[@]}")
+    wait "$sum_pid" "$size_pid"
+    sum=$(cat "$stage/sum") size=$(cat "$stage/size")
     [ ${#sum} -eq 64 ] || offsite_fail "base $id: no checksum"
+    [[ $size =~ ^[0-9]+$ ]] || offsite_fail "base $id: no size"
+    if [ "${status[*]}" != "0 0 0 0" ]; then
+      # Reading, encrypting or counting failed: the stream may be cut short.
+      [ "${status[*]:0:3}" = "0 0 0" ] || offsite_fail "base $id: reading or encrypting failed (exit ${status[*]})"
+      # Only rclone failed. After a streamed upload it asks for the object
+      # (HEAD) to learn its size, and Garage can answer 403 or 404 for a
+      # moment after the upload completes. The upload is whole if the bucket
+      # lists the object with every byte that was sent.
+      base_landed "$archive" "$size" ||
+        offsite_fail "base $id: the upload failed (rclone exit ${status[3]})"
+      echo "$offsite_name: base: $archive: rclone could not read it back at once; the bucket lists all $size bytes"
+    fi
     # The metadata is written last: it marks the copy complete. From a file,
     # not from a stream: rclone uploads a file whole or not at all, so an
     # interrupted run cannot leave empty metadata that would pass for a
@@ -295,13 +332,26 @@ record() {
   started_iso=$(date -u -d "@$started" +%Y-%m-%dT%H:%M:%SZ)
   catalog=$(POSTGRES_SERVICE='' pg_primary 2>/dev/null) || catalog=$pgsvc
   # shellcheck disable=SC2016 # expanded in the container
+  # A dashboard destination: its own label, and the destination's ID
+  # (00043; a destination deleted meanwhile records none).
+  if [ -n "$destination" ]; then label="$label-$destination"; fi
   if ! dc exec -T "$catalog" sh -c 'psql -X -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-    -v kind="$1" -v label="$2" -v started="$3" -v bytes="$4"' -- "$kind" "$label" "$started_iso" "$(bytes_total)" <<'SQL'
-SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog \gset
+    -v kind="$1" -v label="$2" -v started="$3" -v bytes="$4" -v destination="$5"' -- \
+    "$kind" "$label" "$started_iso" "$(bytes_total)" "$destination" <<'SQL'
+SELECT to_regclass('public.backup_runs') IS NOT NULL AS has_catalog,
+       EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_name = 'backup_runs' AND column_name = 'destination_id') AS has_destination \gset
 \if :has_catalog
+\if :has_destination
+INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes, destination_id)
+SELECT :'kind', :'label', :'started'::timestamptz, now(), :'bytes'::bigint,
+       (SELECT id FROM backup_destinations WHERE id::text = nullif(:'destination', ''))
+ON CONFLICT (label) DO UPDATE SET finished_at = EXCLUDED.finished_at, bytes = backup_runs.bytes + EXCLUDED.bytes;
+\else
 INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes)
 VALUES (:'kind', :'label', :'started'::timestamptz, now(), :'bytes'::bigint)
 ON CONFLICT (label) DO UPDATE SET finished_at = EXCLUDED.finished_at, bytes = backup_runs.bytes + EXCLUDED.bytes;
+\endif
 \endif
 SQL
   then

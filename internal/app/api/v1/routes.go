@@ -11,6 +11,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/appinfo"
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/backups"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/engines"
@@ -42,7 +43,9 @@ type Deps struct {
 	Nodes         *nodes.Service
 	VPN           *vpn.Service
 	// Engines serves the Core-managed engine settings (ADR-0035).
-	Engines  *engines.Service
+	Engines *engines.Service
+	// Backups manages backups, destinations and restores (ADR-0042).
+	Backups  *backups.Manager
 	Payments *payments.Service
 	Cards    *cards.Service
 	Reseller *reseller.Service
@@ -218,6 +221,19 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		// The links and texts the mobile apps show (ADR-0038).
 		{http.MethodGet, "/app-info", admin.PermAppRead, h.adminGetAppInfo},
 		{http.MethodPut, "/app-info", admin.PermAppWrite, h.adminSaveAppInfo},
+
+		// Backups and restores (ADR-0042). Cancelling needs backups:manage
+		// or, for a restore, backups:restore; the service checks which.
+		{http.MethodGet, "/backups", admin.PermBackupsRead, h.adminBackupOverview},
+		{http.MethodGet, "/backups/operations", admin.PermBackupsRead, h.adminListBackupOperations},
+		{http.MethodPost, "/backups/operations", admin.PermBackupsManage, h.adminStartBackupOperation},
+		{http.MethodGet, "/backups/operations/{operationID}", admin.PermBackupsRead, h.adminGetBackupOperation},
+		{http.MethodPost, "/backups/operations/{operationID}/cancel", admin.PermBackupsRead, h.adminCancelBackupOperation},
+		{http.MethodPost, "/backups/restores", admin.PermBackupsRestore, h.adminStartRestore},
+		{http.MethodPost, "/backups/destinations", admin.PermBackupsManage, h.adminCreateBackupDestination},
+		{http.MethodPut, "/backups/destinations/{destinationID}", admin.PermBackupsManage, h.adminUpdateBackupDestination},
+		{http.MethodDelete, "/backups/destinations/{destinationID}", admin.PermBackupsManage, h.adminDeleteBackupDestination},
+		{http.MethodPut, "/backups/settings", admin.PermBackupsManage, h.adminSaveBackupSettings},
 	}
 }
 
@@ -241,12 +257,15 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/resellers":                             true,
 	"POST /api/v1/admin/resellers/{resellerID}/credit":         true,
 	"POST /api/v1/admin/resellers/{resellerID}/adjust":         true,
+	"POST /api/v1/admin/backups/operations":                    true,
+	"POST /api/v1/admin/backups/destinations":                  true,
 	// Not POST .../enrolment-token, POST /admin/nodes/setup, POST
 	// .../setup-command, POST /admin/card-batches, POST
 	// /reseller/card-batches, POST .../card-batches/{batchID}/export, POST
 	// /admin/cards/{cardID}/reveal or POST /cards/activate: their responses hold
 	// secrets (an enrolment token, card numbers, session tokens) that must
-	// never be stored.
+	// never be stored. Not POST /admin/backups/restores: it is confirmed
+	// with a one-time authenticator code, so a retry needs a new code anyway.
 }
 
 // IdempotentRoutes lists the endpoints that honour Idempotency-Key (for

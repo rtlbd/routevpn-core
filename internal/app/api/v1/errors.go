@@ -13,6 +13,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/appinfo"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/backups"
 	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
@@ -172,6 +173,24 @@ func apiError(err error) error {
 		return conflict("the VPN settings were changed meanwhile; reload them and try again")
 	case errors.Is(err, engines.ErrStaleImpact):
 		return conflict("the number of affected connections changed; preview the settings again and confirm the new number")
+	case errors.Is(err, backups.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, backups.ErrNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, backups.ErrRunnerOffline):
+		return conflict("the backup runner on the database host is not running; start routevpn-backup-runner.service")
+	case errors.Is(err, backups.ErrStale):
+		return conflict("changed meanwhile; reload and try again")
+	case errors.Is(err, backups.ErrNameTaken):
+		return conflict("a destination with this name already exists")
+	case errors.Is(err, backups.ErrTooManyDestinations):
+		return conflict("at most 8 destinations can be configured")
+	case errors.Is(err, backups.ErrRestorePending):
+		return conflict("a restore is already waiting or running")
+	case errors.Is(err, backups.ErrNotCancellable):
+		return conflict("only a queued operation can be cancelled")
+	case errors.Is(err, backups.ErrDatabaseMismatch):
+		return httpx.ErrValidation(httpx.FieldError{Field: "confirm_database", Reason: "must be the name of the database"})
 	case errors.Is(err, appinfo.ErrForbidden):
 		return httpx.ErrForbidden()
 	case errors.Is(err, appinfo.ErrStale):

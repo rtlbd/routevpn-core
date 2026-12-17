@@ -21,6 +21,7 @@ import (
 	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/appinfo"
 	"github.com/rtlbd/routevpn-core/internal/auth"
+	"github.com/rtlbd/routevpn-core/internal/backups"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/engines"
@@ -251,9 +252,14 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
+	backupBox, err := backups.NewSecretBox(cfg.Auth.TOTPEncryptionKey)
+	if err != nil {
+		return v1.Deps{}, err
+	}
 	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Engines:  engines.NewService(pool, log),
+		Backups:  backups.NewManager(pool, backupBox, authSvc, log),
 		AppInfo:  appinfo.NewService(pool, log),
 		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idempotency.NewStore(pool),

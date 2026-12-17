@@ -24,6 +24,8 @@ key policy requires it.
 | `device_keys.private_key_sealed` | Private key of a Core-generated device key (ADR-0034), so its configuration can be shown again | AES-256-GCM under HKDF-SHA-256(key, `routevpn device private keys v1`) (`internal/devices.KeySealer`) | the key row's ID |
 | `vpn_managed_engines.private_key_sealed` | Server private key of a Core-managed VPN engine (ADR-0035), so a reinstalled node gets it back | AES-256-GCM under HKDF-SHA-256(key, `routevpn engine private keys v1`) (`internal/engines.SealerFor`) | the engine row's ID |
 | `vpn_probe_peers.private_key_sealed` | Private key of the connection probe's permanent peer on a node (ADR-0039), so the probe can open a tunnel with it | AES-256-GCM under HKDF-SHA-256(key, `routevpn probe peer private keys v1`) (`internal/devices.NewProbeKeySealer`) | the probe peer row's ID |
+| `backup_destinations.secret_sealed` | Secret access key of an off-host backup destination (ADR-0042) | AES-256-GCM under HKDF-SHA-256(key, `routevpn backup secrets v1`) (`internal/backups.SecretBox`) | the table and the row's ID |
+| `backup_operations.secret_sealed` | A queued or running restore's age identity (ADR-0042); wiped when the backup runner takes it | as above | the table and the row's ID |
 
 The worker also derives its engine-key **export** key pair from the key
 (HKDF-SHA-256, `routevpn engine key export v1`). Nothing stored depends on
@@ -60,7 +62,8 @@ and do not block the rotation.
    (`application_name = routevpn-api` or `routevpn-worker`) is open, then,
    in **one transaction**:
    - takes `EXCLUSIVE` locks on `user_totp`, `cards`, `device_keys`,
-     `vpn_managed_engines` and `vpn_probe_peers`, in that order (waiting at most 10 s): nothing
+     `vpn_managed_engines`, `vpn_probe_peers`, `backup_destinations` and
+     `backup_operations`, in that order (waiting at most 10 s): nothing
      else can write them, or lock rows in them, until the transaction ends;
      plain reads continue;
    - opens every value: each one opens under the configured key, already
@@ -163,6 +166,7 @@ readable by the container user (uid 65532), like the existing secret.
      device_keys.private_key_sealed     2 rows: 2 under the configured key, 0 already under the new key, 0 unreadable
      vpn_managed_engines.private_key_sealed 1 rows: 1 under the configured key, 0 already under the new key, 0 unreadable
      vpn_probe_peers.private_key_sealed 1 rows: 1 under the configured key, 0 already under the new key, 0 unreadable
+     backup_destinations, backup_operations secret_sealed 2 values: 2 under the configured key, 0 already under the new key, 0 unreadable
    ```
 
    - `unreadable` above 0: the configured key is not the key the data was
@@ -178,6 +182,10 @@ readable by the container user (uid 65532), like the existing secret.
 4. **Stop the API and the worker** (all replicas): `$COMPOSE stop api worker`.
    Until step 7 Nginx answers API requests with `503 service_unavailable`
    (`Retry-After: 5`), and no background job runs.
+   On the database host also stop the dashboard's backup runner, which
+   opens sealed values with the key file:
+   `sudo systemctl stop routevpn-backup-runner.timer routevpn-backup-runner.service`
+   (start the timer again after step 7; it starts the service).
 
 5. **Rotate**: the same command as step 3 without `--dry-run` (plus
    `--abandon-unsealed-cards` if you decided so). It exits 0 and prints
@@ -232,7 +240,7 @@ Running the command again is safe:
 | What happened | What to do |
 |---|---|
 | The command failed or was interrupted | Nothing was written (one transaction). Fix the cause (start with `--dry-run`) or start the API and the worker with the old key. |
-| `could not lock user_totp, cards, device_keys, vpn_managed_engines and vpn_probe_peers within 10s` or `database sessions of routevpn-api` / `routevpn-worker` `are open` | An API or worker instance (or a stuck session) is still connected. Stop it, check `SELECT pid, application_name, state FROM pg_stat_activity`, and retry. |
+| `could not lock user_totp, cards, device_keys, vpn_managed_engines, vpn_probe_peers, backup_destinations and backup_operations within 10s` or `database sessions of routevpn-api` / `routevpn-worker` `are open` | An API or worker instance (or a stuck session) is still connected. Stop it, check `SELECT pid, application_name, state FROM pg_stat_activity`, and retry. |
 | The API was started with the new key but the rotation never committed | Second-factor sign-in fails with an internal error (the API logs `TOTP secret cannot be decrypted`) and card numbers are unknown. Put the old key back, restart the API, and rotate. Nothing was lost. |
 | The rotation committed but the API was started with the old key | The same symptoms. Install the new key and restart the API. |
 | The new key was lost after the rotation committed | The TOTP secrets and card numbers cannot be recovered. Restore the backup from step 1 (it is under the old key), or start with a fresh key and let users fall back to recovery codes and re-enrol; card holders need replacement cards. |

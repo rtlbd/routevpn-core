@@ -321,6 +321,34 @@ groups:
         annotations:
           summary: "No backups copied off the host in over 26 hours"
 
+      - alert: RouteVPNBackupRunnerDown
+        # The dashboard's backup runner (ADR-0042) reports every 15 seconds.
+        # While it is down, the backups, copies and restores asked for in the
+        # dashboard wait, and the dashboard's destinations receive no WAL.
+        # Quiet on a host that never ran it.
+        expr: max(routevpn_backup_runner_heartbeat_timestamp_seconds) > 0 and on() (time() - max(routevpn_backup_runner_heartbeat_timestamp_seconds) > 600)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "The backup runner on the database host has not reported for over 10 minutes (systemctl status routevpn-backup-runner.service)"
+
+      - alert: RouteVPNBackupDestinationStale
+        # Per dashboard destination: one that fails cannot hide behind
+        # another that works (RouteVPNOffsiteBackupStale looks at the newest
+        # copy anywhere). A new destination counts from when it was added.
+        expr: (time() - routevpn_backup_destination_last_success_timestamp_seconds{kind="offsite"} > 26 * 3600) and on() max(routevpn_wal_archive_enabled) == 1
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "Nothing copied to the backup destination {{ $labels.destination }} in over 26 hours"
+
+      - alert: RouteVPNBackupDestinationWALStale
+        expr: (time() - routevpn_backup_destination_last_success_timestamp_seconds{kind="offsite_wal"} > 1800) and on() max(routevpn_wal_archive_enabled) == 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "No WAL copied to the backup destination {{ $labels.destination }} for over 30 minutes"
+
   - name: routevpn-alerting
     rules:
       # Always firing, on purpose. Alertmanager sends it to the heartbeat

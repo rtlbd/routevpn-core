@@ -252,6 +252,8 @@ func TestEveryTemplateRenders(t *testing.T) {
 		notifications.NewSignIn:               {"occurred_at": at, "ip": "203.0.113.9", "device": "Mozilla/5.0 (Android 16)"},
 		notifications.RefreshTokenReused:      {"occurred_at": at},
 		notifications.VPNConfigurationChanged: {"occurred_at": at},
+		notifications.DatabaseRestore: {"occurred_at": at, "outcome": "failed", "method": "pitr",
+			"requested_by": "admin@example.test", "operation_id": "0b5c"},
 	} {
 		m, err := s.Render(&notifications.Notification{Template: tmpl, Data: data})
 		if err != nil || m.Subject == "" || m.Text == "" {
@@ -283,8 +285,21 @@ func TestEveryTemplateRenders(t *testing.T) {
 			if !strings.Contains(m.Text, "https://app.example.test/app/devices") || !strings.Contains(m.Text, "1 December 2026") {
 				t.Fatalf("configuration changed: %q", m.Text)
 			}
+		case notifications.DatabaseRestore:
+			if !strings.Contains(m.Subject, "FAILED") || !strings.Contains(m.Text, "point-in-time") ||
+				!strings.Contains(m.Text, "https://app.example.test/admin/backups") {
+				t.Fatalf("restore failed: %+v", m)
+			}
 		default:
 			// The remaining templates are covered by the checks above.
+		}
+	}
+	for outcome, subject := range map[string]string{"requested": "requested", "succeeded": "restored"} {
+		m, err := s.Render(&notifications.Notification{Template: notifications.DatabaseRestore, Data: map[string]string{
+			"occurred_at": at, "outcome": outcome, "method": "logical", "requested_by": "admin@example.test", "operation_id": "0b5c"}})
+		if err != nil || !strings.Contains(m.Subject, subject) || !strings.Contains(m.Text, "logical backup") ||
+			!strings.Contains(m.Text, "admin@example.test") {
+			t.Fatalf("restore %s: %+v %v", outcome, m, err)
 		}
 	}
 	if _, err := s.Render(&notifications.Notification{Template: "nope"}); err == nil {

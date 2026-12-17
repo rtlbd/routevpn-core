@@ -189,7 +189,7 @@ units_installed() { # the units of deployments/systemd, byte for byte
     on_srv cmp -s "/src/$u" "$sysd/${u##*/}" || return 1
     n=$((n + 1))
   done
-  [ "$n" = 12 ]
+  [ "$n" = 14 ]
 }
 # shellcheck disable=SC2329 # used through check
 dropins_installed() { # each job runs in the running release, once there is one
@@ -200,7 +200,7 @@ dropins_installed() { # each job runs in the running release, once there is one
     on_srv grep -qx "ConditionPathExists=$base/current/compose.yaml" "$d" || return 1
     n=$((n + 1))
   done
-  [ "$n" = 6 ]
+  [ "$n" = 7 ]
 }
 compose_args="--env-file $etc/.env --env-file $base/state/images.env -f compose.yaml -f deployments/compose.production.yaml"
 check "/etc/routevpn is 0755 root:root" [ "$(mode "$etc")" = "755 root:root" ]
@@ -209,10 +209,10 @@ check "backup.env carries the deploy's Compose arguments" on_srv grep -qxF "COMP
 check "backup.env names the recipient" on_srv grep -qxF "BACKUP_AGE_RECIPIENT=\"$recipient\"" "$etc/backup.env"
 check "backup.env keeps the dumps for 14 days" on_srv grep -qx 'BACKUP_KEEP_DAYS=14' "$etc/backup.env"
 check "the dump directory is 0700 deploy:deploy" [ "$(mode "$backups")" = "700 deploy:deploy" ]
-check "the twelve backup units are installed as the release has them" units_installed
+check "the fourteen backup units are installed as the release has them" units_installed
 check "each job's drop-in points it at the running release" dropins_installed
 check "without systemd: nothing is scheduled, and the command that does it" grep -q \
-  'no backup is scheduled; on a host with systemd: systemctl daemon-reload && systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer$' "$work/bootstrap1.log"
+  'no backup is scheduled; on a host with systemd: systemctl daemon-reload && systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer routevpn-backup-runner.timer$' "$work/bootstrap1.log"
 check "the closing list: nothing leaves the host yet" grep -q 'NOTHING IS COPIED OFF THIS HOST YET' "$work/bootstrap1.log"
 check "the closing list: the copy of the secrets" grep -q 'sudo scripts/secrets-backup.sh --out ' "$work/bootstrap1.log"
 gw_crt=$etc/secrets/pki/nodegw/server.crt
@@ -261,8 +261,8 @@ EOF
 on_srv sh -c "rm -f $sysd/routevpn-*.timer && mv $etc/backup.env $work/backup.env.keep && touch $backups/routevpn-20200101T000000Z.dump.age"
 bootstrap >"$work/bootstrap3.log" 2>&1 || { cat "$work/bootstrap3.log"; exit 1; }
 on_srv rm -f "$backups/routevpn-20200101T000000Z.dump.age" "$work/backup.env.keep"
-check "first installation with systemd: it reloads the units and enables the four local timers" [ "$(on_srv cat "$work/systemctl.log")" = "daemon-reload
--q enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer" ]
+check "first installation with systemd: it reloads the units and enables the four local timers and the runner's" [ "$(on_srv cat "$work/systemctl.log")" = "daemon-reload
+-q enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer routevpn-pitr-prune.timer routevpn-backup.timer routevpn-backup-runner.timer" ]
 check "first installation with systemd: the closing list says the backups run by themselves" grep -q 'Backups run by themselves once the first deploy is done' "$work/bootstrap3.log"
 check "a new backup.env over older dumps: the closing list says they are removed after 14 days" grep -q 'DUMPS OLDER THAN 14 DAYS ARE REMOVED FROM NOW ON' "$work/bootstrap3.log"
 check "that bootstrap changed nothing either" [ "$sum_before" = "$(sums)" ]

@@ -696,6 +696,30 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     dump directory of a host made by `scripts/bootstrap-server.sh`) has
     been checked at the kernel level only, not through Docker on such a
     host.
+- **Backups from the dashboard** (ADR-0042,
+  [backup-restore.md](../operations/backup-restore.md#the-dashboard)):
+  - The runner applies the schedule only on a host with systemd
+    (`/etc/systemd/system` drop-ins); elsewhere it reports why it could not.
+    Its end-to-end test runs in CI with a stand-in for `systemctl` and an
+    S3-compatible test server, not against R2 or Garage, and the unit has
+    not run on a systemd host yet.
+  - While a restore runs the API is down: the dashboard says so and waits,
+    but shows no progress until the API is back. The e-mail sent when the
+    restore was requested can be lost if the restore replaces the database
+    before the worker sends it; the e-mail at the end is always sent.
+  - The age recipient is set only on the host (`BACKUP_AGE_RECIPIENT`); the
+    dashboard shows it but cannot change it.
+  - The WAL copies to dashboard destinations are not listed as operations;
+    they appear in `backup_runs` and in the metric
+    `routevpn_backup_destination_last_success_timestamp_seconds`.
+  - Every conflict (an operation already running, a restore already
+    queued, the runner offline) is a `409` with a generic code; the
+    dashboard shows the message.
+  - A base backup on the host does not say whether it is encrypted, and a
+    destination's listing shows names only, without sizes or dates.
+  - The runner trusts its own release: it runs the scripts of
+    `/opt/routevpn/current`, which the deploy user can write on a host CI
+    deploys to (threat model T51).
 - **Alerts notify, they do not page.** Alertmanager (in the
   `observability` profile) mails every alert to `ALERT_EMAIL_TO` and posts
   it to an optional webhook

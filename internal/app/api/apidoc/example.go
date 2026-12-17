@@ -279,6 +279,8 @@ func stringByName(name string) string {
 		"password":           "correct horse battery staple",
 		"new_password":       "correct horse battery staple",
 		"current_password":   "an older passphrase",
+		"secret_access_key":  "example-secret-key-0123456789",
+		"age_identity":       "AGE-SECRET-KEY-1EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEX",
 		"display_name":       "Rahim Uddin",
 		"locale":             "bn",
 		"timezone":           "Asia/Dhaka",

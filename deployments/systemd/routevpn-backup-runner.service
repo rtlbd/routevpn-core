@@ -1,0 +1,37 @@
+# RouteVPN backup runner: carries out the backups, restores, off-host copies
+# and schedule changes that administrators ask for in the dashboard
+# (ADR-0042, docs/operations/backup-restore.md#the-dashboard).
+# Runs from the RouteVPN checkout in /opt/routevpn. On a host that CI deploys
+# to, scripts/bootstrap-server.sh installs this unit with a drop-in that sets
+# WorkingDirectory=/opt/routevpn/current (the running release); the runner
+# restarts by itself in a new release. The settings come from
+# /etc/routevpn/backup.env (BACKUP_AGE_RECIPIENT, COMPOSE_FILES, ...); the
+# destinations and their keys are kept, sealed, in the database.
+# routevpn-backup-runner.timer starts it again when it is not running (after
+# the first deploy, for one).
+[Unit]
+Description=RouteVPN backup runner (dashboard backups and restores)
+Wants=docker.service
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/routevpn
+EnvironmentFile=-/etc/routevpn/backup.env
+ExecStart=scripts/backup-runner.sh
+Restart=always
+RestartSec=30
+# The keys of a running operation live in this tmpfs only, and go with it.
+RuntimeDirectory=routevpn-backup
+RuntimeDirectoryMode=0700
+StateDirectory=routevpn/backup-runner routevpn/offsite
+StateDirectoryMode=0700
+UMask=0077
+# On stop, only the runner gets SIGTERM: it ends the operation that is
+# running (a restore must not be cut short) and then leaves.
+KillMode=mixed
+TimeoutStopSec=6h
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

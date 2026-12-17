@@ -52,6 +52,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [vpn-provisioning.md](modules/vpn-provisioning.md) | **Implemented** (Phase 5) |
 | [engine-settings.md](modules/engine-settings.md) | **Implemented** (ADR-0035; the Agent side in `routevpn-agent`, not yet released; run with the Core in the Agent's end-to-end test) |
 | [app-info.md](modules/app-info.md) | **Implemented** (ADR-0038: the links and texts the mobile apps show; API and dashboard page `/admin/app-info`) |
+| [backups.md](modules/backups.md) | **Implemented** (ADR-0042: backups, off-host destinations and restores from `/admin/backups`, carried out by the backup runner on the database host) |
 | [sessions.md](modules/sessions.md) | **Implemented** (Phase 5) |
 | [usage.md](modules/usage.md) | **Implemented** (Phase 6) |
 | [billing.md](modules/billing.md) | **Implemented** (Phase 6) |

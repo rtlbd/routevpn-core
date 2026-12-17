@@ -214,6 +214,8 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 			Text: fmt.Sprintf("On %s we changed the connection settings of our VPN servers. The configuration in your VPN app "+
 				"stops working within a few minutes.\n\nSign in at %s/app/devices, open each of your devices and import its "+
 				"configuration again (scan the new QR code or download the file).\n", when(d["occurred_at"]), s.linkBase) + signature}, nil
+	case DatabaseRestore:
+		return restoreMessage(d, s.linkBase), nil
 	}
 	return mail.Message{}, fmt.Errorf("%w: unknown template %q", ErrInvalid, n.Template)
 }
@@ -225,4 +227,28 @@ func (s *Sender) Handle(ctx context.Context, job *queue.Job) error {
 		return fmt.Errorf("notifications: no handler for %q", job.Kind)
 	}
 	return s.handle(ctx, job)
+}
+
+// restoreMessage is the notice of a database restore (ADR-0042).
+func restoreMessage(d map[string]string, linkBase string) mail.Message {
+	method := "a logical backup"
+	if d["method"] == "pitr" {
+		method = "the point-in-time archive"
+	}
+	link := linkBase + "/admin/backups"
+	switch d["outcome"] {
+	case "succeeded":
+		return mail.Message{Subject: "RouteVPN database restored",
+			Text: fmt.Sprintf("The RouteVPN database was restored from %s on %s (operation %s, requested by %s).\n\n"+
+				"Everything written after the backup's point in time is gone. Reconcile the nodes and check the "+
+				"audit log: %s\n", method, when(d["occurred_at"]), d["operation_id"], d["requested_by"], link) + signature}
+	case "failed":
+		return mail.Message{Subject: "RouteVPN database restore FAILED",
+			Text: fmt.Sprintf("A restore of the RouteVPN database from %s failed on %s (operation %s, requested by %s).\n\n"+
+				"See the operation's log: %s\n", method, when(d["occurred_at"]), d["operation_id"], d["requested_by"], link) + signature}
+	}
+	return mail.Message{Subject: "RouteVPN database restore requested",
+		Text: fmt.Sprintf("%s asked on %s to restore the RouteVPN database from %s (operation %s).\n\n"+
+			"The service stops while the backup is restored. If you did not expect this, sign in and check: %s\n",
+			d["requested_by"], when(d["occurred_at"]), method, d["operation_id"], link) + signature}
 }

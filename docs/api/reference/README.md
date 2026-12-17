@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (183)
+## All endpoints (193)
 
 ### [Operations](operations.md)
 
@@ -340,6 +340,21 @@ item.
 |---|---|---|---|
 | `GET` | `/api/v1/admin/app-info` | [The links and texts the mobile apps show](admin-app.md#the-links-and-texts-the-mobile-apps-show) | `app:read` |
 | `PUT` | `/api/v1/admin/app-info` | [Change the links and texts the mobile apps show](admin-app.md#change-the-links-and-texts-the-mobile-apps-show) | `app:write` |
+
+### [Admin: backups and restores](admin-backups.md)
+
+| Method | Path | Summary | Access |
+|---|---|---|---|
+| `GET` | `/api/v1/admin/backups` | [Backups, off-host destinations, the backup runner and recent operations](admin-backups.md#backups-off-host-destinations-the-backup-runner-and-recent-operations) | `backups:read` |
+| `GET` | `/api/v1/admin/backups/operations` | [Backup and restore operations](admin-backups.md#backup-and-restore-operations) | `backups:read` |
+| `POST` | `/api/v1/admin/backups/operations` | [Start a backup, an off-host copy, or a test or listing of a destination](admin-backups.md#start-a-backup-an-off-host-copy-or-a-test-or-listing-of-a-destination) | `backups:manage` |
+| `GET` | `/api/v1/admin/backups/operations/{operationID}` | [One backup or restore operation](admin-backups.md#one-backup-or-restore-operation) | `backups:read` |
+| `POST` | `/api/v1/admin/backups/operations/{operationID}/cancel` | [Cancel a queued operation](admin-backups.md#cancel-a-queued-operation) | `backups:read` |
+| `POST` | `/api/v1/admin/backups/restores` | [Restore the database from a backup](admin-backups.md#restore-the-database-from-a-backup) | `backups:restore` |
+| `POST` | `/api/v1/admin/backups/destinations` | [Add an off-host destination](admin-backups.md#add-an-off-host-destination) | `backups:manage` |
+| `PUT` | `/api/v1/admin/backups/destinations/{destinationID}` | [Change an off-host destination](admin-backups.md#change-an-off-host-destination) | `backups:manage` |
+| `DELETE` | `/api/v1/admin/backups/destinations/{destinationID}` | [Remove an off-host destination](admin-backups.md#remove-an-off-host-destination) | `backups:manage` |
+| `PUT` | `/api/v1/admin/backups/settings` | [Change the backup schedule and retention](admin-backups.md#change-the-backup-schedule-and-retention) | `backups:manage` |
 
 ## Errors
 

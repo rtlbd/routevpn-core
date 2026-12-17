@@ -53,6 +53,9 @@
 | `usage:read` | View users' traffic usage (Phase 6) |
 | `app:read` | View the links and texts the mobile apps show (ADR-0038, migration 00037) |
 | `app:write` | Change the links and texts the mobile apps show (ADR-0038, migration 00037). Not given to `support`: a link the apps open is a phishing risk if misused. |
+| `backups:read` | See the backups, the off-host destinations (never their secret keys), the backup runner and the backup operations (ADR-0042, migration 00043) |
+| `backups:manage` | Start backups and off-host copies, test and list destinations, add, change and delete destinations, and set the backup schedule (ADR-0042, migration 00043) |
+| `backups:restore` | Restore the database from a backup, with the password, a current authenticator code, a reason and the database's name; every superadmin is e-mailed (ADR-0042, migration 00043). Not given to `support`. |
 
 | System role | Permissions |
 |---|---|

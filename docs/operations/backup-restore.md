@@ -11,6 +11,119 @@ re-enrolling every node; losing the issuing key means a new intermediate
 deploys to, `scripts/secrets-backup.sh` makes that encrypted copy
 ([ci-deploy.md](ci-deploy.md#the-copy-of-the-secrets)).
 
+## The dashboard
+
+Administrators manage the backups at **Admin → Backups** (`/admin/backups`,
+[ADR-0042](../architecture/architecture-decisions/0042-backups-from-the-dashboard.md)).
+The page:
+
+- shows the backup runner, WAL archiving, the newest backup of each kind
+  (late ones marked), the dumps and base backups on the host and every
+  operation, with its log;
+- starts a logical dump, a full or incremental base backup, or a copy to
+  the destinations;
+- manages the **off-host destinations**: up to 8 S3-compatible buckets.
+  Cloudflare R2 (https), Garage (our RouteS3) and other S3 services are
+  supported. The secret key is entered once and never shown again. Each
+  destination can be tested (a small object under `connection-test/`) and
+  listed. Every enabled destination receives every copy;
+  An endpoint behind Cloudflare's proxy (RouteS3 at `s3.rtlbd.com` is one)
+  works: Cloudflare rewrites `Accept-Encoding` and compresses text
+  responses, so rclone leaves that header out of the signature and uploads
+  every object as `application/octet-stream` (`scripts/lib/offsite.sh`).
+  Each part of an upload is 16 MiB, below Cloudflare's 100 MB limit on a
+  request body, and an uploaded object is not read back with a HEAD (Garage
+  can refuse one sent the moment an upload completes; the base backups'
+  sha256 is checked when they are fetched);
+- sets the **schedule and retention**: the full-backup day, the times of
+  the base backup, pruning, the dump and the daily copy, the full chains
+  and days of dumps to keep, and the WAL copy interval;
+- **restores** the database (below).
+
+Permissions: `backups:read`, `backups:manage` and `backups:restore`. All
+three belong to superadmin and admin; give them to other roles with care.
+
+### The backup runner
+
+The API only queues. `scripts/backup-runner.sh`, the service
+`routevpn-backup-runner.service` on the database host, carries out one
+operation at a time with the scripts below. It runs as root, from the
+running release, with `/etc/routevpn/backup.env`. Its timer,
+`routevpn-backup-runner.timer`, starts it again whenever it is not
+running. `scripts/bootstrap-server.sh` installs and enables both.
+
+```bash
+systemctl status routevpn-backup-runner.service
+journalctl -u routevpn-backup-runner.service -n 50
+```
+
+It also:
+
+- **reports** a heartbeat every 15 s, with the dumps and base backups on
+  the host and the free space. The dashboard calls it offline after
+  2 minutes without one, and RouteVPNBackupRunnerDown fires after 10;
+- **applies the schedule** as drop-ins named `50-dashboard.conf` for the
+  backup timers and services in `/etc/systemd/system`, then
+  `systemctl daemon-reload` and restarts the timers that are running. The
+  dashboard shows the version it applied, or why it could not;
+- **copies WAL** to every enabled destination at the set interval, and
+  **queues the daily copy** at the set time.
+
+What the dashboard does not change:
+
+- the age recipient: `BACKUP_AGE_RECIPIENT` in `backup.env`, shown
+  read-only;
+- `/etc/routevpn/offsite.env` and its two timers, which keep copying to
+  their bucket as before.
+
+The destinations' secret keys and a restore's identity are sealed in the
+database under `AUTH_TOTP_ENCRYPTION_KEY`
+([key-rotation.md](key-rotation.md)). The runner takes them for one
+operation through `admin backup-runner secrets`, into its tmpfs
+(`/run/routevpn-backup`), and removes them when the operation ends.
+
+Settings in `backup.env` beyond those of the scripts (all optional):
+
+| Variable | Default |
+|---|---|
+| `BACKUP_DIR` | `/var/backups/routevpn` |
+| `BACKUP_RUNNER_POLL` | 5 (seconds between rounds) |
+| `BACKUP_RUNNER_TOTP_KEY_FILE` | the file of the compose secret `totp_encryption_key` |
+| `BACKUP_RUNNER_OFFSITE_STATE_DIR` | `/var/lib/routevpn/offsite` (each destination's WAL record in `dest-<id>`) |
+| `BACKUP_RUNNER_SCHEDULE=0` | do not touch the timers |
+
+### Restoring from the dashboard
+
+**Restore database…** opens three steps:
+
+1. **What:** a logical dump or a point in time (the newest, or a time),
+   from this host or from a destination.
+2. **The key:** paste the age identity (`AGE-SECRET-KEY-1…`, or
+   `AGE-SECRET-KEY-PQ-1…` for the post-quantum key that age 1.4 and later
+   make by default) when the backup is encrypted. A dump from a destination
+   always is. A post-quantum key needs age 1.4 or later on the host.
+3. **Confirm:** a reason, the database's name, your password and a fresh
+   authenticator code. A recovery code is not accepted.
+
+The runner then:
+
+1. takes a logical dump of the current database (a failure stops the
+   restore);
+2. fetches the backup from the destination, if that is where it is;
+3. runs `restore.sh` or `pitr-restore.sh` with `RESTORE_KEEP_EDGE=1`:
+   nginx keeps serving while api, worker and nodegw are stopped;
+4. records the restore in the restored database.
+
+While the API is away, the dashboard says that a restore is running and
+waits. The replaced database is kept as `routevpn_pre_restore_<UTC>`
+(see [below](#restore-scriptsrestoresh)). Every active superadmin and the
+requester get an e-mail when a restore is requested and when it ends. The
+audit log records `backups.restore_requested` and
+`backups.restore_finished`.
+
+After a restore, do what the [restore procedure](#restore-scriptsrestoresh)
+says (nodes, revocations): the dashboard does not do it.
+
 ## Where the scripts run
 
 The commands on this page are written from the top of a checkout. There are
@@ -232,7 +345,7 @@ The two off-host timers need `/etc/routevpn/offsite.env` first: see
 there and never changes a timer whose unit file it did not install in the
 same run, so running it again is safe. It:
 
-- copies the twelve unit files to `/etc/systemd/system` as they are;
+- copies the fourteen unit files to `/etc/systemd/system` as they are;
 - gives each service the drop-in `10-routevpn-release.conf`:
   `WorkingDirectory=/opt/routevpn/current`, and
   `ConditionPathExists=/opt/routevpn/current/compose.yaml`, so that a job
@@ -242,7 +355,9 @@ same run, so running it again is safe. It:
   `--backup-recipient` and `BACKUP_KEEP_DAYS=14`;
 - enables each timer in the run that installs its unit file: the four
   local ones, and the two off-host ones only if `/etc/routevpn/offsite.env`
-  exists and a recipient is set at that moment. A later run enables
+  exists and a recipient is set at that moment, and
+  `routevpn-backup-runner.timer` (the dashboard's
+  [runner](#the-backup-runner)). A later run enables
   nothing: a timer you turned off, the pruning one for example, stays off,
   and the closing list shows each timer's state with the command for those
   that are not enabled. Where systemd is not running it prints the command
@@ -547,8 +662,9 @@ The script:
 1. **Checks the file** against the metadata's SHA-256. A modified file is
    refused before anything is touched.
 2. **Asks for confirmation**: type the database name, or pass `--yes`.
-3. **Stops the services.** It stops api, worker, nodegw and nginx, and
-   starts PostgreSQL if needed.
+3. **Stops the services.** It stops api, worker, nodegw and nginx
+   (nginx stays up with `RESTORE_KEEP_EDGE=1`, as the dashboard's restore
+   does: the API answers 502 meanwhile), and starts PostgreSQL if needed.
 4. **Restores into a scratch database.** It creates the `routevpn_app`
    group role if the cluster lacks it (a fresh cluster), restores into
    `routevpn_restore`, and compares the row counts with the metadata.

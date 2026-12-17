@@ -46,6 +46,8 @@ jobs:
       # the first one's card batch (a staff batch needs two people).
       E2E_WEB_ADMIN_EMAIL: e2e-web-admin@example.com
       E2E_WEB_APPROVER_EMAIL: e2e-web-approver@example.com
+      # The Backups page's test (web/e2e/backups.spec.ts) has its own.
+      E2E_WEB_BACKUPS_EMAIL: e2e-web-backups@example.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -72,6 +74,10 @@ jobs:
           echo "::add-mask::$apppw"
           echo "E2E_WEB_APPROVER_PASSWORD=$apppw" >> "$GITHUB_ENV"
           printf '%s' "$apppw" | docker compose run --rm -T admin create-superadmin --email "$E2E_WEB_APPROVER_EMAIL"
+          bkpw="e2e-$(openssl rand -hex 16)"
+          echo "::add-mask::$bkpw"
+          echo "E2E_WEB_BACKUPS_PASSWORD=$bkpw" >> "$GITHUB_ENV"
+          printf '%s' "$bkpw" | docker compose run --rm -T admin create-superadmin --email "$E2E_WEB_BACKUPS_EMAIL"
       # The browser runs inside the compose networks, so it reaches Nginx from
       # its own address: registration is limited per IP, and the Go tests
       # below need that budget from the host's address.
@@ -87,6 +93,8 @@ jobs:
             -e ROUTEVPN_E2E_ADMIN_PASSWORD="$E2E_WEB_ADMIN_PASSWORD" \
             -e ROUTEVPN_E2E_APPROVER_EMAIL="$E2E_WEB_APPROVER_EMAIL" \
             -e ROUTEVPN_E2E_APPROVER_PASSWORD="$E2E_WEB_APPROVER_PASSWORD" \
+            -e ROUTEVPN_E2E_BACKUPS_EMAIL="$E2E_WEB_BACKUPS_EMAIL" \
+            -e ROUTEVPN_E2E_BACKUPS_PASSWORD="$E2E_WEB_BACKUPS_PASSWORD" \
             mcr.microsoft.com/playwright:v1.65.2-noble \
             sh -euc 'npm ci --no-audit --no-fund && npx playwright test --trace off')
           docker network connect "${COMPOSE_PROJECT_NAME}_egress" "$id"
@@ -112,7 +120,7 @@ jobs:
           fi
       - name: Check logs for leaked credentials
         run: |
-          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e "$E2E_WEB_ADMIN_PASSWORD" -e "$E2E_WEB_APPROVER_PASSWORD" -e 'end to end passphrase' -e 'e2e dashboard passphrase'; then
+          if docker compose logs 2>&1 | grep -qF -e "$E2E_ADMIN_PASSWORD" -e "$E2E_WEB_ADMIN_PASSWORD" -e "$E2E_WEB_APPROVER_PASSWORD" -e "$E2E_WEB_BACKUPS_PASSWORD" -e 'end to end passphrase' -e 'e2e dashboard passphrase'; then
             echo "a password leaked into logs"; exit 1
           fi
           if docker compose logs 2>&1 | grep -qF -e 'rvn_enrol_' -e 'PRIVATE KEY'; then

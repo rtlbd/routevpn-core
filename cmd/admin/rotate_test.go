@@ -355,7 +355,7 @@ func TestRotateTOTPKeyCommand(t *testing.T) {
 	// The configured key is not the one the data is under: refused.
 	out, err = cmd(wrongKey, "--new-key-file", newFile)
 	noLeak(out, err)
-	if err == nil || !strings.Contains(err.Error(), "3 user_totp rows, 5 cards, 2 device keys, 1 engine keys and 1 probe peer keys open under neither") {
+	if err == nil || !strings.Contains(err.Error(), "3 user_totp rows, 5 cards, 2 device keys, 1 engine keys, 1 probe peer keys and 0 backup secrets open under neither") {
 		t.Fatalf("wrong configured key: %q %v", out, err)
 	}
 	if !totpOpens(oldBox) || audited() != 0 {
