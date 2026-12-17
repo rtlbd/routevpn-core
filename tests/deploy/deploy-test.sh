@@ -189,7 +189,7 @@ units_installed() { # the units of deployments/systemd, byte for byte
     on_srv cmp -s "/src/$u" "$sysd/${u##*/}" || return 1
     n=$((n + 1))
   done
-  [ "$n" = 12 ]
+  [ "$n" = 14 ]
 }
 # shellcheck disable=SC2329 # used through check
 dropins_installed() { # each job runs in the running release, once there is one
@@ -200,7 +200,7 @@ dropins_installed() { # each job runs in the running release, once there is one
     on_srv grep -qx "ConditionPathExists=$base/current/compose.yaml" "$d" || return 1
     n=$((n + 1))
   done
-  [ "$n" = 6 ]
+  [ "$n" = 7 ]
 }
 compose_args="--env-file $etc/.env --env-file $base/state/images.env -f compose.yaml -f deployments/compose.production.yaml"
 check "/etc/routevpn is 0755 root:root" [ "$(mode "$etc")" = "755 root:root" ]
