@@ -2580,7 +2580,7 @@ One row (`id = true`), written only by the runner as the owner.
 | `heartbeat_at` | timestamptz | no | | Every 15 s; older than 2 minutes means offline |
 | `hostname` | text | no | | 1–253 |
 | `runner_version` | text | no | | The release the runner runs from |
-| `age_recipient` | text | yes | | `BACKUP_AGE_RECIPIENT` of the host, shown read-only |
+| `age_recipient` | text | yes | | `BACKUP_AGE_RECIPIENT` of the host, shown read-only: an X25519 (`age1` and 58 characters) or post-quantum (`age1pq1…`, age 1.4 and later) public key (`backup_runner_state_recipient_format`) |
 | `inventory` | jsonb | no | `'{}'` | Dumps and base backups on the host, WAL archiving, free space (≤ 500000) |
 | `settings_version` | integer | yes | | The `backup_settings.version` the runner last applied |
 | `settings_error` | text | yes | | Why it could not apply them (≤ 2000) |

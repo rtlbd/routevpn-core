@@ -45,7 +45,7 @@ export const DUMP_NAME = /^routevpn-[0-9]{8}T[0-9]{6}Z$/;
 export const isDumpName = (s: string) => DUMP_NAME.test(s.trim());
 
 /** An age identity (the private key that opens encrypted backups). */
-export const AGE_IDENTITY = /^AGE-SECRET-KEY-1[0-9A-Z]{58}$/;
+export const AGE_IDENTITY = /^AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{58}$/;
 export const isAgeIdentity = (s: string) => AGE_IDENTITY.test(s.trim());
 
 /** The time a dump name records (routevpn-20261216T034500Z), or null. */

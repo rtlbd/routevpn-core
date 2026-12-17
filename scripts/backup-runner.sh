@@ -84,7 +84,9 @@ dump_re='^routevpn-[0-9]{8}T[0-9]{6}Z$'
 base_re='^[0-9]{8}T[0-9]{6}Z-(full|incremental)$'
 time_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
 hhmm_re='^([01][0-9]|2[0-3]):[0-5][0-9]$'
-recipient_re='^age1[a-z0-9]{58}$'
+# An X25519 key (62 characters) or a hybrid ML-KEM-768 + X25519 one (1959,
+# age1pq1...; age 1.4 and later make these by default).
+recipient_re='^age1(pq1)?[a-z0-9]+$'
 
 # --- Database ------------------------------------------------------------------
 # sql [-v name=value ...] < SQL: runs SQL as the database owner on the
@@ -99,7 +101,7 @@ have_tables() {
 
 started_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 recipient=${BACKUP_AGE_RECIPIENT:-}
-[[ $recipient =~ $recipient_re ]] || recipient=''
+[[ $recipient =~ $recipient_re ]] && { [ ${#recipient} = 62 ] || [ ${#recipient} = 1959 ]; } || recipient=''
 
 # inventory prints what is on the host as JSON (BackupOverview.runner.inventory).
 inventory() {
@@ -377,7 +379,7 @@ load_destination() {
 take_identity() {
   grep -qx identity "$opdir/secrets.out" || return 0
   take identity "$opdir/identity" || return 1
-  grep -Eqx 'AGE-SECRET-KEY-1[0-9A-Z]{58}' "$opdir/identity" || { say "the identity is not an age identity"; return 1; }
+  grep -Eqx 'AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{58}' "$opdir/identity" || { say "the identity is not an age identity"; return 1; }
   export AGE_IDENTITY_FILE="$opdir/identity"
 }
 

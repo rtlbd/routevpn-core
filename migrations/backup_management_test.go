@@ -110,6 +110,10 @@ func TestBackupManagementMigration(t *testing.T) {
 	refused("backup_runner_state_recipient_format",
 		`INSERT INTO backup_runner_state (heartbeat_at, hostname, runner_version, age_recipient) VALUES (now(), 'h', '1', 'AGE-SECRET-KEY-1X')`)
 	must(`INSERT INTO backup_runner_state (heartbeat_at, hostname, runner_version) VALUES (now(), 'db-1', '1')`)
+	// An X25519 recipient, or the post-quantum one age 1.4 makes by default.
+	must(`UPDATE backup_runner_state SET age_recipient = 'age1' || repeat('q', 58)`)
+	must(`UPDATE backup_runner_state SET age_recipient = 'age1pq1' || repeat('q', 1952)`)
+	refused("backup_runner_state_recipient_format", `UPDATE backup_runner_state SET age_recipient = 'age1pq1' || repeat('q', 58)`)
 
 	// backup_runs.destination_id: only for off-host copies; deleting the
 	// destination keeps the run.

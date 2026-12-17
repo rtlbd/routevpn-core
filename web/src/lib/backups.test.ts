@@ -78,6 +78,9 @@ describe("names and keys", () => {
     expect(isAgeIdentity(`  ${IDENTITY}\n`)).toBe(true);
     expect(isAgeIdentity("age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p")).toBe(false);
     expect(isAgeIdentity(IDENTITY.slice(0, -1))).toBe(false);
+    // age 1.4 and later make a post-quantum (ML-KEM-768 + X25519) key by default.
+    expect(isAgeIdentity("AGE-SECRET-KEY-PQ-1" + "Q".repeat(58))).toBe(true);
+    expect(isAgeIdentity("AGE-SECRET-KEY-PQ-1" + "Q".repeat(57))).toBe(false);
   });
 });
 

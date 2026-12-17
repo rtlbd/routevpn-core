@@ -808,7 +808,7 @@ func (m *Manager) StartOperation(ctx context.Context, actor *authctx.Principal, 
 
 var (
 	dumpRe     = regexp.MustCompile(`^routevpn-[0-9]{8}T[0-9]{6}Z$`)
-	identityRe = regexp.MustCompile(`^AGE-SECRET-KEY-1[0-9A-Z]{58}$`)
+	identityRe = regexp.MustCompile(`^AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{58}$`)
 )
 
 // checkRestore validates a request (not the caller's credentials) and
@@ -875,7 +875,7 @@ func checkRestore(req *RestoreRequest, now time.Time) (string, Params, error) {
 	}
 	req.AgeIdentity = strings.TrimSpace(req.AgeIdentity)
 	if req.AgeIdentity != "" && !identityRe.MatchString(req.AgeIdentity) {
-		bad("age_identity", "an age identity, AGE-SECRET-KEY-1...")
+		bad("age_identity", "an age identity, AGE-SECRET-KEY-1... or AGE-SECRET-KEY-PQ-1...")
 	}
 	if req.Source == SourceDestination && req.AgeIdentity == "" {
 		bad("age_identity", "required: off-host copies are encrypted")

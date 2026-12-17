@@ -218,7 +218,7 @@ func TestBackupRunner(t *testing.T) {
 	}
 	var ageKey string
 	for _, l := range strings.Split(string(identity), "\n") {
-		if strings.HasPrefix(l, "AGE-SECRET-KEY-1") {
+		if strings.HasPrefix(l, "AGE-SECRET-KEY-") {
 			ageKey = strings.TrimSpace(l)
 		}
 	}

@@ -135,7 +135,8 @@ CREATE TABLE backup_runner_state (
     CONSTRAINT backup_runner_state_single_row CHECK (id),
     CONSTRAINT backup_runner_state_hostname_length CHECK (length(hostname) BETWEEN 1 AND 253),
     CONSTRAINT backup_runner_state_version_length CHECK (length(runner_version) BETWEEN 1 AND 64),
-    CONSTRAINT backup_runner_state_recipient_format CHECK (age_recipient IS NULL OR age_recipient ~ '^age1[a-z0-9]{58}$'),
+    CONSTRAINT backup_runner_state_recipient_format CHECK (age_recipient IS NULL OR
+        (age_recipient ~ '^age1(pq1)?[a-z0-9]+$' AND length(age_recipient) IN (62, 1959))),
     CONSTRAINT backup_runner_state_inventory_size CHECK (jsonb_typeof(inventory) = 'object' AND length(inventory::text) <= 500000),
     CONSTRAINT backup_runner_state_settings_error_length CHECK (settings_error IS NULL OR length(settings_error) <= 2000)
 );

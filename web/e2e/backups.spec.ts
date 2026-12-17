@@ -63,7 +63,9 @@ test("staff add an off-host destination, save the schedule and open the restore 
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account; the phone layout is looked at below");
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(String(e)));
-  page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
+  // Chrome's notice that an HTTP origin other than localhost (such as CI's
+  // http://nginx:8080) cannot use COOP is about the test's address, not the app.
+  page.on("console", (m) => m.type() === "error" && !/Cross-Origin-Opener-Policy header has been ignored/.test(m.text()) && problems.push(m.text()));
 
   const secret = await enableMfa(request);
   await signIn(page, secret);

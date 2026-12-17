@@ -3972,7 +3972,7 @@ export interface paths {
          *     - `source` `local` uses the backups on the database host (a dump
          *       must be in the runner's inventory); `destination` first fetches
          *       them from the off-host destination `destination_id`.
-         *     - `age_identity` (`AGE-SECRET-KEY-1...`) opens encrypted backups:
+         *     - `age_identity` (`AGE-SECRET-KEY-1...`, or `AGE-SECRET-KEY-PQ-1...` for a post-quantum key) opens encrypted backups:
          *       required for an off-host source and an encrypted dump. It is
          *       sealed, given to the runner once and wiped; it is never stored in
          *       clear, logged or returned.

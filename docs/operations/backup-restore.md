@@ -90,8 +90,10 @@ Settings in `backup.env` beyond those of the scripts (all optional):
 
 1. **What:** a logical dump or a point in time (the newest, or a time),
    from this host or from a destination.
-2. **The key:** paste the age identity (`AGE-SECRET-KEY-1…`) when the
-   backup is encrypted. A dump from a destination always is.
+2. **The key:** paste the age identity (`AGE-SECRET-KEY-1…`, or
+   `AGE-SECRET-KEY-PQ-1…` for the post-quantum key that age 1.4 and later
+   make by default) when the backup is encrypted. A dump from a destination
+   always is. A post-quantum key needs age 1.4 or later on the host.
 3. **Confirm:** a reason, the database's name, your password and a fresh
    authenticator code. A recovery code is not accepted.
 

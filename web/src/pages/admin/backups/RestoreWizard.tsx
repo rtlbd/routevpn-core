@@ -212,7 +212,7 @@ export function RestoreWizard({
               hint={t("backups.restore.identityHint")}>
               {(p) => (
                 <Textarea {...p} value={identity} onChange={(e) => (setIdentity(e.target.value), m.reset())} rows={2} autoComplete="off" autoCorrect="off"
-                  autoCapitalize="off" spellCheck={false} data-1p-ignore data-lpignore="true" placeholder="AGE-SECRET-KEY-1…"
+                  autoCapitalize="off" spellCheck={false} data-1p-ignore data-lpignore="true" placeholder="AGE-SECRET-KEY-…"
                   className="font-mono text-[13px] [-webkit-text-security:disc]" />
               )}
             </Field>

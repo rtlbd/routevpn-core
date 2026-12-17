@@ -5839,7 +5839,7 @@ paths:
         - `source` `local` uses the backups on the database host (a dump
           must be in the runner's inventory); `destination` first fetches
           them from the off-host destination `destination_id`.
-        - `age_identity` (`AGE-SECRET-KEY-1...`) opens encrypted backups:
+        - `age_identity` (`AGE-SECRET-KEY-1...`, or `AGE-SECRET-KEY-PQ-1...` for a post-quantum key) opens encrypted backups:
           required for an off-host source and an encrypted dump. It is
           sealed, given to the runner once and wiped; it is never stored in
           clear, logged or returned.
@@ -5872,7 +5872,7 @@ paths:
                 confirm_database: { type: string, maxLength: 63, examples: ["routevpn"] }
                 password: { type: string, format: password, maxLength: 1024 }
                 code: { type: string, maxLength: 32, examples: ["123456"] }
-                age_identity: { type: string, format: password, pattern: "^AGE-SECRET-KEY-1[0-9A-Z]{58}$" }
+                age_identity: { type: string, format: password, pattern: "^AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{58}$" }
       responses:
         "202": { $ref: "#/components/responses/BackupOperation" }
         "400": { $ref: "#/components/responses/BadRequest" }
