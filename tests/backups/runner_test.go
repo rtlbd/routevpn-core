@@ -116,13 +116,41 @@ func (s *suite) must(r response, status int, code string) response {
 	return r
 }
 
+// runnerEnv is this process's environment without passwords, secrets and
+// tokens, as NAME=value arguments.
+func runnerEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		upper := strings.ToUpper(name)
+		if strings.Contains(upper, "PASSWORD") || strings.Contains(upper, "SECRET") || strings.Contains(upper, "TOKEN") ||
+			!validEnvName(name) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func validEnvName(name string) bool {
+	for i, c := range name {
+		if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return name != ""
+}
+
 // runner runs scripts/backup-runner.sh once, as root.
 func (s *suite) runner() string {
 	s.t.Helper()
 	args := []string{"scripts/backup-runner.sh", "once"}
 	if os.Geteuid() != 0 {
-		// sudo keeps the environment, and PATH for age and docker.
-		args = append([]string{"sudo", "--preserve-env", "env", "PATH=" + os.Getenv("PATH")}, args...)
+		// sudo resets the environment, and a policy may refuse to keep it
+		// (--preserve-env is refused on GitHub's runners): pass it to env as
+		// arguments, PATH for age and docker included. Passwords, secrets and
+		// tokens stay out of the command line; the runner needs none of them.
+		args = append(append([]string{"sudo", "env"}, runnerEnv()...), args...)
 	}
 	cmd := exec.Command(args[0], args[1:]...)
 	cmd.Dir = s.root
