@@ -90,7 +90,8 @@ routevpn_backup_last_success_timestamp_seconds{kind="offsite_wal"} %d
 `, finished.Unix(), finished.Add(-time.Hour).Unix(), finished.Add(time.Hour).Unix(), finished.Add(2*time.Hour).Unix())), "routevpn_backup_last_success_timestamp_seconds"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := testutil.GatherAndCount(reg); err != nil || n != 4+len(backups.Kinds) {
+	// The archive's four, one per kind, and the runner's heartbeat (0: never).
+	if n, err := testutil.GatherAndCount(reg); err != nil || n != 5+len(backups.Kinds) {
 		t.Fatalf("series %d %v", n, err)
 	}
 	if err := testutil.GatherAndCompare(reg, strings.NewReader(`
@@ -110,5 +111,93 @@ routevpn_wal_archive_failures 3
 	}
 	if err := task.Run(ctx); err != nil {
 		t.Fatalf("task run: %v", err)
+	}
+}
+
+// The dashboard's runner and destinations (ADR-0042): a heartbeat, and per
+// enabled destination its newest copy of each kind, or the time it was
+// last changed while it has none.
+func TestObserveDashboard(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	owner := dbtest.OwnerPool(t, dsn)
+	ctx := context.Background()
+
+	added := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
+	sealed := strings.Repeat("x", 40)
+	var r2, garage string
+	for _, d := range []struct {
+		name    string
+		enabled bool
+		id      *string
+	}{{"R2", true, &r2}, {"RouteS3", true, &garage}, {"Old", false, new(string)}} {
+		if err := owner.QueryRow(ctx, `INSERT INTO backup_destinations (name, provider, endpoint, bucket, region, access_key_id, secret_sealed, enabled, created_at, updated_at)
+			VALUES ($1, 'garage', 'https://s3.example.test', 'routevpn', 'garage', 'GK1', $2::bytea, $3, $4, $4) RETURNING id`, d.name, []byte(sealed), d.enabled, added).Scan(d.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := time.Date(2026, 11, 28, 4, 15, 0, 0, time.UTC)
+	for _, q := range []struct {
+		kind, label, dest string
+		at                time.Time
+	}{
+		{"offsite", "offsite-20261128T041500Z-r2", r2, copied},
+		{"offsite", "offsite-20261127T041500Z-r2", r2, copied.Add(-24 * time.Hour)},
+		{"offsite_wal", "offsite-wal-r2", r2, copied.Add(time.Hour)},
+		{"offsite", "offsite-legacy", "", copied.Add(2 * time.Hour)},
+	} {
+		if _, err := owner.Exec(ctx, `INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes, destination_id)
+			VALUES ($1, $2, $3, $3, 1, nullif($4, '')::uuid)`, q.kind, q.label, q.at, q.dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := backups.Observe(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.RunnerHeartbeat.IsZero() {
+		t.Fatalf("heartbeat before the runner reported: %v", st.RunnerHeartbeat)
+	}
+	want := map[string]map[string]time.Time{
+		"R2":      {"offsite": copied, "offsite_wal": copied.Add(time.Hour)},
+		"RouteS3": {"offsite": added, "offsite_wal": added},
+	}
+	if fmt.Sprint(st.Destinations) != fmt.Sprint(want) {
+		t.Fatalf("destinations: %v, want %v", st.Destinations, want)
+	}
+
+	beat := time.Date(2026, 11, 28, 5, 0, 0, 0, time.UTC)
+	if _, err := owner.Exec(ctx, `INSERT INTO backup_runner_state (heartbeat_at, hostname, runner_version) VALUES ($1, 'db1', '1')`, beat); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = backups.Observe(ctx, pool); err != nil || !st.RunnerHeartbeat.Equal(beat) {
+		t.Fatalf("heartbeat: %v %v", st.RunnerHeartbeat, err)
+	}
+
+	reg := prometheus.NewRegistry()
+	m, err := backups.NewMetrics(reg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Set(st)
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP routevpn_backup_runner_heartbeat_timestamp_seconds When the backup runner on the database host last reported (Unix time; 0 if it never has; ADR-0042).
+# TYPE routevpn_backup_runner_heartbeat_timestamp_seconds gauge
+routevpn_backup_runner_heartbeat_timestamp_seconds %d
+`, beat.Unix())), "routevpn_backup_runner_heartbeat_timestamp_seconds"); err != nil {
+		t.Fatal(err)
+	}
+	if n := testutil.CollectAndCount(reg, "routevpn_backup_destination_last_success_timestamp_seconds"); n != 4 {
+		t.Fatalf("destination series: %d", n)
+	}
+	// A destination that goes away leaves the series.
+	if _, err := owner.Exec(ctx, `UPDATE backup_destinations SET enabled = false WHERE id = $1`, garage); err != nil {
+		t.Fatal(err)
+	}
+	if st, err = backups.Observe(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	m.Set(st)
+	if n := testutil.CollectAndCount(reg, "routevpn_backup_destination_last_success_timestamp_seconds"); n != 2 {
+		t.Fatalf("destination series after disabling one: %d", n)
 	}
 }

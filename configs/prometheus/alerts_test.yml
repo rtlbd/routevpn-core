@@ -207,6 +207,73 @@ tests:
         alertname: RouteVPNOffsiteWALStale
         exp_alerts: []
 
+  # The dashboard's backup runner: quiet while it reports and on a host
+  # that never ran it; fires when its reports stop.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_backup_runner_heartbeat_timestamp_seconds{instance="worker"}'
+        values: '0+60x30 1800x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: RouteVPNBackupRunnerDown
+        exp_alerts: []
+      - eval_time: 50m
+        alertname: RouteVPNBackupRunnerDown
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The backup runner on the database host has not reported for over 10 minutes (systemctl status routevpn-backup-runner.service)"
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_backup_runner_heartbeat_timestamp_seconds{instance="worker"}'
+        values: '0x60'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: RouteVPNBackupRunnerDown
+        exp_alerts: []
+
+  # Per destination: the one that stopped fires, by name; the one that
+  # copies does not; archiving off silences both.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_wal_archive_enabled{instance="worker"}'
+        values: '1x1700'
+      - series: 'routevpn_backup_destination_last_success_timestamp_seconds{instance="worker",destination="RouteS3",kind="offsite"}'
+        values: '0x1700'
+      - series: 'routevpn_backup_destination_last_success_timestamp_seconds{instance="worker",destination="R2",kind="offsite"}'
+        values: '0+60x1700'
+      - series: 'routevpn_backup_destination_last_success_timestamp_seconds{instance="worker",destination="RouteS3",kind="offsite_wal"}'
+        values: '0+60x20 1200x1680'
+    alert_rule_test:
+      - eval_time: 20h
+        alertname: RouteVPNBackupDestinationStale
+        exp_alerts: []
+      - eval_time: 28h
+        alertname: RouteVPNBackupDestinationStale
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: worker, destination: RouteS3, kind: offsite }
+            exp_annotations:
+              summary: "Nothing copied to the backup destination RouteS3 in over 26 hours"
+      - eval_time: 40m
+        alertname: RouteVPNBackupDestinationWALStale
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: RouteVPNBackupDestinationWALStale
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: worker, destination: RouteS3, kind: offsite_wal }
+            exp_annotations:
+              summary: "No WAL copied to the backup destination RouteS3 for over 30 minutes"
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_wal_archive_enabled{instance="worker"}'
+        values: '0x1700'
+      - series: 'routevpn_backup_destination_last_success_timestamp_seconds{instance="worker",destination="RouteS3",kind="offsite"}'
+        values: '0x1700'
+    alert_rule_test:
+      - eval_time: 28h
+        alertname: RouteVPNBackupDestinationStale
+        exp_alerts: []
+
   # The audit alert keeps firing across a worker restart that reports 1
   # again until the next verification (keep_firing_for).
   - interval: 1m

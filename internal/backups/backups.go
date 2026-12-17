@@ -31,6 +31,8 @@ type Metrics struct {
 	lastFailure prometheus.Gauge
 	failures    prometheus.Gauge
 	lastBackup  *prometheus.GaugeVec
+	runner      prometheus.Gauge
+	destination *prometheus.GaugeVec
 }
 
 // NewMetrics creates the gauges and registers them on reg (which may be nil).
@@ -46,9 +48,14 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 			Help: "Failed WAL archive attempts since the PostgreSQL statistics were reset."}),
 		lastBackup: prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "backup", Name: "last_success_timestamp_seconds",
 			Help: "When the newest recorded backup of each kind finished (Unix time; 0 if none)."}, []string{"kind"}),
+		runner: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "backup_runner", Name: "heartbeat_timestamp_seconds",
+			Help: "When the backup runner on the database host last reported (Unix time; 0 if it never has; ADR-0042)."}),
+		destination: prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "backup_destination", Name: "last_success_timestamp_seconds",
+			Help: "Per enabled dashboard destination (ADR-0042): when its newest copy of the kind finished, or when it was added or last changed if that is newer (Unix time)."},
+			[]string{"destination", "kind"}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{m.archiving, m.lastArchive, m.lastFailure, m.failures, m.lastBackup} {
+		for _, c := range []prometheus.Collector{m.archiving, m.lastArchive, m.lastFailure, m.failures, m.lastBackup, m.runner, m.destination} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -64,7 +71,16 @@ type State struct {
 	LastFailure time.Time // zero if never
 	Failures    int64
 	LastBackup  map[string]time.Time // per kind; zero if none
+	// RunnerHeartbeat is the backup runner's last report; zero if never.
+	RunnerHeartbeat time.Time
+	// Destinations are the enabled dashboard destinations: per name, per
+	// off-host kind, the newest copy or else when the destination was
+	// added or last changed.
+	Destinations map[string]map[string]time.Time
 }
+
+// destinationKinds are the backup_runs kinds a destination receives.
+var destinationKinds = []string{"offsite", "offsite_wal"}
 
 // Observe reads the archiver statistics and the newest backup per kind.
 func Observe(ctx context.Context, db database.DBTX) (State, error) {
@@ -103,7 +119,50 @@ func Observe(ctx context.Context, db database.DBTX) (State, error) {
 			st.LastBackup[kind] = time.Time{}
 		}
 	}
-	return st, rows.Err()
+	if err := rows.Err(); err != nil {
+		return st, err
+	}
+	rows.Close()
+	if err := observeDashboard(ctx, db, &st); err != nil {
+		return st, err
+	}
+	return st, nil
+}
+
+// observeDashboard reads the runner's heartbeat and the dashboard's
+// destinations (ADR-0042).
+func observeDashboard(ctx context.Context, db database.DBTX, st *State) error {
+	var hb *time.Time
+	err := db.QueryRow(ctx, `SELECT (SELECT heartbeat_at FROM backup_runner_state)`).Scan(&hb)
+	if err != nil {
+		return fmt.Errorf("backups: read the runner's heartbeat: %w", err)
+	}
+	if hb != nil {
+		st.RunnerHeartbeat = *hb
+	}
+	rows, err := db.Query(ctx, `
+		SELECT d.name, k.kind, greatest(max(b.finished_at), d.updated_at)
+		FROM backup_destinations d CROSS JOIN unnest($1::text[]) AS k (kind)
+		LEFT JOIN backup_runs b ON b.destination_id = d.id AND b.kind = k.kind
+		WHERE d.enabled
+		GROUP BY d.id, d.name, k.kind, d.updated_at`, destinationKinds)
+	if err != nil {
+		return fmt.Errorf("backups: read the destinations: %w", err)
+	}
+	defer rows.Close()
+	st.Destinations = map[string]map[string]time.Time{}
+	for rows.Next() {
+		var name, kind string
+		var at time.Time
+		if err := rows.Scan(&name, &kind, &at); err != nil {
+			return err
+		}
+		if st.Destinations[name] == nil {
+			st.Destinations[name] = map[string]time.Time{}
+		}
+		st.Destinations[name][kind] = at
+	}
+	return rows.Err()
 }
 
 func unix(t time.Time) float64 {
@@ -125,6 +184,14 @@ func (m *Metrics) Set(st State) {
 	m.failures.Set(float64(st.Failures))
 	for _, k := range Kinds {
 		m.lastBackup.WithLabelValues(k).Set(unix(st.LastBackup[k]))
+	}
+	m.runner.Set(unix(st.RunnerHeartbeat))
+	// A destination deleted or disabled leaves the series.
+	m.destination.Reset()
+	for name, kinds := range st.Destinations {
+		for kind, at := range kinds {
+			m.destination.WithLabelValues(name, kind).Set(unix(at))
+		}
 	}
 }
 
