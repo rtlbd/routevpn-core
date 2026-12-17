@@ -2504,3 +2504,134 @@ removes the two permissions and their grants, sets `approved_by` to NULL on
 self-approved batches (the old constraint cannot name the creator; the
 audit log keeps it: `admin.card_batch_created` with `self_approved`),
 restores the old constraint and drops the columns (reveal counts are lost).
+
+## 00043_backup_management
+
+File: `migrations/00043_backup_management.sql`. Decision:
+[ADR-0042](../architecture/architecture-decisions/0042-backups-from-the-dashboard.md);
+operation: [backup-restore.md](../operations/backup-restore.md#the-dashboard).
+
+Administrators manage backups, off-host destinations and restores from the
+dashboard. The API only queues work; the backup runner on the database host
+(`scripts/backup-runner.sh`, connected as the owner) does it.
+
+### `backup_destinations`
+
+S3-compatible off-host destinations (Cloudflare R2, our Garage, any S3).
+At most 8 (enforced by the service).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `name` | text | no | | 1–40 characters: letters, digits, space, `.`, `_`, `-`; unique ignoring case (`backup_destinations_name_uq`) |
+| `provider` | text | no | | `cloudflare_r2`, `garage` or `s3` |
+| `endpoint` | text | no | | `http(s)://host[:port]`, no path |
+| `bucket` | text | no | | An S3 bucket name |
+| `prefix` | text | no | `'routevpn'` | Path inside the bucket; no `.` or `..` segment, at most 200 characters |
+| `region` | text | no | | `[a-z0-9-]{1,32}` (`auto` for R2, `garage` for Garage) |
+| `access_key_id` | text | no | | Shown in the dashboard |
+| `secret_sealed` | bytea | no | | The secret access key, AES-256-GCM under the HKDF label `routevpn backup secrets v1` of `AUTH_TOTP_ENCRYPTION_KEY`, the row ID as additional data. Never returned by the API |
+| `enabled` | boolean | no | `true` | A disabled destination receives no copies |
+| `version` | integer | no | `1` | Incremented by every change |
+| `created_by`, `updated_by` | uuid | yes | | No foreign key, like the audit trail's actors |
+| `created_at`, `updated_at` | timestamptz | no | `now()` | |
+
+Constraints: `backup_destinations_name_format`, `_provider_valid`,
+`_endpoint_format`, `_bucket_format`, `_prefix_format`, `_region_format`,
+`_access_key_format`, `_secret_length` (29–300 bytes),
+`_version_positive`.
+
+### `backup_operations`
+
+The runner's queue.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `kind` | text | no | | `backup_logical`, `backup_full`, `backup_incremental`, `offsite_copy`, `destination_test`, `destination_list`, `restore_logical`, `restore_pitr` |
+| `params` | jsonb | no | `'{}'` | An object of at most 2000 characters; validated by the API and again by the runner |
+| `status` | text | no | `'queued'` | `queued`, `running`, `succeeded`, `failed`, `cancelled` |
+| `step` | text | yes | | What the runner is doing (1–200) |
+| `log_tail` | text | yes | | The last lines of the scripts' output (≤ 20000); secrets never reach it |
+| `result` | jsonb | yes | | Kind-specific result (a listing, a file name); ≤ 200000 |
+| `error` | text | yes | | Why it failed (1–2000) |
+| `reason` | text | yes | | Required for a restore (1–500) |
+| `secret_sealed` | bytea | yes | | A restore's age identity, sealed like the destination secrets; wiped when the runner takes it, and never kept past `running` |
+| `requested_by` | uuid | yes | | No foreign key |
+| `created_at`, `updated_at` | timestamptz | no | `now()` | |
+| `started_at`, `finished_at` | timestamptz | yes | | Set by the runner |
+
+Indexes: `backup_operations_created_idx` (listing),
+`backup_operations_queued_idx` (partial, the runner's claim),
+`backup_operations_one_running` (unique: one running operation) and
+`backup_operations_one_restore` (unique: one restore queued or running).
+Constraints: `backup_operations_kind_valid`, `_status_valid`,
+`_params_object`, `_result_size`, `_step_length`, `_log_length`,
+`_error_length`, `_reason_length`, `_restore_reason`, `_secret_length`,
+`_secret_while_active`, `_times` (`started_at` once running;
+`finished_at` exactly when finished).
+
+### `backup_runner_state`
+
+One row (`id = true`), written only by the runner as the owner.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `heartbeat_at` | timestamptz | no | | Every 15 s; older than 2 minutes means offline |
+| `hostname` | text | no | | 1–253 |
+| `runner_version` | text | no | | The release the runner runs from |
+| `age_recipient` | text | yes | | `BACKUP_AGE_RECIPIENT` of the host, shown read-only |
+| `inventory` | jsonb | no | `'{}'` | Dumps and base backups on the host, WAL archiving, free space (≤ 500000) |
+| `settings_version` | integer | yes | | The `backup_settings.version` the runner last applied |
+| `settings_error` | text | yes | | Why it could not apply them (≤ 2000) |
+| `started_at` | timestamptz | no | `now()` | |
+
+### `backup_settings`
+
+One row (`id = true`), inserted with the schedule of `deployments/systemd`.
+
+| Column | Type | Default | Notes |
+|---|---|---|---|
+| `logical_keep_days` | smallint | 14 | 1–365 |
+| `pitr_keep_full` | smallint | 2 | Full chains kept, 1–52 |
+| `full_weekday` | smallint | 0 | 0 = Sunday; incrementals run on the other days |
+| `pitr_time`, `prune_time`, `logical_time`, `offsite_time` | time | 02:30, 03:15, 03:45, 04:15 | Whole minutes, host time |
+| `offsite_wal_minutes` | smallint | 5 | 1–60 |
+| `version` | integer | 1 | Incremented by every change |
+| `updated_by`, `updated_at` | uuid, timestamptz | | |
+
+### `backup_runs` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `destination_id` | uuid | yes | | The dashboard destination of an `offsite` or `offsite_wal` copy; NULL for `offsite.env` copies and local backups. `ON DELETE SET NULL` |
+
+Constraints `backup_runs_destination_fk` and
+`backup_runs_destination_kind` are added `NOT VALID` and validated at once
+(the table is small and every row is NULL). Index
+`backup_runs_destination_idx` (partial).
+
+### `notifications` (changed)
+
+`notifications_template_valid` gains `database_restore` (added
+`NOT VALID`): every active superadmin and the requester are e-mailed when a
+restore is requested and when it ends.
+
+### Permissions (changed)
+
+| Permission | Roles | Meaning |
+|---|---|---|
+| `backups:read` | superadmin, admin | See backups, destinations, the runner and operations |
+| `backups:manage` | superadmin, admin | Start backups and copies, manage destinations and the schedule |
+| `backups:restore` | superadmin, admin | Restore the database (password and authenticator code) |
+
+### Grants
+
+`routevpn_app` may not write `backup_runner_state`, may not insert or
+delete `backup_settings`, and may not delete `backup_operations` (all
+revoked from its default privileges). The runner writes as the owner.
+
+The previous release reads none of this and runs against it unchanged.
+**Down** deletes the `database_restore` notifications, restores the old
+template constraint, removes the permissions, the column and the four
+tables (destinations, settings and the operation history are lost).

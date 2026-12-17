@@ -451,7 +451,7 @@ func serviceSessions(ctx context.Context, pool *pgxpool.Pool, service string) (i
 func lockError(err error) error {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "55P03" { // lock_not_available
-		return fmt.Errorf("could not lock user_totp, cards, device_keys, vpn_managed_engines and vpn_probe_peers within %s: stop every API and worker instance and retry: %w",
+		return fmt.Errorf("could not lock user_totp, cards, device_keys, vpn_managed_engines, vpn_probe_peers, backup_destinations and backup_operations within %s: stop every API and worker instance and retry: %w",
 			rotationLockTimeout, err)
 	}
 	return err

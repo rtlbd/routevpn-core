@@ -171,6 +171,8 @@ is connected to (the primary) and from the backup catalogue `backup_runs`
 | `routevpn_wal_archive_last_failure_timestamp_seconds` | gauge (Unix time) | — | When archiving a WAL file last failed; 0 if never since the statistics were reset |
 | `routevpn_wal_archive_failures` | gauge | — | Failed archive attempts since the statistics were reset (PostgreSQL's `failed_count`, so a gauge, not a counter) |
 | `routevpn_backup_last_success_timestamp_seconds` | gauge (Unix time) | kind (`full`, `incremental`, `logical`, `offsite`, `offsite_wal`) | When the newest recorded backup of each kind finished; 0 if none. Every kind is published, so a missing one is visible. |
+| `routevpn_backup_runner_heartbeat_timestamp_seconds` | gauge (Unix time) | — | When the dashboard's backup runner last reported (ADR-0042); 0 if it never has |
+| `routevpn_backup_destination_last_success_timestamp_seconds` | gauge (Unix time) | destination (name), kind (`offsite`, `offsite_wal`) | Per enabled dashboard destination: when its newest copy of the kind finished, or when it was added or last changed if that is newer. Disabled and deleted destinations are not published |
 
 The task only observes: the backups are taken by the scripts
 ([operations/backup-restore.md](../operations/backup-restore.md#point-in-time-recovery)).
@@ -243,6 +245,9 @@ days (`RouteVPNAuditChainNotVerified`). Phase 8 adds the group
 | `RouteVPNBackupStale` | warning | archiving enabled and the newest `full` or `incremental` backup older than 26 hours, for 1 hour (logical dumps do not count) |
 | `RouteVPNOffsiteWALStale` | warning | archiving enabled and the newest `offsite_wal` run older than 1800 s (30 minutes), for 10 minutes |
 | `RouteVPNOffsiteBackupStale` | warning | archiving enabled and the newest `offsite` run older than 26 hours, for 1 hour |
+| `RouteVPNBackupRunnerDown` | warning | the runner reported at least once and not for over 600 s (10 minutes), for 5 minutes |
+| `RouteVPNBackupDestinationStale` | warning | archiving enabled and a destination's newest `offsite` copy older than 26 hours, for 1 hour |
+| `RouteVPNBackupDestinationWALStale` | warning | archiving enabled and a destination's newest `offsite_wal` copy older than 1800 s, for 10 minutes |
 
 The staleness alerts are silent while `routevpn_wal_archive_enabled` is 0.
 Prometheus scrapes the gateway as job `routevpn-nodegw` (every replica,
