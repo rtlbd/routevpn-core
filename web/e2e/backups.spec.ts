@@ -86,7 +86,16 @@ test("staff add an off-host destination, save the schedule and open the restore 
   await dialog.getByLabel("Region").fill("garage");
   await dialog.getByLabel("Access key ID").fill("GKe2eaccesskey");
   await dialog.getByLabel("Secret access key").fill(secretKey);
+  // The form validates in the browser first: if no request leaves, fail with
+  // what the dialog says (a field's message) instead of a missing toast.
+  const created = page
+    .waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/api/v1/admin/backups/destinations"), { timeout: 15_000 })
+    .catch(async () => {
+      throw new Error(`no destination was sent; the dialog says: ${await dialog.innerText().catch(() => "(closed)")}`);
+    });
   await dialog.getByRole("button", { name: "Add destination" }).click();
+  const res = await created;
+  expect(res.status(), await res.text()).toBe(201);
   await expect(page.getByText("Destination added")).toBeVisible();
   await expect(page.getByText(name).first()).toBeVisible();
   await expect(page.locator("body")).not.toContainText(secretKey);
