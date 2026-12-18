@@ -30,6 +30,7 @@ function Guest() {
   return <Outlet />;
 }
 const login = createRoute({ getParentRoute: () => guest, path: "/login", component: lazyRouteComponent(() => import("@/pages/auth/Login")) });
+const card = createRoute({ getParentRoute: () => guest, path: "/card", component: () => <Navigate to="/login" search={{ with: "card" }} /> });
 const register = createRoute({ getParentRoute: () => guest, path: "/register", component: lazyRouteComponent(() => import("@/pages/auth/Register")) });
 const forgot = createRoute({
   getParentRoute: () => guest,
@@ -115,7 +116,7 @@ const admR18 = createRoute({ getParentRoute: () => admin, path: "/backups", comp
 const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14, admR15, admR16, admR17, admR18] as const;
 
 const tree = root.addChildren([
-  guest.addChildren([login, register, forgot]),
+  guest.addChildren([login, card, register, forgot]),
   home,
   reset,
   verify,

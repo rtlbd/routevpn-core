@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -701,6 +703,73 @@ func (s *stack) activate(number string) response {
 		"device": map[string]string{"name": "Phone", "platform": "android", "public_key": wgKey(s.t)}})
 }
 
+// signInWithCard is the dashboard's card sign-in: the number alone.
+func (s *stack) signInWithCard(number string, headers map[string]string) response {
+	s.t.Helper()
+	return s.doH("POST", "/api/v1/cards/activate", "", map[string]any{"code": number}, headers)
+}
+
+// TestCardSignInOnTheWeb covers the dashboard's card sign-in (amendment of
+// 2026-12-18 to ADR-0031): the number alone signs in, without a device,
+// and the refresh token travels in the HttpOnly cookie (ADR-0029).
+func TestCardSignInOnTheWeb(t *testing.T) {
+	s := newStack(t)
+	numbers := s.cardNumbers(2)
+	web := map[string]string{"X-Token-Transport": "cookie"}
+
+	r := s.signInWithCard(numbers[0], web)
+	s.expect(r, 201, "")
+	if r.data()["device"] != nil || r.data()["subscription"] == nil || r.data()["rebound"] != false {
+		t.Fatalf("first sign-in: %s", r.raw)
+	}
+	tok := r.data()["tokens"].(map[string]any)
+	if tok["refresh_token"] != "" || tok["access_token"] == "" {
+		t.Fatalf("the web body must not carry the refresh token: %v", tok)
+	}
+	var cookie *http.Cookie
+	for _, c := range (&http.Response{Header: r.header}).Cookies() {
+		if c.Name == "routevpn_refresh" {
+			cookie = c
+		}
+	}
+	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode || cookie.Path != "/api/v1/auth" || len(cookie.Value) != 43 {
+		t.Fatalf("refresh cookie: %+v", cookie)
+	}
+	// The cookie refreshes the session like a password sign-in's.
+	s.expect(s.doH("POST", "/api/v1/auth/refresh", "", map[string]string{}, map[string]string{
+		"X-Token-Transport": "cookie", "Cookie": "routevpn_refresh=" + cookie.Value}), 200, "")
+	access := accessOf(r)
+	// The account adds devices itself, up to its plan's limit (3).
+	for i := 0; i < 3; i++ {
+		s.expect(s.do("POST", "/api/v1/devices", access, map[string]string{"name": fmt.Sprintf("Device %d", i), "platform": "ios"}), 201, "")
+	}
+	s.expect(s.do("POST", "/api/v1/devices", access, map[string]string{"name": "Fourth", "platform": "ios"}), 409, "device_limit_reached")
+
+	// Signing in again keeps the devices and the first session.
+	again := s.signInWithCard(numbers[0], web)
+	s.expect(again, 200, "")
+	if again.data()["rebound"] != true || again.data()["device"] != nil {
+		t.Fatalf("second sign-in: %s", again.raw)
+	}
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 200, "")
+	devs := s.do("GET", "/api/v1/devices?status=active", accessOf(again), nil)
+	s.expect(devs, 200, "")
+	if n := len(devs.body["data"].([]any)); n != 3 {
+		t.Fatalf("active devices %d: %s", n, devs.raw)
+	}
+	// Without the header the refresh token stays in the body (the app).
+	app := s.signInWithCard(numbers[0], nil)
+	s.expect(app, 200, "")
+	if app.data()["tokens"].(map[string]any)["refresh_token"] == "" || len(app.header.Values("Set-Cookie")) != 0 {
+		t.Fatalf("app sign-in: %s %v", app.raw, app.header.Values("Set-Cookie"))
+	}
+	// A wrong number is the uniform answer; a device with no name is still
+	// checked when one is sent.
+	s.expect(s.signInWithCard("000000000000", web), 422, "invalid_card")
+	s.expect(s.do("POST", "/api/v1/cards/activate", "", map[string]any{"code": numbers[1], "device": map[string]string{"platform": "ios"}}),
+		422, "validation_failed")
+}
+
 func accessOf(r response) string {
 	return r.data()["tokens"].(map[string]any)["access_token"].(string)
 }
@@ -720,18 +789,17 @@ func TestCardSignInAgainAndProfile(t *testing.T) {
 	// A renewal card does not change the card shown.
 	s.expect(s.do("POST", "/api/v1/cards/redeem", access, map[string]string{"code": numbers[1]}), 200, "")
 
-	// The same card on a new phone: the same account, the old phone out.
+	// The same card on a new phone: the same account, signed in like a
+	// password; the first phone stays signed in (amendment of 2026-12-18).
 	again := s.activate(numbers[0])
 	s.expect(again, 200, "")
 	if again.data()["rebound"] != true || again.data()["subscription"].(map[string]any)["id"] != first.data()["subscription"].(map[string]any)["id"] {
 		t.Fatalf("sign-in again: %s", again.raw)
 	}
-	s.expect(s.do("GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
-	access = accessOf(again)
+	s.expect(s.do("GET", "/api/v1/profile", access, nil), 200, "")
 	// The renewal card signs in too.
 	byRenewal := s.activate(numbers[1])
 	s.expect(byRenewal, 200, "")
-	s.expect(s.do("GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
 	access = accessOf(byRenewal)
 	if p := s.do("GET", "/api/v1/profile", access, nil); p.data()["card_last4"] != numbers[0][8:] {
 		t.Fatalf("card shown after renewal: %s", p.raw)
@@ -744,9 +812,18 @@ func TestCardSignInAgainAndProfile(t *testing.T) {
 			active++
 		}
 	}
-	if active != 1 {
+	// Three phones: the plan's device limit (3), as for an e-mail account.
+	if active != 3 {
 		t.Fatalf("active devices: %s", devs.raw)
 	}
+	// At the limit, a sign-in with a device signs in without it.
+	full := s.activate(numbers[0])
+	s.expect(full, 200, "")
+	if full.data()["device"] != nil || full.data()["subscription"] == nil {
+		t.Fatalf("sign-in at the device limit: %s", full.raw)
+	}
+	s.expect(s.do("POST", "/api/v1/devices", access, map[string]string{"name": "Tablet", "platform": "android", "public_key": wgKey(t)}),
+		409, "device_limit_reached")
 
 	// A card on an e-mail account is still in use.
 	_, emailAccess, _ := s.signUp("cmail")
@@ -758,9 +835,9 @@ func TestCardSignInAgainIsLimitedPerCard(t *testing.T) {
 	s := newStack(t)
 	number := s.cardNumbers(1)[0]
 	s.expect(s.activate(number), 201, "")
-	for i := 0; i < 5; i++ {
-		s.ip = s.ip[:len(s.ip)-1] + string(rune('0'+i)) // the per-address limit is 10 an hour
-		s.expect(s.activate(number), 200, "")
+	for i := 0; i < 20; i++ {
+		s.ip = fmt.Sprintf("%s%d", s.ip[:strings.LastIndex(s.ip, ".")+1], 10+i) // the per-address limit is 10 an hour
+		s.expect(s.signInWithCard(number, nil), 200, "")
 	}
 	s.expect(s.activate(number), 429, "rate_limited")
 }
@@ -818,7 +895,6 @@ func TestCardSignInAgainAfterTheTermEnded(t *testing.T) {
 		t.Fatalf("sign-in after the term: %s", r.raw)
 	}
 	access := accessOf(r)
-	s.expect(s.do("GET", "/api/v1/profile", accessOf(first), nil), 401, "unauthenticated")
 	// Renew, then register the phone.
 	s.expect(s.do("POST", "/api/v1/devices", access, map[string]string{"name": "Phone", "platform": "android", "public_key": wgKey(t)}), 403, "subscription_required")
 	s.expect(s.do("POST", "/api/v1/cards/redeem", access, map[string]string{"code": numbers[1]}), 200, "")

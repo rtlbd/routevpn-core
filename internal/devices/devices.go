@@ -339,6 +339,9 @@ func (s *Service) Counted(event string, n int) {
 }
 
 func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in Input, key []byte) (*Device, error) {
+	// The account row is locked for share so a concurrent deletion waits;
+	// a card account has its plan's device limit, like an e-mail account
+	// (amendment of 2026-12-18 to ADR-0031).
 	var kind string
 	err := tx.QueryRow(ctx, `SELECT kind FROM users WHERE id = $1 FOR SHARE`, userID).Scan(&kind)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -355,9 +358,6 @@ func (s *Service) register(ctx context.Context, tx pgx.Tx, userID uuid.UUID, in 
 		return nil, ErrSubscriptionRequired
 	}
 	limit := sub.DeviceLimit
-	if kind == string(users.KindCard) {
-		limit = 1
-	}
 	var active int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`, userID).Scan(&active); err != nil {
 		return nil, err

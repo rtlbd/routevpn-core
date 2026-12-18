@@ -1,6 +1,6 @@
 # ADR-0031: Scratch cards bound to one device, and e-mail sign-in codes
 
-- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager), by the amendment of 2026-12-12 below (the mobile app) and by the amendment of 2026-12-13 below (a code makes its user the owner of an unconfirmed account), and by [ADR-0041](0041-administrators-control-each-card.md) (administrators can see a card's number and suspend one card)
+- **Status:** Accepted; amended by [ADR-0032](0032-card-manager-replaces-vouchers.md) (vouchers removed, numbers without separators, the card manager), by the amendment of 2026-12-12 below (the mobile app) and by the amendment of 2026-12-13 below (a code makes its user the owner of an unconfirmed account), and by [ADR-0041](0041-administrators-control-each-card.md) (administrators can see a card's number and suspend one card), and by the amendment of 2026-12-18 below (a card signs in on the web, and the plan sets the device limit)
 - **Date:** 2026-12-11
 
 ## Context
@@ -364,3 +364,49 @@ authentication from a confirmed account: if such an account has an
 authenticator that its owner did not set up, see accepted risk A20 in the
 threat model. `internal/auth` runs this query in a test
 (`TestADRQueryFindsAccountsConfirmedBeforeClaims`), so it stays valid.
+
+## Amendment (2026-12-18): sign in on the web, and the plan's device limit
+
+Customers who bought a card could not get a QR code or a configuration
+file: the dashboard had no card sign-in, and a card account was held to one
+device, which the Android app registered. The product owner decided:
+
+1. **A card number signs in like a password, on the web as in the app.**
+   The dashboard's sign-in page has an "E-mail | Card number" switch; the
+   customer types the 12 digits and lands on the ordinary customer
+   dashboard, where devices, QR codes and configuration files work as for
+   an e-mail account (`/card` opens the page with the card tab chosen).
+   `POST /api/v1/cards/activate` no longer requires `device`: without one,
+   the card only signs in (and, if unused, creates the account and starts
+   its term). With `X-Token-Transport: cookie` the refresh token is set as
+   the HttpOnly cookie of ADR-0029, as for `POST /auth/login`.
+2. **The plan sets a card account's device limit**, as for an e-mail
+   account. The hard-coded limit of one device is removed from
+   `devices.Register`.
+3. **Signing in again keeps the account's devices and sessions.** The
+   amendment of 2026-12-12 revoked them (reason `card_signin`) to keep one
+   device; with the plan's limit that is no longer needed. A sign-in
+   registers the sent device if the term is current and a slot is free;
+   at the limit it still signs in, with `device: null`, so the customer
+   can remove a device and add the new one (the Android app already does
+   this through its Devices screen). `409 device_limit_reached` is no
+   longer returned by this endpoint. The `card_signin` revoke reason stays
+   in the schema for rows written before this change; nothing writes it
+   now.
+4. **Limit:** 20 sign-ins an hour per card (`cards.signin.card`, was 5 a
+   day), on top of the activation limits per client address and the fleet
+   failure budget, which are unchanged.
+
+Consequences:
+
+- Whoever has the number has the account, on as many devices as the plan
+  allows, until the card is **reset** by the seller or support: a reset
+  still revokes every device and session of the account (`card_reset`),
+  which is how a customer who shared or lost the number cuts others off.
+  This is the same exposure as a shared password (threat model T55).
+- The alternative "cards as passwords", rejected above and partly reversed
+  on 2026-12-12, is now fully adopted; "one device per card" no longer
+  holds.
+- No migration: existing card accounts get their plan's limit at once.
+  Devices revoked with `card_signin` earlier stay revoked.
+

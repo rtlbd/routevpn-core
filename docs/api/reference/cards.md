@@ -8,10 +8,10 @@ Conventions, authentication and how to run the examples: [the reference index](R
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/v1/cards/activate` | [Activate a scratch card on this device](#activate-a-scratch-card-on-this-device) |
+| `POST` | `/api/v1/cards/activate` | [Sign in with a scratch card](#sign-in-with-a-scratch-card) |
 | `POST` | `/api/v1/cards/redeem` | [Redeem a card on the signed-in account (renewal)](#redeem-a-card-on-the-signed-in-account-renewal) |
 
-## Activate a scratch card on this device
+## Sign in with a scratch card
 
 `POST /api/v1/cards/activate`
 
@@ -20,42 +20,53 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Authentication | None (public) |
 | Operation ID | `activateCard` |
 
-No account is needed (ADR-0031). The app sends the card number
-(exactly 12 digits, no separators) and its device, with the public
-key it generated (the private key never leaves the device), or
-without one to have the Core generate the key pair (ADR-0034).
+No account is needed (ADR-0031). The client sends the card number
+(exactly 12 digits, no separators) and, optionally, a device to
+register in the same request: the app sends its device, with the
+public key it generated (the private key never leaves the device),
+or without one to have the Core generate the key pair (ADR-0034);
+the dashboard sends the number alone and adds devices afterwards
+with `POST /api/v1/devices`, like any account.
 
 - An unused card creates a card account (no e-mail, no password),
   starts one term of the card's plan **now**, registers the device
-  and signs it in: `201`.
-- A card that was reset by an administrator or its reseller is
-  bound to the new device, on the same account and subscription:
-  `200` with `rebound: true`.
+  if one was sent and signs in: `201`.
+- A card that was reset by an administrator or its reseller signs
+  its account in again, on the same subscription, and registers
+  the device if one was sent: `200` with `rebound: true`.
 - Any other card the card account activated or redeemed signs that
-  account in on this device (the mobile app's sign-in after a
-  reinstall or on a new phone): the account's previous device is
-  revoked and its sessions end, so it keeps one device. `200` with
-  `rebound: true`. Limited to 5 per day per card (`429`). If the
-  account's term has ended, it is still signed in, but no device is
-  registered: `device` and `subscription` are `null`, and the app
-  renews with `POST /api/v1/cards/redeem` before it registers the
-  device (`POST /api/v1/devices`).
-- A card redeemed by an e-mail account is `409 card_in_use`: sign
-  in to that account.
+  account in, like a password: its devices and sessions are kept
+  (amendment of 2026-12-18). `200` with `rebound: true`. Limited to
+  20 per hour per card (`429`).
+
+`device` is `null` when none was sent, when the account's term has
+ended (`subscription` is `null` too: renew with
+`POST /api/v1/cards/redeem`, then register the device), or when the
+plan's device limit is reached (remove a device, then register this
+one). A card account has as many devices as its plan allows, like an
+e-mail account. A card redeemed by an e-mail account is
+`409 card_in_use`: sign in to that account.
 
 Every other number (malformed, unknown, in a suspended or removed
-batch) is `422 invalid_card`. A card account has at most one device.
-Rate limits: 10 per hour per client IP, and a fleet-wide budget of
-failed attempts (250 per 15 minutes, shared with redemption): while it
-is used up every activation is `429` until the window ends. Not
-idempotent: the answer holds tokens.
+batch) is `422 invalid_card`. Rate limits: 10 per hour per client
+IP, and a fleet-wide budget of failed attempts (250 per 15 minutes,
+shared with redemption): while it is used up every activation is
+`429` until the window ends. With `X-Token-Transport: cookie` the
+refresh token is set in the web cookie, as at password sign-in
+(ADR-0029). Not idempotent: the answer holds tokens.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
 
 ### Request body
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `code` | string | yes |  |
-| `device` | DeviceCreate | yes | Without `public_key` the Core generates the device's key pair and keeps the private key (ADR-0034). |
+| `device` | DeviceCreate | no | Without `public_key` the Core generates the device's key pair and keeps the private key (ADR-0034). |
 
 ### Example request
 
@@ -75,7 +86,7 @@ curl -sS -X POST "$API/api/v1/cards/activate" \
 
 ### Example response
 
-`200 OK` (`application/json`): A card of an existing card account signed in on this device (after a reset, or replacing the account's device).
+`200 OK` (`application/json`): A card of an existing card account signed in (after a reset, or a later sign-in).
 
 ```json
 {
@@ -211,7 +222,7 @@ curl -sS -X POST "$API/api/v1/cards/activate" \
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `403 Forbidden` | `subscription_required`: no longer returned for a used card (its account signs in without a device); kept for compatibility. |
-| `409 Conflict` | `card_in_use`, `device_limit_reached`, or `conflict` for a public key already registered. |
+| `409 Conflict` | `card_in_use`, or `conflict` for a public key already registered. (`device_limit_reached` is no longer returned: a sign-in at the limit answers with `device: null`.) |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | `invalid_card`, or `validation_failed` for the device fields. |
 | `429 Too Many Requests` | Too many requests. |

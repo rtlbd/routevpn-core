@@ -3506,37 +3506,44 @@ paths:
     post:
       tags: [Cards]
       operationId: activateCard
-      summary: Activate a scratch card on this device
+      summary: Sign in with a scratch card
       description: |
-        No account is needed (ADR-0031). The app sends the card number
-        (exactly 12 digits, no separators) and its device, with the public
-        key it generated (the private key never leaves the device), or
-        without one to have the Core generate the key pair (ADR-0034).
+        No account is needed (ADR-0031). The client sends the card number
+        (exactly 12 digits, no separators) and, optionally, a device to
+        register in the same request: the app sends its device, with the
+        public key it generated (the private key never leaves the device),
+        or without one to have the Core generate the key pair (ADR-0034);
+        the dashboard sends the number alone and adds devices afterwards
+        with `POST /api/v1/devices`, like any account.
 
         - An unused card creates a card account (no e-mail, no password),
           starts one term of the card's plan **now**, registers the device
-          and signs it in: `201`.
-        - A card that was reset by an administrator or its reseller is
-          bound to the new device, on the same account and subscription:
-          `200` with `rebound: true`.
+          if one was sent and signs in: `201`.
+        - A card that was reset by an administrator or its reseller signs
+          its account in again, on the same subscription, and registers
+          the device if one was sent: `200` with `rebound: true`.
         - Any other card the card account activated or redeemed signs that
-          account in on this device (the mobile app's sign-in after a
-          reinstall or on a new phone): the account's previous device is
-          revoked and its sessions end, so it keeps one device. `200` with
-          `rebound: true`. Limited to 5 per day per card (`429`). If the
-          account's term has ended, it is still signed in, but no device is
-          registered: `device` and `subscription` are `null`, and the app
-          renews with `POST /api/v1/cards/redeem` before it registers the
-          device (`POST /api/v1/devices`).
-        - A card redeemed by an e-mail account is `409 card_in_use`: sign
-          in to that account.
+          account in, like a password: its devices and sessions are kept
+          (amendment of 2026-12-18). `200` with `rebound: true`. Limited to
+          20 per hour per card (`429`).
+
+        `device` is `null` when none was sent, when the account's term has
+        ended (`subscription` is `null` too: renew with
+        `POST /api/v1/cards/redeem`, then register the device), or when the
+        plan's device limit is reached (remove a device, then register this
+        one). A card account has as many devices as its plan allows, like an
+        e-mail account. A card redeemed by an e-mail account is
+        `409 card_in_use`: sign in to that account.
 
         Every other number (malformed, unknown, in a suspended or removed
-        batch) is `422 invalid_card`. A card account has at most one device.
-        Rate limits: 10 per hour per client IP, and a fleet-wide budget of
-        failed attempts (250 per 15 minutes, shared with redemption): while it
-        is used up every activation is `429` until the window ends. Not
-        idempotent: the answer holds tokens.
+        batch) is `422 invalid_card`. Rate limits: 10 per hour per client
+        IP, and a fleet-wide budget of failed attempts (250 per 15 minutes,
+        shared with redemption): while it is used up every activation is
+        `429` until the window ends. With `X-Token-Transport: cookie` the
+        refresh token is set in the web cookie, as at password sign-in
+        (ADR-0029). Not idempotent: the answer holds tokens.
+      parameters:
+        - { $ref: "#/components/parameters/TokenTransport" }
       security: []
       requestBody:
         required: true
@@ -3545,13 +3552,13 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [code, device]
+              required: [code]
               properties:
                 code: { type: string, maxLength: 32, example: "431448376033" }
                 device: { $ref: "#/components/schemas/DeviceCreate" }
       responses:
         "200":
-          description: A card of an existing card account signed in on this device (after a reset, or replacing the account's device).
+          description: A card of an existing card account signed in (after a reset, or a later sign-in).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/CardActivationResponse" }
@@ -3567,7 +3574,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: "`card_in_use`, `device_limit_reached`, or `conflict` for a public key already registered."
+          description: "`card_in_use`, or `conflict` for a public key already registered. (`device_limit_reached` is no longer returned: a sign-in at the limit answers with `device: null`.)"
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -6403,16 +6410,16 @@ components:
           properties:
             tokens: { $ref: "#/components/schemas/TokenPair" }
             device:
-              description: The registered device; null when a card account whose term has ended signs in again (renew with `POST /api/v1/cards/redeem`, then register the device).
+              description: The device registered in this request; null when none was sent, when the term has ended (renew with `POST /api/v1/cards/redeem`, then register the device), or when the plan's device limit is reached.
               oneOf:
                 - { $ref: "#/components/schemas/Device" }
                 - { type: "null" }
             subscription:
-              description: The current subscription; null in the same case.
+              description: The current subscription; null when the term has ended.
               oneOf:
                 - { $ref: "#/components/schemas/Subscription" }
                 - { type: "null" }
-            rebound: { type: boolean, description: "True when the card signed in an existing card account on this device (after a reset, or replacing its previous device)." }
+            rebound: { type: boolean, description: "True when the card signed in an existing card account (after a reset, or a later sign-in)." }
         meta: { $ref: "#/components/schemas/Meta" }
     Reseller:
       type: object

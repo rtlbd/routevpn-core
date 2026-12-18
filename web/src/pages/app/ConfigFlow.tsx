@@ -34,12 +34,13 @@ export function ConfigFlow({
   const [conf, setConf] = useState<{ text: string; name: string } | null>(null);
   const servers = useQuery({ queryKey: ["servers"], queryFn: () => unwrap(api.GET("/api/v1/vpn/servers")).then((r) => r.data) });
   const alive = useRef(true);
-  useEffect(
-    () => () => {
+  // Set again on mount: StrictMode mounts twice in development.
+  useEffect(() => {
+    alive.current = true;
+    return () => {
       alive.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   async function run() {
     setPhase("working");

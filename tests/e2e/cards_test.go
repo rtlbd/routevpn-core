@@ -19,8 +19,8 @@ func activate(t *testing.T, code string) apiResponse {
 }
 
 // TestScratchCardsAndEmailCodes covers ADR-0031 through Nginx: a card
-// activated without an account, bound to one device, reset and bound to a
-// new one, and a password-less sign-in with an e-mailed code.
+// activated without an account, signed in again on more devices up to the
+// plan's limit, reset, and a password-less sign-in with an e-mailed code.
 func TestScratchCardsAndEmailCodes(t *testing.T) {
 	adminToken, _ := adminSession(t)
 	plan := must(t, call(t, "POST", "/api/v1/admin/plans", adminToken, map[string]any{"code": "e2e-card-" + randomSuffix(),
@@ -56,17 +56,23 @@ func TestScratchCardsAndEmailCodes(t *testing.T) {
 		t.Fatalf("activation %v", first)
 	}
 	must(t, call(t, "GET", "/api/v1/subscriptions/current", access, nil), 200, "")
-	// One device per card, whatever the plan allows.
-	must(t, call(t, "POST", "/api/v1/devices", access, map[string]string{"name": "Second", "platform": "ios",
-		"public_key": publicKey(t)}), 409, "device_limit_reached")
-	// The card on another phone signs the same account in there and signs
-	// the first phone out (one device per card account).
+	// The card on another phone signs the same account in there; the first
+	// phone stays signed in (amendment of 2026-12-18): the plan's device
+	// limit (3) applies, as for an e-mail account.
 	moved := must(t, activate(t, card), 200, "").data()
-	if moved["rebound"] != true || moved["subscription"].(map[string]any)["id"] != sub["id"] {
+	if moved["rebound"] != true || moved["subscription"].(map[string]any)["id"] != sub["id"] || moved["device"] == nil {
 		t.Fatalf("sign-in again %v", moved)
 	}
-	must(t, call(t, "GET", "/api/v1/profile", access, nil), 401, "unauthenticated")
+	must(t, call(t, "GET", "/api/v1/profile", access, nil), 200, "")
 	access = moved["tokens"].(map[string]any)["access_token"].(string)
+	must(t, call(t, "POST", "/api/v1/devices", access, map[string]string{"name": "Third", "platform": "ios",
+		"public_key": publicKey(t)}), 201, "")
+	must(t, call(t, "POST", "/api/v1/devices", access, map[string]string{"name": "Fourth", "platform": "ios",
+		"public_key": publicKey(t)}), 409, "device_limit_reached")
+	// At the limit the card still signs in, without a device.
+	if full := must(t, activate(t, card), 200, "").data(); full["device"] != nil {
+		t.Fatalf("sign-in at the limit %v", full)
+	}
 	must(t, activate(t, "000000000000"), 422, "invalid_card")
 	must(t, activate(t, card[:4]+"-"+card[4:8]+"-"+card[8:]), 422, "invalid_card")
 

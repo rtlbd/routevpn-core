@@ -266,13 +266,13 @@ func TestBatchNeedsASecondAdministrator(t *testing.T) {
 	}
 }
 
-func device(t *testing.T) devices.Input {
+func device(t *testing.T) *devices.Input {
 	t.Helper()
 	k, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return devices.Input{Name: "Phone", Platform: devices.Platform("android"), AppVersion: "1.0.0",
+	return &devices.Input{Name: "Phone", Platform: devices.Platform("android"), AppVersion: "1.0.0",
 		PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())}
 }
 
@@ -306,7 +306,7 @@ func TestBatchNumbersAndOrder(t *testing.T) {
 
 func TestActivateCard(t *testing.T) {
 	f := newFixture(t)
-	_, numbers := f.batch(2)
+	_, numbers := f.batch(3)
 	before := time.Now()
 
 	a, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
@@ -332,31 +332,57 @@ func TestActivateCard(t *testing.T) {
 	if u.Kind != users.KindCard || u.Status != users.StatusActive || users.Mailable(u.Email) || u.PasswordHash != users.NoPassword {
 		t.Fatalf("card account %+v", u)
 	}
-	// Activating it again on another device signs the same account in
-	// there and replaces the first device (amendment of 2026-12-12).
+	// Signing in again with the card on another device signs the same
+	// account in there, like a password: the first device and its session
+	// stay (amendment of 2026-12-18).
 	again, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !again.Rebound || again.Replaced != 1 || again.UserID != a.UserID || again.Subscription == nil ||
-		again.Subscription.ID != a.Subscription.ID || again.Device.ID == a.Device.ID {
+	if !again.Rebound || !again.SignedInAgain || again.UserID != a.UserID || again.Subscription == nil ||
+		again.Subscription.ID != a.Subscription.ID || again.Device == nil || again.Device.ID == a.Device.ID {
 		t.Fatalf("sign-in again %+v", again)
 	}
-	if d, err := f.devices.AdminGet(context.Background(), f.boss, a.Device.ID); err != nil || d.Status != devices.StatusRevoked {
-		t.Fatalf("replaced device %+v %v", d, err)
+	if d, err := f.devices.AdminGet(context.Background(), f.boss, a.Device.ID); err != nil || d.Status != devices.StatusActive {
+		t.Fatalf("first device %+v %v", d, err)
 	}
-	if _, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken); err == nil {
-		t.Fatal("the replaced device's session survived")
+	for _, tok := range []string{a.Tokens.AccessToken, again.Tokens.AccessToken} {
+		if _, err := f.auth.Authenticate(context.Background(), tok); err != nil {
+			t.Fatalf("a session ended at the second sign-in: %v", err)
+		}
 	}
-	if _, err := f.auth.Authenticate(context.Background(), again.Tokens.AccessToken); err != nil {
-		t.Fatalf("the new device is not signed in: %v", err)
+	// A card account has its plan's device limit (3), like an e-mail
+	// account: a third device registers, a fourth does not.
+	if _, err := f.devices.Register(context.Background(), p, *device(t)); err != nil {
+		t.Fatalf("third device: %v", err)
 	}
-	// A card account has one device, whatever the plan allows (3).
-	if _, err := f.devices.Register(context.Background(), p, device(t)); !errors.Is(err, devices.ErrLimitReached) {
-		t.Fatalf("second device: %v, want ErrLimitReached", err)
+	if _, err := f.devices.Register(context.Background(), p, *device(t)); !errors.Is(err, devices.ErrLimitReached) {
+		t.Fatalf("fourth device: %v, want ErrLimitReached", err)
 	}
-	if list, _ := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Status: cards.Active}); len(list) != 1 ||
-		list[0].AccountID == nil || *list[0].AccountID != a.UserID {
+	// With the limit reached, a sign-in with a device still signs in,
+	// without registering it: the customer removes a device first.
+	full, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil || full.Device != nil || full.Subscription == nil || full.UserID != a.UserID {
+		t.Fatalf("sign-in at the device limit %+v %v", full, err)
+	}
+	// The dashboard signs in with the number alone.
+	only, err := f.svc.Activate(f.ctx(), numbers[0], nil)
+	if err != nil || !only.Rebound || only.Device != nil || only.Subscription == nil || only.UserID != a.UserID {
+		t.Fatalf("sign-in without a device %+v %v", only, err)
+	}
+	if n := f.activeDevices(a.UserID); n != 3 {
+		t.Fatalf("active devices %d, want 3", n)
+	}
+	// An unused card activated without a device creates the account and
+	// starts the term, with no device yet.
+	bare, err := f.svc.Activate(f.ctx(), numbers[2], nil)
+	if err != nil || bare.Rebound || bare.Device != nil || bare.Subscription == nil || bare.UserID == a.UserID {
+		t.Fatalf("activation without a device %+v %v", bare, err)
+	}
+	if n := f.activeDevices(bare.UserID); n != 0 {
+		t.Fatalf("active devices %d, want 0", n)
+	}
+	if list, _ := f.svc.AdminListCards(context.Background(), f.boss, cards.CardFilter{Status: cards.Active}); len(list) != 2 {
 		t.Fatalf("active cards: %+v", list)
 	}
 	// A card redeemed by an e-mail account is not a sign-in.
@@ -535,10 +561,13 @@ func TestResetAndRebind(t *testing.T) {
 		second.Subscription.ID != first.Subscription.ID {
 		t.Fatalf("rebind %+v", second)
 	}
-	// Bound again: a third device replaces the second one.
+	// Bound again: a later sign-in adds a device and keeps the second.
 	third, err := f.svc.Activate(f.ctx(), n, device(t))
-	if err != nil || !third.Rebound || third.Replaced != 1 || third.UserID != first.UserID {
+	if err != nil || !third.SignedInAgain || third.Device == nil || third.UserID != first.UserID {
 		t.Fatalf("after rebind: %+v %v", third, err)
+	}
+	if got := f.activeDevices(first.UserID); got != 2 {
+		t.Fatalf("active devices %d, want 2", got)
 	}
 	// Unused and unknown cards cannot be reset; a reseller's scope excludes
 	// a staff batch.
@@ -585,8 +614,8 @@ func TestCardRenewsAndEmailRedemption(t *testing.T) {
 }
 
 // TestConcurrentActivationCreatesOneAccount: concurrent activations of one
-// card create one account; the others sign it in again (at most five a
-// day per card) and the account ends with one device.
+// card create one account; the others sign it in again (at most 20 an hour
+// per card) and the account ends with its plan's device limit (3).
 func TestConcurrentActivationCreatesOneAccount(t *testing.T) {
 	f := newFixture(t)
 	_, numbers := f.batch(1)
@@ -594,7 +623,7 @@ func TestConcurrentActivationCreatesOneAccount(t *testing.T) {
 	var mu sync.Mutex
 	created, again, limited := 0, 0, 0
 	accounts := map[uuid.UUID]bool{}
-	for range 8 {
+	for range 23 {
 		ctx := f.ctx()
 		d := device(t)
 		wg.Add(1)
@@ -619,8 +648,8 @@ func TestConcurrentActivationCreatesOneAccount(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if created != 1 || again != 5 || limited != 2 || len(accounts) != 1 {
-		t.Fatalf("created %d, signed in again %d, limited %d, accounts %d; want 1, 5, 2, 1", created, again, limited, len(accounts))
+	if created != 1 || again != 20 || limited != 2 || len(accounts) != 1 {
+		t.Fatalf("created %d, signed in again %d, limited %d, accounts %d; want 1, 20, 2, 1", created, again, limited, len(accounts))
 	}
 	var active int
 	for id := range accounts {
@@ -629,8 +658,8 @@ func TestConcurrentActivationCreatesOneAccount(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if active != 1 {
-		t.Fatalf("%d active devices, want 1", active)
+	if active != 3 {
+		t.Fatalf("%d active devices, want 3", active)
 	}
 }
 
@@ -788,14 +817,12 @@ func TestSignInAgainAfterTheTermEnded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !r.Rebound || r.Device != nil || r.Subscription != nil || r.Replaced != 1 || r.UserID != a.UserID {
+	if !r.Rebound || r.Device != nil || r.Subscription != nil || r.UserID != a.UserID {
 		t.Fatalf("sign-in again after the term %+v", r)
 	}
-	// The old phone is out, and no device is active.
-	if _, err := f.auth.Authenticate(context.Background(), a.Tokens.AccessToken); err == nil {
-		t.Fatal("the old phone's session survived")
-	}
-	if n := f.activeDevices(a.UserID); n != 0 {
+	// No device is registered while the term has ended; the old phone's
+	// device stays on the account.
+	if n := f.activeDevices(a.UserID); n != 1 {
 		t.Fatalf("active devices %d", n)
 	}
 	// Renew on the new phone, then register it.
@@ -806,10 +833,10 @@ func TestSignInAgainAfterTheTermEnded(t *testing.T) {
 	if _, err := f.svc.Redeem(f.ctx(), p, numbers[1]); err != nil {
 		t.Fatalf("renewal: %v", err)
 	}
-	if _, err := f.devices.Register(context.Background(), p, device(t)); err != nil {
+	if _, err := f.devices.Register(context.Background(), p, *device(t)); err != nil {
 		t.Fatalf("device after renewal: %v", err)
 	}
-	if n := f.activeDevices(a.UserID); n != 1 {
+	if n := f.activeDevices(a.UserID); n != 2 {
 		t.Fatalf("active devices %d", n)
 	}
 }

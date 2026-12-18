@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react";
 import * as Menu from "@radix-ui/react-dropdown-menu";
+import { useSearch } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
@@ -18,7 +19,8 @@ export default function Devices() {
   const qc = useQueryClient();
   const toast = useToast();
   const [showRevoked, setShowRevoked] = useState(false);
-  const [adding, setAdding] = useState(false);
+  const search = useSearch({ strict: false }) as { add?: unknown };
+  const [adding, setAdding] = useState(search.add === true || search.add === "true");
   const [config, setConfig] = useState<Device | null>(null);
   const [showing, setShowing] = useState<Device | null>(null);
   const [renaming, setRenaming] = useState<Device | null>(null);

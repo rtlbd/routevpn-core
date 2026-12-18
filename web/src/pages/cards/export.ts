@@ -165,7 +165,7 @@ function card(doc: Doc, x: number, y: number, number: string, s: CardSheet, seri
   const steps = [
     "1. Open the RouteVPN app and choose Activate card.",
     "2. Enter the 12-digit number. Your plan starts on activation.",
-    "Works on one device. Keep this card: the seller can move it to a new device.",
+    "Keep this card private: its number signs you in, in the app or on the web.",
   ];
   steps.forEach((line, i) => doc.text(line, x + 5, y + 37.5 + i * 3.1));
   // Footer: batch and serial.

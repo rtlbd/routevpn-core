@@ -30,7 +30,7 @@ export default function Overview() {
     <>
       <PageHeader title={profile?.display_name ? t("overview.titleNamed", { name: profile.display_name }) : t("overview.title")} />
 
-      {!profile?.email_verified && (
+      {profile?.kind === "email" && !profile.email_verified && (
         <p className="mb-4 rounded-[var(--radius)] border border-info/30 bg-info-soft px-3 py-2.5 text-sm text-info">{t("overview.verifyEmail")}</p>
       )}
 
@@ -108,7 +108,20 @@ export default function Overview() {
               { key: "name", header: t("devices.name"), cell: (d) => d.name, primary: true },
               { key: "seen", header: t("devices.lastSeen"), cell: (d) => (d.last_seen_at ? relative(d.last_seen_at) : t("devices.never")) },
             ]}
-            empty={<Empty title={t("devices.none")}>{t("devices.noneBody")}</Empty>}
+            empty={
+              <Empty
+                title={t("devices.none")}
+                action={
+                  s && (
+                    <Link to="/app/devices" search={{ add: true }}>
+                      <Button variant="primary">{t("devices.add")}</Button>
+                    </Link>
+                  )
+                }
+              >
+                {t("devices.noneBody")}
+              </Empty>
+            }
           />
         </Panel>
       </div>

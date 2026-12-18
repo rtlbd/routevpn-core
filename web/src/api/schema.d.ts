@@ -2563,36 +2563,41 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Activate a scratch card on this device
-         * @description No account is needed (ADR-0031). The app sends the card number
-         *     (exactly 12 digits, no separators) and its device, with the public
-         *     key it generated (the private key never leaves the device), or
-         *     without one to have the Core generate the key pair (ADR-0034).
+         * Sign in with a scratch card
+         * @description No account is needed (ADR-0031). The client sends the card number
+         *     (exactly 12 digits, no separators) and, optionally, a device to
+         *     register in the same request: the app sends its device, with the
+         *     public key it generated (the private key never leaves the device),
+         *     or without one to have the Core generate the key pair (ADR-0034);
+         *     the dashboard sends the number alone and adds devices afterwards
+         *     with `POST /api/v1/devices`, like any account.
          *
          *     - An unused card creates a card account (no e-mail, no password),
          *       starts one term of the card's plan **now**, registers the device
-         *       and signs it in: `201`.
-         *     - A card that was reset by an administrator or its reseller is
-         *       bound to the new device, on the same account and subscription:
-         *       `200` with `rebound: true`.
+         *       if one was sent and signs in: `201`.
+         *     - A card that was reset by an administrator or its reseller signs
+         *       its account in again, on the same subscription, and registers
+         *       the device if one was sent: `200` with `rebound: true`.
          *     - Any other card the card account activated or redeemed signs that
-         *       account in on this device (the mobile app's sign-in after a
-         *       reinstall or on a new phone): the account's previous device is
-         *       revoked and its sessions end, so it keeps one device. `200` with
-         *       `rebound: true`. Limited to 5 per day per card (`429`). If the
-         *       account's term has ended, it is still signed in, but no device is
-         *       registered: `device` and `subscription` are `null`, and the app
-         *       renews with `POST /api/v1/cards/redeem` before it registers the
-         *       device (`POST /api/v1/devices`).
-         *     - A card redeemed by an e-mail account is `409 card_in_use`: sign
-         *       in to that account.
+         *       account in, like a password: its devices and sessions are kept
+         *       (amendment of 2026-12-18). `200` with `rebound: true`. Limited to
+         *       20 per hour per card (`429`).
+         *
+         *     `device` is `null` when none was sent, when the account's term has
+         *     ended (`subscription` is `null` too: renew with
+         *     `POST /api/v1/cards/redeem`, then register the device), or when the
+         *     plan's device limit is reached (remove a device, then register this
+         *     one). A card account has as many devices as its plan allows, like an
+         *     e-mail account. A card redeemed by an e-mail account is
+         *     `409 card_in_use`: sign in to that account.
          *
          *     Every other number (malformed, unknown, in a suspended or removed
-         *     batch) is `422 invalid_card`. A card account has at most one device.
-         *     Rate limits: 10 per hour per client IP, and a fleet-wide budget of
-         *     failed attempts (250 per 15 minutes, shared with redemption): while it
-         *     is used up every activation is `429` until the window ends. Not
-         *     idempotent: the answer holds tokens.
+         *     batch) is `422 invalid_card`. Rate limits: 10 per hour per client
+         *     IP, and a fleet-wide budget of failed attempts (250 per 15 minutes,
+         *     shared with redemption): while it is used up every activation is
+         *     `429` until the window ends. With `X-Token-Transport: cookie` the
+         *     refresh token is set in the web cookie, as at password sign-in
+         *     (ADR-0029). Not idempotent: the answer holds tokens.
          */
         post: operations["activateCard"];
         delete?: never;
@@ -4333,11 +4338,11 @@ export interface components {
         CardActivationResponse: {
             data: {
                 tokens: components["schemas"]["TokenPair"];
-                /** @description The registered device; null when a card account whose term has ended signs in again (renew with `POST /api/v1/cards/redeem`, then register the device). */
+                /** @description The device registered in this request; null when none was sent, when the term has ended (renew with `POST /api/v1/cards/redeem`, then register the device), or when the plan's device limit is reached. */
                 device: components["schemas"]["Device"] | null;
-                /** @description The current subscription; null in the same case. */
+                /** @description The current subscription; null when the term has ended. */
                 subscription: components["schemas"]["Subscription"] | null;
-                /** @description True when the card signed in an existing card account on this device (after a reset, or replacing its previous device). */
+                /** @description True when the card signed in an existing card account (after a reset, or a later sign-in). */
                 rebound: boolean;
             };
             meta?: components["schemas"]["Meta"];
@@ -10328,7 +10333,17 @@ export interface operations {
     activateCard: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description `cookie` selects the web token transport (ADR-0029). The refresh token
+                 *     is then set in an HttpOnly, SameSite=Strict cookie scoped to
+                 *     `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in
+                 *     development) and `refresh_token` in the body is empty. Refresh reads
+                 *     the cookie when the body has no `refresh_token`; a failed refresh and
+                 *     logout clear it. Without this header the cookie is ignored.
+                 */
+                "X-Token-Transport"?: components["parameters"]["TokenTransport"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10337,12 +10352,12 @@ export interface operations {
                 "application/json": {
                     /** @example 431448376033 */
                     code: string;
-                    device: components["schemas"]["DeviceCreate"];
+                    device?: components["schemas"]["DeviceCreate"];
                 };
             };
         };
         responses: {
-            /** @description A card of an existing card account signed in on this device (after a reset, or replacing the account's device). */
+            /** @description A card of an existing card account signed in (after a reset, or a later sign-in). */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -10370,7 +10385,7 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description `card_in_use`, `device_limit_reached`, or `conflict` for a public key already registered. */
+            /** @description `card_in_use`, or `conflict` for a public key already registered. (`device_limit_reached` is no longer returned: a sign-in at the limit answers with `device: null`.) */
             409: {
                 headers: {
                     [name: string]: unknown;

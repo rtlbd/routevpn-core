@@ -96,13 +96,13 @@ func budgetService(t *testing.T, lim *budgetLimiter) *Service {
 	return s
 }
 
-func testDevice(t *testing.T) devices.Input {
+func testDevice(t *testing.T) *devices.Input {
 	t.Helper()
 	k, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return devices.Input{Name: "Phone", Platform: devices.Platform("android"), AppVersion: "1.0.0",
+	return &devices.Input{Name: "Phone", Platform: devices.Platform("android"), AppVersion: "1.0.0",
 		PublicKey: base64.StdEncoding.EncodeToString(k.PublicKey().Bytes())}
 }
 

@@ -1,7 +1,7 @@
 import * as D from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { ChevronDown, Menu as MenuIcon, X, type LucideIcon } from "lucide-react";
+import { ChevronDown, CreditCard, Menu as MenuIcon, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
@@ -175,7 +175,11 @@ function AccountMenu({ compact }: { compact?: boolean }) {
   const { t, i18n } = useTranslation();
   const { profile, signOut } = useAuth();
   const [theme, setThemeState] = useState<Theme>(getTheme());
-  const name = profile?.display_name || profile?.email || "";
+  // A card account has no e-mail address (its address is a placeholder):
+  // it is shown by its card's last digits (ADR-0031).
+  const card = profile?.kind === "card";
+  const contact = card ? t("account.cardLabel", { last4: profile.card_last4 ?? "" }) : (profile?.email ?? "");
+  const name = profile?.display_name || contact;
   const initial = (name[0] ?? "?").toUpperCase();
   const item = "flex h-9 cursor-pointer items-center rounded-[var(--radius-sm)] px-2.5 text-sm outline-none data-[highlighted]:bg-surface-2";
   return (
@@ -187,7 +191,9 @@ function AccountMenu({ compact }: { compact?: boolean }) {
         )}
         aria-label={t("account.menu")}
       >
-        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ink text-[12px] font-semibold text-bg">{initial}</span>
+        <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ink text-[12px] font-semibold text-bg">
+          {card && !profile.display_name ? <CreditCard size={14} aria-hidden /> : initial}
+        </span>
         {!compact && (
           <>
             <span className="min-w-0 flex-1 truncate text-sm">{name}</span>
@@ -203,7 +209,7 @@ function AccountMenu({ compact }: { compact?: boolean }) {
         >
           <div className="px-2.5 py-2 text-[13px] text-muted">
             <div className="truncate font-medium text-ink">{profile?.display_name || t("account.noName")}</div>
-            <div className="truncate">{profile?.email}</div>
+            <div className="truncate">{contact}</div>
           </div>
           <Menu.Separator className="my-1 h-px bg-line" />
           <Menu.Item asChild className={item}>

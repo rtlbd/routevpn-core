@@ -23,8 +23,9 @@ sessions included.
    origin as the API**, so CORS stays off and credentials are never allowed
    cross-origin.
 2. **Web token transport.** A request carrying `X-Token-Transport: cookie`
-   to `login`, `mfa/verify` or `refresh` receives the refresh token in a
-   cookie and an empty `refresh_token` in the body:
+   to `login`, `mfa/verify` or `refresh` (and, since the amendment of
+   2026-12-18 to ADR-0031, to `cards/activate`, a card sign-in) receives
+   the refresh token in a cookie and an empty `refresh_token` in the body:
    - name `__Secure-routevpn_refresh` (`routevpn_refresh` when
      `APP_ENV` is `development` or `test`, which serve plain HTTP);
    - `HttpOnly`, `Secure` (outside development), `SameSite=Strict`,

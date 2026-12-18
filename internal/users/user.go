@@ -58,7 +58,8 @@ const (
 	// KindEmail accounts sign in with their e-mail address.
 	KindEmail Kind = "email"
 	// KindCard accounts were created by activating a scratch card. They
-	// have no e-mail address and no password, and at most one device.
+	// have no e-mail address and no password; their plan sets their device
+	// limit, as for an e-mail account (amendment of 2026-12-18 to ADR-0031).
 	KindCard Kind = "card"
 )
 

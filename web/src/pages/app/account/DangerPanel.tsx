@@ -3,15 +3,17 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
+import { cardDigits, formatCard } from "@/lib/card";
 import { Button, Dialog, DialogActions, ErrorNote, Field, Input, Panel } from "@/ui";
 
 export function DangerPanel() {
   const { t } = useTranslation();
-  const { signOut } = useAuth();
+  const { signOut, profile } = useAuth();
+  const card = profile?.kind === "card";
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
   const m = useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/profile/delete", { body: { password } })),
+    mutationFn: () => unwrap(api.POST("/api/v1/profile/delete", { body: card ? { card_code: cardDigits(password) } : { password } })),
     onSuccess: () => void signOut(),
   });
   return (
@@ -29,9 +31,17 @@ export function DangerPanel() {
             m.mutate();
           }}
         >
-          <Field label={t("auth.password")}>
-            {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />}
-          </Field>
+          {card ? (
+            <Field label={t("auth.cardNumber")} hint={t("account.deleteCardHint")}>
+              {(p) => (
+                <Input {...p} value={formatCard(password)} onChange={(e) => setPassword(e.target.value)} inputMode="numeric" autoComplete="off" className="num font-mono tracking-[0.12em]" required />
+              )}
+            </Field>
+          ) : (
+            <Field label={t("auth.password")}>
+              {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />}
+            </Field>
+          )}
           <ErrorNote error={m.error} className="mt-3" />
           <DialogActions>
             <Button onClick={() => setOpen(false)}>{t("common.cancel")}</Button>
