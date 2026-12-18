@@ -475,48 +475,75 @@ func cleanText(s string, max int) (string, bool) {
 // reference must be unique among manual payments (for example the bank
 // transfer ID).
 func (s *Service) RecordManual(ctx context.Context, actor *authctx.Principal, userID, planID uuid.UUID, currency, reference, note string) (*Payment, error) {
-	if !actor.Has(PermWrite) {
-		return nil, ErrForbidden
-	}
-	ref, ok := cleanText(reference, 200)
-	if !ok || ref == "" {
-		return nil, ErrInvalidReference
-	}
-	note, ok = cleanText(note, 500)
-	if !ok {
-		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "note", Reason: "must be at most 500 characters without control characters"}}}
+	if _, _, err := manualInput(actor, reference, note); err != nil {
+		return nil, err
 	}
 	var out *Payment
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite); err != nil {
-			return err
-		}
-		plan, err := sellable(ctx, tx, userID, planID, currency, false)
-		if err != nil {
-			return err
-		}
-		inv, err := billing.CreatePlanInvoice(ctx, tx, userID, plan, currency)
-		if err != nil {
-			return err
-		}
-		pay, err := insertPayment(ctx, tx, inv, ProviderManual, &ref, &actor.UserID)
-		if err != nil {
-			return err
-		}
-		if _, err := s.settle(ctx, tx, pay, inv, inv.TotalMinor, actor, false); err != nil {
-			return err
-		}
-		if out, err = getPayment(ctx, tx, pay.ID); err != nil {
-			return err
-		}
-		ev := audit.User(actor.UserID, "admin.payment_recorded").Target("payment", pay.ID.String()).With("user_id", userID.String()).
-			With("invoice_id", inv.ID.String()).With("amount_minor", inv.TotalMinor).With("currency", currency).With("reference", ref)
-		if note != "" {
-			ev = ev.With("note", note)
-		}
-		return audit.Record(ctx, tx, ev)
+		var err error
+		out, err = s.RecordManualTx(ctx, tx, actor, userID, planID, currency, reference, note)
+		return err
 	})
 	return out, err
+}
+
+// manualInput authorises a manual payment and cleans its reference and
+// note.
+func manualInput(actor *authctx.Principal, reference, note string) (string, string, error) {
+	if !actor.Has(PermWrite) {
+		return "", "", ErrForbidden
+	}
+	ref, ok := cleanText(reference, 200)
+	if !ok || ref == "" {
+		return "", "", ErrInvalidReference
+	}
+	note, ok = cleanText(note, 500)
+	if !ok {
+		return "", "", &users.ValidationError{Fields: []users.FieldError{{Field: "note", Reason: "must be at most 500 characters without control characters"}}}
+	}
+	return ref, note, nil
+}
+
+// RecordManualTx is RecordManual inside the caller's transaction (an
+// account created with a paid plan, ADR-0045): invoice, payment,
+// settlement, receipt and audit commit or roll back with the caller's
+// work.
+func (s *Service) RecordManualTx(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, userID, planID uuid.UUID, currency, reference, note string) (*Payment, error) {
+	ref, note, err := manualInput(actor, reference, note)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite); err != nil {
+		return nil, err
+	}
+	plan, err := sellable(ctx, tx, userID, planID, currency, false)
+	if err != nil {
+		return nil, err
+	}
+	inv, err := billing.CreatePlanInvoice(ctx, tx, userID, plan, currency)
+	if err != nil {
+		return nil, err
+	}
+	pay, err := insertPayment(ctx, tx, inv, ProviderManual, &ref, &actor.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := s.settle(ctx, tx, pay, inv, inv.TotalMinor, actor, false); err != nil {
+		return nil, err
+	}
+	out, err := getPayment(ctx, tx, pay.ID)
+	if err != nil {
+		return nil, err
+	}
+	ev := audit.User(actor.UserID, "admin.payment_recorded").Target("payment", pay.ID.String()).With("user_id", userID.String()).
+		With("invoice_id", inv.ID.String()).With("amount_minor", inv.TotalMinor).With("currency", currency).With("reference", ref)
+	if note != "" {
+		ev = ev.With("note", note)
+	}
+	if err := audit.Record(ctx, tx, ev); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Service) authorise(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, id uuid.UUID, perm authctx.Permission) (*Payment, error) {

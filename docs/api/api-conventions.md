@@ -97,6 +97,7 @@ endpoints honour it (`idempotentRoutes` in
 |---|---|
 | `POST /api/v1/devices` | register a device |
 | `POST /api/v1/devices/{deviceID}/keys` | rotate a device's public key |
+| `POST /api/v1/admin/users` | create a user, with an optional plan (ADR-0045) |
 | `POST /api/v1/admin/plans` | create a plan |
 | `POST /api/v1/admin/subscriptions` | grant a subscription |
 | `POST /api/v1/admin/subscriptions/{subscriptionID}/extend` | extend a subscription |
@@ -104,7 +105,7 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/vpn/connect` | connect a device (Phase 5). A replay returns the stored response; a new key returns the device's current connection (`200`) unless it must move. |
 | `POST /api/v1/payments` | start a checkout (Phase 6) |
 | `POST /api/v1/cards/redeem` | redeem a scratch card (ADR-0032) |
-| `POST /api/v1/reseller/customers` | invite a customer (Phase 6) |
+| `POST /api/v1/reseller/customers` | create or invite a customer (Phase 6, ADR-0045) |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` | sell a term (Phase 6) |
 | `POST /api/v1/admin/payments` | record a manual payment (Phase 6) |
 | `POST /api/v1/admin/payments/{paymentID}/refund` | refund or return a payment (Phase 6) |
@@ -154,7 +155,12 @@ Behaviour:
   request again.
 - **Different body.** The same key with a different body (or query string)
   returns 409 `conflict` ("this Idempotency-Key was already used with a
-  different request").
+  different request"). The comparison uses an HMAC-SHA256 of the query
+  string and body under a server key derived from `AUTH_TOTP_ENCRYPTION_KEY`
+  (ADR-0045), so a copy of the database does not let anyone test guesses of
+  a password in a stored request. A key first used before that change, or
+  before `admin rotate-totp-key`, no longer matches its request: retry with
+  a new key.
 - **In progress or unknown outcome.** While the first request is still
   running, or when the server could not record its outcome (for example the
   process stopped after the operation committed), a request with the same

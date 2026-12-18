@@ -198,10 +198,19 @@ changes take effect **immediately**, not when the access token expires
   MFA challenges and audits `auth.password_reset_completed`. The login
   failure counter is reset. If the account was still unverified, any second
   factor is deleted (see below).
-- Invitations (`POST /admin/users`, permission `users:create`) create an
-  account without a password (`password_hash = '!'`, which never verifies) and
-  the `customer` role, and send a reset token with purpose `invite` (72 h).
-  The invitation e-mail is skipped if a password was set meanwhile.
+- Invitations (`POST /admin/users`, permission `users:create`, without
+  `password`) create an account without a password (`password_hash = '!'`,
+  which never verifies) and the `customer` role, and send a reset token with
+  purpose `invite` (72 h). The invitation e-mail is skipped if a password
+  was set meanwhile.
+- Accounts created with a password (`POST /admin/users` or
+  `POST /reseller/customers` with `password`, ADR-0045) get the
+  registration policy and hash, the `customer` role, status `active` and an
+  address that counts as confirmed on the creator's word
+  (`email_verified_at` set); no e-mail is sent. They are never claimed by a
+  registration (only `pending_verification` accounts are). An optional
+  plan is sold in the same transaction. `admin.user_created` records
+  `method` (`password` or `invite`).
 
 ### Password change and account deletion
 

@@ -1,4 +1,3 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -7,7 +6,8 @@ import { useAuth } from "@/auth/session";
 import { date, relative } from "@/lib/format";
 import { useCursorPages } from "@/lib/paging";
 import { EMAIL_PREFIX_MAX, USER_STATUSES, useDebouncedParam, validateUsersSearch } from "@/lib/search";
-import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, LoadMore, PageHeader, Panel, Select, useToast } from "@/ui";
+import { Button, DataTable, Empty, Input, LoadMore, PageHeader, Panel, Select } from "@/ui";
+import { CreateUser } from "../people/CreateUser";
 import { Status } from "../status";
 import { Filters } from "./common";
 import { cardAccountName } from "./user/CardPanel";
@@ -23,7 +23,7 @@ export default function Users() {
   const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateUsersSearch({ ...prev, ...patch }), replace: true });
   const [q, setQ] = useDebouncedParam(search.q ?? "", (v) => update({ q: v }), EMAIL_PREFIX_MAX);
   const status = search.status;
-  const [inviting, setInviting] = useState(false);
+  const [creating, setCreating] = useState(false);
   const prefix = (search.q ?? "").toLowerCase();
   const list = useCursorPages(["admin", "users", prefix, status ?? ""], (cursor) =>
     unwrap(
@@ -38,8 +38,8 @@ export default function Users() {
         title={t("nav.users")}
         actions={
           can("users:create") && (
-            <Button variant="primary" onClick={() => setInviting(true)}>
-              {t("admin.inviteUser")}
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              {t("people.createUser")}
             </Button>
           )
         }
@@ -94,44 +94,7 @@ export default function Users() {
           footer={<LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />}
         />
       </Panel>
-      <InviteUser open={inviting} onClose={() => setInviting(false)} />
+      <CreateUser mode="admin" open={creating} onClose={() => setCreating(false)} />
     </>
-  );
-}
-
-function InviteUser({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const { t } = useTranslation();
-  const qc = useQueryClient();
-  const toast = useToast();
-  const [email, setEmail] = useState("");
-  const m = useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/admin/users", { body: { email: email.trim() } })),
-    onSuccess: () => {
-      toast(t("reseller.invited", { email }));
-      setEmail("");
-      void qc.invalidateQueries({ queryKey: ["admin", "users"] });
-      onClose();
-    },
-  });
-  return (
-    <Dialog open={open} onOpenChange={(o) => !o && (onClose(), m.reset())} title={t("admin.inviteUser")} description={t("admin.inviteUserLead")}>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          m.mutate();
-        }}
-      >
-        <Field label={t("auth.email")} error={fieldErrors(m.error).email}>
-          {(p) => <Input {...p} type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />}
-        </Field>
-        {!fieldErrors(m.error).email && <ErrorNote error={m.error} className="mt-3" />}
-        <DialogActions>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button type="submit" variant="primary" busy={m.isPending}>
-            {t("reseller.sendInvite")}
-          </Button>
-        </DialogActions>
-      </form>
-    </Dialog>
   );
 }

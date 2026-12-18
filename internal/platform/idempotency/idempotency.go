@@ -10,6 +10,11 @@
 //     running, gets 409 conflict;
 //   - 5xx responses are not stored, so the client can retry.
 //
+// The request is compared by a keyed hash (HMAC-SHA-256 under a key derived
+// from a server secret, DeriveKey), never stored itself: some bodies hold a
+// password (ADR-0045), and a plain hash of a body whose other fields are
+// known could be guessed offline from a copy of the database.
+//
 // The guiding rule is that an operation whose outcome is unknown is never run
 // a second time: a record that stays in_progress (for example because the
 // process crashed after the handler committed) blocks retries until it
@@ -19,6 +24,8 @@ package idempotency
 import (
 	"bytes"
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -55,14 +62,38 @@ const (
 // storedHeaders are the response headers replayed with a stored response.
 var storedHeaders = []string{"Content-Type", "Location"}
 
+// KeySize is the length of the request hash key.
+const KeySize = 32
+
+// ErrKey means the request hash key, or the secret it is derived from, is
+// unusable.
+var ErrKey = errors.New("idempotency: the request hash key must be 32 bytes, derived from a secret of at least 32 bytes")
+
+// DeriveKey derives the request hash key from a server secret (the TOTP
+// encryption key) with HKDF-SHA-256 under its own label, so it is
+// independent of every other use of the secret.
+func DeriveKey(secret []byte) ([]byte, error) {
+	if len(secret) < 32 {
+		return nil, ErrKey
+	}
+	return hkdf.Key(sha256.New, secret, nil, "routevpn idempotency request hash v1", KeySize)
+}
+
 // Store persists idempotency records in PostgreSQL.
 type Store struct {
 	pool *pgxpool.Pool
 	ttl  time.Duration
+	key  []byte
 }
 
-// NewStore returns a store using pool.
-func NewStore(pool *pgxpool.Pool) *Store { return &Store{pool: pool, ttl: TTL} }
+// NewStore returns a store using pool that hashes requests under key
+// (DeriveKey).
+func NewStore(pool *pgxpool.Pool, key []byte) (*Store, error) {
+	if len(key) != KeySize {
+		return nil, ErrKey
+	}
+	return &Store{pool: pool, ttl: TTL, key: bytes.Clone(key)}, nil
+}
 
 // ValidKey reports whether k is an acceptable key: 8-200 printable ASCII
 // characters without spaces.
@@ -88,8 +119,11 @@ type record struct {
 	Expired     bool
 }
 
-func requestHash(r *http.Request, body []byte) []byte {
-	h := sha256.New()
+// requestHash identifies a request's query and body. Records stored before
+// the hash was keyed hold a plain SHA-256: a retry across that upgrade does
+// not match and is answered 409 until the record expires (24 hours).
+func requestHash(key []byte, r *http.Request, body []byte) []byte {
+	h := hmac.New(sha256.New, key)
 	h.Write([]byte(r.URL.RawQuery))
 	h.Write([]byte{0})
 	h.Write(body)
@@ -165,8 +199,10 @@ func (s *Store) release(ctx context.Context, id int64) error {
 
 // DeleteExpired removes expired records in batches; it returns how many
 // were deleted.
-func (s *Store) DeleteExpired(ctx context.Context) (int64, error) {
-	tag, err := s.pool.Exec(ctx, `
+func (s *Store) DeleteExpired(ctx context.Context) (int64, error) { return deleteExpired(ctx, s.pool) }
+
+func deleteExpired(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+	tag, err := pool.Exec(ctx, `
 		DELETE FROM idempotency_keys WHERE id IN (
 			SELECT id FROM idempotency_keys WHERE expires_at <= now() LIMIT 10000)`)
 	if err != nil {
@@ -243,7 +279,7 @@ func (s *Store) Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
-			hash := requestHash(r, body)
+			hash := requestHash(s.key, r, body)
 
 			id, existing, err := s.claim(r.Context(), p.UserID, r.Method, r.URL.Path, key, hash)
 			if err != nil {
@@ -323,13 +359,14 @@ func (s *Store) Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// CleanupTask returns the periodic task that deletes expired records.
-func (s *Store) CleanupTask(log *slog.Logger) periodic.Task {
+// CleanupTask returns the periodic task that deletes expired records (the
+// worker's; it needs no request hash key).
+func CleanupTask(pool *pgxpool.Pool, log *slog.Logger) periodic.Task {
 	return periodic.Task{
 		Name:     "idempotency_cleanup",
 		Interval: time.Hour,
 		Run: func(ctx context.Context) error {
-			n, err := s.DeleteExpired(ctx)
+			n, err := deleteExpired(ctx, pool)
 			if n > 0 {
 				log.InfoContext(ctx, "deleted expired idempotency records", slog.Int64("count", n))
 			}

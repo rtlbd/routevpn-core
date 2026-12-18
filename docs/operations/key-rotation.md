@@ -26,6 +26,7 @@ key policy requires it.
 | `vpn_probe_peers.private_key_sealed` | Private key of the connection probe's permanent peer on a node (ADR-0039), so the probe can open a tunnel with it | AES-256-GCM under HKDF-SHA-256(key, `routevpn probe peer private keys v1`) (`internal/devices.NewProbeKeySealer`) | the probe peer row's ID |
 | `backup_destinations.secret_sealed` | Secret access key of an off-host backup destination (ADR-0042) | AES-256-GCM under HKDF-SHA-256(key, `routevpn backup secrets v1`) (`internal/backups.SecretBox`) | the table and the row's ID |
 | `backup_operations.secret_sealed` | A queued or running restore's age identity (ADR-0042); wiped when the backup runner takes it | as above | the table and the row's ID |
+| `idempotency_keys.request_hash` | Keyed hash of a request sent with `Idempotency-Key` (ADR-0045), so a retry is matched without keeping a guessable hash of a password | HMAC-SHA-256 under HKDF-SHA-256(key, `routevpn idempotency request hash v1`) (`internal/platform/idempotency`). Not rotated: the rows expire within 24 hours, and until then a retry with an old key is refused as a different request | — |
 
 The worker also derives its engine-key **export** key pair from the key
 (HKDF-SHA-256, `routevpn engine key export v1`). Nothing stored depends on

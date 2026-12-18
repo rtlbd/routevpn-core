@@ -166,18 +166,40 @@ func (p ProfilePatch) Empty() bool {
 	return p.DisplayName == nil && !p.ClearDisplayName && p.Locale == nil && p.Timezone == nil
 }
 
+// displayNameProblem checks a trimmed display name; "" means valid.
+func displayNameProblem(v string) string {
+	switch {
+	case v == "":
+		return "must not be empty"
+	case utf8.RuneCountInString(v) > 100:
+		return "must be at most 100 characters"
+	case strings.IndexFunc(v, unicode.IsControl) >= 0:
+		return "must not contain control characters"
+	}
+	return ""
+}
+
+// ValidDisplayName trims a display name and checks it by the profile's
+// rules (1 to 100 characters, no control characters). Problems are
+// reported under field.
+func ValidDisplayName(name, field string) (string, error) {
+	v := strings.TrimSpace(name)
+	if reason := displayNameProblem(v); reason != "" {
+		return "", &ValidationError{Fields: []FieldError{{Field: field, Reason: reason}}}
+	}
+	return v, nil
+}
+
 // Validate normalises and checks the patch.
 func (p *ProfilePatch) Validate() error {
 	var fe []FieldError
 	if p.DisplayName != nil {
 		v := strings.TrimSpace(*p.DisplayName)
-		switch {
+		switch reason := displayNameProblem(v); {
 		case v == "":
 			fe = append(fe, FieldError{"display_name", "must not be empty (send null to clear it)"})
-		case utf8.RuneCountInString(v) > 100:
-			fe = append(fe, FieldError{"display_name", "must be at most 100 characters"})
-		case strings.IndexFunc(v, unicode.IsControl) >= 0:
-			fe = append(fe, FieldError{"display_name", "must not contain control characters"})
+		case reason != "":
+			fe = append(fe, FieldError{"display_name", reason})
 		default:
 			p.DisplayName = &v
 		}

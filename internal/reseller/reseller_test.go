@@ -66,11 +66,32 @@ func (l *limiter) Exceeded(_ context.Context, r ratelimit.Rule, key string) (rat
 	return ratelimit.Decision{Allowed: n < limit, Count: n, Limit: limit, RetryAfter: time.Minute}, nil
 }
 
-// inviter creates invited accounts like auth.Service.Invite.
+// inviter creates customer accounts like auth.Service (InviteNamed,
+// HashNewPassword, CreateAccount), with a fake hash.
 type inviter struct{}
 
-func (inviter) Invite(ctx context.Context, tx pgx.Tx, email string, by uuid.UUID) (*users.User, error) {
+func (inviter) InviteNamed(ctx context.Context, tx pgx.Tx, email, name string, by uuid.UUID) (*users.User, error) {
 	u, err := users.Create(ctx, tx, email, users.NoPassword)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
+		if err := users.UpdateProfile(ctx, tx, u.ID, users.ProfilePatch{DisplayName: &name}); err != nil {
+			return nil, err
+		}
+	}
+	return u, admin.Repository{}.GrantRole(ctx, tx, u.ID, admin.RoleCustomer, &by)
+}
+
+func (inviter) HashNewPassword(_ context.Context, email, password string) (string, error) {
+	if err := auth.ValidatePassword(password, email); err != nil {
+		return "", err
+	}
+	return "$argon2id$fake-hash", nil
+}
+
+func (inviter) CreateAccount(ctx context.Context, tx pgx.Tx, a users.NewAccount, by uuid.UUID) (*users.User, error) {
+	u, err := users.CreateActive(ctx, tx, a)
 	if err != nil {
 		return nil, err
 	}
@@ -1074,4 +1095,131 @@ func (f *fixture) counted(card uuid.UUID) int {
 		f.t.Fatal(err)
 	}
 	return n
+}
+
+// count runs a count query.
+func (f *fixture) count(q string, args ...any) int {
+	f.t.Helper()
+	var n int
+	if err := f.pool.QueryRow(f.ctx, q, args...).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
+func (f *fixture) noAccount(email string) {
+	f.t.Helper()
+	if _, err := users.GetByEmail(f.ctx, f.pool, email); !errors.Is(err, users.ErrNotFound) {
+		f.t.Fatalf("account %s exists (%v)", email, err)
+	}
+}
+
+func TestCreateCustomer(t *testing.T) {
+	f := newFixture(t)
+	r, rp := f.newReseller(250)
+	const pw = "a handed over passphrase"
+	planID := f.plan.ID
+
+	// Not a reseller (a suspended one: TestAdministration).
+	if _, err := f.svc.CreateCustomer(f.ctx, &authctx.Principal{UserID: f.user()}, reseller.NewCustomer{Email: "x@example.com", Password: pw}); !errors.Is(err, reseller.ErrNotReseller) {
+		t.Fatalf("not a reseller: %v", err)
+	}
+	// Validation, before anything is created.
+	for _, tc := range []struct {
+		c     reseller.NewCustomer
+		field string
+	}{
+		{reseller.NewCustomer{Email: "bad address", Password: pw}, "email"},
+		{reseller.NewCustomer{Email: "v@example.com", Password: "short"}, "password"},
+		{reseller.NewCustomer{Email: "v@example.com", Name: " \t "}, "name"},
+		{reseller.NewCustomer{Email: "v@example.com", PlanID: &planID}, "plan_id"},
+	} {
+		var ve *users.ValidationError
+		if _, err := f.svc.CreateCustomer(f.ctx, rp, tc.c); !errors.As(err, &ve) || ve.Fields[0].Field != tc.field {
+			t.Fatalf("%+v: %v", tc.c, err)
+		}
+	}
+	f.noAccount("v@example.com")
+
+	// With a password and a plan: one transaction, wallet debited.
+	c, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "Karim@Example.com", Name: " Karim ", Password: pw, PlanID: &planID})
+	if err != nil || c.Status != users.StatusActive || c.Email != "karim@example.com" {
+		t.Fatalf("create: %+v %v", c, err)
+	}
+	u, _ := users.GetByID(f.ctx, f.pool, c.UserID)
+	if !u.EmailVerified() || u.PasswordHash == users.NoPassword || u.Profile.DisplayName == nil || *u.Profile.DisplayName != "Karim" {
+		t.Fatalf("account: %+v", u)
+	}
+	got, sub, err := f.svc.Customer(f.ctx, rp, c.UserID)
+	if err != nil || got.UserID != c.UserID || sub == nil || sub.Status != subscriptions.StatusActive || sub.Source != subscriptions.SourceReseller {
+		t.Fatalf("customer: %+v %+v %v", got, sub, err)
+	}
+	if me, _ := f.svc.Me(f.ctx, rp); me.BalanceMinor != 150 {
+		t.Fatalf("balance %d", me.BalanceMinor)
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE action = 'reseller.customer_created' AND target_id = $1`, c.UserID.String()); n != 1 {
+		t.Fatalf("%d creation audit entries", n)
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE action = 'reseller.term_sold' AND metadata->>'customer_id' = $1`, c.UserID.String()); n != 1 {
+		t.Fatalf("%d sale audit entries", n)
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE metadata::text LIKE '%' || $1 || '%'`, pw); n != 0 {
+		t.Fatal("the password is in the audit log")
+	}
+
+	// Not enough balance for another term (150 - 100 - 100 < 0 after the
+	// next one): the first succeeds, the second rolls back entirely.
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "second@example.com", Password: pw, PlanID: &planID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "poor@example.com", Password: pw, PlanID: &planID}); !errors.Is(err, reseller.ErrInsufficientBalance) {
+		t.Fatalf("insufficient balance: %v", err)
+	}
+	f.noAccount("poor@example.com")
+	// A plan that is not offered: the same.
+	unoffered, _ := plans.NewService(f.pool).Create(f.ctx, f.boss, "yearly", plans.Fields{Name: ptr("Yearly"), DurationDays: ptr(365), DeviceLimit: ptr(3)})
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "unoffered@example.com", Password: pw, PlanID: &unoffered.ID}); !errors.Is(err, reseller.ErrPlanNotOffered) {
+		t.Fatalf("plan not offered: %v", err)
+	}
+	f.noAccount("unoffered@example.com")
+	if n := f.count(`SELECT count(*) FROM reseller_customers WHERE reseller_id = $1`, r.ID); n != 2 {
+		t.Fatalf("%d customers", n)
+	}
+	if me, _ := f.svc.Me(f.ctx, rp); me.BalanceMinor != 50 {
+		t.Fatalf("balance after a refused sale %d", me.BalanceMinor)
+	}
+
+	// The invitation, with a name.
+	inv, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "invited@example.com", Name: "Invited"})
+	if err != nil || inv.Status != users.StatusPendingVerification {
+		t.Fatalf("invite: %+v %v", inv, err)
+	}
+	if u, _ := users.GetByID(f.ctx, f.pool, inv.UserID); u.PasswordHash != users.NoPassword || *u.Profile.DisplayName != "Invited" {
+		t.Fatalf("invited account: %+v", u)
+	}
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE action = 'reseller.customer_invited' AND target_id = $1`, inv.UserID.String()); n != 1 {
+		t.Fatalf("%d invitation audit entries", n)
+	}
+	// Existing accounts are never taken over, with or without a password.
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "karim@example.com", Password: pw}); !errors.Is(err, users.ErrEmailTaken) {
+		t.Fatalf("existing account: %v", err)
+	}
+	f.reconciled()
+}
+
+func TestCreateCustomerSharesTheInvitationLimit(t *testing.T) {
+	f := newFixture(t)
+	f.lim.max = 2
+	_, rp := f.newReseller(0)
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "a@example.com", Password: "a handed over passphrase"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "b@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	var rl *ratelimit.ExceededError
+	if _, err := f.svc.CreateCustomer(f.ctx, rp, reseller.NewCustomer{Email: "c@example.com", Password: "a handed over passphrase"}); !errors.As(err, &rl) {
+		t.Fatalf("third: %v", err)
+	}
+	f.noAccount("c@example.com")
 }

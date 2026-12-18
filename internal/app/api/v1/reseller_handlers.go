@@ -76,23 +76,38 @@ func (h *handlers) resellerInviteCustomer(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
+	// The password is only passed to the service; it is never logged or
+	// returned (ADR-0045).
 	var req struct {
-		Email string `json:"email"`
+		Email    string  `json:"email"`
+		Name     *string `json:"name"`
+		Password *string `json:"password"`
+		PlanID   *string `json:"plan_id"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
 	var fc fieldCheck
 	fc.required("email", req.Email, 254)
+	c := reseller.NewCustomer{Email: req.Email}
+	c.Name = checkNewName(&fc, req.Name)
+	c.Password = checkNewPassword(&fc, req.Password)
+	if req.PlanID != nil {
+		id := parseUUIDField(&fc, "plan_id", *req.PlanID)
+		c.PlanID = &id
+		if req.Password == nil {
+			fc = append(fc, httpxField("plan_id", "needs a password: an invited customer starts without a plan"))
+		}
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	c, err := h.Reseller.InviteCustomer(r.Context(), p, req.Email)
+	out, err := h.Reseller.CreateCustomer(r.Context(), p, c)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Location", "/api/v1/reseller/customers/"+c.UserID.String())
-	return writeData(w, r, http.StatusCreated, newCustomerViews([]*reseller.Customer{c})[0])
+	w.Header().Set("Location", "/api/v1/reseller/customers/"+out.UserID.String())
+	return writeData(w, r, http.StatusCreated, newCustomerViews([]*reseller.Customer{out})[0])
 }
 
 func (h *handlers) resellerGetCustomer(w http.ResponseWriter, r *http.Request) error {

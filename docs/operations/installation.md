@@ -107,9 +107,9 @@ is audited (`admin.superadmin_created`). Then:
    recovery codes offline. Administrative endpoints refuse accounts without 2FA
    (`403 mfa_enrollment_required`).
 3. Grant other staff roles with `PUT /api/v1/admin/users/{id}/roles`. The
-   account must have 2FA enabled first, so invite new staff with
-   `POST /api/v1/admin/users`; they set a password, enrol 2FA, and then
-   receive their roles.
+   account must have 2FA enabled first, so create new staff with
+   `POST /api/v1/admin/users` (an invitation, or a password you hand over);
+   they enrol 2FA and then receive their roles.
 
 Check the audit chain at any time with
 `docker compose run --rm -T admin audit-verify`.

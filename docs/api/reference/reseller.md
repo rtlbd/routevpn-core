@@ -14,7 +14,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/reseller/transactions` | [The wallet ledger](#the-wallet-ledger) |
 | `GET` | `/api/v1/reseller/plans` | [Plans the reseller may sell](#plans-the-reseller-may-sell) |
 | `GET` | `/api/v1/reseller/customers` | [The reseller's customers](#the-resellers-customers) |
-| `POST` | `/api/v1/reseller/customers` | [Invite a customer](#invite-a-customer) |
+| `POST` | `/api/v1/reseller/customers` | [Create a customer](#create-a-customer) |
 | `GET` | `/api/v1/reseller/customers/{userID}` | [One customer with their subscription](#one-customer-with-their-subscription) |
 | `POST` | `/api/v1/reseller/customers/{userID}/subscriptions` | [Sell a customer one term](#sell-a-customer-one-term) |
 | `GET` | `/api/v1/reseller/card-stats` | [Statistics of the reseller's cards](#statistics-of-the-resellers-cards) |
@@ -267,7 +267,7 @@ curl -sS -X GET "$API/api/v1/reseller/customers" \
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
-## Invite a customer
+## Create a customer
 
 `POST /api/v1/reseller/customers`
 
@@ -277,11 +277,22 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `resellerInviteCustomer` |
 
-Creates a new account and e-mails an invitation to set a password;
-        the account becomes the reseller's customer. Existing accounts can
-        never be claimed (`409`). Rate limit: 50 per hour per reseller.
-        Accepts `Idempotency-Key`.
-         Requires an active reseller account and two-factor authentication.
+Creates a new account that becomes the reseller's customer
+(ADR-0045). With `password` the account is `active` at once (its
+address counts as confirmed, on the reseller's word; no e-mail is
+sent about the password); without it, an invitation to set one is
+e-mailed, as before. `name` sets the display name. `plan_id` (only
+with `password`) sells the customer one term of an offered plan in
+the same transaction, exactly like
+`POST /api/v1/reseller/customers/{userID}/subscriptions`: the
+wholesale price is debited from the wallet; not enough balance is
+`409 insufficient_balance` and nothing is created. Existing accounts
+can never be claimed (`409`). Audited as `reseller.customer_created`
+(with a password) or `reseller.customer_invited`, plus the sale's
+own entry. Rate limit: 50 per hour per reseller, for both. Accepts
+`Idempotency-Key`; the password is never logged or returned, and the
+idempotency store keeps only a keyed hash of the request.
+ Requires an active reseller account and two-factor authentication.
 
 ### Parameters
 
@@ -294,6 +305,9 @@ Creates a new account and e-mails an invitation to set a password;
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `email` | string (email) | yes |  |
+| `name` | string | no | The display name. |
+| `password` | string | no | 12–128 characters (at most 1024 bytes), not blank, no control characters, not one repeated character, not the e-mail address or its local part. |
+| `plan_id` | string (uuid) | no | An offered plan to sell now (one term, from the wallet). Needs `password`. |
 
 ### Example request
 
@@ -303,13 +317,16 @@ curl -sS -X POST "$API/api/v1/reseller/customers" \
   -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{
-  "email": "customer@example.com"
+  "email": "customer@example.com",
+  "name": "Example",
+  "password": "correct horse battery staple",
+  "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c"
 }'
 ```
 
 ### Example response
 
-`201 Created` (`application/json`): The customer (pending until the invitation is accepted).
+`201 Created` (`application/json`): The customer (`active` when created with a password; `pending_verification` until an invitation is accepted).
 
 ```json
 {

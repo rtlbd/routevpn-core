@@ -1,8 +1,11 @@
 package idempotency
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,6 +35,49 @@ func TestValidKey(t *testing.T) {
 	}
 }
 
+// testKey derives a request hash key from a secret of 32 bytes of seed.
+func testKey(t *testing.T, seed byte) []byte {
+	t.Helper()
+	k, err := DeriveKey(bytes.Repeat([]byte{seed}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k
+}
+
+func TestRequestHashIsKeyed(t *testing.T) {
+	req := func(query string) *http.Request { return httptest.NewRequest(http.MethodPost, "/x"+query, nil) }
+	k1, k2 := testKey(t, 1), testKey(t, 2)
+	body := []byte(`{"email":"a@example.com","password":"a handed over passphrase"}`)
+	base := requestHash(k1, req(""), body)
+	if len(base) != sha256.Size || !bytes.Equal(base, requestHash(k1, req(""), body)) {
+		t.Fatal("the hash is not stable")
+	}
+	plain := sha256.Sum256(append([]byte{0}, body...))
+	for name, other := range map[string][]byte{
+		"another key":   requestHash(k2, req(""), body),
+		"another body":  requestHash(k1, req(""), []byte(`{"email":"a@example.com","password":"another passphrase"}`)),
+		"another query": requestHash(k1, req("?a=1"), body),
+		"plain SHA-256": plain[:],
+	} {
+		if bytes.Equal(base, other) {
+			t.Errorf("%s: same hash", name)
+		}
+	}
+}
+
+func TestKeys(t *testing.T) {
+	if _, err := DeriveKey(make([]byte, 31)); !errors.Is(err, ErrKey) {
+		t.Fatalf("short secret: %v", err)
+	}
+	if k1, k2 := testKey(t, 1), testKey(t, 1); len(k1) != KeySize || !bytes.Equal(k1, k2) || bytes.Equal(k1, bytes.Repeat([]byte{1}, 32)) {
+		t.Fatal("derivation is not deterministic, or returns the secret")
+	}
+	if _, err := NewStore(nil, make([]byte, 16)); !errors.Is(err, ErrKey) {
+		t.Fatalf("short key: %v", err)
+	}
+}
+
 type fixture struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
@@ -43,7 +89,11 @@ type fixture struct {
 func newFixture(t *testing.T, inner http.HandlerFunc) *fixture {
 	t.Helper()
 	pool, _ := dbtest.NewMigratedPool(t)
-	f := &fixture{t: t, pool: pool, store: NewStore(pool)}
+	store, err := NewStore(pool, testKey(t, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, pool: pool, store: store}
 	counting := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.calls.Add(1)
 		inner(w, r)

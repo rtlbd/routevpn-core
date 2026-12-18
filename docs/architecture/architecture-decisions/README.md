@@ -51,5 +51,6 @@ ADR-NNNN*.
 | [0042](0042-backups-from-the-dashboard.md) | Backups and restores from the dashboard, carried out by a runner on the database host | Accepted |
 | [0043](0043-passkeys.md) | Passkeys for every account, and a passkey session counts as two-factor | Accepted |
 | [0044](0044-system-page.md) | A System page for the Core server, its processes and versions, sampled by the Core itself | Accepted |
+| [0045](0045-create-accounts-with-password.md) | Staff and resellers create accounts with a password, and can sell a plan at once | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

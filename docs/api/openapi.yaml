@@ -1272,11 +1272,37 @@ paths:
     post:
       tags: [Admin]
       operationId: adminInviteUser
-      summary: Invite a user
+      summary: Create a user
       description: |
-        Permission: `users:create`. Creates an account without a password
-        (role `customer`) and e-mails an invitation link (valid 72 hours) to
-        choose one with `POST /api/v1/auth/reset-password`.
+        Permission: `users:create`. Creates an account (role `customer`) in
+        one of two ways (ADR-0045):
+
+        - **With `password`**: the account is `active` at once and can sign
+          in; its address counts as confirmed (`email_verified_at` set), on
+          the caller's word. No e-mail is sent about the password: the
+          caller hands the sign-in details to the user. The password follows
+          the usual rules (12 to 128 characters, not the address, not a
+          common password).
+        - **Without `password`**: as before, an account without a password
+          and an invitation link (valid 72 hours) to choose one with
+          `POST /api/v1/auth/reset-password`.
+
+        `name` sets the profile's display name. `plan` (only with
+        `password`) starts the account on a plan in the same transaction:
+        `sale: paid` records a payment received by other means, exactly like
+        `POST /api/v1/admin/payments` (permission `payments:write`; invoice,
+        receipt; `currency` and a unique `reference` required), and
+        `sale: free` grants it like `POST /api/v1/admin/subscriptions`
+        (permission `subscriptions:write`; optional `reason`). If any part
+        fails (a taken address, a missing permission, no price in that
+        currency, a reference already used) nothing is created. Audited as
+        `admin.user_created` with `method` (`password` or `invite`), plus the
+        payment or grant's own entry. Accepts `Idempotency-Key` (a retried
+        paid sale is not recorded twice); the password is never logged or
+        returned, and the idempotency store keeps only a keyed hash of the
+        request.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
         required: true
         content:
@@ -1287,9 +1313,26 @@ paths:
               required: [email]
               properties:
                 email: { type: string, maxLength: 320 }
+                name: { type: string, minLength: 1, maxLength: 100, description: The display name. }
+                password: { $ref: "#/components/schemas/Password" }
+                plan:
+                  type: object
+                  additionalProperties: false
+                  required: [plan_id, sale]
+                  description: A plan to start now. Needs `password`.
+                  properties:
+                    plan_id: { type: string, format: uuid }
+                    sale:
+                      type: string
+                      enum: [paid, free]
+                      description: "`paid`: a payment received by other means (`payments:write`); `free`: a grant (`subscriptions:write`)."
+                    currency: { type: string, pattern: "^[A-Z]{3}$", description: "Required for `paid`: the plan's price in this currency." }
+                    reference: { type: string, minLength: 1, maxLength: 200, description: "Required for `paid`: unique among manual payments (for example the bKash transaction ID)." }
+                    note: { type: string, maxLength: 500, description: "`paid` only: kept with the payment." }
+                    reason: { type: string, maxLength: 500, description: "`free` only: recorded with the grant." }
       responses:
         "201":
-          description: Account created and invitation queued.
+          description: Account created (with its plan when asked), or created and invitation queued.
           headers:
             Location:
               description: URL of the new account.
@@ -4149,13 +4192,24 @@ paths:
     post:
       tags: [Reseller]
       operationId: resellerInviteCustomer
-      summary: Invite a customer
+      summary: Create a customer
       description: |
-        Creates a new account and e-mails an invitation to set a password;
-                the account becomes the reseller's customer. Existing accounts can
-                never be claimed (`409`). Rate limit: 50 per hour per reseller.
-                Accepts `Idempotency-Key`.
-                 Requires an active reseller account and two-factor authentication.
+        Creates a new account that becomes the reseller's customer
+        (ADR-0045). With `password` the account is `active` at once (its
+        address counts as confirmed, on the reseller's word; no e-mail is
+        sent about the password); without it, an invitation to set one is
+        e-mailed, as before. `name` sets the display name. `plan_id` (only
+        with `password`) sells the customer one term of an offered plan in
+        the same transaction, exactly like
+        `POST /api/v1/reseller/customers/{userID}/subscriptions`: the
+        wholesale price is debited from the wallet; not enough balance is
+        `409 insufficient_balance` and nothing is created. Existing accounts
+        can never be claimed (`409`). Audited as `reseller.customer_created`
+        (with a password) or `reseller.customer_invited`, plus the sale's
+        own entry. Rate limit: 50 per hour per reseller, for both. Accepts
+        `Idempotency-Key`; the password is never logged or returned, and the
+        idempotency store keeps only a keyed hash of the request.
+         Requires an active reseller account and two-factor authentication.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -4168,9 +4222,12 @@ paths:
               required: [email]
               properties:
                 email: { type: string, format: email, maxLength: 254 }
+                name: { type: string, minLength: 1, maxLength: 100, description: The display name. }
+                password: { $ref: "#/components/schemas/Password" }
+                plan_id: { type: string, format: uuid, description: "An offered plan to sell now (one term, from the wallet). Needs `password`." }
       responses:
         "201":
-          description: The customer (pending until the invitation is accepted).
+          description: The customer (`active` when created with a password; `pending_verification` until an invitation is accepted).
           headers:
             Location: { description: URL of the created resource., schema: { type: string } }
             Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }

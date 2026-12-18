@@ -3,10 +3,10 @@
 //
 // An administrator creates a reseller from an existing account, assigns
 // the plans it may sell at a wholesale price (in the wallet's currency) and
-// credits the wallet. The reseller invites customers (new accounts only,
-// never existing ones), sells them plan terms and buys scratch card batches;
-// every purchase debits the wallet at the wholesale price in the same
-// transaction as what it buys, under a row lock on the reseller, and the
+// credits the wallet. The reseller creates or invites customers (new
+// accounts only, never existing ones), sells them plan terms and buys
+// scratch card batches; every purchase debits the wallet at the wholesale
+// price in the same transaction as what it buys, under a row lock on the reseller, and the
 // wallet never goes negative (CHECK). Each balance change is a ledger row
 // with the balance after it. A reseller sees and acts on its own customers
 // only.
@@ -161,9 +161,18 @@ type Manager interface {
 	CheckManage(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*users.User, error)
 }
 
-// Inviter creates invited accounts (*auth.Service).
+// Inviter creates customer accounts (*auth.Service): invited ones, or with
+// a password (ADR-0045).
 type Inviter interface {
-	Invite(ctx context.Context, tx pgx.Tx, email string, invitedBy uuid.UUID) (*users.User, error)
+	// InviteNamed creates an account without a password, sets its display
+	// name (if any) and queues the invitation, in tx.
+	InviteNamed(ctx context.Context, tx pgx.Tx, email, name string, invitedBy uuid.UUID) (*users.User, error)
+	// HashNewPassword validates a password for the address and hashes it
+	// (slow: before the transaction).
+	HashNewPassword(ctx context.Context, email, password string) (string, error)
+	// CreateAccount creates an active account with that hash, in tx; no
+	// e-mail is sent.
+	CreateAccount(ctx context.Context, tx pgx.Tx, a users.NewAccount, createdBy uuid.UUID) (*users.User, error)
 }
 
 // RoleGranter assigns roles (admin.Repository).
@@ -319,9 +328,44 @@ func purchase(pl *Plan, quantity int) (unit int64, retail, margin *int64) {
 // InviteCustomer creates a new account invited by the reseller and links it
 // as the reseller's customer.
 func (s *Service) InviteCustomer(ctx context.Context, p *authctx.Principal, email string) (*Customer, error) {
-	norm, err := users.NormalizeEmail(email)
+	return s.CreateCustomer(ctx, p, NewCustomer{Email: email})
+}
+
+// NewCustomer is an account a reseller creates for a customer.
+type NewCustomer struct {
+	Email string
+	// Name is the display name; "" for none.
+	Name string
+	// Password makes the account active at once, with no e-mail; ""
+	// e-mails an invitation instead.
+	Password string
+	// PlanID sells the new customer one term of an offered plan; it needs a
+	// Password.
+	PlanID *uuid.UUID
+}
+
+// CreateCustomer creates a new account and links it as the caller's
+// customer (ADR-0045): with a password (active at once, audited as
+// reseller.customer_created) or with an invitation (as InviteCustomer,
+// reseller.customer_invited); with a password it optionally sells the
+// customer one term of an offered plan from the wallet, like SellTerm.
+// Everything happens in one transaction: if any part fails (an existing
+// address, too little balance) nothing is created. Existing accounts are
+// never taken over. Both ways share the invitation rate limit.
+func (s *Service) CreateCustomer(ctx context.Context, p *authctx.Principal, c NewCustomer) (*Customer, error) {
+	norm, err := users.NormalizeEmail(c.Email)
 	if err != nil {
 		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "must be a valid e-mail address"}}}
+	}
+	name := ""
+	if c.Name != "" {
+		if name, err = users.ValidDisplayName(c.Name, "name"); err != nil {
+			return nil, err
+		}
+	}
+	if c.PlanID != nil && c.Password == "" {
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "plan_id",
+			Reason: "needs a password: an invited customer starts without a plan"}}}
 	}
 	r, err := me(ctx, s.pool, p, false)
 	if err != nil {
@@ -330,13 +374,26 @@ func (s *Service) InviteCustomer(ctx context.Context, p *authctx.Principal, emai
 	if err := ratelimit.Enforce(ctx, s.limiter, ruleInvite, r.ID.String()); err != nil {
 		return nil, err
 	}
+	hash := ""
+	if c.Password != "" {
+		if hash, err = s.inviter.HashNewPassword(ctx, norm, c.Password); err != nil {
+			return nil, err
+		}
+	}
 	var out *Customer
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := active(ctx, tx, p)
 		if err != nil {
 			return err
 		}
-		u, err := s.inviter.Invite(ctx, tx, norm, p.UserID)
+		var u *users.User
+		action := "reseller.customer_invited"
+		if hash != "" {
+			action = "reseller.customer_created"
+			u, err = s.inviter.CreateAccount(ctx, tx, users.NewAccount{Email: norm, PasswordHash: hash, DisplayName: name}, p.UserID)
+		} else {
+			u, err = s.inviter.InviteNamed(ctx, tx, norm, name, p.UserID)
+		}
 		if err != nil {
 			return err
 		}
@@ -345,11 +402,22 @@ func (s *Service) InviteCustomer(ctx context.Context, p *authctx.Principal, emai
 			u.ID, r.ID).Scan(&at); err != nil {
 			return err
 		}
+		if err := audit.Record(ctx, tx, audit.User(p.UserID, action).Target("user", u.ID.String()).
+			With("reseller_id", r.ID.String())); err != nil {
+			return err
+		}
+		if c.PlanID != nil {
+			if _, err := s.sell(ctx, tx, r, p, u.ID, *c.PlanID); err != nil {
+				return err
+			}
+		}
 		out = &Customer{UserID: u.ID, Email: u.Email, Status: u.Status, CreatedAt: at}
-		return audit.Record(ctx, tx, audit.User(p.UserID, "reseller.customer_invited").Target("user", u.ID.String()).
-			With("reseller_id", r.ID.String()))
+		return nil
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func customer(ctx context.Context, db database.DBTX, resellerID, userID uuid.UUID) (*Customer, error) {
@@ -436,32 +504,41 @@ func (s *Service) SellTerm(ctx context.Context, p *authctx.Principal, customerID
 		if _, err := customer(ctx, tx, r.ID, customerID); err != nil {
 			return err
 		}
-		pl, err := offered(ctx, tx, r, planID)
-		if err != nil {
-			return err
-		}
-		if pl.WholesaleMinor > r.BalanceMinor {
-			return ErrInsufficientBalance
-		}
-		f, err := s.subs.Fulfil(ctx, tx, subscriptions.FulfilRequest{UserID: customerID, PlanID: planID, Source: subscriptions.SourceReseller,
-			Actor: p, Reason: "reseller " + r.ID.String()})
-		if err != nil {
-			return err
-		}
-		unit, retail, margin := purchase(pl, 1)
-		one := 1
-		t, err := debit(ctx, tx, r, Transaction{Kind: "subscription", AmountMinor: -unit, PlanID: &planID, Quantity: &one,
-			UnitWholesaleMinor: &unit, RetailMinor: retail, MarginMinor: margin, SubscriptionID: &f.Subscription.ID, CustomerID: &customerID,
-			Description: fmt.Sprintf("%s for a customer", pl.PlanName), ActorID: &p.UserID})
-		if err != nil {
-			return err
-		}
-		out = &Sale{Subscription: f.Subscription, Created: f.Created, Transaction: t}
-		return audit.Record(ctx, tx, audit.User(p.UserID, "reseller.term_sold").Target("subscription", f.Subscription.ID.String()).
-			With("reseller_id", r.ID.String()).With("customer_id", customerID.String()).With("plan_id", planID.String()).
-			With("amount_minor", unit))
+		out, err = s.sell(ctx, tx, r, p, customerID, planID)
+		return err
 	})
 	return out, err
+}
+
+// sell gives a customer of r (active, locked by active) one term of an
+// offered plan, debits the wholesale price and audits the sale, in tx.
+func (s *Service) sell(ctx context.Context, tx pgx.Tx, r *Reseller, p *authctx.Principal, customerID, planID uuid.UUID) (*Sale, error) {
+	pl, err := offered(ctx, tx, r, planID)
+	if err != nil {
+		return nil, err
+	}
+	if pl.WholesaleMinor > r.BalanceMinor {
+		return nil, ErrInsufficientBalance
+	}
+	f, err := s.subs.Fulfil(ctx, tx, subscriptions.FulfilRequest{UserID: customerID, PlanID: planID, Source: subscriptions.SourceReseller,
+		Actor: p, Reason: "reseller " + r.ID.String()})
+	if err != nil {
+		return nil, err
+	}
+	unit, retail, margin := purchase(pl, 1)
+	one := 1
+	t, err := debit(ctx, tx, r, Transaction{Kind: "subscription", AmountMinor: -unit, PlanID: &planID, Quantity: &one,
+		UnitWholesaleMinor: &unit, RetailMinor: retail, MarginMinor: margin, SubscriptionID: &f.Subscription.ID, CustomerID: &customerID,
+		Description: fmt.Sprintf("%s for a customer", pl.PlanName), ActorID: &p.UserID})
+	if err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(p.UserID, "reseller.term_sold").Target("subscription", f.Subscription.ID.String()).
+		With("reseller_id", r.ID.String()).With("customer_id", customerID.String()).With("plan_id", planID.String()).
+		With("amount_minor", unit)); err != nil {
+		return nil, err
+	}
+	return &Sale{Subscription: f.Subscription, Created: f.Created, Transaction: t}, nil
 }
 
 // CardPurchase is the result of buying a batch of scratch cards.
