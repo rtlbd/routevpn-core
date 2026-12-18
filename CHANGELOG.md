@@ -9,6 +9,34 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.2.8 (2026-12-18)
+
+Changes since v0.2.7: 1.
+
+### Features
+
+- feat(admin): System page with the Core's server, processes, database and versions ([#100](https://github.com/rtlbd/routevpn-core/pull/100))
+
+### Before upgrading
+
+- **Database migrations** (1), applied by `make up` and the CI deploy before the services start:
+  - `00045_system.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/admin/system`
+  - Added: `GET /api/v1/admin/system/metrics`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings** (`.env.example`; see `docs/operations/configuration.md`):
+  - New: `SYSTEM_SAMPLES_DAYS`
+
+### Details
+
+Architecture decisions:
+
+- New: ADR-0044: A System page for the Core server, its processes and versions (`docs/architecture/architecture-decisions/0044-system-page.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.7...v0.2.8
+
 ## v0.2.7 (2026-12-18)
 
 Changes since v0.2.6: 1.
