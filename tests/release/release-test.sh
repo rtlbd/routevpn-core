@@ -280,4 +280,19 @@ check "a dropped pull request is missing" has "$work/missing.txt" "- fix(api): t
 check "a dropped commit is missing" has "$work/missing.txt" "- Hand-made change on main ([$direct]("
 check "only those two" [ "$(grep -c . "$work/missing.txt")" = 2 ]
 
+echo "pr-workflows"
+wf=$work/workflows
+mkdir -p "$wf"
+printf 'name: a\non:\n  push:\n    branches: [main]\n  pull_request:\n  workflow_dispatch:\njobs: {}\n' >"$wf/block.yml"
+printf 'name: b\non: [push, pull_request, workflow_dispatch]\njobs: {}\n' >"$wf/inline.yaml"
+printf 'name: c\non:\n  pull_request:\n    types: [closed]\njobs: {}\n' >"$wf/pr-only.yml"
+printf 'name: d\non:\n  workflow_dispatch:\n    inputs:\n      pull_request:\n        type: string\njobs: {}\n' >"$wf/dispatch-only.yml"
+printf 'name: e\non:\n  pull_request_target:\n  workflow_dispatch:\njobs: {}\n' >"$wf/target.yml"
+printf 'name: f\non: push\njobs:\n  pull_request:\n    runs-on: x\n' >"$wf/scalar.yml"
+printf 'name: g\n# on:\n#   pull_request:\non:\n  # pull_request: (comment)\n  workflow_dispatch:\n  pull_request:\njobs: {}\n' >"$wf/comments.yml"
+"$script" pr-workflows "$wf" >"$work/pr-workflows.txt"
+check "pull_request and workflow_dispatch, block, inline list and comments" \
+  [ "$(paste -sd' ' "$work/pr-workflows.txt")" = "block.yml comments.yml inline.yaml" ]
+check "refuses a missing directory" fails "$script" pr-workflows "$work/none"
+
 if [ "$fail" = 0 ]; then echo "release: all checks passed"; else echo "release: FAILED"; exit 1; fi

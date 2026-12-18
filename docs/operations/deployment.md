@@ -90,18 +90,25 @@ can be run locally (`scripts/release.sh notes v1.2.3`). They list:
 
 `make test-release` tests the script on a made-up repository.
 
-**Repository settings the workflows need.** A pull request opened with a
-workflow's own `GITHUB_TOKEN` starts no other workflow, so its checks would
-not run. prepare-release therefore pushes and opens the pull request with
-the first of these that is set:
+**No token or secret.** Both workflows use only `GITHUB_TOKEN`. A push or
+a pull request made with it starts no other workflow, so the release pull
+request's checks would never report; a `workflow_dispatch` made with it is
+GitHub's documented exception. So prepare-release (`actions: write`) starts
+every workflow that runs on pull requests and can be started by hand
+(`scripts/release.sh pr-workflows`) on the release branch. Their check runs
+land on the branch's head commit under the same names, which is what
+branch protection's required checks look at; in the pull request they
+appear as runs of the commit rather than of the pull request. If one cannot
+be started the run fails and names it; start it by hand (Actions → the
+workflow → Run workflow, on the release branch).
 
-| Setting | What |
-|---|---|
-| Variable `RELEASE_APP_CLIENT_ID` and secret `RELEASE_APP_PRIVATE_KEY` | A GitHub App installed on this repository with Contents and Pull requests: read and write. Its tokens last one hour and cover this repository only. |
-| Secret `RELEASE_PR_TOKEN` | A fine-grained personal access token for this repository only, with Contents and Pull requests: read and write. It acts as its owner, and must be renewed when it expires. |
-| Neither | `GITHUB_TOKEN`, with a warning in the run; close and reopen the pull request to start its checks. Needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". |
+The one setting: Settings → Actions → General → **"Allow GitHub Actions to
+create and approve pull requests"**, for this repository or its
+organization. Without it prepare-release pushes the branch, fails, and
+gives the link to open the pull request by hand (then start the checks by
+hand too).
 
-release-draft uses only `GITHUB_TOKEN` (`contents: write`, for the draft).
+release-draft needs `contents: write`, for the draft.
 The tag still comes from a person, when they publish the draft; a draft is
 never published by a workflow.
 

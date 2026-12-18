@@ -784,7 +784,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   API. Run prepare-release with `dry_run` first. The notes group pull
   requests by their title or branch name, so a change named neither way
   lands under "Other"; they come from merge commits and squash-merge
-  titles, and name no authors. The version is kept only in the tags and
+  titles, and name no authors. The release pull request's checks are
+  started by prepare-release with `workflow_dispatch` (no token is stored),
+  so they show as runs of its commit rather than of the pull request; a
+  check that could not be started must be started by hand. The version is
+  kept only in the tags and
   `web/package.json`; the Go binaries take theirs from the tag at build
   time.
 - Cross-workflow ordering is not possible (`needs` works only inside one file), so all workflows run independently and in parallel. The `e2e` workflow builds its own image instead of reusing the `docker` workflow's.

@@ -137,13 +137,37 @@ permission to `release.yml`.
   `release/vX.Y.Z` branch. It checks the version pattern, the
   `web/package.json` version and that the tag does not exist yet, and it
   never changes a published release.
-- To start the checks on its pull request, prepare-release needs a token
-  that is not `GITHUB_TOKEN`: a GitHub App's (preferred: scoped to this
+- *(Superseded by the amendment of 2026-12-18 below.)* To start the checks
+  on its pull request, prepare-release needs a token that is not
+  `GITHUB_TOKEN`: a GitHub App's (preferred: scoped to this
   repository, one hour) or a fine-grained personal access token. Both are
   limited to Contents and Pull requests. Without either, it falls back to
   `GITHUB_TOKEN` and warns that a person must reopen the pull request.
-- The App token comes from `actions/create-github-app-token`, pinned to a
-  commit like every other action.
+- *(Superseded, 2026-12-18.)* The App token comes from
+  `actions/create-github-app-token`, pinned to a commit like every other
+  action.
 
 Details and the repository settings:
 [deployment.md](../../operations/deployment.md#preparing-a-release).
+
+## Amendment (2026-12-18): release checks without a token
+
+The App token and the personal access token are dropped, and so is
+`actions/create-github-app-token`. prepare-release uses only
+`GITHUB_TOKEN`, as routevpn-android's release workflow does. Its pull
+request starts no workflow by itself, so the job, with `actions: write`,
+starts every workflow that runs on pull requests and can be started by
+hand (`scripts/release.sh pr-workflows`) on the release branch. A
+`workflow_dispatch` made with `GITHUB_TOKEN` is the documented exception to
+"events made with `GITHUB_TOKEN` start no workflow". The check runs land on
+the branch's head commit under the same names, so the required checks
+report as for any pull request.
+
+- No secret is stored for releases; there is no long-lived token to steal
+  or renew.
+- `actions: write` lets the manually started job on `main` start
+  workflows. It starts only the pull-request workflows, on the release
+  branch it just pushed. Those workflows hold no secret (branch protection:
+  "Never give pull-request jobs secrets").
+- Opening a pull request with `GITHUB_TOKEN` needs "Allow GitHub Actions to
+  create and approve pull requests" (repository or organization).
