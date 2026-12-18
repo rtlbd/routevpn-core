@@ -88,6 +88,9 @@ type Config struct {
 	Registerer    prometheus.Registerer
 	// DefaultRole is granted at registration ("customer").
 	DefaultRole string
+	// Plans starts accounts an administrator creates on a plan
+	// (CreateUser). Optional: without it, CreateUser refuses plans.
+	Plans PlanSales
 }
 
 // Service implements authentication use cases.
@@ -100,6 +103,7 @@ type Service struct {
 	perms         PermissionSource
 	roles         RoleGranter
 	accounts      AccountDeleter
+	plans         PlanSales
 	repo          Repository
 	refreshTTL    time.Duration
 	sessionMaxAge time.Duration
@@ -118,7 +122,7 @@ func NewService(c Config) (*Service, error) {
 		return nil, errors.New("auth: incomplete service configuration")
 	}
 	s := &Service{pool: c.Pool, hasher: c.Hasher, tokens: c.Tokens, box: c.SecretBox, limiter: c.Limiter,
-		perms: c.Permissions, roles: c.Roles, accounts: c.Accounts, refreshTTL: c.RefreshTTL,
+		perms: c.Permissions, roles: c.Roles, accounts: c.Accounts, plans: c.Plans, refreshTTL: c.RefreshTTL,
 		sessionMaxAge: c.SessionMaxAge, totpIssuer: c.TOTPIssuer, defaultRole: c.DefaultRole, log: c.Log, now: time.Now}
 	s.ops = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "auth", Name: "operations_total",
@@ -1216,25 +1220,9 @@ func (s *Service) AdminRevokeSessions(ctx context.Context, actor *authctx.Princi
 }
 
 // InviteUser creates an account without a password and e-mails an
-// invitation to choose one.
+// invitation to choose one (CreateUser without a password).
 func (s *Service) InviteUser(ctx context.Context, actor *authctx.Principal, email string) (*users.User, error) {
-	if !actor.Has(permUsersCreate) {
-		return nil, ErrForbidden
-	}
-	norm, err := users.NormalizeEmail(email)
-	if err != nil {
-		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "must be a valid e-mail address"}}}
-	}
-	var out *users.User
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		u, err := s.Invite(ctx, tx, norm, actor.UserID)
-		if err != nil {
-			return err
-		}
-		out = u
-		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.user_created").Target("user", u.ID.String()))
-	})
-	return out, err
+	return s.CreateUser(ctx, actor, NewUser{Email: email})
 }
 
 // Invite creates an account without a password, with the default role, and

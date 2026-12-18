@@ -189,12 +189,25 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	rbac := adminSvc.Repo()
 	usersSvc := users.NewService(pool, rbac, auth.Repository{}, rbac)
 	limiter := ratelimit.New(vk, reg)
+	subsSvc := subscriptions.NewService(pool, usersSvc, log, reg)
+	// No payment provider is integrated yet (ADR-0020): customer checkout
+	// answers payment_provider_unavailable; administrators record payments.
+	providers, err := payments.NewRegistry()
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	paymentsSvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, limiter, log, reg)
+	if err != nil {
+		return v1.Deps{}, err
+	}
 	authSvc, err := auth.NewService(auth.Config{
 		Pool: pool, Hasher: hasher, Tokens: tokens, SecretBox: box,
 		Limiter:     limiter,
 		Permissions: rbac, Roles: rbac, Accounts: usersSvc,
 		RefreshTTL: cfg.Auth.RefreshTokenTTL, SessionMaxAge: cfg.Auth.SessionMaxAge,
 		TOTPIssuer: cfg.Auth.TOTPIssuer, DefaultRole: admin.RoleCustomer, Log: log, Registerer: reg,
+		// Accounts created by administrators can start on a plan (ADR-0045).
+		Plans: planSales{subs: subsSvc, payments: paymentsSvc},
 	})
 	if err != nil {
 		return v1.Deps{}, err
@@ -202,7 +215,6 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	log.Info("access token signing key loaded", slog.String("kid", tokens.KeyID()),
 		slog.Int("previous_keys", len(cfg.Auth.PreviousPublicKeys)))
 	plansSvc := plans.NewService(pool)
-	subsSvc := subscriptions.NewService(pool, usersSvc, log, reg)
 	// Core-generated device keys are sealed under a key derived from the
 	// same server secret (ADR-0034; re-sealed by admin rotate-totp-key).
 	keySealer, err := devices.NewKeySealer(cfg.Auth.TOTPEncryptionKey)
@@ -231,16 +243,6 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	vpnSvc := vpn.NewService(pool, sched, limiter, usersSvc, vpn.ClientSettings{
 		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
 	}, devicesSvc)
-	// No payment provider is integrated yet (ADR-0020): customer checkout
-	// answers payment_provider_unavailable; administrators record payments.
-	providers, err := payments.NewRegistry()
-	if err != nil {
-		return v1.Deps{}, err
-	}
-	paymentsSvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, limiter, log, reg)
-	if err != nil {
-		return v1.Deps{}, err
-	}
 	// Card numbers are hashed under a key derived from the TOTP
 	// encryption key (ADR-0031): a copy of the database alone cannot
 	// reveal unused cards.
@@ -270,6 +272,16 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
+	// Idempotency-Key requests are compared by a keyed hash: some bodies
+	// hold a password (ADR-0045).
+	idemKey, err := idempotency.DeriveKey(cfg.Auth.TOTPEncryptionKey)
+	if err != nil {
+		return v1.Deps{}, fmt.Errorf("idempotency key: %w", err)
+	}
+	idem, err := idempotency.NewStore(pool, idemKey)
+	if err != nil {
+		return v1.Deps{}, err
+	}
 	system := sysinfo.NewService(sysinfo.Options{Pool: pool, Valkey: vk, SchemaLatest: schema.Expected(), Build: buildinfo.Get(), Log: log})
 	passkeys, err := auth.NewPasskeys(auth.PasskeysConfig{Auth: authSvc, Ceremonies: auth.NewValkeyCeremonies(vk), Cards: cardsSvc,
 		RelyingParty: auth.RelyingParty{ID: cfg.WebAuthn.RPID, Name: cfg.WebAuthn.RPName, Origins: cfg.WebAuthn.RPOrigins}})
@@ -282,7 +294,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		Backups:  backups.NewManager(pool, backupBox, authSvc, log),
 		AppInfo:  appinfo.NewService(pool, log),
 		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
-		Idempotency: idempotency.NewStore(pool),
+		Idempotency: idem,
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
 			GatewayServerName: cfg.NodeSetup.GatewayServerName, GatewayCertFile: cfg.NodeSetup.GatewayCertFile,
 			CAFile: cfg.NodeSetup.CAFile, AgentDir: cfg.NodeSetup.AgentDir, PoolSupernet: cfg.NodeSetup.PoolSupernet},

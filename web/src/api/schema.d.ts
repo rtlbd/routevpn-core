@@ -893,10 +893,34 @@ export interface paths {
         get: operations["adminSearchUsers"];
         put?: never;
         /**
-         * Invite a user
-         * @description Permission: `users:create`. Creates an account without a password
-         *     (role `customer`) and e-mails an invitation link (valid 72 hours) to
-         *     choose one with `POST /api/v1/auth/reset-password`.
+         * Create a user
+         * @description Permission: `users:create`. Creates an account (role `customer`) in
+         *     one of two ways (ADR-0045):
+         *
+         *     - **With `password`**: the account is `active` at once and can sign
+         *       in; its address counts as confirmed (`email_verified_at` set), on
+         *       the caller's word. No e-mail is sent about the password: the
+         *       caller hands the sign-in details to the user. The password follows
+         *       the usual rules (12 to 128 characters, not the address, not a
+         *       common password).
+         *     - **Without `password`**: as before, an account without a password
+         *       and an invitation link (valid 72 hours) to choose one with
+         *       `POST /api/v1/auth/reset-password`.
+         *
+         *     `name` sets the profile's display name. `plan` (only with
+         *     `password`) starts the account on a plan in the same transaction:
+         *     `sale: paid` records a payment received by other means, exactly like
+         *     `POST /api/v1/admin/payments` (permission `payments:write`; invoice,
+         *     receipt; `currency` and a unique `reference` required), and
+         *     `sale: free` grants it like `POST /api/v1/admin/subscriptions`
+         *     (permission `subscriptions:write`; optional `reason`). If any part
+         *     fails (a taken address, a missing permission, no price in that
+         *     currency, a reference already used) nothing is created. Audited as
+         *     `admin.user_created` with `method` (`password` or `invite`), plus the
+         *     payment or grant's own entry. Accepts `Idempotency-Key` (a retried
+         *     paid sale is not recorded twice); the password is never logged or
+         *     returned, and the idempotency store keeps only a keyed hash of the
+         *     request.
          */
         post: operations["adminInviteUser"];
         delete?: never;
@@ -2990,12 +3014,23 @@ export interface paths {
         get: operations["resellerCustomers"];
         put?: never;
         /**
-         * Invite a customer
-         * @description Creates a new account and e-mails an invitation to set a password;
-         *             the account becomes the reseller's customer. Existing accounts can
-         *             never be claimed (`409`). Rate limit: 50 per hour per reseller.
-         *             Accepts `Idempotency-Key`.
-         *              Requires an active reseller account and two-factor authentication.
+         * Create a customer
+         * @description Creates a new account that becomes the reseller's customer
+         *     (ADR-0045). With `password` the account is `active` at once (its
+         *     address counts as confirmed, on the reseller's word; no e-mail is
+         *     sent about the password); without it, an invitation to set one is
+         *     e-mailed, as before. `name` sets the display name. `plan_id` (only
+         *     with `password`) sells the customer one term of an offered plan in
+         *     the same transaction, exactly like
+         *     `POST /api/v1/reseller/customers/{userID}/subscriptions`: the
+         *     wholesale price is debited from the wallet; not enough balance is
+         *     `409 insufficient_balance` and nothing is created. Existing accounts
+         *     can never be claimed (`409`). Audited as `reseller.customer_created`
+         *     (with a password) or `reseller.customer_invited`, plus the sale's
+         *     own entry. Rate limit: 50 per hour per reseller, for both. Accepts
+         *     `Idempotency-Key`; the password is never logged or returned, and the
+         *     idempotency store keeps only a keyed hash of the request.
+         *      Requires an active reseller account and two-factor authentication.
          */
         post: operations["resellerInviteCustomer"];
         delete?: never;
@@ -8386,7 +8421,21 @@ export interface operations {
     adminInviteUser: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -8394,11 +8443,32 @@ export interface operations {
             content: {
                 "application/json": {
                     email: string;
+                    /** @description The display name. */
+                    name?: string;
+                    password?: components["schemas"]["Password"];
+                    /** @description A plan to start now. Needs `password`. */
+                    plan?: {
+                        /** Format: uuid */
+                        plan_id: string;
+                        /**
+                         * @description `paid`: a payment received by other means (`payments:write`); `free`: a grant (`subscriptions:write`).
+                         * @enum {string}
+                         */
+                        sale: "paid" | "free";
+                        /** @description Required for `paid`: the plan's price in this currency. */
+                        currency?: string;
+                        /** @description Required for `paid`: unique among manual payments (for example the bKash transaction ID). */
+                        reference?: string;
+                        /** @description `paid` only: kept with the payment. */
+                        note?: string;
+                        /** @description `free` only: recorded with the grant. */
+                        reason?: string;
+                    };
                 };
             };
         };
         responses: {
-            /** @description Account created and invitation queued. */
+            /** @description Account created (with its plan when asked), or created and invitation queued. */
             201: {
                 headers: {
                     /** @description URL of the new account. */
@@ -11419,11 +11489,19 @@ export interface operations {
                 "application/json": {
                     /** Format: email */
                     email: string;
+                    /** @description The display name. */
+                    name?: string;
+                    password?: components["schemas"]["Password"];
+                    /**
+                     * Format: uuid
+                     * @description An offered plan to sell now (one term, from the wallet). Needs `password`.
+                     */
+                    plan_id?: string;
                 };
             };
         };
         responses: {
-            /** @description The customer (pending until the invitation is accepted). */
+            /** @description The customer (`active` when created with a password; `pending_verification` until an invitation is accepted). */
             201: {
                 headers: {
                     /** @description URL of the created resource. */

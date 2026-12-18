@@ -96,7 +96,7 @@ func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Ser
 	return append([]periodic.Task{
 		auth.CleanupTask(pool, log),
 		subs.SweepTask(log),
-		idempotency.NewStore(pool).CleanupTask(log),
+		idempotency.CleanupTask(pool, log),
 		n.SweepTask(log),
 		n.PruneTask(log),
 		sess.SweepTask(),

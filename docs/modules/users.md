@@ -95,7 +95,8 @@ resources.
 Search is newest first with a keyset cursor on `(created_at, id)`, so pages
 stay stable while new accounts are created. `email_prefix` is matched with
 `LIKE` after escaping `%`, `_` and `\`, and uses a `text_pattern_ops` index.
-Invitations (`POST /api/v1/admin/users`) are implemented by [auth](auth.md).
+Account creation by staff (`POST /api/v1/admin/users`: an invitation, or a
+password with an optional plan, ADR-0045) is implemented by [auth](auth.md).
 
 ## Audit events
 

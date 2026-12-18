@@ -20,7 +20,7 @@
 | Permission | Meaning |
 |---|---|
 | `users:read` | Search and view accounts |
-| `users:create` | Invite users |
+| `users:create` | Create users (invitation or password, ADR-0045; a plan with it also needs `payments:write` or `subscriptions:write`) |
 | `users:write` | Edit account profiles and metadata |
 | `users:suspend` | Suspend and reactivate accounts |
 | `users:delete` | Delete (anonymise) accounts |

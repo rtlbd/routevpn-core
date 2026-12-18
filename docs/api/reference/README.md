@@ -181,7 +181,7 @@ item.
 | `GET` | `/api/v1/reseller/transactions` | [The wallet ledger](reseller.md#the-wallet-ledger) | reseller |
 | `GET` | `/api/v1/reseller/plans` | [Plans the reseller may sell](reseller.md#plans-the-reseller-may-sell) | reseller |
 | `GET` | `/api/v1/reseller/customers` | [The reseller's customers](reseller.md#the-resellers-customers) | reseller |
-| `POST` | `/api/v1/reseller/customers` | [Invite a customer](reseller.md#invite-a-customer) | reseller |
+| `POST` | `/api/v1/reseller/customers` | [Create a customer](reseller.md#create-a-customer) | reseller |
 | `GET` | `/api/v1/reseller/customers/{userID}` | [One customer with their subscription](reseller.md#one-customer-with-their-subscription) | reseller |
 | `POST` | `/api/v1/reseller/customers/{userID}/subscriptions` | [Sell a customer one term](reseller.md#sell-a-customer-one-term) | reseller |
 | `GET` | `/api/v1/reseller/card-stats` | [Statistics of the reseller's cards](reseller.md#statistics-of-the-resellers-cards) | reseller |
@@ -206,7 +206,7 @@ item.
 | Method | Path | Summary | Access |
 |---|---|---|---|
 | `GET` | `/api/v1/admin/users` | [Search accounts](admin-accounts.md#search-accounts) | `users:read` |
-| `POST` | `/api/v1/admin/users` | [Invite a user](admin-accounts.md#invite-a-user) | `users:create` |
+| `POST` | `/api/v1/admin/users` | [Create a user](admin-accounts.md#create-a-user) | `users:create` |
 | `GET` | `/api/v1/admin/users/{userID}` | [Get an account](admin-accounts.md#get-an-account) | `users:read` |
 | `PATCH` | `/api/v1/admin/users/{userID}` | [Update an account's profile or metadata](admin-accounts.md#update-an-accounts-profile-or-metadata) | `users:write` |
 | `DELETE` | `/api/v1/admin/users/{userID}` | [Delete (anonymise) an account](admin-accounts.md#delete-anonymise-an-account) | `users:delete` |

@@ -3,8 +3,11 @@ package v1
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -12,9 +15,11 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/money"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -81,28 +86,134 @@ func (h *handlers) adminSearchUsers(w http.ResponseWriter, r *http.Request) erro
 	return httpx.WriteData(w, r, http.StatusOK, out, meta)
 }
 
+// adminCreateUserRequest is the body of POST /admin/users (ADR-0045). The
+// password is only passed to the service; it is never logged or returned.
+type adminCreateUserRequest struct {
+	Email    string  `json:"email"`
+	Name     *string `json:"name"`
+	Password *string `json:"password"`
+	Plan     *struct {
+		PlanID    string  `json:"plan_id"`
+		Sale      string  `json:"sale"`
+		Currency  *string `json:"currency"`
+		Reference *string `json:"reference"`
+		Note      *string `json:"note"`
+		Reason    *string `json:"reason"`
+	} `json:"plan"`
+}
+
+// planFields are the fields of the plan object whose errors the payment and
+// subscription services report without the "plan." prefix.
+var planFields = map[string]bool{"plan_id": true, "currency": true, "reference": true, "note": true, "reason": true}
+
 func (h *handlers) adminInviteUser(w http.ResponseWriter, r *http.Request) error {
 	p, err := principal(r)
 	if err != nil {
 		return err
 	}
-	var req struct {
-		Email string `json:"email"`
-	}
+	var req adminCreateUserRequest
 	if err := decode(r, &req); err != nil {
 		return err
 	}
 	var fc fieldCheck
 	fc.required("email", req.Email, maxEmailLength)
+	n := auth.NewUser{Email: req.Email}
+	n.Name = checkNewName(&fc, req.Name)
+	n.Password = checkNewPassword(&fc, req.Password)
+	if pl := req.Plan; pl != nil {
+		start := &auth.PlanStart{PlanID: parseUUIDField(&fc, "plan.plan_id", pl.PlanID), Sale: auth.PlanSale(pl.Sale)}
+		stray := func(field string, v *string, sale string) {
+			if v != nil {
+				fc = append(fc, httpxField(field, "is only accepted with sale "+sale))
+			}
+		}
+		switch start.Sale {
+		case auth.SalePaid:
+			if pl.Currency == nil || !money.ValidCurrency(*pl.Currency) {
+				fc = append(fc, httpxField("plan.currency", "is required: an ISO 4217 code such as BDT"))
+			} else {
+				start.Currency = *pl.Currency
+			}
+			if pl.Reference == nil {
+				fc = append(fc, httpxField("plan.reference", "is required"))
+			} else {
+				fc.required("plan.reference", *pl.Reference, 200)
+				start.Reference = *pl.Reference
+			}
+			if pl.Note != nil {
+				fc.optional("plan.note", *pl.Note, maxReasonLength*4)
+				start.Note = *pl.Note
+			}
+			stray("plan.reason", pl.Reason, "free")
+		case auth.SaleFree:
+			if pl.Reason != nil {
+				fc.optional("plan.reason", *pl.Reason, maxReasonLength*4)
+				start.Reason = *pl.Reason
+			}
+			stray("plan.currency", pl.Currency, "paid")
+			stray("plan.reference", pl.Reference, "paid")
+			stray("plan.note", pl.Note, "paid")
+		default:
+			fc = append(fc, httpxField("plan.sale", "must be paid or free"))
+		}
+		if req.Password == nil {
+			fc = append(fc, httpxField("plan", "needs a password: an invited account starts without a plan"))
+		}
+		n.Plan = start
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	u, err := h.Auth.InviteUser(r.Context(), p, req.Email)
+	u, err := h.Auth.CreateUser(r.Context(), p, n)
 	if err != nil {
-		return err
+		return prefixFields(apiError(err), "plan.", planFields)
 	}
 	w.Header().Set("Location", "/api/v1/admin/users/"+u.ID.String())
 	return h.writeAdminUser(w, r, p, http.StatusCreated, u)
+}
+
+// checkNewName checks an optional display name's presence and size; the
+// service applies the profile's rules. It returns "" when absent.
+func checkNewName(fc *fieldCheck, name *string) string {
+	if name == nil {
+		return ""
+	}
+	if strings.TrimSpace(*name) == "" {
+		*fc = append(*fc, httpxField("name", "must not be empty"))
+		return ""
+	}
+	fc.optional("name", *name, 400)
+	return *name
+}
+
+// checkNewPassword checks an optional password's presence and size; the
+// service applies the password policy. A password that is present must
+// not be empty (an empty one would silently turn into an invitation).
+func checkNewPassword(fc *fieldCheck, pw *string) string {
+	if pw == nil {
+		return ""
+	}
+	if *pw == "" {
+		*fc = append(*fc, httpxField("password", fmt.Sprintf("must be at least %d characters", auth.MinPasswordLength)))
+		return ""
+	}
+	fc.optional("password", *pw, maxPasswordBytes)
+	return *pw
+}
+
+// prefixFields renames the details of a validation error whose fields are
+// in names to prefix+field (errors of a nested request object).
+func prefixFields(err error, prefix string, names map[string]bool) error {
+	var he *httpx.Error
+	if !errors.As(err, &he) || len(he.Details) == 0 {
+		return err
+	}
+	for i, d := range he.Details {
+		if names[d.Field] {
+			he.Details[i].Field = prefix + d.Field
+		}
+	}
+	return he
 }
 
 func (h *handlers) adminGetUser(w http.ResponseWriter, r *http.Request) error {

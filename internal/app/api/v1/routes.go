@@ -252,6 +252,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 // route pattern.
 var idempotentRoutes = map[string]bool{
 	"POST /api/v1/devices":                                     true,
+	"POST /api/v1/admin/users":                                 true,
 	"POST /api/v1/profile/passkeys":                            true,
 	"POST /api/v1/devices/{deviceID}/keys":                     true,
 	"POST /api/v1/admin/plans":                                 true,

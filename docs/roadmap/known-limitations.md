@@ -507,9 +507,14 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 
 - Changing the e-mail address is not supported (needs verification of the new
   address).
-- Invitations create a `customer`; other roles are assigned in a second call
-  (`PUT /admin/users/{id}/roles`), after the invitee has enrolled 2FA
-  (Phase 7: roles with permissions need it).
+- Invitations and accounts created with a password create a `customer`;
+  other roles are assigned in a second call (`PUT /admin/users/{id}/roles`),
+  after the user has enrolled 2FA (Phase 7: roles
+  with permissions need it).
+- **Accounts created with a password (ADR-0045) are not forced to change
+  it.** The administrator or reseller who chose it knows it until the
+  customer changes it (threat model A27). Not built: a forced change at
+  first sign-in, e-mailing the sign-in details, bulk creation.
 - Reseller scoping is by the reseller record (Phase 6); the `reseller` role grants nothing.
 - The audit chain is verified daily by the worker (Phase 7) and on demand
   with `admin audit-verify`. The chain does not protect against a database
@@ -522,7 +527,7 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   likewise delay its owner's sign-in. Fixed windows allow up to twice a
   limit across a window boundary.
 - **Reseller invitations reveal registered addresses.** A reseller inviting
-  an existing address gets `409`. This is limited to 50 invitations per hour
+  or creating an existing address gets `409`. This is limited to 50 invitations per hour
   per reseller; resellers are vetted partners.
 - **`HTTP_TRUSTED_PROXIES` defaults to every private range** in the
   development compose stack. In production the override trusts only the

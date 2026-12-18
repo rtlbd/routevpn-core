@@ -747,15 +747,30 @@ Content-Type: application/json; charset=utf-8
 {"error":{"code":"mfa_enrollment_required","message":"enable two-factor authentication to use administrative endpoints","request_id":"0d2f4b6c8e9a1b3d5f7a9c1e3b5d7f9a"}}
 ```
 
-#### `POST /api/v1/admin/users` — invite a user
+#### `POST /api/v1/admin/users` — create a user
 
-Body: `email` (required). Creates an account without a password (role
-`customer`, status `pending_verification`) and e-mails an invitation link
-(valid 72 hours) to choose a password with `POST
-/api/v1/auth/reset-password`. Success: 201 with the account
-(`has_password: false`) and `Location: /api/v1/admin/users/{id}`. Errors:
-409 `conflict` (an account with this address exists), 422 (invalid
-address).
+Body: `email` (required), `name`, `password`, `plan` (ADR-0045).
+
+- With `password` (the registration policy): the account is `active` at
+  once and its address counts as confirmed (role `customer`,
+  `has_password: true`).
+  No e-mail is sent about the password.
+- Without `password`: an account without a password (status
+  `pending_verification`) and an invitation link (valid 72 hours) to choose
+  one with `POST /api/v1/auth/reset-password` (`has_password: false`).
+- `plan` (only with `password`): `{plan_id, sale}`. `sale: paid` records a
+  payment received by other means like `POST /api/v1/admin/payments`
+  (`payments:write`; `currency` and a unique `reference` required, optional
+  `note`); `sale: free` grants it like `POST /api/v1/admin/subscriptions`
+  (`subscriptions:write`; optional `reason`). One transaction: any failure
+  creates nothing.
+
+Accepts `Idempotency-Key`. Success: 201 with the account and
+`Location: /api/v1/admin/users/{id}`. Errors: 403 (the sale's permission
+is missing), 409 `conflict` (an account with this address exists, or the
+reference is used), 422 (invalid address, weak password, `plan` without
+`password`, missing `currency` or `reference`, no price in that
+currency).
 
 #### `GET /api/v1/admin/users/{userID}` — get an account
 
@@ -2461,7 +2476,7 @@ The notification object has:
 | `GET /api/v1/reseller/transactions` | 200 wallet ledger | — |
 | `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor` | — |
 | `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — |
-| `POST /api/v1/reseller/customers` `{email}` | 201 new invited customer (409 if the address exists; 50/hour) | yes |
+| `POST /api/v1/reseller/customers` `{email, name?, password?, plan_id?}` | 201 new customer: `active` with a password (and one term of `plan_id` sold from the wallet in the same transaction; 409 `insufficient_balance` creates nothing), otherwise invited by e-mail (409 if the address exists; 50/hour; ADR-0045) | yes |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes |
 | Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | | |
 

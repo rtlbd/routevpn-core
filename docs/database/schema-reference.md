@@ -517,7 +517,7 @@ duplicate side effects. Written by `internal/platform/idempotency`.
 | `method` | text | no | | `POST`, `PUT`, `PATCH`, `DELETE` |
 | `path` | text | no | | Request path, 1…512 chars |
 | `key` | text | no | | The `Idempotency-Key` header: 8…200 printable ASCII characters without spaces (`^[\x21-\x7e]{8,200}$`) |
-| `request_hash` | bytea | no | | Exactly 32 bytes (SHA-256 of the query string and body, computed by the application) |
+| `request_hash` | bytea | no | | Exactly 32 bytes: HMAC-SHA256 of the query string and body under a key derived from `AUTH_TOTP_ENCRYPTION_KEY` (ADR-0045; plain SHA-256 before), computed by the application |
 | `status` | text | no | `'in_progress'` | `in_progress`, `completed` |
 | `response_status` | integer | yes | | 200…499. 5xx responses are never stored, so a retry can succeed. |
 | `response_headers` | jsonb | yes | | Must be an object |

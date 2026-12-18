@@ -9,7 +9,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/v1/admin/users` | [Search accounts](#search-accounts) |
-| `POST` | `/api/v1/admin/users` | [Invite a user](#invite-a-user) |
+| `POST` | `/api/v1/admin/users` | [Create a user](#create-a-user) |
 | `GET` | `/api/v1/admin/users/{userID}` | [Get an account](#get-an-account) |
 | `PATCH` | `/api/v1/admin/users/{userID}` | [Update an account's profile or metadata](#update-an-accounts-profile-or-metadata) |
 | `DELETE` | `/api/v1/admin/users/{userID}` | [Delete (anonymise) an account](#delete-anonymise-an-account) |
@@ -116,7 +116,7 @@ curl -sS -X GET "$API/api/v1/admin/users" \
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
-## Invite a user
+## Create a user
 
 `POST /api/v1/admin/users`
 
@@ -124,32 +124,77 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
 | Permission | `users:create` |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `adminInviteUser` |
 
-Permission: `users:create`. Creates an account without a password
-(role `customer`) and e-mails an invitation link (valid 72 hours) to
-choose one with `POST /api/v1/auth/reset-password`.
+Permission: `users:create`. Creates an account (role `customer`) in
+one of two ways (ADR-0045):
+
+- **With `password`**: the account is `active` at once and can sign
+  in; its address counts as confirmed (`email_verified_at` set), on
+  the caller's word. No e-mail is sent about the password: the
+  caller hands the sign-in details to the user. The password follows
+  the usual rules (12 to 128 characters, not the address, not a
+  common password).
+- **Without `password`**: as before, an account without a password
+  and an invitation link (valid 72 hours) to choose one with
+  `POST /api/v1/auth/reset-password`.
+
+`name` sets the profile's display name. `plan` (only with
+`password`) starts the account on a plan in the same transaction:
+`sale: paid` records a payment received by other means, exactly like
+`POST /api/v1/admin/payments` (permission `payments:write`; invoice,
+receipt; `currency` and a unique `reference` required), and
+`sale: free` grants it like `POST /api/v1/admin/subscriptions`
+(permission `subscriptions:write`; optional `reason`). If any part
+fails (a taken address, a missing permission, no price in that
+currency, a reference already used) nothing is created. Audited as
+`admin.user_created` with `method` (`password` or `invite`), plus the
+payment or grant's own entry. Accepts `Idempotency-Key` (a retried
+paid sale is not recorded twice); the password is never logged or
+returned, and the idempotency store keeps only a keyed hash of the
+request.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
 
 ### Request body
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `email` | string | yes |  |
+| `name` | string | no | The display name. |
+| `password` | string | no | 12–128 characters (at most 1024 bytes), not blank, no control characters, not one repeated character, not the e-mail address or its local part. |
+| `plan` | object | no | A plan to start now. Needs `password`. |
 
 ### Example request
 
 ```bash
 curl -sS -X POST "$API/api/v1/admin/users" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{
-  "email": "customer@example.com"
+  "email": "customer@example.com",
+  "name": "Example",
+  "password": "correct horse battery staple",
+  "plan": {
+    "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+    "sale": "paid",
+    "currency": "BDT",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "note": "Paid in cash at the Dhaka office",
+    "reason": "Requested by the account holder"
+  }
 }'
 ```
 
 ### Example response
 
-`201 Created` (`application/json`): Account created and invitation queued.
+`201 Created` (`application/json`): Account created (with its plan when asked), or created and invitation queued.
 
 ```json
 {

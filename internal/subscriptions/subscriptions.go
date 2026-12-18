@@ -236,56 +236,74 @@ func (s *Service) Grant(ctx context.Context, actor *authctx.Principal, userID, p
 	if !actor.Has(PermWrite) {
 		return nil, ErrForbidden
 	}
-	reason, err := validReason(reason, false)
-	if err != nil {
+	if _, err := validReason(reason, false); err != nil {
 		return nil, err
 	}
 	var out *Subscription
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		u, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite)
-		if err != nil {
-			return err
-		}
-		if u.Status != users.StatusActive {
-			return ErrAccountNotEligible
-		}
-		p, err := plans.GetForShare(ctx, tx, planID)
-		if err != nil {
-			return err
-		}
-		if p.Status != plans.StatusActive {
-			return ErrPlanArchived
-		}
-		id, err := uuid.NewV7()
-		if err != nil {
-			return err
-		}
-		out, err = scanSub(tx.QueryRow(ctx, `
-			INSERT INTO subscriptions AS s (id, user_id, plan_id, status, source, plan_code, plan_name, duration_days,
-			                           device_limit, bandwidth_limit_bytes, tier, allowed_regions, starts_at, ends_at, granted_by)
-			VALUES ($1, $2, $3, 'active', 'admin', $4, $5, $6, $7, $8, $9, $10, now(), now() + make_interval(days => $6), $11)
-			RETURNING `+subColumns,
-			id, userID, planID, p.Code, p.Name, p.DurationDays, p.DeviceLimit, p.BandwidthLimitBytes, p.Tier, p.AllowedRegions, actor.UserID))
-		if err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.ConstraintName == "subscriptions_one_current_per_user_uq" {
-				return ErrHasCurrent
-			}
-			return err
-		}
-		if err := addHistory(ctx, tx, out, "activated", nil, nil, actor, reason); err != nil {
-			return err
-		}
-		if err := scheduleExpiry(ctx, tx, out); err != nil {
-			return err
-		}
-		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.subscription_granted").Target("subscription", out.ID.String()).
-			With("user_id", userID.String()).With("plan_code", p.Code).With("ends_at", out.EndsAt.UTC().Format(time.RFC3339)))
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		out, err = s.GrantTx(ctx, tx, actor, userID, planID, reason)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.observe("activated")
+	return out, nil
+}
+
+// GrantTx is Grant inside the caller's transaction (an account created
+// with a plan, ADR-0045). The caller counts the event with
+// Observe("activated") once the transaction committed.
+func (s *Service) GrantTx(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, userID, planID uuid.UUID, reason string) (*Subscription, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	reason, err := validReason(reason, false)
+	if err != nil {
+		return nil, err
+	}
+	u, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite)
+	if err != nil {
+		return nil, err
+	}
+	if u.Status != users.StatusActive {
+		return nil, ErrAccountNotEligible
+	}
+	p, err := plans.GetForShare(ctx, tx, planID)
+	if err != nil {
+		return nil, err
+	}
+	if p.Status != plans.StatusActive {
+		return nil, ErrPlanArchived
+	}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return nil, err
+	}
+	out, err := scanSub(tx.QueryRow(ctx, `
+		INSERT INTO subscriptions AS s (id, user_id, plan_id, status, source, plan_code, plan_name, duration_days,
+		                           device_limit, bandwidth_limit_bytes, tier, allowed_regions, starts_at, ends_at, granted_by)
+		VALUES ($1, $2, $3, 'active', 'admin', $4, $5, $6, $7, $8, $9, $10, now(), now() + make_interval(days => $6), $11)
+		RETURNING `+subColumns,
+		id, userID, planID, p.Code, p.Name, p.DurationDays, p.DeviceLimit, p.BandwidthLimitBytes, p.Tier, p.AllowedRegions, actor.UserID))
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "subscriptions_one_current_per_user_uq" {
+			return nil, ErrHasCurrent
+		}
+		return nil, err
+	}
+	if err := addHistory(ctx, tx, out, "activated", nil, nil, actor, reason); err != nil {
+		return nil, err
+	}
+	if err := scheduleExpiry(ctx, tx, out); err != nil {
+		return nil, err
+	}
+	if err := audit.Record(ctx, tx, audit.User(actor.UserID, "admin.subscription_granted").Target("subscription", out.ID.String()).
+		With("user_id", userID.String()).With("plan_code", p.Code).With("ends_at", out.EndsAt.UTC().Format(time.RFC3339))); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 

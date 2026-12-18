@@ -48,6 +48,7 @@ jobs:
       E2E_WEB_APPROVER_EMAIL: e2e-web-approver@example.com
       # The Backups page's test (web/e2e/backups.spec.ts) has its own.
       E2E_WEB_BACKUPS_EMAIL: e2e-web-backups@example.com
+      E2E_WEB_PEOPLE_EMAIL: e2e-web-people@example.com
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,6 +79,10 @@ jobs:
           echo "::add-mask::$bkpw"
           echo "E2E_WEB_BACKUPS_PASSWORD=$bkpw" >> "$GITHUB_ENV"
           printf '%s' "$bkpw" | docker compose run --rm -T admin create-superadmin --email "$E2E_WEB_BACKUPS_EMAIL"
+          pplpw="e2e-$(openssl rand -hex 16)"
+          echo "::add-mask::$pplpw"
+          echo "E2E_WEB_PEOPLE_PASSWORD=$pplpw" >> "$GITHUB_ENV"
+          printf '%s' "$pplpw" | docker compose run --rm -T admin create-superadmin --email "$E2E_WEB_PEOPLE_EMAIL"
       # The browser runs inside the compose networks, so it reaches Nginx from
       # its own address: registration is limited per IP, and the Go tests
       # below need that budget from the host's address.
@@ -99,6 +104,8 @@ jobs:
             -e ROUTEVPN_E2E_APPROVER_PASSWORD="$E2E_WEB_APPROVER_PASSWORD" \
             -e ROUTEVPN_E2E_BACKUPS_EMAIL="$E2E_WEB_BACKUPS_EMAIL" \
             -e ROUTEVPN_E2E_BACKUPS_PASSWORD="$E2E_WEB_BACKUPS_PASSWORD" \
+            -e ROUTEVPN_E2E_PEOPLE_EMAIL="$E2E_WEB_PEOPLE_EMAIL" \
+            -e ROUTEVPN_E2E_PEOPLE_PASSWORD="$E2E_WEB_PEOPLE_PASSWORD" \
             mcr.microsoft.com/playwright:v1.66.0-noble \
             sh -euc 'npm ci --no-audit --no-fund && { node e2e/support/forward.mjs 8080 nginx & } && npx playwright test --trace off')
           docker network connect "${COMPOSE_PROJECT_NAME}_egress" "$id"

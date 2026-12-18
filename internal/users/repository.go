@@ -42,11 +42,46 @@ func scanUser(row pgx.Row) (*User, error) {
 // Create inserts an account and its default profile. email must already be
 // normalised; passwordHash is an Argon2id PHC string or NoPassword.
 func Create(ctx context.Context, db database.DBTX, email, passwordHash string) (*User, error) {
+	return insert(ctx, db, email, passwordHash, StatusPendingVerification, nil)
+}
+
+// NewAccount is an account that someone else (an administrator or a
+// reseller) creates with a password (ADR-0045).
+type NewAccount struct {
+	// Email is normalised (NormalizeEmail).
+	Email string
+	// PasswordHash is an Argon2id PHC string, never NoPassword.
+	PasswordHash string
+	// DisplayName is validated (ValidDisplayName), or "" for none.
+	DisplayName string
+}
+
+// CreateActive inserts an active account with a password and its profile.
+// Its address counts as confirmed (email_verified_at = now()): the
+// administrator or reseller who creates it vouches for the address
+// (ADR-0045). Being confirmed, it is never claimed (internal/auth,
+// claim.go).
+func CreateActive(ctx context.Context, db database.DBTX, a NewAccount) (*User, error) {
+	if a.PasswordHash == NoPassword || a.PasswordHash == "" {
+		return nil, errors.New("users: create active account: a password is required")
+	}
+	var name *string
+	if a.DisplayName != "" {
+		name = &a.DisplayName
+	}
+	return insert(ctx, db, a.Email, a.PasswordHash, StatusActive, name)
+}
+
+// insert adds an account and its profile. An active account is inserted
+// with its address confirmed now (users_active_requires_verified); a
+// pending one without.
+func insert(ctx context.Context, db database.DBTX, email, passwordHash string, status Status, displayName *string) (*User, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return nil, err
 	}
-	_, err = db.Exec(ctx, `INSERT INTO users (id, email, password_hash) VALUES ($1, $2, $3)`, id, email, passwordHash)
+	_, err = db.Exec(ctx, `INSERT INTO users (id, email, password_hash, status, email_verified_at)
+		VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'active' THEN now() END)`, id, email, passwordHash, string(status))
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "users_email_uq" {
@@ -54,7 +89,7 @@ func Create(ctx context.Context, db database.DBTX, email, passwordHash string) (
 		}
 		return nil, fmt.Errorf("users: create: %w", err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO user_profiles (user_id) VALUES ($1)`, id); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO user_profiles (user_id, display_name) VALUES ($1, $2)`, id, displayName); err != nil {
 		return nil, fmt.Errorf("users: create profile: %w", err)
 	}
 	return GetByID(ctx, db, id)

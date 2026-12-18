@@ -102,6 +102,13 @@ with a card number alone and opens the sessions page. It skips when either accou
 set. Use new accounts for each run, and never the one `make e2e` uses: the
 Go tests skip when their superadmin already has 2FA. CI makes them.
 
+The quick-creation test (`e2e/people.spec.ts`, desktop only, ADR-0045)
+needs a third such superadmin, `ROUTEVPN_E2E_PEOPLE_EMAIL`/`_PASSWORD`: it
+turns 2FA on, creates a hidden plan, creates a user in the browser with a
+generated password and that plan as a free grant, reads the sign-in details
+from the "User created" window and signs the new user in with them. It
+skips when the account is not set.
+
 ```bash
 docker compose up -d --wait
 npm run e2e   # ROUTEVPN_WEB_URL / ROUTEVPN_MAIL_URL override the defaults
