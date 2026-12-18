@@ -23,6 +23,25 @@ export function percentOf(used: number | null | undefined, total: number | null 
   return Math.min(100, Math.max(0, (used / total) * 100));
 }
 
+/** The System page's sections: one at a time on a phone (tabs), all at once from md up. */
+export const SYSTEM_TABS = ["summary", "charts", "server", "processes", "services"] as const;
+export type SystemTab = (typeof SYSTEM_TABS)[number];
+
+/** The section that shows what an issue is about (the tab that gets a dot). */
+export function systemIssueTab(i: SystemIssue): SystemTab {
+  switch (i.kind) {
+    case "noSample":
+    case "diskHigh":
+      return "server";
+    case "stale":
+    case "versionDiffers":
+      return "processes";
+    case "schemaBehind":
+    case "valkeyDown":
+      return "services";
+  }
+}
+
 /**
  * What needs attention, most serious first: the server not sampled yet,
  * migrations not applied, processes that stopped reporting, processes on a

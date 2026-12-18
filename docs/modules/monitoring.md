@@ -247,7 +247,9 @@ How the data is collected:
   (`INFO`, `DBSIZE`; null when it does not answer) and the Agent versions of
   the nodes.
 
-Charts use buckets of 60 s, 5 min, 30 min and 2 h for the four ranges. The
+On a phone the page shows one section at a time under tabs (summary,
+charts, server, processes, services); a dot marks the tab that holds an
+issue. Charts use buckets of 60 s, 5 min, 30 min and 2 h for the four ranges. The
 page shows only figures the Core measured. Container limits and
 per-container CPU or network are not measured
 ([known limitations](../roadmap/known-limitations.md)).

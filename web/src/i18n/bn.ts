@@ -31,6 +31,9 @@ const bn: Dict = {
   },
   system: {
     title: "সিস্টেম",
+    sections: "অংশ",
+    tab: { summary: "সারাংশ", charts: "গ্রাফ", server: "সার্ভার", processes: "প্রসেস", services: "সার্ভিস" },
+    tabFlagged: "দেখা দরকার",
     lead: "Core সার্ভার, এর প্রসেস, ডাটাবেস আর চালু ভার্সন।",
     ok: "সব ঠিকঠাক চলছে",
     issues: "দেখা দরকার",

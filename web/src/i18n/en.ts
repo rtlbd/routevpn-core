@@ -29,6 +29,9 @@ const en = {
   },
   system: {
     title: "System",
+    sections: "Sections",
+    tab: { summary: "Summary", charts: "Charts", server: "Server", processes: "Processes", services: "Services" },
+    tabFlagged: "needs attention",
     lead: "The Core server, its processes, the database and the versions running.",
     ok: "Everything is running",
     issues: "Needs attention",

@@ -15,7 +15,8 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  * same steps hold. tests/backups/runner_test.go runs the runner itself.
  *
  * The same account then opens the System page (ADR-0044; superadmins have
- * system:read): its heading and the Core version row, on desktop and phone.
+ * system:read): its heading and the Core version row, on desktop and phone,
+ * where the section tabs switch between the build, processes and services.
  * A fresh stack may not have a server sample yet, so nothing below depends on
  * the host's figures.
  */
@@ -152,6 +153,16 @@ test("staff add an off-host destination, save the schedule, open the restore dia
   await expect(page.getByRole("heading", { level: 1, name: "System" })).toBeVisible();
   await expect(coreRow(page)).toBeVisible();
   await page.screenshot({ path: info.outputPath("system-phone.png"), fullPage: true });
+  // A phone shows one section at a time, chosen with the tabs.
+  const tabs = page.getByRole("tablist", { name: "Sections" });
+  await expect(tabs.getByRole("tab", { name: /^Summary/ })).toHaveAttribute("aria-selected", "true");
+  await tabs.getByRole("tab", { name: /^Processes/ }).click();
+  await expect(tabs.getByRole("tab", { name: /^Processes/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByText(/^(api|worker|nodegw)$/).filter({ visible: true }).first()).toBeVisible();
+  await expect(page.locator("dt", { hasText: /^Core$/ }).filter({ visible: true })).toHaveCount(0);
+  await tabs.getByRole("tab", { name: /^Services/ }).click();
+  await expect(page.locator("dt", { hasText: /^PostgreSQL$/ }).filter({ visible: true })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("system-phone-services.png"), fullPage: true });
 
   expect(problems).toEqual([]);
 });

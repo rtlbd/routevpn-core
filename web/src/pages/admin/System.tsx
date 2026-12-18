@@ -6,13 +6,16 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, dateTime, decimal2, num, relative } from "@/lib/format";
 import { isDiskHigh } from "@/lib/nodemetrics";
-import { newestAgent, percentOf, schemaPending, systemChartRows, systemIssues, type SystemChartRow, type SystemIssue, type SystemOverview } from "@/lib/system";
+import { newestAgent, percentOf, schemaPending, systemChartRows, systemIssues, systemIssueTab, SYSTEM_TABS as TABS, type SystemChartRow, type SystemIssue, type SystemOverview, type SystemTab } from "@/lib/system";
 import { APP_VERSION, releasesDiffer, sameVersion } from "@/lib/version";
 import { Badge, Button, Copy, cx, DefList, Empty, ErrorNote, PageHeader, Panel, Stat, StatRow } from "@/ui";
 import { MetricChart, RangeSwitch, useChartTime, type ChartSeries } from "./MetricChart";
 import { retryable, useSpan, useSystemOverview } from "./systemData";
 
 const RANGES = ["1h", "24h", "7d", "30d"] as const;
+
+type Tab = SystemTab;
+
 type Range = (typeof RANGES)[number];
 
 const mono = "num font-mono text-[13px]";
@@ -64,9 +67,13 @@ function Body({ s }: { s: SystemOverview }) {
   const mem = h ? percentOf(h.memory_used_bytes, h.memory_total_bytes) : null;
   const disk = h ? percentOf(h.disk_used_bytes, h.disk_total_bytes) : null;
   const pct = (v: number) => `${num(Math.round(v))}%`;
+  const issues = systemIssues(s);
+  const flagged = new Set(issues.map(systemIssueTab));
+  const [tab, setTab] = useState<Tab>("summary");
+  const section = (name: Tab) => (tab === name ? "" : "hidden md:block");
   return (
     <>
-      <StatusBox issues={systemIssues(s)} now={now} />
+      <StatusBox issues={issues} now={now} />
       {h && (
         <StatRow>
           <Stat label={t("system.cpu")} value={pct(h.cpu_percent)} sub={t("system.cores", { count: h.cpu_cores, n: num(h.cpu_cores) })} />
@@ -75,16 +82,43 @@ function Body({ s }: { s: SystemOverview }) {
           <Stat label={t("system.uptime")} value={span(now - Date.parse(h.booted_at))} />
         </StatRow>
       )}
+      <SectionTabs tab={tab} onChange={setTab} flagged={flagged} />
       <div className="mt-5 grid items-start gap-5 lg:grid-cols-2">
-        <BuildPanel b={s.build} />
-        <SystemCharts cores={h?.cpu_cores ?? null} className="lg:row-span-2" />
-        <ServerPanel h={h} now={now} />
-        <ProcessesPanel processes={s.processes} core={s.build.version} now={now} />
-        <DatabasePanel db={s.database} />
-        <ValkeyPanel v={s.valkey} />
-        <AgentsPanel agents={s.agents} />
+        <BuildPanel b={s.build} className={section("summary")} />
+        <SystemCharts cores={h?.cpu_cores ?? null} className={cx("lg:row-span-2", section("charts"))} />
+        <ServerPanel h={h} now={now} className={section("server")} />
+        <ProcessesPanel processes={s.processes} core={s.build.version} now={now} className={section("processes")} />
+        <DatabasePanel db={s.database} className={section("services")} />
+        <ValkeyPanel v={s.valkey} className={section("services")} />
+        <AgentsPanel agents={s.agents} className={section("services")} />
       </div>
     </>
+  );
+}
+
+/** Phone-only tabs under the header (as on the node page); a dot marks a tab with an issue. */
+function SectionTabs({ tab, onChange, flagged }: { tab: Tab; onChange: (t: Tab) => void; flagged: Set<Tab> }) {
+  const { t } = useTranslation();
+  return (
+    <div className="sticky top-13 z-20 -mx-4 mt-5 border-b border-line bg-bg px-4 sm:-mx-6 sm:px-6 md:hidden" role="tablist" aria-label={t("system.sections")}>
+      <div className="-mb-px flex gap-1 overflow-x-auto">
+        {TABS.map((name) => (
+          <button
+            key={name}
+            type="button"
+            role="tab"
+            aria-selected={tab === name}
+            onClick={() => onChange(name)}
+            className={cx("flex h-11 shrink-0 items-center gap-1.5 border-b-2 px-3 text-[14px]", tab === name ? "border-ink font-medium text-ink" : "border-transparent text-muted")}
+          >
+            {t(`system.tab.${name}`)}
+            {flagged.has(name) && (
+              <span className="size-1.5 rounded-full bg-warn" aria-label={t("system.tabFlagged")} />
+            )}
+          </button>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -125,10 +159,10 @@ function StatusBox({ issues, now }: { issues: SystemIssue[]; now: number }) {
   );
 }
 
-function BuildPanel({ b }: { b: Schemas["SystemBuild"] }) {
+function BuildPanel({ b, className }: { b: Schemas["SystemBuild"]; className?: string }) {
   const { t } = useTranslation();
   return (
-    <Panel title={t("system.build")}>
+    <Panel title={t("system.build")} className={className}>
       <DefList
         items={[
           [t("system.core"), <span className={mono}>{b.version}</span>],
@@ -228,11 +262,11 @@ function SystemCharts({ cores, className }: { cores: number | null; className?: 
   );
 }
 
-function ServerPanel({ h, now }: { h: Schemas["SystemHost"] | null; now: number }) {
+function ServerPanel({ h, now, className }: { h: Schemas["SystemHost"] | null; now: number; className?: string }) {
   const { t } = useTranslation();
   if (!h) {
     return (
-      <Panel title={t("system.server")}>
+      <Panel title={t("system.server")} className={className}>
         <p className="text-sm text-muted">{t("system.notSampled")}</p>
       </Panel>
     );
@@ -240,7 +274,7 @@ function ServerPanel({ h, now }: { h: Schemas["SystemHost"] | null; now: number 
   const disk = percentOf(h.disk_used_bytes, h.disk_total_bytes);
   const high = isDiskHigh(disk);
   return (
-    <Panel title={t("system.server")} actions={<span className="text-[12.5px] text-muted">{t("system.sampled", { when: relative(h.sampled_at, now) })}</span>}>
+    <Panel title={t("system.server")} className={className} actions={<span className="text-[12.5px] text-muted">{t("system.sampled", { when: relative(h.sampled_at, now) })}</span>}>
       <DefList
         items={[
           [t("system.os"), h.os_name ?? dash],
@@ -273,11 +307,11 @@ function ServerPanel({ h, now }: { h: Schemas["SystemHost"] | null; now: number 
   );
 }
 
-function ProcessesPanel({ processes, core, now }: { processes: Schemas["SystemProcess"][]; core: string; now: number }) {
+function ProcessesPanel({ processes, core, now, className }: { processes: Schemas["SystemProcess"][]; core: string; now: number; className?: string }) {
   const { t } = useTranslation();
   const span = useSpan();
   return (
-    <Panel title={t("system.processes")} flush>
+    <Panel title={t("system.processes")} flush className={className}>
       {processes.length === 0 ? (
         <p className="px-4 py-6 text-sm text-muted">{t("system.noProcesses")}</p>
       ) : (
@@ -310,14 +344,14 @@ function ProcessesPanel({ processes, core, now }: { processes: Schemas["SystemPr
   );
 }
 
-function DatabasePanel({ db }: { db: Schemas["SystemDatabase"] }) {
+function DatabasePanel({ db, className }: { db: Schemas["SystemDatabase"]; className?: string }) {
   const { t } = useTranslation();
   const pending = schemaPending(db);
   let schemaBadge: ReactNode = <Badge tone="ok">{t("system.upToDate")}</Badge>;
   if (pending > 0) schemaBadge = <Badge tone="danger">{t("system.pending", { count: pending, n: num(pending) })}</Badge>;
   else if (db.schema_current > db.schema_latest) schemaBadge = <Badge tone="info">{t("system.ahead")}</Badge>;
   return (
-    <Panel title={t("system.database")}>
+    <Panel title={t("system.database")} className={className}>
       <DefList
         items={[
           [t("system.pgVersion"), <span className={mono}>{db.version}</span>],
@@ -355,10 +389,10 @@ function DatabasePanel({ db }: { db: Schemas["SystemDatabase"] }) {
   );
 }
 
-function ValkeyPanel({ v }: { v: Schemas["SystemValkey"] | null }) {
+function ValkeyPanel({ v, className }: { v: Schemas["SystemValkey"] | null; className?: string }) {
   const { t } = useTranslation();
   return (
-    <Panel title={t("system.valkey")}>
+    <Panel title={t("system.valkey")} className={className}>
       {v ? (
         <DefList
           items={[
@@ -381,13 +415,14 @@ function ValkeyPanel({ v }: { v: Schemas["SystemValkey"] | null }) {
   );
 }
 
-function AgentsPanel({ agents }: { agents: SystemOverview["agents"] }) {
+function AgentsPanel({ agents, className }: { agents: SystemOverview["agents"]; className?: string }) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const newest = newestAgent(agents);
   return (
     <Panel
       title={t("system.agents")}
+      className={className}
       actions={
         can("nodes:read") && (
           <Link to="/admin/nodes">

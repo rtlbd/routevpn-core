@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Schemas } from "@/api/client";
-import { durationParts, newestAgent, percentOf, schemaPending, systemChartRows, systemIssues, type SystemOverview } from "./system";
+import { durationParts, newestAgent, percentOf, schemaPending, systemChartRows, systemIssues, systemIssueTab, type SystemOverview } from "./system";
 
 const host = (extra: Partial<Schemas["SystemHost"]> = {}): Schemas["SystemHost"] => ({
   sampled_at: "2026-12-18T10:00:00Z",
@@ -139,5 +139,16 @@ describe("systemChartRows", () => {
 
   it("is empty without points", () => {
     expect(systemChartRows([], 60)).toEqual([]);
+  });
+});
+
+describe("systemIssueTab", () => {
+  it("points each issue at the section that shows it", () => {
+    expect(systemIssueTab({ kind: "noSample" })).toBe("server");
+    expect(systemIssueTab({ kind: "diskHigh", percent: 90 })).toBe("server");
+    expect(systemIssueTab({ kind: "stale", component: "nodegw", instance: "n1", lastSeenAt: "2026-12-18T00:00:00Z" })).toBe("processes");
+    expect(systemIssueTab({ kind: "versionDiffers", component: "worker", instance: "w1", version: "v0.2.6", core: "v0.2.7" })).toBe("processes");
+    expect(systemIssueTab({ kind: "schemaBehind", pending: 1 })).toBe("services");
+    expect(systemIssueTab({ kind: "valkeyDown" })).toBe("services");
   });
 });
