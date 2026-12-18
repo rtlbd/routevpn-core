@@ -9,6 +9,45 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.2.7 (2026-12-18)
+
+Changes since v0.2.6: 1.
+
+### Features
+
+- feat(auth): sign in with a passkey (WebAuthn) on every account kind ([#98](https://github.com/rtlbd/routevpn-core/pull/98))
+
+### Before upgrading
+
+- **Database migrations** (1), applied by `make up` and the CI deploy before the services start:
+  - `00044_passkeys.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/profile/passkeys`
+  - Added: `PATCH /api/v1/profile/passkeys/{passkeyID}`
+  - Added: `POST /api/v1/auth/passkey/options`
+  - Added: `POST /api/v1/auth/passkey/verify`
+  - Added: `POST /api/v1/profile/passkeys`
+  - Added: `POST /api/v1/profile/passkeys/options`
+  - Added: `POST /api/v1/profile/passkeys/{passkeyID}/remove`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings** (`.env.example`; see `docs/operations/configuration.md`):
+  - New: `WEBAUTHN_RP_ID`
+  - New: `WEBAUTHN_RP_NAME`
+  - New: `WEBAUTHN_RP_ORIGINS`
+
+### Details
+
+Architecture decisions:
+
+- New: ADR-0043: Passkeys for every account, and a passkey session counts as two-factor (`docs/architecture/architecture-decisions/0043-passkeys.md`)
+
+Go modules (direct):
+
+- `github.com/go-webauthn/webauthn` v0.18.2 (added)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.6...v0.2.7
+
 ## v0.2.6 (2026-12-18)
 
 Changes since v0.2.5: 1.
