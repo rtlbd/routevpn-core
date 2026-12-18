@@ -128,13 +128,14 @@ services:
     # it): the wrapper writes an ACL file holding only its SHA-256 to the
     # tmpfs, then starts Valkey through the image's entrypoint (which drops to
     # the valkey user). Dangerous commands (FLUSHALL, CONFIG, DEBUG, KEYS,
-    # ...) are denied to the application's user.
+    # ...) are denied to the application's user, except INFO, which the
+    # System page reads (version, memory, clients; ADR-0044).
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >-
         umask 077 &&
         h=$$(printf '%s' "$$VALKEY_PASSWORD" | sha256sum | cut -d' ' -f1) &&
-        printf 'user default on #%s ~* &* +@all -@dangerous\n' "$$h" > /data/users.acl &&
+        printf 'user default on #%s ~* &* +@all -@dangerous +info\n' "$$h" > /data/users.acl &&
         unset h &&
         exec docker-entrypoint.sh valkey-server --aclfile /data/users.acl
         --save '' --appendonly no --maxmemory "$$VALKEY_MAXMEMORY"
@@ -262,7 +263,17 @@ services:
       NODE_PROBE_URL: ${NODE_PROBE_URL:-}
       # Opens and seals the engine server keys the Core holds (ADR-0035).
       AUTH_TOTP_ENCRYPTION_KEY_FILE: /run/secrets/totp_encryption_key
+      # Days the System page's samples of the server are kept (ADR-0044).
+      SYSTEM_SAMPLES_DAYS: ${SYSTEM_SAMPLES_DAYS:-30}
     secrets: [totp_encryption_key]
+    # The System page (ADR-0044): the host's os-release (its name only;
+    # SYSTEM_OS_RELEASE_PATH) and an empty volume, whose filesystem
+    # (Docker's volumes, so the database's disk) the worker measures
+    # (SYSTEM_DISK_PATH). /proc already shows the host's CPU, memory and
+    # load; nothing else of the host is mounted.
+    volumes:
+      - /etc/os-release:/host/os-release:ro
+      - system-disk:/var/lib/routevpn/disk:ro
     # "egress" reaches the SMTP relay (Mailpit in development) and the
     # nodes' VPN ports (the connection probe).
     networks: [backend, egress]
@@ -524,6 +535,8 @@ secrets:
 
 volumes:
   pgdata: {}
+  # Empty: the worker measures the filesystem that holds it (ADR-0044).
+  system-disk: {}
   pgarchive: {}
   promdata: {}
   alertmanagerdata: {}

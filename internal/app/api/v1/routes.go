@@ -24,6 +24,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
@@ -53,6 +54,8 @@ type Deps struct {
 	// Passkeys serves sign-in with a passkey and the caller's passkeys
 	// (ADR-0043).
 	Passkeys *auth.Passkeys
+	// System serves the System page (ADR-0044).
+	System *sysinfo.Service
 	// Pool serves the notification inbox.
 	Pool database.DBTX
 	// Idempotency stores Idempotency-Key records for the POST endpoints
@@ -237,6 +240,10 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPut, "/backups/destinations/{destinationID}", admin.PermBackupsManage, h.adminUpdateBackupDestination},
 		{http.MethodDelete, "/backups/destinations/{destinationID}", admin.PermBackupsManage, h.adminDeleteBackupDestination},
 		{http.MethodPut, "/backups/settings", admin.PermBackupsManage, h.adminSaveBackupSettings},
+
+		// The System page (ADR-0044): read only.
+		{http.MethodGet, "/system", sysinfo.PermRead, h.adminSystem},
+		{http.MethodGet, "/system/metrics", sysinfo.PermRead, h.adminSystemMetrics},
 	}
 }
 

@@ -78,6 +78,8 @@ type Config struct {
 	Scheduler SchedulerConfig
 	// WebAuthn is loaded for ComponentAPI only.
 	WebAuthn WebAuthnConfig
+	// System is loaded for ComponentWorker only.
+	System SystemConfig
 }
 
 // LogConfig configures structured logging.
@@ -180,6 +182,19 @@ type RetentionConfig struct {
 	PaymentEventsDays int
 	VPNSessionsDays   int
 	PeerEventsDays    int
+	// SystemSamplesDays keeps the worker's samples of the Core server
+	// (core_host_samples, ADR-0044); 1-365, never forever.
+	SystemSamplesDays int
+}
+
+// SystemConfig is where the worker's system_sample task reads the host
+// (ADR-0044). A path that does not exist leaves its figure empty.
+type SystemConfig struct {
+	// OSReleasePath is the host's os-release file, mounted read-only.
+	OSReleasePath string
+	// DiskPath is a directory on the filesystem to measure (in Compose an
+	// empty volume, so the filesystem of Docker's volumes).
+	DiskPath string
 }
 
 // Source abstracts where configuration values come from, so that loading is
@@ -412,6 +427,16 @@ func loadWorker(l *loader, c *Config) {
 		PaymentEventsDays: l.retentionDays("RETENTION_PAYMENT_EVENTS_DAYS", 30, 7),
 		VPNSessionsDays:   l.retentionDays("RETENTION_VPN_SESSIONS_DAYS", 180, 7),
 		PeerEventsDays:    l.retentionDays("RETENTION_PEER_EVENTS_DAYS", 180, 7),
+		SystemSamplesDays: l.intRange("SYSTEM_SAMPLES_DAYS", 30, 1, 365),
+	}
+	c.System = SystemConfig{
+		OSReleasePath: l.str("SYSTEM_OS_RELEASE_PATH", "/host/os-release"),
+		DiskPath:      l.str("SYSTEM_DISK_PATH", "/var/lib/routevpn/disk"),
+	}
+	for _, p := range [...][2]string{{"SYSTEM_OS_RELEASE_PATH", c.System.OSReleasePath}, {"SYSTEM_DISK_PATH", c.System.DiskPath}} {
+		if !strings.HasPrefix(p[1], "/") {
+			l.errorf("%s: must be an absolute path", p[0])
+		}
 	}
 	if len(c.Worker.Queues) == 0 {
 		// "provisioning" carries the VPN peer jobs (Phase 5).

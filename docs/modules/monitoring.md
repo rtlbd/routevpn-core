@@ -217,6 +217,48 @@ No alert is defined yet.
 Dashboards are provisioned from `configs/grafana/dashboards`
 ([operations/monitoring.md](../operations/monitoring.md)).
 
+## System page (ADR-0044)
+
+Prometheus is optional (the `observability` profile), so the Core also
+watches itself. Admins and superadmins (`system:read`) see it in the
+dashboard at **Admin → System**.
+- **Source:** `internal/sysinfo`.
+- **API:** `GET /api/v1/admin/system` and
+  `GET /api/v1/admin/system/metrics?range=1h|24h|7d|30d`.
+
+How the data is collected:
+- **Process heartbeat.** `api`, `worker` and `nodegw` each upsert their row in
+  `core_processes` every 30 s. The row holds the version, the commit, the
+  build time, the Go version, the start time, the RSS and the goroutine
+  count. A row not updated for 3 min is shown as stale, and the worker
+  deletes rows not seen for 7 days.
+- **Host sample.** The worker's periodic task `system_sample` runs every
+  60 s under an advisory lock, so one worker samples even in HA. It reads
+  `/proc` (CPU over a 1 s window, memory, swap, load, boot time, CPU model)
+  and `uname`, and takes the OS name from `SYSTEM_OS_RELEASE_PATH`. Disk
+  use comes from statfs of `SYSTEM_DISK_PATH`; that is the filesystem of
+  the Docker volumes, so it is the host disk only when both share a
+  filesystem. The sample is written to `core_host` (the latest) and to
+  `core_host_samples` (one row a minute). The retention job keeps the
+  samples for `SYSTEM_SAMPLES_DAYS` (default 30).
+- **Read on request.** The overview also reads these when asked: the build
+  of the answering `api`, PostgreSQL (version, size, connections, schema
+  version against the embedded migrations, the five largest tables), Valkey
+  (`INFO`, `DBSIZE`; null when it does not answer) and the Agent versions of
+  the nodes.
+
+On a phone the page shows one section at a time under tabs (summary,
+charts, server, processes, services); a dot marks the tab that holds an
+issue. Charts use buckets of 60 s, 5 min, 30 min and 2 h for the four ranges. The
+page shows only figures the Core measured. Container limits and
+per-container CPU or network are not measured
+([known limitations](../roadmap/known-limitations.md)).
+
+The dashboard also shows its own build version in the account menu. It is
+taken from the image's `VERSION` build argument and written to
+`/version.json`. When a newer release is deployed, a banner asks an open tab
+to reload.
+
 ## Alerting
 
 Baseline rules are in `configs/prometheus/alerts.yml` (validated with

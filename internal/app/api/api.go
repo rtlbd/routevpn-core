@@ -43,6 +43,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -160,6 +161,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.WarnContext(ctx, "node setup is unavailable", slog.String("reason", err.Error()))
 	}
 
+	// The System page's process row (ADR-0044); stops with ctx, before the
+	// pool closes.
+	beatCtx, stopBeat := context.WithCancel(ctx)
+	beatDone := make(chan struct{})
+	go func() { defer close(beatDone); sysinfo.Heartbeat(beatCtx, pool, sysinfo.ComponentAPI, info, log) }()
+	defer func() { stopBeat(); <-beatDone }()
+
 	return runServers(ctx, log, ready, cfg.HTTP.DrainDelay, public, opsSrv)
 }
 
@@ -256,12 +264,19 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
+	// The System page reads the schema version this build needs from the
+	// embedded migrations, like the readiness check.
+	schema, err := database.NewSchemaChecker(pool, migrations.FS)
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	system := sysinfo.NewService(sysinfo.Options{Pool: pool, Valkey: vk, SchemaLatest: schema.Expected(), Build: buildinfo.Get(), Log: log})
 	passkeys, err := auth.NewPasskeys(auth.PasskeysConfig{Auth: authSvc, Ceremonies: auth.NewValkeyCeremonies(vk), Cards: cardsSvc,
 		RelyingParty: auth.RelyingParty{ID: cfg.WebAuthn.RPID, Name: cfg.WebAuthn.RPName, Origins: cfg.WebAuthn.RPOrigins}})
 	if err != nil {
 		return v1.Deps{}, err
 	}
-	return v1.Deps{Passkeys: passkeys, Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
+	return v1.Deps{Passkeys: passkeys, System: system, Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Engines:  engines.NewService(pool, log),
 		Backups:  backups.NewManager(pool, backupBox, authSvc, log),

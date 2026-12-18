@@ -29,6 +29,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
@@ -212,6 +213,10 @@ func apiError(err error) error {
 		return httpx.ErrValidation(httpx.FieldError{Field: "confirm_database", Reason: "must be the name of the database"})
 	case errors.Is(err, appinfo.ErrForbidden):
 		return httpx.ErrForbidden()
+	case errors.Is(err, sysinfo.ErrForbidden):
+		return httpx.ErrForbidden()
+	case errors.Is(err, sysinfo.ErrInvalidRange):
+		return validation("range", "must be 1h, 24h, 7d or 30d")
 	case errors.Is(err, appinfo.ErrStale):
 		return conflict("the app links and texts were changed meanwhile; reload them and try again")
 	case errors.Is(err, nodes.ErrNotFound), errors.Is(err, nodes.ErrCertificateNotFound):

@@ -22,6 +22,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/retention"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 )
 
 func workerConfig(t *testing.T, dsn string) config.Config {
@@ -170,14 +171,15 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, ret, []periodic.Task{av, bs}, logger.Discard())
+	sampler := sysinfo.NewSampler(pool, config.SystemConfig{OSReleasePath: "/etc/os-release", DiskPath: "/"}, logger.Discard())
+	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, ret, []periodic.Task{av, bs, sampler.Task()}, logger.Discard())
 	names := map[string]bool{}
 	for _, tk := range tasks {
 		names[tk.Name] = true
 	}
 	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep",
 		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "subscription_reminders",
-		"payments_expire", "data_retention", "audit_chain_verify", "backup_status"} {
+		"payments_expire", "data_retention", "audit_chain_verify", "backup_status", "system_sample"} {
 		if !names[want] {
 			t.Errorf("task %s missing", want)
 		}

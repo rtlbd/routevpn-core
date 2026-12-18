@@ -286,6 +286,20 @@ and usage totals are never pruned.
 | `RETENTION_PAYMENT_EVENTS_DAYS` | `30` | 0 or 7–3650 | processed webhook events |
 | `RETENTION_VPN_SESSIONS_DAYS` | `180` | 0 or 7–3650 | ended VPN sessions. When on, it must cover `VPN_PEER_IDLE_TTL` (days × 24 h ≥ the TTL), or the worker refuses to start: the idle sweep reads handshakes from these sessions, and deleting them earlier would revoke peers in use as idle. |
 | `RETENTION_PEER_EVENTS_DAYS` | `180` | 0 or 7–3650 | peer state history |
+| `SYSTEM_SAMPLES_DAYS` | `30` | 1–365 (never forever) | the worker's per-minute samples of the Core server for the System page (`core_host_samples`, ADR-0044). The page's longest chart covers 30 days; with fewer days it starts later. |
+
+### System page (worker, ADR-0044)
+
+The worker's `system_sample` task reads the server once a minute for the
+admin System page: CPU, load, memory and swap from `/proc` (which in a
+container shows the host's), the kernel and architecture from `uname`, and
+these two paths. A path that does not exist leaves its figure empty
+(`null`); it is not an error. Prometheus is not needed.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `SYSTEM_OS_RELEASE_PATH` | `/host/os-release` | absolute path | The host's `os-release`, for the OS name (`PRETTY_NAME`). `compose.yaml` mounts the host's `/etc/os-release` there read-only; nothing else of the host is mounted. |
+| `SYSTEM_DISK_PATH` | `/var/lib/routevpn/disk` | absolute path | A directory whose filesystem is measured (used and total, as `df` counts them). `compose.yaml` mounts the empty named volume `system-disk` there read-only, so the figure is the filesystem of Docker's volumes, which holds the database. |
 
 ## E-mail (worker)
 

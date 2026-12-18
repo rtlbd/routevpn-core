@@ -6,7 +6,8 @@
 // usage_terms), which are the roll-up of the usage ledger. Other prunes live
 // with their modules: jobs (queue runner), authentication tokens and
 // sessions (auth_cleanup), idempotency keys, node heartbeats and enrolment
-// tokens, and agent commands.
+// tokens, agent commands, and Core processes that stopped reporting
+// (system_sample).
 package retention
 
 import (
@@ -74,6 +75,11 @@ func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg p
 			{table: "vpn_peer_events", days: cfg.PeerEventsDays,
 				query: `DELETE FROM vpn_peer_events WHERE id IN (SELECT id FROM vpn_peer_events
 					WHERE created_at < $1 ORDER BY created_at LIMIT $2)`},
+			// The worker's samples of the Core server (ADR-0044); the
+			// primary key is the sample's minute.
+			{table: "core_host_samples", days: cfg.SystemSamplesDays,
+				query: `DELETE FROM core_host_samples WHERE sampled_at IN (SELECT sampled_at FROM core_host_samples
+					WHERE sampled_at < $1 ORDER BY sampled_at LIMIT $2)`},
 		},
 	}
 	if reg != nil {

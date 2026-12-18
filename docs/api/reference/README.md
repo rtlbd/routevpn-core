@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (200)
+## All endpoints (202)
 
 ### [Operations](operations.md)
 
@@ -362,6 +362,13 @@ item.
 | `PUT` | `/api/v1/admin/backups/destinations/{destinationID}` | [Change an off-host destination](admin-backups.md#change-an-off-host-destination) | `backups:manage` |
 | `DELETE` | `/api/v1/admin/backups/destinations/{destinationID}` | [Remove an off-host destination](admin-backups.md#remove-an-off-host-destination) | `backups:manage` |
 | `PUT` | `/api/v1/admin/backups/settings` | [Change the backup schedule and retention](admin-backups.md#change-the-backup-schedule-and-retention) | `backups:manage` |
+
+### [Admin: system](admin-system.md)
+
+| Method | Path | Summary | Access |
+|---|---|---|---|
+| `GET` | `/api/v1/admin/system` | [The Core server, its processes, database and versions](admin-system.md#the-core-server-its-processes-database-and-versions) | `system:read` |
+| `GET` | `/api/v1/admin/system/metrics` | [The Core server's load over time](admin-system.md#the-core-servers-load-over-time) | `system:read` |
 
 ## Errors
 

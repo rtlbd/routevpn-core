@@ -661,6 +661,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 
 ## Operations
 
+- **System page (ADR-0044).** It shows **one** server: the host the
+  worker runs on (every supported topology is one host). The OS name needs
+  `/etc/os-release` on the host; the disk figure is the filesystem that
+  holds Docker's volumes, not every mount. Container limits, per-container
+  CPU and network traffic are not shown (Grafana has them). Charts keep
+  `SYSTEM_SAMPLES_DAYS` (30) days; a process unseen for 7 days disappears.
 - **Single host.** The supported topologies are the single-host compose
   stack and the HA overlay **on one host**
   ([high-availability.md](../operations/high-availability.md)). See

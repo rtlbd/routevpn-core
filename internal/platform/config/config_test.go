@@ -486,7 +486,7 @@ func TestRetentionSettings(t *testing.T) {
 	}
 	cfg, err := load(nil)
 	if err != nil || cfg.Retention != (RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30,
-		VPNSessionsDays: 180, PeerEventsDays: 180}) {
+		VPNSessionsDays: 180, PeerEventsDays: 180, SystemSamplesDays: 30}) {
 		t.Fatalf("defaults: %+v %v", cfg.Retention, err)
 	}
 	if cfg, err := load(map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "0", "RETENTION_NOTIFICATIONS_DAYS": "7"}); err != nil ||
@@ -498,6 +498,49 @@ func TestRetentionSettings(t *testing.T) {
 		if _, err := load(map[string]string{k: v}); err == nil || !strings.Contains(err.Error(), k) {
 			t.Errorf("%s=%s: %v", k, v, err)
 		}
+	}
+}
+
+// TestSystemSettings: the System page's sample retention (1-365 days, never
+// forever) and where the worker reads the host (ADR-0044).
+func TestSystemSettings(t *testing.T) {
+	load := func(component Component, extra map[string]string) (Config, error) {
+		env := baseEnv()
+		for k, v := range extra {
+			env[k] = v
+		}
+		return Load(testSource(t, env, nil), component)
+	}
+	cfg, err := load(ComponentWorker, nil)
+	if err != nil || cfg.Retention.SystemSamplesDays != 30 ||
+		cfg.System != (SystemConfig{OSReleasePath: "/host/os-release", DiskPath: "/var/lib/routevpn/disk"}) {
+		t.Fatalf("defaults: %+v %+v %v", cfg.Retention, cfg.System, err)
+	}
+	cfg, err = load(ComponentWorker, map[string]string{"SYSTEM_SAMPLES_DAYS": "365", "SYSTEM_OS_RELEASE_PATH": "/etc/os-release",
+		"SYSTEM_DISK_PATH": "/"})
+	if err != nil || cfg.Retention.SystemSamplesDays != 365 || cfg.System != (SystemConfig{OSReleasePath: "/etc/os-release", DiskPath: "/"}) {
+		t.Fatalf("overrides: %+v %+v %v", cfg.Retention, cfg.System, err)
+	}
+	if cfg, err := load(ComponentWorker, map[string]string{"SYSTEM_SAMPLES_DAYS": "1"}); err != nil || cfg.Retention.SystemSamplesDays != 1 {
+		t.Fatalf("minimum: %+v %v", cfg.Retention, err)
+	}
+	for _, bad := range []map[string]string{
+		{"SYSTEM_SAMPLES_DAYS": "0"}, {"SYSTEM_SAMPLES_DAYS": "366"}, {"SYSTEM_SAMPLES_DAYS": "x"},
+		{"SYSTEM_OS_RELEASE_PATH": "etc/os-release"}, {"SYSTEM_DISK_PATH": "./disk"},
+	} {
+		if _, err := load(ComponentWorker, bad); err == nil {
+			t.Errorf("%v accepted", bad)
+		} else {
+			for k := range bad {
+				if !strings.Contains(err.Error(), k) {
+					t.Errorf("%v: error does not name %s: %v", bad, k, err)
+				}
+			}
+		}
+	}
+	// Only the worker samples.
+	if cfg, err := load(ComponentAPI, map[string]string{"SYSTEM_SAMPLES_DAYS": "0"}); err != nil || cfg.System != (SystemConfig{}) {
+		t.Fatalf("api: %+v %v", cfg.System, err)
 	}
 }
 

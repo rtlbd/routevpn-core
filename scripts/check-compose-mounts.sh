@@ -19,9 +19,11 @@ config=$(env -u TLS_CERT_DIR APP_HOST=app.example.com API_HOST=api.example.com d
 # scripts/fetch-agent-release.sh (in production under
 # /opt/routevpn/shared/agent-release, set by bootstrap-server.sh).
 agent_release="$root/agent-release"
+# The worker reads the host's /etc/os-release (read-only) for the System
+# page's OS name (ADR-0044); it is part of the host, not of the checkout.
 while read -r src; do
   case "$src" in
-    "$agent_release") ;;
+    "$agent_release" | /etc/os-release) ;;
     "$root"/*) [ -e "$src" ] || { echo "check-compose-mounts: production mounts missing ${src#"$root"/}" >&2; missing=1; } ;;
     *) echo "check-compose-mounts: production mounts $src, outside this checkout" >&2; missing=1 ;;
   esac

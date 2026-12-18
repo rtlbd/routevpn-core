@@ -57,6 +57,7 @@ const (
 	PermBackupsRead    authctx.Permission = "backups:read"
 	PermBackupsManage  authctx.Permission = "backups:manage"
 	PermBackupsRestore authctx.Permission = "backups:restore"
+	PermSystemRead     authctx.Permission = "system:read"
 )
 
 // Definition describes one permission.
@@ -103,6 +104,7 @@ var catalogue = []Definition{
 	{PermBackupsRead, "See backups, off-host destinations, the backup runner and backup operations"},
 	{PermBackupsManage, "Start backups and off-host copies, manage destinations and the backup schedule"},
 	{PermBackupsRestore, "Restore the database from a backup (with password and authenticator code)"},
+	{PermSystemRead, "View the Core server, processes, database and versions"},
 }
 
 // Catalogue returns every permission definition.
