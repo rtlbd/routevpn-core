@@ -71,8 +71,8 @@ describe("signInText", () => {
   const labels = { title: "RouteVPN account", email: "Email", password: "Password", signIn: "Sign in" };
 
   it("lists the address, the password and the sign-in page", () => {
-    expect(signInText(labels, { email: "rafiq@example.com", password: "Xk7pQ2mN9rT4wV6z", origin: "https://vpn.example" })).toBe(
-      "RouteVPN account\nEmail: rafiq@example.com\nPassword: Xk7pQ2mN9rT4wV6z\nSign in: https://vpn.example/login",
+    expect(signInText(labels, { email: "rafiq@example.com", password: "pass word here", origin: "https://vpn.example" })).toBe(
+      "RouteVPN account\nEmail: rafiq@example.com\nPassword: pass word here\nSign in: https://vpn.example/login",
     );
   });
 

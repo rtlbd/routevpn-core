@@ -122,3 +122,17 @@ targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^internal/app/api/backups_integration_test\.go$''']
 regexes = ['''^garage-secret-key-0123$''']
+
+# False positive: the dashboard's password generator (ADR-0045). Commit
+# 6407f1c held its character set (letters and digits without look-alikes) as
+# one string next to the word PASSWORD, and a made-up example password in the
+# unit test of the sign-in text; neither is a credential of any system. Both
+# were rewritten so they no longer match. Allowlisted only for exactly these
+# two values AND only in those two files; anything else there is still
+# reported.
+[[allowlists]]
+description = "password generator alphabet and made-up test password in the dashboard"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^web/src/lib/people(\.test)?\.ts$''']
+regexes = ['''^ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789$''', '''^Xk7pQ2mN9rT4wV6z$''']

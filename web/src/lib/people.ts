@@ -8,9 +8,10 @@
  */
 
 /** Letters and digits without the ones read alike (0/O/o, 1/l/I/i). */
-export const PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+const UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+export const PASSWORD_ALPHABET = UPPER + "abcdefghjkmnpqrstuvwxyz" + "23456789";
 /** Upper-case letters and digits without 0/O and 1/I, for references. */
-export const REFERENCE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const REFERENCE_ALPHABET = UPPER + "23456789";
 
 type RandomBytes = (n: number) => Uint8Array;
 const cryptoBytes: RandomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));

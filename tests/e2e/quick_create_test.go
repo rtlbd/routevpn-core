@@ -55,7 +55,13 @@ func TestQuickUserCreation(t *testing.T) {
 
 	// A reseller: the wholesale price comes from the wallet.
 	must(t, call(t, "POST", "/api/v1/reseller/customers", "", map[string]any{"email": uniqueEmail("e2e-anon")}), 401, "unauthenticated")
-	partner, partnerID := verifiedCustomer(t, "e2e-quick-partner")
+	// The partner's own account is made the same way (not registered: the
+	// suite's registrations share one per-IP hourly limit).
+	partnerEmail := uniqueEmail("e2e-quick-partner")
+	partnerID := must(t, call(t, "POST", "/api/v1/admin/users", adminToken, map[string]any{"email": partnerEmail, "password": e2ePassword}),
+		201, "").data()["id"].(string)
+	partner := must(t, call(t, "POST", "/api/v1/auth/login", "", map[string]string{"email": partnerEmail, "password": e2ePassword}), 200, "").
+		data()["tokens"].(map[string]any)["access_token"].(string)
 	withMFA(t, partner)
 	must(t, call(t, "POST", "/api/v1/reseller/customers", partner, map[string]any{"email": uniqueEmail("e2e-quick-x"), "password": handedOver}), 403, "forbidden")
 	rid := must(t, call(t, "POST", "/api/v1/admin/resellers", adminToken, map[string]string{"user_id": partnerID, "name": "E2E quick partner",
