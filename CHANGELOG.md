@@ -8,3 +8,49 @@ into the release's draft
 Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
+
+## v0.2.5 (2026-12-18)
+
+Changes since v0.2.4: 2.
+
+### Dependencies
+
+- chore(deps): web, Mailpit, Prometheus and Grafana updates, with their follow-ups ([#91](https://github.com/rtlbd/routevpn-core/pull/91))
+
+### Build, CI and maintenance
+
+- ci(release): prepare a release from Actions and draft it on merge ([#92](https://github.com/rtlbd/routevpn-core/pull/92))
+
+### Before upgrading
+
+- **Database migrations:** none.
+- **REST API:** unchanged.
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0024: Release images with attested provenance, deployed by digest (`docs/architecture/architecture-decisions/0024-release-supply-chain.md`)
+
+Images in the compose files:
+
+- `axllent/mailpit` v1.34.1 → v1.35.0
+- `grafana/grafana` 13.3.2 → 13.4.0
+- `prom/prometheus` v3.16.0 → v3.17.0
+
+Dashboard packages (`web/package.json`):
+
+- `@hookform/resolvers` 7.0.12 → 7.0.14
+- `@playwright/test` 1.65.2 → 1.66.0
+- `@radix-ui/react-dialog` 1.3.3 → 1.3.4
+- `@radix-ui/react-dropdown-menu` 2.2.3 → 2.2.4
+- `@tanstack/react-query` 5.108.6 → 5.108.7
+- `eslint` 10.16.0 → 10.17.0
+- `i18next` 27.2.11 → 27.2.12
+- `jsdom` 31.0.1 → 31.2.0
+- `lucide-react` 1.88.0 → 1.90.0
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.4...v0.2.5
