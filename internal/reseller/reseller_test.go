@@ -898,6 +898,205 @@ func TestResellerCards(t *testing.T) {
 	f.reconciled()
 }
 
+// TestResellerCardOwners: a reseller's card listing shows each used card's
+// owner: the full address and the account's id for the reseller's own
+// customers, no id and a partly hidden address for anyone else; a card
+// account as "card" and a deleted account as "deleted", both without an
+// address (ADR-0041, amended 2026-12-18).
+func TestResellerCardOwners(t *testing.T) {
+	f := newFixture(t)
+	_, rp := f.newReseller(10000)
+	_, other := f.newReseller(10000)
+	bought, err := f.svc.BuyCards(f.ctx, rp, "Shop", f.plan.ID, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// [0]: own customer; [1]: a stranger; [2]: a card account; [3]: an own
+	// customer deleted since; [4]: never used.
+	cust, stranger, gone := f.activeCustomer(rp), f.user(), f.activeCustomer(rp)
+	for i, u := range map[int]uuid.UUID{0: cust, 1: stranger, 3: gone} {
+		if _, err := f.cards.Redeem(f.ctx, &authctx.Principal{UserID: u}, bought.Numbers[i]); err != nil {
+			t.Fatalf("redeem %d: %v", i, err)
+		}
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := f.cards.Activate(f.ctx, bought.Numbers[2], &devices.Input{Name: "Phone", Platform: "android",
+		PublicKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Anonymise(f.ctx, f.pool, gone); err != nil {
+		t.Fatal(err)
+	}
+	custUser, err := users.GetByID(f.ctx, f.pool, cust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strangerUser, err := users.GetByID(f.ctx, f.pool, stranger)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := f.svc.Cards(f.ctx, rp, cards.CardFilter{BatchID: bought.Batch.ID})
+	if err != nil || len(list) != 5 {
+		t.Fatalf("cards: %d %v", len(list), err)
+	}
+	c := map[int]*cards.Card{}
+	for _, x := range list {
+		c[x.Serial] = x
+	}
+	if a := c[1].Account; a == nil || a.Kind != cards.AccountKindEmail || a.ID == nil || *a.ID != cust || a.Email == nil ||
+		*a.Email != custUser.Email {
+		t.Fatalf("own customer: %+v", a)
+	}
+	if a := c[2].Account; a == nil || a.Kind != cards.AccountKindEmail || a.ID != nil || a.Email == nil ||
+		*a.Email != cards.MaskEmail(strangerUser.Email) || strings.Contains(*a.Email, strangerUser.Email[:8]) {
+		t.Fatalf("stranger: %+v", a)
+	}
+	if a := c[3].Account; a == nil || a.Kind != cards.AccountKindCard || a.ID != nil || a.Email != nil {
+		t.Fatalf("card account %s: %+v", act.UserID, a)
+	}
+	if a := c[4].Account; a == nil || a.Kind != cards.AccountKindDeleted || a.Email != nil || a.ID == nil || *a.ID != gone {
+		t.Fatalf("deleted customer: %+v", a)
+	}
+	if c[5].Account != nil {
+		t.Fatalf("unused card has an owner: %+v", c[5].Account)
+	}
+	// Another reseller does not see these cards at all.
+	if l, err := f.svc.Cards(f.ctx, other, cards.CardFilter{BatchID: bought.Batch.ID}); err != nil || len(l) != 0 {
+		t.Fatalf("another reseller's listing: %d %v", len(l), err)
+	}
+}
+
+// TestResellerRevealsUnusedCard: a reseller shows the number of one unused
+// card of their own batches; any other card is 404 (not found) or 409 (not
+// unused); the limit is shared with the administrators' reveal (ADR-0041,
+// amended 2026-12-18).
+func TestResellerRevealsUnusedCard(t *testing.T) {
+	f := newFixture(t)
+	r, rp := f.newReseller(10000)
+	_, other := f.newReseller(10000)
+	bought, err := f.svc.BuyCards(f.ctx, rp, "Shop", f.plan.ID, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := f.svc.Cards(f.ctx, rp, cards.CardFilter{BatchID: bought.Batch.ID})
+	if err != nil || len(list) != 4 {
+		t.Fatalf("cards: %d %v", len(list), err)
+	}
+	id := map[int]uuid.UUID{}
+	for _, x := range list {
+		id[x.Serial] = x.ID
+	}
+
+	rev, err := f.svc.RevealCard(f.ctx, rp, id[1])
+	if err != nil || rev.Number != bought.Numbers[0] || rev.Card.ID != id[1] || rev.Card.Status != cards.NotActive {
+		t.Fatalf("reveal: %+v %v", rev, err)
+	}
+	var count int
+	var by *uuid.UUID
+	if err := f.pool.QueryRow(f.ctx, `SELECT reveal_count, revealed_by FROM cards WHERE id = $1`, id[1]).Scan(&count, &by); err != nil ||
+		count != 1 || by == nil || *by != rp.UserID {
+		t.Fatalf("counted: %d %v %v", count, by, err)
+	}
+	var actor uuid.UUID
+	var resellerID, serial, raw string
+	if err := f.pool.QueryRow(f.ctx, `SELECT actor_id, metadata->>'reseller_id', metadata->>'serial', metadata::text FROM audit_logs
+		WHERE action = 'reseller.card_revealed' AND target_type = 'card' AND target_id = $1`, id[1].String()).
+		Scan(&actor, &resellerID, &serial, &raw); err != nil || actor != rp.UserID || resellerID != r.ID.String() || serial != "1" {
+		t.Fatalf("audit: %v %q %q %v", actor, resellerID, serial, err)
+	}
+	for _, n := range bought.Numbers {
+		if strings.Contains(raw, n) {
+			t.Fatal("the audit log holds a card number")
+		}
+	}
+
+	// Not the caller's card: not found, as for a card that does not exist.
+	_, staffNumbers, err := f.staffBatch(f.boss, "Staff", f.plan.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	staffCards, err := f.cards.AdminListCards(f.ctx, f.boss, cards.CardFilter{Query: staffNumbers[0]})
+	if err != nil || len(staffCards) != 1 {
+		t.Fatalf("staff card: %d %v", len(staffCards), err)
+	}
+	for name, try := range map[string]func() error{
+		"another reseller's card": func() error { _, err := f.svc.RevealCard(f.ctx, other, id[2]); return err },
+		"a staff card":            func() error { _, err := f.svc.RevealCard(f.ctx, rp, staffCards[0].ID); return err },
+		"an unknown card":         func() error { _, err := f.svc.RevealCard(f.ctx, rp, uuid.New()); return err },
+	} {
+		if err := try(); !errors.Is(err, cards.ErrCardNotFound) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// Not unused: an activated card (its number signs in to the customer's
+	// account) and a suspended one.
+	if _, err := f.cards.Redeem(f.ctx, &authctx.Principal{UserID: f.activeCustomer(rp)}, bought.Numbers[1]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.cards.SuspendCard(f.ctx, f.boss, id[3], "stolen"); err != nil {
+		t.Fatal(err)
+	}
+	for _, card := range []uuid.UUID{id[2], id[3]} {
+		if _, err := f.svc.RevealCard(f.ctx, rp, card); !errors.Is(err, cards.ErrCardState) {
+			t.Fatalf("card that is not unused: %v", err)
+		}
+	}
+	// A card made before numbers were sealed.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE cards SET code_sealed = NULL WHERE id = $1`, id[4]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RevealCard(f.ctx, rp, id[4]); !errors.Is(err, cards.ErrNumberUnavailable) {
+		t.Fatalf("unsealed card: %v", err)
+	}
+	if n := f.counted(id[2]) + f.counted(id[3]) + f.counted(id[4]); n != 0 {
+		t.Fatalf("refused reveals counted on cards: %d", n)
+	}
+	// Not a reseller.
+	if _, err := f.svc.RevealCard(f.ctx, &authctx.Principal{UserID: f.user()}, id[1]); !errors.Is(err, reseller.ErrNotReseller) {
+		t.Fatalf("not a reseller: %v", err)
+	}
+
+	// 20 an hour per user, shared with the administrators' reveal: the
+	// same account holding cards:reveal is refused too.
+	f.lim.mu.Lock()
+	f.lim.hits["cards.reveal.user/"+rp.UserID.String()] = 19
+	f.lim.mu.Unlock()
+	if _, err := f.svc.RevealCard(f.ctx, rp, id[1]); err != nil {
+		t.Fatalf("20th reveal: %v", err)
+	}
+	var rl *ratelimit.ExceededError
+	if _, err := f.svc.RevealCard(f.ctx, rp, id[1]); !errors.As(err, &rl) {
+		t.Fatalf("21st reveal: %v", err)
+	}
+	asAdmin := &authctx.Principal{UserID: rp.UserID, Permissions: []authctx.Permission{cards.PermReveal}}
+	if _, err := f.cards.Reveal(f.ctx, asAdmin, id[1], ""); !errors.As(err, &rl) {
+		t.Fatalf("administrators' reveal after the reseller's limit: %v", err)
+	}
+
+	// A suspended reseller is refused.
+	if _, err := f.svc.SetStatus(f.ctx, f.boss, r.ID, true, "unpaid invoice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.RevealCard(f.ctx, rp, id[1]); !errors.Is(err, reseller.ErrSuspended) {
+		t.Fatalf("suspended reseller: %v", err)
+	}
+}
+
+// counted reads how often a card's number was shown.
+func (f *fixture) counted(card uuid.UUID) int {
+	f.t.Helper()
+	var n int
+	if err := f.pool.QueryRow(f.ctx, `SELECT reveal_count FROM cards WHERE id = $1`, card).Scan(&n); err != nil {
+		f.t.Fatal(err)
+	}
+	return n
+}
+
 // count runs a count query.
 func (f *fixture) count(q string, args ...any) int {
 	f.t.Helper()

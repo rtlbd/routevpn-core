@@ -4614,6 +4614,54 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/reseller/cards/{cardID}/reveal:
+    post:
+      tags: [Reseller]
+      operationId: resellerRevealCard
+      summary: Show the full number of one of the reseller's unused cards
+      description: |
+        The full 12-digit number of one unused card (`not_active`) of the
+        caller's own batches, to sell it again without exporting the batch
+        (ADR-0041, amended). Another reseller's card, or any card that is
+        not the caller's, is `404`. A card that is not unused (activated,
+        expired, pending, suspended or removed) is `409`: an activated
+        card's number signs in to the customer's card account, so only
+        administrators can show it. `409` too for a card made before numbers
+        were sealed (`number_kept` false). No body. Audited
+        (`reseller.card_revealed`, never the number) and counted on the
+        card. Rate limit: 20 per hour per caller, shared with the
+        administrators' reveal (fails closed). The answer is sent with
+        `Cache-Control: no-store`, is never idempotent-cached, and must not
+        be kept by a client. Requires an active reseller account and
+        two-factor authentication.
+      parameters:
+        - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        "200":
+          description: The number.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [card, number]
+                    properties:
+                      card: { $ref: "#/components/schemas/Card" }
+                      number: { type: string, pattern: "^[0-9]{12}$", examples: ["431448376033"] }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/admin/payments:
     get:
       tags: [Admin]
@@ -5345,10 +5393,11 @@ paths:
       description: |
         Permission: `cards:reveal` (superadmin and admin; ADR-0041). The full
         12-digit number of one card, whatever its state (active cards
-        included), for support. A reason is required. Every reveal is
-        audited (`admin.card_revealed`, with the reason, never the number)
-        and counted on the card (`revealed_at`, `revealed_by`,
-        `reveal_count`). Rate limit: 20 per hour per administrator (fails
+        included), for support. A reason is optional (ADR-0041, amended):
+        the body may be empty, `{}` or `{"reason": "..."}`. Every reveal is
+        audited (`admin.card_revealed`, with the reason when one was given,
+        never the number) and counted on the card (`revealed_at`,
+        `revealed_by`, `reveal_count`). Rate limit: 20 per hour per administrator (fails
         closed). `409` for a card made before numbers were sealed
         (`number_kept` false). The answer is sent with
         `Cache-Control: no-store`, is never idempotent-cached, and must not
@@ -5356,15 +5405,14 @@ paths:
       parameters:
         - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
               type: object
               additionalProperties: false
-              required: [reason]
               properties:
-                reason: { type: string, maxLength: 500 }
+                reason: { type: string, maxLength: 500, description: Optional; recorded in the audit entry. }
       responses:
         "200":
           description: The number.
@@ -6712,7 +6760,7 @@ components:
     Card:
       type: object
       additionalProperties: false
-      required: [id, serial, hint, batch_id, batch_name, reseller_id, status, activated_at, account_id, subscription_id, subscription_ends_at, reset_count, rebind_pending, suspended_at, suspend_reason, number_kept, revealed_at, revealed_by, reveal_count]
+      required: [id, serial, hint, batch_id, batch_name, reseller_id, status, activated_at, account_id, subscription_id, subscription_ends_at, reset_count, rebind_pending, suspended_at, suspend_reason, number_kept, revealed_at, revealed_by, reveal_count, account]
       properties:
         id: { type: string, format: uuid }
         serial: { type: integer, minimum: 1, description: "The card's place in its batch, from 1, printed on the card (#00042)." }
@@ -6733,6 +6781,25 @@ components:
         revealed_at: { type: [string, "null"], format: date-time, description: "When an administrator last showed the full number. Null in a reseller's listing." }
         revealed_by: { type: [string, "null"], format: uuid, description: "Who last showed it. Null in a reseller's listing." }
         reveal_count: { type: integer, minimum: 0, description: "How often the number was shown. 0 in a reseller's listing." }
+        account:
+          description: |
+            Who owns the card: the account it was activated or redeemed on
+            (ADR-0041, amended). Null for a card never used. For staff, set
+            only with `users:read` (null without it). For a reseller, the
+            address is complete and `id` set only when the owner is one of
+            the reseller's own customers; otherwise `id` is null and the
+            address is partly hidden (`ra•••@gmail.com`).
+          oneOf:
+            - { $ref: "#/components/schemas/CardAccount" }
+            - { type: "null" }
+    CardAccount:
+      type: object
+      additionalProperties: false
+      required: [id, kind, email]
+      properties:
+        id: { type: [string, "null"], format: uuid, description: "The account, when the caller may open it (staff with users:read; a reseller for their own customer)." }
+        kind: { type: string, enum: [email, card, deleted], description: "`card`: an account that signs in with the card number (no address); `deleted`: the account was deleted (no address)." }
+        email: { type: [string, "null"], description: "Null for `card` and `deleted`. Partly hidden for a reseller when the owner is not their customer." }
     CardExport:
       type: object
       additionalProperties: false

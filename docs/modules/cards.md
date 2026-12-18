@@ -45,13 +45,14 @@
   cards made before 00031. Each export is audited
   (`cards.numbers_exported`, with the count) and limited to 30 per hour per
   caller.
-- **Reveal one number** (ADR-0041, migration 00042). `POST
-  /api/v1/admin/cards/{cardID}/reveal {reason}` (`cards:reveal`: superadmin
+- **Reveal one number** (ADR-0041, migration 00042, amended 2026-12-18).
+  `POST /api/v1/admin/cards/{cardID}/reveal` (`cards:reveal`: superadmin
   and admin) answers `{card, number}` for a card in **any** state, so
   support can read the number of a card in use to a customer who lost it.
-  - One card per request, with a reason (1-500 characters).
-  - Audited as `admin.card_revealed`, with the reason, serial, batch and
-    state, never the number.
+  - One card per request. The reason is optional: no body, `{}` or
+    `{"reason": "..."}` (1-500 characters).
+  - Audited as `admin.card_revealed`, with the serial, batch and state,
+    and the reason when one was given; never the number.
   - Limited to 20 per hour per administrator (`cards.reveal.user`); fails
     closed without Valkey.
   - The answer has `Cache-Control: no-store`, and the route takes no
@@ -59,7 +60,13 @@
   - The card records `revealed_at`, `revealed_by` and `reveal_count`, shown
     as "shown N times, last on …".
   - A card made before 00031 is `409 conflict` (`number_kept` is false).
-  - Resellers cannot reveal; their card views have the reveal fields empty.
+  - A reseller shows one **unused** card of their own batches with `POST
+    /api/v1/reseller/cards/{cardID}/reveal` (no body): another reseller's
+    card is `404`, a card that is not `not_active` is `409` (an activated
+    card's number signs in to the customer's account). Same limit (shared
+    with the administrators' reveal), counted on the card, audited as
+    `reseller.card_revealed`. Their card views still have the reveal
+    fields empty.
   - Whoever reads a number can sign in as that card's account on another
     phone (the customer's phone is then signed out): see ADR-0041 and the
     threat model.
@@ -147,6 +154,18 @@ Derived from the card, its batch and the subscription it started:
   `suspend_reason`), whether its number is kept (`number_kept`) and its
   reveals (`revealed_at`, `revealed_by`, `reveal_count`). Never the number:
   that is only revealed one card at a time (above).
+- **The card's owner** (`account`, ADR-0041 amended): `{id, kind, email}`
+  of the account the card was activated or redeemed on, null for a card
+  never used. `kind` is `email`, `card` (signs in with the card; no
+  address) or `deleted` (no address).
+  - Staff see it only with `users:read` (null otherwise), with the full
+    address and the account's id.
+  - A reseller sees the full address and the id only when the owner is
+    one of their customers (`reseller_customers`). Otherwise `id` is null
+    and the address is partly hidden: the first two characters of the
+    local part (one for a local part of up to three), `•••`, then `@` and
+    the domain. The older `account_id` field is unchanged (v1 is
+    additive), but it does not let a reseller open that account.
 - **Card accounts in the user views.** `GET /api/v1/admin/users[/{userID}]`
   gives each account's `kind` (`email` or `card`). For a caller with
   `cards:read`, a card account also has `card`: the first card it redeemed
@@ -314,9 +333,13 @@ pending batch shows **Approve** to every other administrator with
 it, unless they hold `cards:approve_own`; a self-approved batch says
 "approved by its creator") and the cards (search by number, last digits,
 `#serial` or `#serial last-digits`; state filter; reset, suspend and
-reactivate with a reason; **Show number** with `cards:reveal`, which asks
-for a reason, shows the grouped number with a copy button and forgets it
-when closed; a link from a used card to its account).
+reactivate with a reason; **Show number** with `cards:reveal`: one tap
+shows the grouped number with a copy button and "shown N times", and
+forgets it when closed; under a used card's number, its owner's address or
+"Card account", linking to the account). Resellers see the same list for
+their own batches, with their customers' addresses linking to the customer,
+partly hidden addresses for anyone else, and **Show number** on unused
+cards.
 
 On phones the batch list opens a batch on tap; its actions are on the
 batch's page.

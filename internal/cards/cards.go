@@ -3,7 +3,9 @@
 // bound to one device (ADR-0031), and the card manager for administrators
 // and resellers (ADR-0032): statistics, batch suspension and removal, and
 // card resets. Administrators also suspend single cards and show a card's
-// full number, one at a time with a reason (ADR-0041).
+// full number, one at a time; a reseller shows the number of one of their
+// own unused cards (ADR-0041, amended). Card listings show each card's
+// owner as far as the reader may see it (Viewer).
 //
 // A card number is shown when its batch is created. It is stored as a keyed
 // hash, to look it up, and sealed (AES-GCM), so the unused cards of a batch
@@ -294,6 +296,11 @@ type Card struct {
 	RevealedAt  *time.Time
 	RevealedBy  *uuid.UUID
 	RevealCount int
+	// Account is the card's owner as the reader may see it (Viewer); nil
+	// for a card never used, or when the reader may not see it.
+	Account *Account
+	// owner is the stored owner, before the Viewer decides.
+	owner *owner
 }
 
 // Stats summarise batches that were not removed.
@@ -390,7 +397,7 @@ func NewService(c Config) (*Service, error) {
 		rejected: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "rejected_total",
 			Help: "Activation and redemption attempts with a number that cannot be used (guessing shows here)."}),
 		events: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "events_total",
-			Help: "Card events: activated, rebound, signed_in_again, redeemed, reset, in_use, batch_created, batch_approved, batch_suspended, batch_reactivated, batch_removed, numbers_exported, number_revealed, card_suspended, card_reactivated."},
+			Help: "Card events: activated, rebound, signed_in_again, redeemed, reset, in_use, batch_created, batch_approved, batch_suspended, batch_reactivated, batch_removed, numbers_exported, number_revealed, reseller_number_revealed, card_suspended, card_reactivated."},
 			[]string{"event"}),
 		failed: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "cards", Name: "failed_attempts_total",
 			Help: "Activations and redemptions that failed with invalid_card, counted against the fleet-wide budget, by endpoint."},
@@ -739,30 +746,50 @@ type CardFilter struct {
 	Serial int
 	Before uuid.UUID
 	Limit  int
+	// Viewer decides what each card's Account shows (the zero Viewer: none).
+	Viewer Viewer
 }
 
+// cardSelect reads a card with its owner: the account it was activated or
+// redeemed on, and the reseller that account is a customer of.
 const cardSelect = `SELECT c.id, c.serial, c.code_hint, c.batch_id, b.name, b.reseller_id, ` + statusSQL + `,
 	c.redeemed_at, c.redeemed_by, c.subscription_id, s.ends_at, c.reset_count, c.rebind_allowed_at IS NOT NULL,
-	c.suspended_at, c.suspend_reason, c.code_sealed IS NOT NULL, c.revealed_at, c.revealed_by, c.reveal_count
-FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN subscriptions s ON s.id = c.subscription_id`
+	c.suspended_at, c.suspend_reason, c.code_sealed IS NOT NULL, c.revealed_at, c.revealed_by, c.reveal_count,
+	u.id, u.kind, u.status, u.email, rc.reseller_id
+FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN subscriptions s ON s.id = c.subscription_id
+LEFT JOIN users u ON u.id = c.redeemed_by LEFT JOIN reseller_customers rc ON rc.user_id = u.id`
 
 func scanCard(row pgx.Row) (*Card, error) {
-	var c Card
-	var st string
+	var (
+		c                         Card
+		st                        string
+		ownerID, customerOf       *uuid.UUID
+		ownerKind, ownerStatus, e *string
+	)
 	err := row.Scan(&c.ID, &c.Serial, &c.Hint, &c.BatchID, &c.BatchName, &c.ResellerID, &st, &c.ActivatedAt, &c.AccountID,
 		&c.SubscriptionID, &c.SubscriptionEndsAt, &c.ResetCount, &c.RebindPending,
-		&c.SuspendedAt, &c.SuspendReason, &c.NumberKept, &c.RevealedAt, &c.RevealedBy, &c.RevealCount)
+		&c.SuspendedAt, &c.SuspendReason, &c.NumberKept, &c.RevealedAt, &c.RevealedBy, &c.RevealCount,
+		&ownerID, &ownerKind, &ownerStatus, &e, &customerOf)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrCardNotFound
 	}
+	if err != nil {
+		return nil, err
+	}
 	c.Status = Status(st)
-	return &c, err
+	if ownerID != nil && ownerKind != nil && ownerStatus != nil {
+		c.owner = &owner{id: *ownerID, kind: *ownerKind, status: *ownerStatus, customerOf: customerOf}
+		if e != nil {
+			c.owner.email = *e
+		}
+	}
+	return &c, nil
 }
 
 // ListCards returns cards. Cards of removed batches that were never
 // activated are listed only when asked for by status or batch; activated
 // ones (active or expired) stay listed, so support can still find a
-// customer's card.
+// customer's card. Each card's Account is what f.Viewer may see.
 func (s *Service) ListCards(ctx context.Context, db database.DBTX, f CardFilter) ([]*Card, error) {
 	if f.Status != "" && !ValidStatus(f.Status) {
 		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "status", Reason: "must be not_active, active, expired, pending, suspended or removed"}}}
@@ -817,7 +844,11 @@ func (s *Service) ListCards(ctx context.Context, db database.DBTX, f CardFilter)
 		}
 		out = append(out, c)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	f.Viewer.showAll(out)
+	return out, nil
 }
 
 // GetStats summarises the batches that were not removed.
@@ -854,11 +885,13 @@ func (s *Service) AdminGetBatch(ctx context.Context, actor *authctx.Principal, i
 	return getBatch(ctx, s.pool, id, uuid.Nil)
 }
 
-// AdminListCards lists cards (cards:read).
+// AdminListCards lists cards (cards:read). Each card's owner is shown only
+// to a holder of users:read (StaffViewer).
 func (s *Service) AdminListCards(ctx context.Context, actor *authctx.Principal, f CardFilter) ([]*Card, error) {
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
 	}
+	f.Viewer = StaffViewer(actor)
 	return s.ListCards(ctx, s.pool, f)
 }
 

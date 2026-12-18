@@ -274,7 +274,8 @@ var idempotentRoutes = map[string]bool{
 	// Not POST .../enrolment-token, POST /admin/nodes/setup, POST
 	// .../setup-command, POST /admin/card-batches, POST
 	// /reseller/card-batches, POST .../card-batches/{batchID}/export, POST
-	// /admin/cards/{cardID}/reveal or POST /cards/activate: their responses hold
+	// /admin/cards/{cardID}/reveal, POST /reseller/cards/{cardID}/reveal or
+	// POST /cards/activate: their responses hold
 	// secrets (an enrolment token, card numbers, session tokens) that must
 	// never be stored. Not POST /admin/backups/restores: it is confirmed
 	// with a one-time authenticator code, so a retry needs a new code anyway.
@@ -410,6 +411,8 @@ func Mount(r chi.Router, d Deps) {
 			r.Get("/cards", h.wrap(h.resellerCards))
 			r.Post("/cards/reset", h.wrap(h.resellerResetCard))
 			r.Post("/cards/{cardID}/reset", h.wrap(h.resellerResetCardByID))
+			// Not idempotent: the answer holds a card number.
+			r.Post("/cards/{cardID}/reveal", h.wrap(h.resellerRevealCard))
 		})
 
 		// Scratch card activation (ADR-0031): no account needed; the

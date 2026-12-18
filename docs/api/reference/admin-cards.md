@@ -894,7 +894,12 @@ curl -sS -X GET "$API/api/v1/admin/cards" \
       "number_kept": false,
       "revealed_at": "2026-12-11T09:30:00Z",
       "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
-      "reveal_count": 3
+      "reveal_count": 3,
+      "account": {
+        "id": "01938a8a-8ae0-7cf8-87f3-c1ce7fcbce9f",
+        "kind": "email",
+        "email": "customer@example.com"
+      }
     }
   ],
   "meta": {
@@ -1083,10 +1088,11 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 
 Permission: `cards:reveal` (superadmin and admin; ADR-0041). The full
 12-digit number of one card, whatever its state (active cards
-included), for support. A reason is required. Every reveal is
-audited (`admin.card_revealed`, with the reason, never the number)
-and counted on the card (`revealed_at`, `revealed_by`,
-`reveal_count`). Rate limit: 20 per hour per administrator (fails
+included), for support. A reason is optional (ADR-0041, amended):
+the body may be empty, `{}` or `{"reason": "..."}`. Every reveal is
+audited (`admin.card_revealed`, with the reason when one was given,
+never the number) and counted on the card (`revealed_at`,
+`revealed_by`, `reveal_count`). Rate limit: 20 per hour per administrator (fails
 closed). `409` for a card made before numbers were sealed
 (`number_kept` false). The answer is sent with
 `Cache-Control: no-store`, is never idempotent-cached, and must not
@@ -1102,7 +1108,7 @@ be kept by a client.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `reason` | string | yes |  |
+| `reason` | string | no | Optional; recorded in the audit entry. |
 
 ### Example request
 
@@ -1141,7 +1147,12 @@ curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/r
       "number_kept": false,
       "revealed_at": "2026-12-11T09:30:00Z",
       "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
-      "reveal_count": 3
+      "reveal_count": 3,
+      "account": {
+        "id": "01938a8a-8ae0-7cf8-87f3-c1ce7fcbce9f",
+        "kind": "email",
+        "email": "customer@example.com"
+      }
     },
     "number": "431448376033"
   },
@@ -1238,7 +1249,12 @@ curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/s
     "number_kept": false,
     "revealed_at": "2026-12-11T09:30:00Z",
     "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
-    "reveal_count": 3
+    "reveal_count": 3,
+    "account": {
+      "id": "01938a8a-8ae0-7cf8-87f3-c1ce7fcbce9f",
+      "kind": "email",
+      "email": "customer@example.com"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -1329,7 +1345,12 @@ curl -sS -X POST "$API/api/v1/admin/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/r
     "number_kept": false,
     "revealed_at": "2026-12-11T09:30:00Z",
     "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
-    "reveal_count": 3
+    "reveal_count": 3,
+    "account": {
+      "id": "01938a8a-8ae0-7cf8-87f3-c1ce7fcbce9f",
+      "kind": "email",
+      "email": "customer@example.com"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",

@@ -25,6 +25,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/reseller/cards` | [Cards of the reseller's batches](#cards-of-the-resellers-batches) |
 | `POST` | `/api/v1/reseller/cards/reset` | [Reset a card from the reseller's batches, by number](#reset-a-card-from-the-resellers-batches-by-number) |
 | `POST` | `/api/v1/reseller/cards/{cardID}/reset` | [Reset a card from the reseller's batches, by ID](#reset-a-card-from-the-resellers-batches-by-id) |
+| `POST` | `/api/v1/reseller/cards/{cardID}/reveal` | [Show the full number of one of the reseller's unused cards](#show-the-full-number-of-one-of-the-resellers-unused-cards) |
 
 ## The caller's reseller account
 
@@ -1092,7 +1093,12 @@ curl -sS -X GET "$API/api/v1/reseller/cards" \
       "number_kept": false,
       "revealed_at": "2026-12-11T09:30:00Z",
       "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
-      "reveal_count": 3
+      "reveal_count": 3,
+      "account": {
+        "id": "01938a8a-8ae0-7cf8-87f3-c1ce7fcbce9f",
+        "kind": "email",
+        "email": "customer@example.com"
+      }
     }
   ],
   "meta": {
@@ -1262,6 +1268,102 @@ curl -sS -X POST "$API/api/v1/reseller/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f6
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Show the full number of one of the reseller's unused cards
+
+`POST /api/v1/reseller/cards/{cardID}/reveal`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a reseller account |
+| Operation ID | `resellerRevealCard` |
+
+The full 12-digit number of one unused card (`not_active`) of the
+caller's own batches, to sell it again without exporting the batch
+(ADR-0041, amended). Another reseller's card, or any card that is
+not the caller's, is `404`. A card that is not unused (activated,
+expired, pending, suspended or removed) is `409`: an activated
+card's number signs in to the customer's card account, so only
+administrators can show it. `409` too for a card made before numbers
+were sealed (`number_kept` false). No body. Audited
+(`reseller.card_revealed`, never the number) and counted on the
+card. Rate limit: 20 per hour per caller, shared with the
+administrators' reveal (fails closed). The answer is sent with
+`Cache-Control: no-store`, is never idempotent-cached, and must not
+be kept by a client. Requires an active reseller account and
+two-factor authentication.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cardID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/reseller/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f69/reveal" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The number.
+
+```json
+{
+  "data": {
+    "card": {
+      "id": "0193bbd0-b456-7114-8bbb-f39bf6ef7f69",
+      "serial": 100001,
+      "hint": "4821",
+      "batch_id": "0193e609-c4b5-7daf-8126-d356f41951d5",
+      "batch_name": "December retail",
+      "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
+      "status": "not_active",
+      "activated_at": "2026-12-11T09:30:00Z",
+      "account_id": "01932166-b11d-7a2e-891c-05bfd919d6c2",
+      "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
+      "subscription_ends_at": "2026-12-11T09:30:00Z",
+      "reset_count": 3,
+      "rebind_pending": false,
+      "suspended_at": null,
+      "suspend_reason": null,
+      "number_kept": false,
+      "revealed_at": "2026-12-11T09:30:00Z",
+      "revealed_by": "01930cd4-2857-741a-86da-6b2c7a4523c9",
+      "reveal_count": 3,
+      "account": {
+        "id": "01938a8a-8ae0-7cf8-87f3-c1ce7fcbce9f",
+        "kind": "email",
+        "email": "customer@example.com"
+      }
+    },
+    "number": "431448376033"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `429 Too Many Requests` | Too many requests. |
 | `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 
