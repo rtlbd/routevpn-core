@@ -45,6 +45,10 @@ services:
       # Only the edge network (Nginx) may set X-Forwarded-For. Production
       # refuses ranges wider than /24 (docs/operations/configuration.md).
       HTTP_TRUSTED_PROXIES: ${EDGE_SUBNET:-172.31.254.0/27}
+      # Passkeys belong to the dashboard's host name (ADR-0043). Changing
+      # APP_HOST later makes every registered passkey unusable.
+      WEBAUTHN_RP_ID: ${APP_HOST:?set APP_HOST to the dashboard's hostname, e.g. app.example.com}
+      WEBAUTHN_RP_ORIGINS: https://${APP_HOST:?set APP_HOST to the dashboard's hostname, e.g. app.example.com}
 
   worker:
     environment:

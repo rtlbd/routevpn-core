@@ -100,6 +100,12 @@ docker compose up -d --wait
 npm run e2e   # ROUTEVPN_WEB_URL / ROUTEVPN_MAIL_URL override the defaults
 ```
 
+The passkey test (`e2e/passkeys.spec.ts`, ADR-0043) uses Chromium's
+virtual authenticator and needs the dashboard at `http://localhost:8080`
+(WebAuthn needs a secure context whose host is the API's development RP ID,
+`localhost`); with `ROUTEVPN_WEB_URL=http://127.0.0.1:8080` it skips. CI
+opens it through `e2e/support/forward.mjs` (`ROUTEVPN_PASSKEY_URL`).
+
 Registration is limited to 10 per hour per IP; repeated local runs can hit
 it.
 

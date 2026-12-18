@@ -48,7 +48,7 @@ tags:
   - name: Auth
     description: Registration, sign-in, token refresh, e-mail verification and password reset.
   - name: Profile
-    description: The authenticated caller's account, password, sessions and two-factor authentication.
+    description: The authenticated caller's account, password, sessions, passkeys and two-factor authentication.
   - name: App
     description: What the mobile apps need before anyone signs in.
   - name: Plans
@@ -95,7 +95,8 @@ tags:
       plans, subscriptions, devices, VPN nodes and the links and texts the
       mobile apps show. Every
       operation requires an access token of an account with two-factor
-      authentication enabled (`403 mfa_enrollment_required` otherwise) and the
+      authentication enabled, or of a session started with a passkey
+      (ADR-0043; `403 mfa_enrollment_required` otherwise), and the
       permission named in its description. Staff can only manage accounts whose
       permissions are a subset of their own, never their own account.
 
@@ -263,6 +264,85 @@ paths:
         "200": { $ref: "#/components/responses/Tokens" }
         "400": { $ref: "#/components/responses/InvalidToken" }
         "401": { $ref: "#/components/responses/InvalidMFACode" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/passkey/options:
+    post:
+      tags: [Auth]
+      operationId: passkeyLoginOptions
+      summary: Start a sign-in with a passkey
+      description: |
+        Starts a WebAuthn assertion for a discoverable credential (ADR-0043):
+        no e-mail address is needed, the authenticator offers the passkeys it
+        holds for this site. Returns the options for
+        `navigator.credentials.get()` (`public_key`, with binary fields in
+        base64url) and a `ceremony_id` to send back with the result within 5
+        minutes. Rate limit: 20 per minute per client IP.
+      security: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+      responses:
+        "200":
+          description: Assertion options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PasskeyCeremony" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/auth/passkey/verify:
+    post:
+      tags: [Auth]
+      operationId: passkeyLoginVerify
+      summary: Complete a sign-in with a passkey
+      description: |
+        Verifies the assertion against the ceremony (one use) and signs the
+        passkey's account in. User verification (fingerprint, face, screen
+        lock or PIN) is required, so the session counts as two-factor
+        authentication: an account with an authenticator app is not asked
+        for a code, and a staff session started with a passkey may use the
+        administrative endpoints (ADR-0043). A passkey whose signature
+        counter goes backwards is refused and audited (a cloned
+        authenticator). Every failure, also an unknown, removed or
+        mismatched passkey or an expired ceremony, is `401
+        invalid_credentials`. A suspended account gets `403
+        account_suspended`. Rate limit: 10 per minute per client IP.
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/TokenTransport"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ceremony_id, credential]
+              properties:
+                ceremony_id: { type: string, maxLength: 128 }
+                credential:
+                  type: object
+                  additionalProperties: true
+                  description: The `PublicKeyCredential` from `navigator.credentials.get()`, serialised as in its `toJSON()` (binary fields in base64url). At most 16 KiB.
+      responses:
+        "200": { $ref: "#/components/responses/Tokens" }
+        "401": { $ref: "#/components/responses/InvalidCredentials" }
+        "403": { $ref: "#/components/responses/AccountSuspended" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "429": { $ref: "#/components/responses/RateLimited" }
@@ -963,6 +1043,185 @@ paths:
         "200": { $ref: "#/components/responses/RecoveryCodes" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidMFACode" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/passkeys:
+    get:
+      tags: [Profile]
+      operationId: listPasskeys
+      summary: List the caller's passkeys
+      description: Every passkey of the account, oldest first (at most 10).
+      responses:
+        "200":
+          description: The passkeys.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Passkey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      tags: [Profile]
+      operationId: addPasskey
+      summary: Add a passkey
+      description: |
+        Completes a registration started with `POST
+        /api/v1/profile/passkeys/options` in the same session, within 5
+        minutes (the ceremony is used once). The authenticator must verify
+        the user and keep the credential (a discoverable credential).
+        Attestation is not requested. A credential already registered, to
+        any account, is `409 conflict`; a response that does not verify is
+        `422 validation_failed` on `credential`; an expired or unknown
+        ceremony is `400 invalid_token`. The account is told by e-mail
+        (not card accounts). Audited `auth.passkey_added`.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ceremony_id, name, credential]
+              properties:
+                ceremony_id: { type: string, maxLength: 128 }
+                name: { type: string, minLength: 1, maxLength: 64 }
+                credential:
+                  type: object
+                  additionalProperties: true
+                  description: The `PublicKeyCredential` from `navigator.credentials.create()`, serialised as in its `toJSON()` (binary fields in base64url). At most 16 KiB.
+      responses:
+        "201":
+          description: Passkey added.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Passkey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/InvalidToken" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/passkeys/options:
+    post:
+      tags: [Profile]
+      operationId: passkeyRegistrationOptions
+      summary: Start adding a passkey
+      description: |
+        Re-checks who is asking, then starts a WebAuthn registration and
+        returns the options for `navigator.credentials.create()`
+        (`public_key`, binary fields in base64url) and a `ceremony_id`,
+        bound to this session, valid 5 minutes.
+
+        The caller proves it is the owner, so that a stolen session cannot
+        bind a passkey: an e-mail account sends its `password`, and also
+        `code` (an authenticator code) when two-factor authentication is on,
+        unless this session was itself started with a passkey; a card
+        account sends `card_code`, the number of a card it redeemed. A wrong
+        secret is `401 invalid_credentials` (or `invalid_mfa_code`). `409
+        conflict`: an e-mail address not yet verified, an e-mail account
+        without a password (it sets one first), or 10 passkeys already.
+        Rate limit: 10 per 15 minutes per account, shared with removing a
+        passkey.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasskeyReauth" }
+      responses:
+        "200":
+          description: Registration options.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PasskeyCeremony" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/profile/passkeys/{passkeyID}:
+    parameters:
+      - { name: passkeyID, in: path, required: true, schema: { type: string, format: uuid } }
+    patch:
+      tags: [Profile]
+      operationId: renamePasskey
+      summary: Rename a passkey
+      description: Only the caller's own passkeys; any other ID is `404`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 64 }
+      responses:
+        "200":
+          description: Renamed.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Passkey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/profile/passkeys/{passkeyID}/remove:
+    parameters:
+      - { name: passkeyID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Profile]
+      operationId: removePasskey
+      summary: Remove a passkey
+      description: |
+        Re-checks who is asking as `POST /api/v1/profile/passkeys/options`
+        does (no authenticator code is needed), then deletes the passkey.
+        Sessions it started stay signed in but no longer count as
+        two-factor authentication. The account is told by e-mail (not card
+        accounts). Audited `auth.passkey_removed`. Only the caller's own
+        passkeys; any other ID is `404`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasskeyReauth" }
+      responses:
+        "204": { description: Removed. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
@@ -6757,7 +7016,7 @@ components:
     Profile:
       type: object
       additionalProperties: false
-      required: [id, kind, email, email_verified, card_last4, status, display_name, locale, timezone, mfa_enabled, roles, permissions, created_at, last_login_at]
+      required: [id, kind, email, email_verified, card_last4, status, display_name, locale, timezone, mfa_enabled, passkey_session, roles, permissions, created_at, last_login_at]
       properties:
         id: { type: string, format: uuid }
         kind:
@@ -6778,7 +7037,16 @@ components:
         display_name: { type: [string, "null"] }
         locale: { type: string, examples: [en] }
         timezone: { type: string, examples: [UTC] }
-        mfa_enabled: { type: boolean }
+        mfa_enabled:
+          type: boolean
+          description: The account has an authenticator app (TOTP) enabled.
+        passkey_session:
+          type: boolean
+          description: |
+            This session was started with a passkey (ADR-0043). It counts as
+            two-factor authentication: a staff account may use the
+            administrative endpoints when `mfa_enabled` or this is true.
+            Becomes false when that passkey is removed.
         roles:
           type: array
           items: { type: string }
@@ -6827,6 +7095,46 @@ components:
         current:
           type: boolean
           description: True for the session of the calling access token (always false in admin listings).
+
+    Passkey:
+      type: object
+      additionalProperties: false
+      required: [id, name, synced, created_at, last_used_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, maxLength: 64 }
+        synced:
+          type: boolean
+          description: The authenticator reported the passkey as backed up (synced by a password manager such as iCloud Keychain or Google Password Manager).
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+
+    PasskeyCeremony:
+      type: object
+      additionalProperties: false
+      required: [ceremony_id, public_key]
+      properties:
+        ceremony_id:
+          type: string
+          description: Send it back with the authenticator's response, within 5 minutes; it is used once.
+        public_key:
+          type: object
+          additionalProperties: true
+          description: |
+            `PublicKeyCredentialCreationOptions` or
+            `PublicKeyCredentialRequestOptions` in their JSON form (binary
+            fields in base64url), for `navigator.credentials.create()` or
+            `.get()` (WebAuthn Level 3, `parseCreationOptionsFromJSON` /
+            `parseRequestOptionsFromJSON`).
+
+    PasskeyReauth:
+      type: object
+      additionalProperties: false
+      description: An e-mail account sends `password` (and `code` when asked); a card account sends `card_code` alone.
+      properties:
+        password: { type: string, maxLength: 1024 }
+        code: { type: string, maxLength: 32, description: "An authenticator code, when two-factor authentication is on." }
+        card_code: { type: string, maxLength: 64, description: The number of a card the card account redeemed. }
 
     MFAStatus:
       type: object

@@ -208,6 +208,12 @@ services:
       SCHEDULER_CPU_MAX: ${SCHEDULER_CPU_MAX:-95}
       SCHEDULER_MEMORY_MAX: ${SCHEDULER_MEMORY_MAX:-0.95}
       SCHEDULER_UPLINK_MAX: ${SCHEDULER_UPLINK_MAX:-0.90}
+      # Passkeys (ADR-0043): the host name passkeys belong to and the origins
+      # the dashboard is served from. The production overlay sets both from
+      # APP_HOST.
+      WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
+      WEBAUTHN_RP_ORIGINS: ${WEBAUTHN_RP_ORIGINS:-http://localhost:8080,http://localhost:5173}
+      WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-RouteVPN}
       # One-command node setup (ADR-0030, docs/operations/node-setup.md).
       PUBLIC_URL: ${PUBLIC_URL:-}
       NODEGW_PORT: ${NODEGW_PORT:-9443}

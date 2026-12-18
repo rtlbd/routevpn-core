@@ -256,7 +256,12 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
-	return v1.Deps{Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
+	passkeys, err := auth.NewPasskeys(auth.PasskeysConfig{Auth: authSvc, Ceremonies: auth.NewValkeyCeremonies(vk), Cards: cardsSvc,
+		RelyingParty: auth.RelyingParty{ID: cfg.WebAuthn.RPID, Name: cfg.WebAuthn.RPName, Origins: cfg.WebAuthn.RPOrigins}})
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	return v1.Deps{Passkeys: passkeys, Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Engines:  engines.NewService(pool, log),
 		Backups:  backups.NewManager(pool, backupBox, authSvc, log),

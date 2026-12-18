@@ -65,17 +65,25 @@ func strArg(s string) *string {
 }
 
 // CreateSession starts a session that ends at most maxAge from now.
-func (Repository) CreateSession(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr, maxAge time.Duration) (*Session, error) {
+func (r Repository) CreateSession(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr, maxAge time.Duration) (*Session, error) {
+	return r.createSession(ctx, db, userID, userAgent, ip, maxAge, nil)
+}
+
+// createSession is CreateSession for a session started with a passkey
+// (passkeyID not nil), which counts as two-factor authentication while the
+// passkey exists (ADR-0043).
+func (Repository) createSession(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr, maxAge time.Duration,
+	passkeyID *uuid.UUID) (*Session, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return nil, err
 	}
 	var s Session
 	err = db.QueryRow(ctx, `
-		INSERT INTO user_sessions (id, user_id, expires_at, user_agent, ip)
-		VALUES ($1, $2, now() + make_interval(secs => $3::float8), $4, $5::inet)
+		INSERT INTO user_sessions (id, user_id, expires_at, user_agent, ip, passkey_id)
+		VALUES ($1, $2, now() + make_interval(secs => $3::float8), $4, $5::inet, $6)
 		RETURNING id, user_id, created_at, last_seen_at, expires_at`,
-		id, userID, maxAge.Seconds(), strArg(userAgent), ipArg(ip),
+		id, userID, maxAge.Seconds(), strArg(userAgent), ipArg(ip), passkeyID,
 	).Scan(&s.ID, &s.UserID, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt)
 	if err != nil {
 		return nil, fmt.Errorf("auth: create session: %w", err)
@@ -243,6 +251,13 @@ func (Repository) PurgeCredentials(ctx context.Context, db database.DBTX, userID
 	return nil
 }
 
+// PurgePasskeys deletes every passkey of an account and reports how many it
+// deleted (users.AccountRevoker), used when an account is deleted. The
+// sessions they started lose them (ON DELETE SET NULL).
+func (Repository) PurgePasskeys(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error) {
+	return deletePasskeys(ctx, db, userID)
+}
+
 // ListActiveSessions returns a user's active sessions, newest first.
 func (Repository) ListActiveSessions(ctx context.Context, db database.DBTX, userID uuid.UUID) ([]Session, error) {
 	rows, err := db.Query(ctx, `
@@ -266,15 +281,19 @@ type principalRow struct {
 	Status     string
 	Active     bool
 	MFAEnabled bool
+	// PasskeySession: the session was started with a passkey that still
+	// exists (ON DELETE SET NULL clears it when the passkey is removed).
+	PasskeySession bool
 }
 
 func (Repository) loadPrincipal(ctx context.Context, db database.DBTX, userID, sessionID uuid.UUID) (*principalRow, error) {
 	var p principalRow
 	err := db.QueryRow(ctx, `
 		SELECT u.email, u.status, s.revoked_at IS NULL AND s.expires_at > now(),
-		       EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL)
+		       EXISTS (SELECT 1 FROM user_totp t WHERE t.user_id = u.id AND t.enabled_at IS NOT NULL),
+		       s.passkey_id IS NOT NULL
 		FROM user_sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.id = $1 AND s.user_id = $2`, sessionID, userID).Scan(&p.Email, &p.Status, &p.Active, &p.MFAEnabled)
+		WHERE s.id = $1 AND s.user_id = $2`, sessionID, userID).Scan(&p.Email, &p.Status, &p.Active, &p.MFAEnabled, &p.PasskeySession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

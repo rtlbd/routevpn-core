@@ -191,6 +191,26 @@ The Docker Compose stack mounts both as compose secrets from
 API reads them through the `_FILE` variables. `scripts/gen-dev-env.sh` creates
 both files with the commands above (it never overwrites existing files).
 
+### Passkeys (API, ADR-0043)
+
+The relying party of passkeys (WebAuthn). Loaded by `cmd/api` only. Outside
+production the defaults below apply; in **production** `WEBAUTHN_RP_ID` and
+`WEBAUTHN_RP_ORIGINS` are required, and `deployments/compose.production.yaml`
+sets them from `APP_HOST` (`WEBAUTHN_RP_ID=${APP_HOST}`,
+`WEBAUTHN_RP_ORIGINS=https://${APP_HOST}`).
+
+| Variable | Default | Range / format | Description |
+|---|---|---|---|
+| `WEBAUTHN_RP_ID` | `localhost` (outside production); **required** in production | A DNS host name, lower-cased on load: letters, digits, `-` and `.`; no scheme, port, path or IP address | The host name passkeys belong to. A passkey works on this host and its subdomains only, so **changing it later makes every registered passkey unusable** (users sign in with their password or card and add a new one). |
+| `WEBAUTHN_RP_ORIGINS` | `http://localhost:8080,http://localhost:5173` (outside production); **required** in production | Comma-separated bare origins (`scheme://host[:port]`, a trailing `/` is dropped); `https` in production; each origin's host is `WEBAUTHN_RP_ID` or a subdomain of it (checked in every environment) | The origins the dashboard is served from; the browser reports the origin in every ceremony and anything else is refused. The defaults are the development edge (`make dev-up`) and the Vite dev server. |
+| `WEBAUTHN_RP_NAME` | `RouteVPN` | 1–64 bytes, one line | The name authenticators show next to the account. |
+
+Ceremonies wait in Valkey for 5 minutes (`pk:ceremony:*`, safe to lose). The
+limits are fixed: 10 passkeys per account; sign-in options 20 per minute and
+sign-in attempts 10 per minute per client IP; adding (options) and removing a
+passkey share 10 per 15 minutes per account; an authenticator response of at
+most 16 KiB.
+
 ### Rotating the JWT signing key
 
 The previous-keys parser accepts PKIX PEM public keys, which is what

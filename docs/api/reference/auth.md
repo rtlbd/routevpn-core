@@ -11,6 +11,8 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `POST` | `/api/v1/auth/register` | [Register an account](#register-an-account) |
 | `POST` | `/api/v1/auth/login` | [Sign in with e-mail and password](#sign-in-with-e-mail-and-password) |
 | `POST` | `/api/v1/auth/mfa/verify` | [Complete sign-in with a second factor](#complete-sign-in-with-a-second-factor) |
+| `POST` | `/api/v1/auth/passkey/options` | [Start a sign-in with a passkey](#start-a-sign-in-with-a-passkey) |
+| `POST` | `/api/v1/auth/passkey/verify` | [Complete a sign-in with a passkey](#complete-a-sign-in-with-a-passkey) |
 | `POST` | `/api/v1/auth/refresh` | [Rotate the refresh token](#rotate-the-refresh-token) |
 | `POST` | `/api/v1/auth/logout` | [Sign out the current session](#sign-out-the-current-session) |
 | `POST` | `/api/v1/auth/verify-email` | [Confirm an e-mail address](#confirm-an-e-mail-address) |
@@ -249,6 +251,144 @@ curl -sS -X POST "$API/api/v1/auth/mfa/verify" \
 |---|---|
 | `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
 | `401 Unauthorized` | Wrong authenticator or recovery code (`invalid_mfa_code`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Start a sign-in with a passkey
+
+`POST /api/v1/auth/passkey/options`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `passkeyLoginOptions` |
+
+Starts a WebAuthn assertion for a discoverable credential (ADR-0043):
+no e-mail address is needed, the authenticator offers the passkeys it
+holds for this site. Returns the options for
+`navigator.credentials.get()` (`public_key`, with binary fields in
+base64url) and a `ceremony_id` to send back with the result within 5
+minutes. Rate limit: 20 per minute per client IP.
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/passkey/options" \
+  -H "Content-Type: application/json" \
+  -d '{}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): Assertion options.
+
+```json
+{
+  "data": {
+    "ceremony_id": "0193f6c6-19dd-7106-8b1b-747018292824",
+    "public_key": {}
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Complete a sign-in with a passkey
+
+`POST /api/v1/auth/passkey/verify`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `passkeyLoginVerify` |
+
+Verifies the assertion against the ceremony (one use) and signs the
+passkey's account in. User verification (fingerprint, face, screen
+lock or PIN) is required, so the session counts as two-factor
+authentication: an account with an authenticator app is not asked
+for a code, and a staff session started with a passkey may use the
+administrative endpoints (ADR-0043). A passkey whose signature
+counter goes backwards is refused and audited (a cloned
+authenticator). Every failure, also an unknown, removed or
+mismatched passkey or an expired ceremony, is `401
+invalid_credentials`. A suspended account gets `403
+account_suspended`. Rate limit: 10 per minute per client IP.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `X-Token-Transport` | header | enum: `cookie` | no | `cookie` selects the web token transport (ADR-0029). The refresh token is then set in an HttpOnly, SameSite=Strict cookie scoped to `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in development) and `refresh_token` in the body is empty. Refresh reads the cookie when the body has no `refresh_token`; a failed refresh and logout clear it. Without this header the cookie is ignored. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ceremony_id` | string | yes |  |
+| `credential` | object | yes | The `PublicKeyCredential` from `navigator.credentials.get()`, serialised as in its `toJSON()` (binary fields in base64url). At most 16 KiB. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/auth/passkey/verify" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "ceremony_id": "0193f6c6-19dd-7106-8b1b-747018292824",
+  "credential": {}
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): New access and refresh tokens.
+
+```json
+{
+  "data": {
+    "token_type": "Bearer",
+    "access_token": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIwMTkzYjRjMi4uLiJ9.c2lnbmF0dXJl",
+    "expires_in": 900,
+    "access_token_expires_at": "2027-01-10T09:30:00Z",
+    "refresh_token": "q7JmV0c3dKx2Lr9a8bW3nYt5Fz1PoQeHsXgUiDk4N2c",
+    "refresh_token_expires_at": "2027-01-10T09:30:00Z",
+    "session_id": "0193e0ca-fb70-7cc2-8895-56cbcbde871c"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Wrong e-mail address or password (`invalid_credentials`). |
+| `403 Forbidden` | The account is suspended (`account_suspended`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `429 Too Many Requests` | Too many requests. |

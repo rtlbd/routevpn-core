@@ -53,20 +53,23 @@ type acceptedView struct {
 }
 
 type profileView struct {
-	ID            uuid.UUID            `json:"id"`
-	Kind          users.Kind           `json:"kind"`
-	Email         string               `json:"email"`
-	EmailVerified bool                 `json:"email_verified"`
-	CardLast4     *string              `json:"card_last4"`
-	Status        users.Status         `json:"status"`
-	DisplayName   *string              `json:"display_name"`
-	Locale        string               `json:"locale"`
-	Timezone      string               `json:"timezone"`
-	MFAEnabled    bool                 `json:"mfa_enabled"`
-	Roles         []string             `json:"roles"`
-	Permissions   []authctx.Permission `json:"permissions"`
-	CreatedAt     time.Time            `json:"created_at"`
-	LastLoginAt   *time.Time           `json:"last_login_at"`
+	ID            uuid.UUID    `json:"id"`
+	Kind          users.Kind   `json:"kind"`
+	Email         string       `json:"email"`
+	EmailVerified bool         `json:"email_verified"`
+	CardLast4     *string      `json:"card_last4"`
+	Status        users.Status `json:"status"`
+	DisplayName   *string      `json:"display_name"`
+	Locale        string       `json:"locale"`
+	Timezone      string       `json:"timezone"`
+	MFAEnabled    bool         `json:"mfa_enabled"`
+	// PasskeySession: this session was started with a passkey that still
+	// exists (ADR-0043); it counts as two-factor authentication.
+	PasskeySession bool                 `json:"passkey_session"`
+	Roles          []string             `json:"roles"`
+	Permissions    []authctx.Permission `json:"permissions"`
+	CreatedAt      time.Time            `json:"created_at"`
+	LastLoginAt    *time.Time           `json:"last_login_at"`
 }
 
 func newProfileView(u *users.User, p *authctx.Principal, roles []string) profileView {
@@ -79,7 +82,7 @@ func newProfileView(u *users.User, p *authctx.Principal, roles []string) profile
 	}
 	return profileView{ID: u.ID, Kind: u.Kind, Email: u.Email, EmailVerified: u.EmailVerified(), Status: u.Status,
 		DisplayName: u.Profile.DisplayName, Locale: u.Profile.Locale, Timezone: u.Profile.Timezone,
-		MFAEnabled: p.MFAEnabled, Roles: roles, Permissions: perms, CreatedAt: u.CreatedAt.UTC(), LastLoginAt: utcPtr(u.LastLoginAt)}
+		MFAEnabled: p.MFAEnabled, PasskeySession: p.PasskeySession, Roles: roles, Permissions: perms, CreatedAt: u.CreatedAt.UTC(), LastLoginAt: utcPtr(u.LastLoginAt)}
 }
 
 type adminUserView struct {
@@ -250,4 +253,28 @@ func (o *optString) UnmarshalJSON(b []byte) error {
 		return nil
 	}
 	return json.Unmarshal(b, &o.Value)
+}
+
+// passkeyView is a passkey as its owner sees it (never the credential ID or
+// the public key).
+type passkeyView struct {
+	ID         uuid.UUID  `json:"id"`
+	Name       string     `json:"name"`
+	Synced     bool       `json:"synced"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+}
+
+func newPasskeyView(p *auth.Passkey) passkeyView {
+	return passkeyView{ID: p.ID, Name: p.Name, Synced: p.Synced, CreatedAt: p.CreatedAt.UTC(), LastUsedAt: utcPtr(p.LastUsedAt)}
+}
+
+// ceremonyView is the first half of a WebAuthn ceremony.
+type ceremonyView struct {
+	CeremonyID string `json:"ceremony_id"`
+	PublicKey  any    `json:"public_key"`
+}
+
+func newCeremonyView(c *auth.Ceremony) ceremonyView {
+	return ceremonyView{CeremonyID: c.ID, PublicKey: c.PublicKey}
 }

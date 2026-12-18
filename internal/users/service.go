@@ -44,6 +44,8 @@ type PermissionSource interface {
 type AccountRevoker interface {
 	RevokeAllSessions(ctx context.Context, db database.DBTX, userID uuid.UUID, reason string) (int64, error)
 	PurgeCredentials(ctx context.Context, db database.DBTX, userID uuid.UUID) error
+	// PurgePasskeys deletes the account's passkeys and reports how many.
+	PurgePasskeys(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error)
 }
 
 // RoleRemover removes every role of a user (implemented by internal/admin).
@@ -271,7 +273,7 @@ func (s *Service) AdminDelete(ctx context.Context, actor *authctx.Principal, id 
 }
 
 // DeleteAccount anonymises an account inside tx: sessions revoked,
-// credentials and roles removed, personal data erased, event audited. The
+// credentials (passkeys too) and roles removed, personal data erased, event audited. The
 // caller is responsible for authorization (e.g. password confirmation for
 // self-deletion).
 func (s *Service) DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, event audit.Event) error {
@@ -285,6 +287,10 @@ func (s *Service) DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, ev
 	if err := s.revoker.PurgeCredentials(ctx, tx, id); err != nil {
 		return err
 	}
+	passkeys, err := s.revoker.PurgePasskeys(ctx, tx, id)
+	if err != nil {
+		return err
+	}
 	if err := s.roles.RemoveAllRoles(ctx, tx, id); err != nil {
 		return err
 	}
@@ -295,6 +301,15 @@ func (s *Service) DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, ev
 	}
 	if err := Anonymise(ctx, tx, id); err != nil {
 		return err
+	}
+	// Recorded last with the deletion itself: audit.Record holds the audit
+	// chain lock until tx ends.
+	if passkeys > 0 {
+		e := audit.Event{ActorType: event.ActorType, ActorID: event.ActorID, Action: "auth.passkeys_removed"}.
+			Target("user", id.String()).With("reason", "account_deleted").With("count", passkeys)
+		if err := audit.Record(ctx, tx, e); err != nil {
+			return fmt.Errorf("users: audit passkey removal: %w", err)
+		}
 	}
 	if err := audit.Record(ctx, tx, event.With("sessions_revoked", n)); err != nil {
 		return fmt.Errorf("users: audit deletion: %w", err)

@@ -200,6 +200,14 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 	case MFADisabled:
 		return mail.Message{Subject: "Two-factor authentication was turned off",
 			Text: fmt.Sprintf("Two-factor authentication was turned off for your RouteVPN account on %s.\n", when(d["occurred_at"])) + security + signature}, nil
+	case PasskeyAdded:
+		return mail.Message{Subject: "A passkey was added to your RouteVPN account",
+			Text: fmt.Sprintf("The passkey \"%s\" was added to your RouteVPN account on %s. It can sign in to the account "+
+				"without a password.\n", d["name"], when(d["occurred_at"])) + security + signature}, nil
+	case PasskeyRemoved:
+		return mail.Message{Subject: "A passkey was removed from your RouteVPN account",
+			Text: fmt.Sprintf("The passkey \"%s\" was removed from your RouteVPN account on %s.\n", d["name"], when(d["occurred_at"])) +
+				security + signature}, nil
 	case NewSignIn:
 		return mail.Message{Subject: "New sign-in to your RouteVPN account",
 			Text: fmt.Sprintf("Your RouteVPN account was signed in to on %s from a device or network it has not used recently.\n\n"+

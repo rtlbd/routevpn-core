@@ -19,6 +19,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/plans"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -44,6 +45,15 @@ func TestAPIErrorMapping(t *testing.T) {
 		{auth.ErrMFANotPending, 409, httpx.CodeConflict},
 		{auth.ErrSamePassword, 422, httpx.CodeValidationFailed},
 		{auth.ErrSessionNotFound, 404, httpx.CodeNotFound},
+		{auth.ErrPasskeySignIn, 401, httpx.CodeInvalidLogin},
+		{auth.ErrInvalidCardCode, 401, httpx.CodeInvalidLogin},
+		{auth.ErrInvalidCeremony, 400, httpx.CodeInvalidToken},
+		{auth.ErrInvalidPasskey, 422, httpx.CodeValidationFailed},
+		{auth.ErrPasskeyNotFound, 404, httpx.CodeNotFound},
+		{auth.ErrPasskeyExists, 409, httpx.CodeConflict},
+		{auth.ErrPasskeyLimit, 409, httpx.CodeConflict},
+		{auth.ErrPasswordNotSet, 409, httpx.CodeConflict},
+		{auth.ErrPasskeyEmailNotVerified, 409, httpx.CodeConflict},
 		{auth.ErrUnavailable, 503, httpx.CodeServiceUnavailable},
 		{&auth.RateLimitError{RetryAfter: 1500 * time.Millisecond}, 429, httpx.CodeRateLimited},
 		{auth.ErrForbidden, 403, httpx.CodeForbidden},
@@ -161,6 +171,33 @@ func TestOptString(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"a":1}`), &v); err == nil {
 		t.Fatal("number accepted as string")
+	}
+}
+
+// RequireMFA admits a two-factor account and a passkey session (ADR-0043),
+// and refuses a password session of an account without two-factor
+// authentication.
+func TestRequireMFAAdmitsPasskeySessions(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	h := RequireMFA(logger.Discard())(ok)
+	for _, tc := range []struct {
+		p    authctx.Principal
+		want int
+	}{
+		{authctx.Principal{}, 403},
+		{authctx.Principal{MFAEnabled: true}, 204},
+		{authctx.Principal{PasskeySession: true}, 204},
+		{authctx.Principal{MFAEnabled: true, PasskeySession: true}, 204},
+	} {
+		p := tc.p
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil).WithContext(authctx.With(context.Background(), &p)))
+		if rec.Code != tc.want {
+			t.Fatalf("%+v: %d, want %d", tc.p, rec.Code, tc.want)
+		}
+		if tc.want == 403 && !strings.Contains(rec.Body.String(), "mfa_enrollment_required") {
+			t.Fatalf("refusal: %s", rec.Body.String())
+		}
 	}
 }
 

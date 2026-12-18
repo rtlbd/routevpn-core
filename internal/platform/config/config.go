@@ -76,6 +76,8 @@ type Config struct {
 	NodeProbe NodeProbeConfig
 	// Scheduler is loaded for ComponentAPI only.
 	Scheduler SchedulerConfig
+	// WebAuthn is loaded for ComponentAPI only.
+	WebAuthn WebAuthnConfig
 }
 
 // LogConfig configures structured logging.
@@ -274,6 +276,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadNodeSetup(l, &c)
 		loadAppRelease(l, &c)
 		loadScheduler(l, &c)
+		loadWebAuthn(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)

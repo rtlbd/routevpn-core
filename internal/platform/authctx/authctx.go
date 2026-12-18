@@ -25,6 +25,10 @@ type Principal struct {
 	Status string
 	// MFAEnabled reports whether the account has confirmed TOTP enrolment.
 	MFAEnabled bool
+	// PasskeySession reports whether this session was started with a
+	// passkey that still exists (ADR-0043). User verification was required,
+	// so it counts as two-factor authentication like MFAEnabled.
+	PasskeySession bool
 	// Permissions is the union of the permissions of all the user's roles,
 	// loaded from the database on every request (so revocation is immediate).
 	Permissions []Permission
@@ -33,6 +37,13 @@ type Principal struct {
 // Has reports whether the principal holds p.
 func (p *Principal) Has(perm Permission) bool {
 	return p != nil && slices.Contains(p.Permissions, perm)
+}
+
+// StrongSession reports whether the session counts as two-factor
+// authentication: the account has TOTP enabled, or the session was started
+// with a passkey (ADR-0043).
+func (p *Principal) StrongSession() bool {
+	return p != nil && (p.MFAEnabled || p.PasskeySession)
 }
 
 // HasAll reports whether the principal holds every permission in perms.

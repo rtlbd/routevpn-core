@@ -256,6 +256,35 @@ Two rules added after the Phase 7 security review:
   ([Claiming an account](#claiming-an-account-with-a-code)). A reset of a
   verified account keeps it, so a reset is never a way around 2FA.
 
+### Passkeys
+
+[ADR-0043](../architecture/architecture-decisions/0043-passkeys.md).
+WebAuthn discoverable credentials in `user_passkeys`, for every account
+kind (card accounts too), at most 10 per account; relying party
+`WEBAUTHN_RP_ID` with the origins `WEBAUTHN_RP_ORIGINS`.
+
+| Operation | Requires | Effect |
+|---|---|---|
+| `POST /profile/passkeys/options` | session; e-mail account: verified address, **password**, and the TOTP code when 2FA is on unless this session was started with a passkey; card account: a **card number** it redeemed | registration options and a `ceremony_id` (Valkey, 5 minutes, one use, bound to the account and session) |
+| `POST /profile/passkeys` | the ceremony, a name, the authenticator's response (user verification, resident key) | passkey stored, e-mailed (e-mail accounts), audited `auth.passkey_added` |
+| `PATCH /profile/passkeys/{id}` | session | renamed |
+| `POST /profile/passkeys/{id}/remove` | as for options, without a TOTP code | deleted; its sessions stop counting as two-factor; e-mailed, audited `auth.passkey_removed` |
+| `POST /auth/passkey/options` | nothing | assertion options and a `ceremony_id` |
+| `POST /auth/passkey/verify` | the ceremony and the assertion | session started with method `passkey` and `user_sessions.passkey_id` set; no TOTP step |
+
+- **Session strength.** `RequireMFA` admits an account with TOTP enabled
+  or a session started with a passkey (`Principal.PasskeySession`,
+  profile `passkey_session`). A password session of an account without
+  TOTP is refused as before.
+- **Failures** of the sign-in are all `401 invalid_credentials`. A
+  signature counter that does not increase (when the authenticator keeps
+  one) is refused and audited `auth.passkey_clone_suspected`.
+- **Removed with**: a card reset, a completed password reset (link or
+  code), a claim by code and account deletion, in the transaction that
+  revokes the sessions (audited with the reason).
+- The backup restore step-up still needs the TOTP code
+  (`ConfirmStaffAction`).
+
 ### E-mail sign-in codes
 
 [ADR-0031](../architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md).
@@ -496,9 +525,13 @@ a day past expiry, in batches of 10 000.
 
 `auth.registered`, `auth.registration_existing_email`, `auth.login_succeeded`
 (`method`: `password`, `password+totp`, `password+recovery_code`,
-`email_code`, `card`), `auth.login_failed` (`reason`: `unknown_account`,
-`wrong_password`, `wrong_code`, `credentials_changed`),
-`auth.login_blocked` (`account_suspended`), `auth.mfa_failed`,
+`email_code`, `card`, `passkey`), `auth.login_failed` (`reason`: `unknown_account`,
+`wrong_password`, `wrong_code`, `credentials_changed`; a passkey sign-in
+has `method: passkey` and `reason` `ceremony`, `malformed`,
+`unknown_passkey`, `invalid_assertion`, `passkey_removed`, `account_gone`
+or `account_deleted`, with `passkey_id` when the passkey exists),
+`auth.login_blocked` (`account_suspended`; `method: passkey` for a
+passkey), `auth.mfa_failed`,
 `auth.refresh_token_reused`, `auth.logout`, `auth.session_revoked`,
 `auth.email_verified` (the link: no metadata; a claim: `method` `code` or
 `email_code`, `pw_set`, `had_pw`, `pw_replaced`, `sessions_revoked`),
@@ -508,7 +541,11 @@ verification code of a confirmed account), `auth.password_reset_requested`,
 `auth.password_change_failed` (`reason`: `wrong_password`,
 `credentials_changed`), `auth.mfa_setup_started`, `auth.mfa_enabled`,
 `auth.mfa_disabled`, `auth.recovery_codes_regenerated`,
-`admin.sessions_revoked`, `admin.user_created`. Passwords, tokens and codes
+`auth.passkey_added` (`passkey_id`, `synced`), `auth.passkey_renamed`,
+`auth.passkey_removed` (`passkey_id`), `auth.passkey_clone_suspected`
+(`passkey_id`, `stored_count`, `presented_count`), `auth.passkeys_removed`
+(`reason`: `password_reset`, `email_claimed`, `card_reset`,
+`account_deleted`; `count`), `admin.sessions_revoked`, `admin.user_created`. Passwords, tokens and codes
 are never written to the audit log or to logs.
 
 The claim's keys are `pw_set`, `had_pw` and `pw_replaced`, not

@@ -90,6 +90,10 @@ func (noSessions) RevokeSessionsTx(context.Context, pgx.Tx, uuid.UUID, string) (
 	return 0, nil
 }
 
+func (noSessions) RemovePasskeysTx(context.Context, pgx.Tx, uuid.UUID, uuid.UUID, string) (int64, error) {
+	return 0, nil
+}
+
 type fixture struct {
 	t     *testing.T
 	ctx   context.Context

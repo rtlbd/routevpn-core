@@ -5,6 +5,7 @@ package v1
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -82,8 +83,26 @@ func apiError(err error) error {
 		e.RetryAfter = "5"
 		return e
 
+	case errors.Is(err, auth.ErrInvalidCardCode):
+		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLogin, "this is not the number of a card of this account")
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		return errInvalidCredentials()
+	case errors.Is(err, auth.ErrPasskeySignIn):
+		return httpx.NewError(http.StatusUnauthorized, httpx.CodeInvalidLogin, "the passkey could not be verified; try again or sign in another way")
+	case errors.Is(err, auth.ErrInvalidCeremony):
+		return httpx.NewError(http.StatusBadRequest, httpx.CodeInvalidToken, "the passkey request is invalid or expired; start again")
+	case errors.Is(err, auth.ErrInvalidPasskey):
+		return validation("credential", "the authenticator's response could not be verified, or the passkey is not kept on the authenticator")
+	case errors.Is(err, auth.ErrPasskeyNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, auth.ErrPasskeyExists):
+		return conflict("this passkey is already registered")
+	case errors.Is(err, auth.ErrPasskeyLimit):
+		return conflict(fmt.Sprintf("an account can have at most %d passkeys; remove one first", auth.MaxPasskeys))
+	case errors.Is(err, auth.ErrPasswordNotSet):
+		return conflict("set a password first")
+	case errors.Is(err, auth.ErrPasskeyEmailNotVerified):
+		return conflict("verify your e-mail address before managing passkeys")
 	case errors.Is(err, auth.ErrInvalidAccessToken):
 		return errUnauthenticated()
 	case errors.Is(err, auth.ErrAccountSuspended):

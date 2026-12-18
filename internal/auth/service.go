@@ -479,6 +479,12 @@ func (s *Service) mfaEnabled(ctx context.Context, db database.DBTX, userID uuid.
 
 // startSession creates a session and its first refresh token inside tx.
 func (s *Service) startSession(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string) (*TokenPair, error) {
+	return s.startSessionWith(ctx, tx, userID, method, nil)
+}
+
+// startSessionWith is startSession for a sign-in with the passkey passkeyID
+// (nil for every other sign-in): the session records it (ADR-0043).
+func (s *Service) startSessionWith(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string, passkeyID *uuid.UUID) (*TokenPair, error) {
 	ip, _ := reqctx.ClientIP(ctx)
 	ua := reqctx.UserAgent(ctx)
 	// Checked before the new session exists, so it does not match itself.
@@ -486,7 +492,7 @@ func (s *Service) startSession(ctx context.Context, tx pgx.Tx, userID uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	sess, err := s.repo.CreateSession(ctx, tx, userID, ua, ip, s.sessionMaxAge)
+	sess, err := s.repo.createSession(ctx, tx, userID, ua, ip, s.sessionMaxAge, passkeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -532,6 +538,15 @@ func (s *Service) StartSessionTx(ctx context.Context, tx pgx.Tx, userID uuid.UUI
 // RevokeSessionsTx ends every session of userID inside tx.
 func (s *Service) RevokeSessionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) (int64, error) {
 	return s.repo.RevokeAllSessions(ctx, tx, userID, reason)
+}
+
+// RemovePasskeysTx deletes every passkey of userID inside tx and audits it
+// (auth.passkeys_removed, attributed to actorID) with reason, for a change
+// outside this package after which the passkeys cannot be trusted: a card
+// reset, where whoever knew the card number may have added their own. The
+// caller holds the users row lock.
+func (s *Service) RemovePasskeysTx(ctx context.Context, tx pgx.Tx, userID, actorID uuid.UUID, reason string) (int64, error) {
+	return s.removePasskeys(ctx, tx, userID, audit.User(actorID, "auth.passkeys_removed"), reason)
 }
 
 func (s *Service) issueAccess(pair *TokenPair, userID uuid.UUID) error {
@@ -801,7 +816,7 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (*authct
 		s.log.WarnContext(ctx, "could not update session activity", slog.String("error", err.Error()))
 	}
 	return &authctx.Principal{UserID: uid, SessionID: sid, Email: row.Email, Status: row.Status,
-		MFAEnabled: row.MFAEnabled, Permissions: perms}, nil
+		MFAEnabled: row.MFAEnabled, PasskeySession: row.PasskeySession, Permissions: perms}, nil
 }
 
 // Logout revokes the caller's current session.
@@ -1022,6 +1037,12 @@ func (s *Service) applyPasswordReset(ctx context.Context, tx pgx.Tx, locked *use
 		if err := securityNotice(ctx, tx, uid, notifications.PasswordChanged); err != nil {
 			return err
 		}
+	}
+	// Whoever knew the old password may have added a passkey of their own
+	// with it (ADR-0043). Audited before the reset itself: audit.Record
+	// holds the audit chain lock until tx ends.
+	if _, err := s.removePasskeys(ctx, tx, uid, audit.User(uid, "auth.passkeys_removed"), "password_reset"); err != nil {
+		return err
 	}
 	return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
 		With("purpose", purpose).With("method", method).With("sessions_revoked", n).With("was_unverified", unverified))

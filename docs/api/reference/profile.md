@@ -2,7 +2,7 @@
 
 # Profile
 
-The authenticated caller's account, password, sessions and two-factor authentication.
+The authenticated caller's account, password, sessions, passkeys and two-factor authentication.
 
 Conventions, authentication and how to run the examples: [the reference index](README.md).
 
@@ -20,6 +20,11 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `POST` | `/api/v1/profile/2fa/enable` | [Confirm two-factor enrolment](#confirm-two-factor-enrolment) |
 | `POST` | `/api/v1/profile/2fa/disable` | [Turn two-factor authentication off](#turn-two-factor-authentication-off) |
 | `POST` | `/api/v1/profile/2fa/recovery-codes` | [Replace the recovery codes](#replace-the-recovery-codes) |
+| `GET` | `/api/v1/profile/passkeys` | [List the caller's passkeys](#list-the-callers-passkeys) |
+| `POST` | `/api/v1/profile/passkeys` | [Add a passkey](#add-a-passkey) |
+| `POST` | `/api/v1/profile/passkeys/options` | [Start adding a passkey](#start-adding-a-passkey) |
+| `PATCH` | `/api/v1/profile/passkeys/{passkeyID}` | [Rename a passkey](#rename-a-passkey) |
+| `POST` | `/api/v1/profile/passkeys/{passkeyID}/remove` | [Remove a passkey](#remove-a-passkey) |
 
 ## Get the caller's account
 
@@ -54,6 +59,7 @@ curl -sS -X GET "$API/api/v1/profile" \
     "locale": "en",
     "timezone": "UTC",
     "mfa_enabled": false,
+    "passkey_session": false,
     "roles": [
       "support"
     ],
@@ -130,6 +136,7 @@ curl -sS -X PATCH "$API/api/v1/profile" \
     "locale": "en",
     "timezone": "UTC",
     "mfa_enabled": false,
+    "passkey_session": false,
     "roles": [
       "support"
     ],
@@ -700,6 +707,352 @@ curl -sS -X POST "$API/api/v1/profile/2fa/recovery-codes" \
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | `unauthenticated` or `invalid_mfa_code` (the code in the body is wrong). |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## List the caller's passkeys
+
+`GET /api/v1/profile/passkeys`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `listPasskeys` |
+
+Every passkey of the account, oldest first (at most 10).
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/profile/passkeys" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The passkeys.
+
+```json
+{
+  "data": [
+    {
+      "id": "0193b155-818f-7445-8a93-ba3367786758",
+      "name": "Example",
+      "synced": false,
+      "created_at": "2026-12-11T09:30:00Z",
+      "last_used_at": "2026-12-11T09:28:41Z"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Add a passkey
+
+`POST /api/v1/profile/passkeys`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
+| Operation ID | `addPasskey` |
+
+Completes a registration started with `POST
+/api/v1/profile/passkeys/options` in the same session, within 5
+minutes (the ceremony is used once). The authenticator must verify
+the user and keep the credential (a discoverable credential).
+Attestation is not requested. A credential already registered, to
+any account, is `409 conflict`; a response that does not verify is
+`422 validation_failed` on `credential`; an expired or unknown
+ceremony is `400 invalid_token`. The account is told by e-mail
+(not card accounts). Audited `auth.passkey_added`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ceremony_id` | string | yes |  |
+| `name` | string | yes |  |
+| `credential` | object | yes | The `PublicKeyCredential` from `navigator.credentials.create()`, serialised as in its `toJSON()` (binary fields in base64url). At most 16 KiB. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/profile/passkeys" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "ceremony_id": "0193f6c6-19dd-7106-8b1b-747018292824",
+  "name": "Example",
+  "credential": {}
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): Passkey added.
+
+```json
+{
+  "data": {
+    "id": "0193b155-818f-7445-8a93-ba3367786758",
+    "name": "Example",
+    "synced": false,
+    "created_at": "2026-12-11T09:30:00Z",
+    "last_used_at": "2026-12-11T09:28:41Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | `invalid_token`: the token is malformed, expired, revoked or already used. (`invalid_request` for a malformed JSON body.) |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Start adding a passkey
+
+`POST /api/v1/profile/passkeys/options`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `passkeyRegistrationOptions` |
+
+Re-checks who is asking, then starts a WebAuthn registration and
+returns the options for `navigator.credentials.create()`
+(`public_key`, binary fields in base64url) and a `ceremony_id`,
+bound to this session, valid 5 minutes.
+
+The caller proves it is the owner, so that a stolen session cannot
+bind a passkey: an e-mail account sends its `password`, and also
+`code` (an authenticator code) when two-factor authentication is on,
+unless this session was itself started with a passkey; a card
+account sends `card_code`, the number of a card it redeemed. A wrong
+secret is `401 invalid_credentials` (or `invalid_mfa_code`). `409
+conflict`: an e-mail address not yet verified, an e-mail account
+without a password (it sets one first), or 10 passkeys already.
+Rate limit: 10 per 15 minutes per account, shared with removing a
+passkey.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `password` | string | no |  |
+| `code` | string | no | An authenticator code, when two-factor authentication is on. |
+| `card_code` | string | no | The number of a card the card account redeemed. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/profile/passkeys/options" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "password": "correct horse battery staple",
+  "code": "123456",
+  "card_code": "example"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): Registration options.
+
+```json
+{
+  "data": {
+    "ceremony_id": "0193f6c6-19dd-7106-8b1b-747018292824",
+    "public_key": {}
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | `unauthenticated` (missing or invalid access token), `invalid_credentials` (the password in the body is wrong) or `invalid_mfa_code` (the code in the body is wrong, or missing while two-factor authentication is enabled). The access token is still valid in the last two cases. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Rename a passkey
+
+`PATCH /api/v1/profile/passkeys/{passkeyID}`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `renamePasskey` |
+
+Only the caller's own passkeys; any other ID is `404`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `passkeyID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X PATCH "$API/api/v1/profile/passkeys/0193b155-818f-7445-8a93-ba3367786758" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "name": "Example"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): Renamed.
+
+```json
+{
+  "data": {
+    "id": "0193b155-818f-7445-8a93-ba3367786758",
+    "name": "Example",
+    "synced": false,
+    "created_at": "2026-12-11T09:30:00Z",
+    "last_used_at": "2026-12-11T09:28:41Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `404 Not Found` | Resource or route not found. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Remove a passkey
+
+`POST /api/v1/profile/passkeys/{passkeyID}/remove`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `removePasskey` |
+
+Re-checks who is asking as `POST /api/v1/profile/passkeys/options`
+does (no authenticator code is needed), then deletes the passkey.
+Sessions it started stay signed in but no longer count as
+two-factor authentication. The account is told by e-mail (not card
+accounts). Audited `auth.passkey_removed`. Only the caller's own
+passkeys; any other ID is `404`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `passkeyID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `password` | string | no |  |
+| `code` | string | no | An authenticator code, when two-factor authentication is on. |
+| `card_code` | string | no | The number of a card the card account redeemed. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/profile/passkeys/0193b155-818f-7445-8a93-ba3367786758/remove" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "password": "correct horse battery staple",
+  "code": "123456",
+  "card_code": "example"
+}'
+```
+
+### Example response
+
+`204 No Content`: Removed. No body.
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | `unauthenticated` (missing or invalid access token), `invalid_credentials` (the password in the body is wrong) or `invalid_mfa_code` (the code in the body is wrong, or missing while two-factor authentication is enabled). The access token is still valid in the last two cases. |
+| `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |

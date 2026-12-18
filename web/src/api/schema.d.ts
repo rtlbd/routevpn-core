@@ -128,6 +128,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/passkey/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start a sign-in with a passkey
+         * @description Starts a WebAuthn assertion for a discoverable credential (ADR-0043):
+         *     no e-mail address is needed, the authenticator offers the passkeys it
+         *     holds for this site. Returns the options for
+         *     `navigator.credentials.get()` (`public_key`, with binary fields in
+         *     base64url) and a `ceremony_id` to send back with the result within 5
+         *     minutes. Rate limit: 20 per minute per client IP.
+         */
+        post: operations["passkeyLoginOptions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/passkey/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete a sign-in with a passkey
+         * @description Verifies the assertion against the ceremony (one use) and signs the
+         *     passkey's account in. User verification (fingerprint, face, screen
+         *     lock or PIN) is required, so the session counts as two-factor
+         *     authentication: an account with an authenticator app is not asked
+         *     for a code, and a staff session started with a passkey may use the
+         *     administrative endpoints (ADR-0043). A passkey whose signature
+         *     counter goes backwards is refused and audited (a cloned
+         *     authenticator). Every failure, also an unknown, removed or
+         *     mismatched passkey or an expired ceremony, is `401
+         *     invalid_credentials`. A suspended account gets `403
+         *     account_suspended`. Rate limit: 10 per minute per client IP.
+         */
+        post: operations["passkeyLoginVerify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/refresh": {
         parameters: {
             query?: never;
@@ -703,6 +758,121 @@ export interface paths {
          * @description Requires a current authenticator code (a recovery code is not accepted). Previous codes stop working.
          */
         post: operations["regenerateRecoveryCodes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profile/passkeys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the caller's passkeys
+         * @description Every passkey of the account, oldest first (at most 10).
+         */
+        get: operations["listPasskeys"];
+        put?: never;
+        /**
+         * Add a passkey
+         * @description Completes a registration started with `POST
+         *     /api/v1/profile/passkeys/options` in the same session, within 5
+         *     minutes (the ceremony is used once). The authenticator must verify
+         *     the user and keep the credential (a discoverable credential).
+         *     Attestation is not requested. A credential already registered, to
+         *     any account, is `409 conflict`; a response that does not verify is
+         *     `422 validation_failed` on `credential`; an expired or unknown
+         *     ceremony is `400 invalid_token`. The account is told by e-mail
+         *     (not card accounts). Audited `auth.passkey_added`.
+         */
+        post: operations["addPasskey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profile/passkeys/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start adding a passkey
+         * @description Re-checks who is asking, then starts a WebAuthn registration and
+         *     returns the options for `navigator.credentials.create()`
+         *     (`public_key`, binary fields in base64url) and a `ceremony_id`,
+         *     bound to this session, valid 5 minutes.
+         *
+         *     The caller proves it is the owner, so that a stolen session cannot
+         *     bind a passkey: an e-mail account sends its `password`, and also
+         *     `code` (an authenticator code) when two-factor authentication is on,
+         *     unless this session was itself started with a passkey; a card
+         *     account sends `card_code`, the number of a card it redeemed. A wrong
+         *     secret is `401 invalid_credentials` (or `invalid_mfa_code`). `409
+         *     conflict`: an e-mail address not yet verified, an e-mail account
+         *     without a password (it sets one first), or 10 passkeys already.
+         *     Rate limit: 10 per 15 minutes per account, shared with removing a
+         *     passkey.
+         */
+        post: operations["passkeyRegistrationOptions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profile/passkeys/{passkeyID}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkeyID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Rename a passkey
+         * @description Only the caller's own passkeys; any other ID is `404`.
+         */
+        patch: operations["renamePasskey"];
+        trace?: never;
+    };
+    "/api/v1/profile/passkeys/{passkeyID}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkeyID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Remove a passkey
+         * @description Re-checks who is asking as `POST /api/v1/profile/passkeys/options`
+         *     does (no authenticator code is needed), then deletes the passkey.
+         *     Sessions it started stay signed in but no longer count as
+         *     two-factor authentication. The account is told by e-mail (not card
+         *     accounts). Audited `auth.passkey_removed`. Only the caller's own
+         *     passkeys; any other ID is `404`.
+         */
+        post: operations["removePasskey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4618,7 +4788,15 @@ export interface components {
             locale: string;
             /** @example UTC */
             timezone: string;
+            /** @description The account has an authenticator app (TOTP) enabled. */
             mfa_enabled: boolean;
+            /**
+             * @description This session was started with a passkey (ADR-0043). It counts as
+             *     two-factor authentication: a staff account may use the
+             *     administrative endpoints when `mfa_enabled` or this is true.
+             *     Becomes false when that passkey is removed.
+             */
+            passkey_session: boolean;
             roles: string[];
             permissions: components["schemas"]["PermissionName"][];
             /** Format: date-time */
@@ -4659,6 +4837,39 @@ export interface components {
             ip: string | null;
             /** @description True for the session of the calling access token (always false in admin listings). */
             current: boolean;
+        };
+        Passkey: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @description The authenticator reported the passkey as backed up (synced by a password manager such as iCloud Keychain or Google Password Manager). */
+            synced: boolean;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            last_used_at: string | null;
+        };
+        PasskeyCeremony: {
+            /** @description Send it back with the authenticator's response, within 5 minutes; it is used once. */
+            ceremony_id: string;
+            /**
+             * @description `PublicKeyCredentialCreationOptions` or
+             *     `PublicKeyCredentialRequestOptions` in their JSON form (binary
+             *     fields in base64url), for `navigator.credentials.create()` or
+             *     `.get()` (WebAuthn Level 3, `parseCreationOptionsFromJSON` /
+             *     `parseRequestOptionsFromJSON`).
+             */
+            public_key: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description An e-mail account sends `password` (and `code` when asked); a card account sends `card_code` alone. */
+        PasskeyReauth: {
+            password?: string;
+            /** @description An authenticator code, when two-factor authentication is on. */
+            code?: string;
+            /** @description The number of a card the card account redeemed. */
+            card_code?: string;
         };
         MFAStatus: {
             enabled: boolean;
@@ -7009,6 +7220,75 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    passkeyLoginOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Assertion options. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["PasskeyCeremony"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    passkeyLoginVerify: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description `cookie` selects the web token transport (ADR-0029). The refresh token
+                 *     is then set in an HttpOnly, SameSite=Strict cookie scoped to
+                 *     `/api/v1/auth` (`__Secure-routevpn_refresh`; `routevpn_refresh` in
+                 *     development) and `refresh_token` in the body is empty. Refresh reads
+                 *     the cookie when the body has no `refresh_token`; a failed refresh and
+                 *     logout clear it. Without this header the cookie is ignored.
+                 */
+                "X-Token-Transport"?: components["parameters"]["TokenTransport"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    ceremony_id: string;
+                    /** @description The `PublicKeyCredential` from `navigator.credentials.get()`, serialised as in its `toJSON()` (binary fields in base64url). At most 16 KiB. */
+                    credential: {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+        responses: {
+            200: components["responses"]["Tokens"];
+            401: components["responses"]["InvalidCredentials"];
+            403: components["responses"]["AccountSuspended"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     refreshTokens: {
         parameters: {
             query?: never;
@@ -7679,6 +7959,186 @@ export interface operations {
             200: components["responses"]["RecoveryCodes"];
             400: components["responses"]["BadRequest"];
             401: components["responses"]["UnauthenticatedOrInvalidMFACode"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listPasskeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The passkeys. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Passkey"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+        };
+    };
+    addPasskey: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    ceremony_id: string;
+                    name: string;
+                    /** @description The `PublicKeyCredential` from `navigator.credentials.create()`, serialised as in its `toJSON()` (binary fields in base64url). At most 16 KiB. */
+                    credential: {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Passkey added. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Passkey"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["InvalidToken"];
+            401: components["responses"]["Unauthenticated"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    passkeyRegistrationOptions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyReauth"];
+            };
+        };
+        responses: {
+            /** @description Registration options. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["PasskeyCeremony"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    renamePasskey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkeyID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    name: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Renamed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Passkey"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    removePasskey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                passkeyID: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasskeyReauth"];
+            };
+        };
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
