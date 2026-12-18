@@ -153,3 +153,42 @@ It is expand-only: the previous release reads none of the new columns.
   An account can have several cards, though, and suspending it does not
   stop the card from signing in again. The card is the unit that is sold,
   lost and reported.
+
+## Amendment (2026-12-18): one-click reveal and the card's owner
+
+Operators found the reason prompt slowed every support call without
+adding much: the audit entry already says who showed which card and when.
+Resellers asked to see which of their cards were sold and to whom, and to
+read an unused card's number without exporting the whole batch.
+
+1. **The reason is optional.** `POST /api/v1/admin/cards/{cardID}/reveal`
+   takes no body, `{}` or `{"reason": "..."}`. The audit entry
+   (`admin.card_revealed`) records the reason only when one was given.
+   Everything else in decision 1 stays: `cards:reveal`, 20 per hour per
+   user (failing closed), the reveal count, `no-store`, no replay. The
+   dashboard shows the number in one click.
+2. **Resellers show their own unused cards.**
+   `POST /api/v1/reseller/cards/{cardID}/reveal` returns the number of one
+   `not_active` card of the caller's batches. Another reseller's card is
+   `404`; any card that is not unused is `409`. It shares the 20-per-hour
+   limit, counts on the card, and is audited as `reseller.card_revealed`.
+   The reseller already received these numbers when the batch was made and
+   can export them again, so this exposes nothing new. An activated card's
+   number signs in to the customer's card account, so it stays with
+   administrators.
+3. **Card listings show the owner.** Each card carries `account`
+   (`{id, kind, email}`, null for a card never used):
+   - Staff see it only with `users:read`, with the full address and the
+     account's id.
+   - A reseller sees the full address and the id only for their own
+     customers (`reseller_customers`). For anyone else who redeemed one of
+     their cards, `id` is null and the address is partly hidden
+     (`ra•••@gmail.com`). A card account shows as `card`, a deleted one as
+     `deleted`, both without an address.
+
+Consequences: the audit trail of a reveal may lack a reason, so a review
+of `admin.card_revealed` relies on who, when, which card and how often. A
+reseller learns the masked address of a stranger who redeemed one of their
+cards, which is less than the person gave the reseller's shop by buying
+the card. Suspend, reactivate and reset still require a reason. No
+migration: the data already exists.

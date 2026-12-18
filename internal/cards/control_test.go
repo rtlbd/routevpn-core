@@ -83,9 +83,12 @@ func TestRevealNumber(t *testing.T) {
 			t.Fatalf("%s reveals: %v", name, err)
 		}
 	}
+	// A reason that is given is validated as before.
 	var ve *users.ValidationError
-	if _, err := f.svc.Reveal(ctx, f.checker, first.ID, " "); !errors.As(err, &ve) {
-		t.Fatalf("reveal without a reason: %v", err)
+	for _, bad := range []string{"bad\x00reason", strings.Repeat("x", 501)} {
+		if _, err := f.svc.Reveal(ctx, f.checker, first.ID, bad); !errors.As(err, &ve) {
+			t.Fatalf("reveal with an invalid reason: %v", err)
+		}
 	}
 	if _, err := f.svc.Reveal(ctx, f.checker, uuid.New(), "asked"); !errors.Is(err, cards.ErrCardNotFound) {
 		t.Fatalf("unknown card: %v", err)
@@ -118,6 +121,24 @@ func TestRevealNumber(t *testing.T) {
 		if strings.Contains(raw, n) {
 			t.Fatal("the audit log holds a card number")
 		}
+	}
+
+	// The reason is optional (amendment of 2026-12-18): none, or a blank
+	// one, is audited without a reason and counted like any reveal.
+	for _, none := range []string{"", "  "} {
+		if rev, err = f.svc.Reveal(ctx, f.checker, first.ID, none); err != nil || rev.Number != numbers[0] {
+			t.Fatalf("reveal without a reason (%q): %+v %v", none, rev, err)
+		}
+	}
+	if rev.Card.RevealCount != 3 {
+		t.Fatalf("reveal count %d, want 3", rev.Card.RevealCount)
+	}
+	var withReason, without int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE metadata->>'reason' IS NOT NULL),
+		count(*) FILTER (WHERE metadata->>'reason' IS NULL)
+		FROM audit_logs WHERE action = 'admin.card_revealed' AND target_id = $1`, first.ID.String()).Scan(&withReason, &without); err != nil ||
+		withReason != 1 || without != 2 {
+		t.Fatalf("audit: %d with a reason, %d without, %v", withReason, without, err)
 	}
 
 	// A card made before numbers were sealed cannot be shown.
@@ -278,5 +299,115 @@ func TestSuspendActiveCardStopsItsService(t *testing.T) {
 	}
 	if st := f.subStatus(a.Subscription.ID); st != "suspended" {
 		t.Fatalf("a suspension the card did not make was lifted: %s", st)
+	}
+}
+
+// TestCardOwnerForStaff: a card's owner (account) is shown to staff only
+// with users:read: the account's id and, for an e-mail account, its full
+// address; a card account and a deleted one without an address (ADR-0041,
+// amended 2026-12-18). Listings, the reveal and suspend answers alike.
+func TestCardOwnerForStaff(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	b, numbers := f.batch(4)
+	// numbers[0]: a card account; [1]: an e-mail account; [2]: an e-mail
+	// account deleted since; [3]: never used.
+	act, err := f.svc.Activate(f.ctx(), numbers[0], device(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mail, gone := f.emailUser(), f.emailUser()
+	for i, u := range []uuid.UUID{mail, gone} {
+		if _, err := f.svc.Redeem(f.ctx(), &authctx.Principal{UserID: u}, numbers[i+1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mailUser, err := users.GetByID(ctx, f.pool, mail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Anonymise(ctx, f.pool, gone); err != nil {
+		t.Fatal(err)
+	}
+	cardAccount, err := users.GetByID(ctx, f.pool, act.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bySerial := func(list []*cards.Card) map[int]*cards.Card {
+		out := map[int]*cards.Card{}
+		for _, c := range list {
+			out[c.Serial] = c
+		}
+		return out
+	}
+	// Superadmin, admin and support hold users:read.
+	for name, actor := range map[string]*authctx.Principal{"superadmin": f.boss, "admin": f.checker, "support": f.staff(admin.RoleSupport)} {
+		list, err := f.svc.AdminListCards(ctx, actor, cards.CardFilter{BatchID: b.ID})
+		if err != nil || len(list) != 4 {
+			t.Fatalf("%s lists: %d %v", name, len(list), err)
+		}
+		c := bySerial(list)
+		if a := c[1].Account; a == nil || a.Kind != cards.AccountKindCard || a.ID == nil || *a.ID != act.UserID || a.Email != nil {
+			t.Fatalf("%s: card account %+v", name, a)
+		}
+		if a := c[2].Account; a == nil || a.Kind != cards.AccountKindEmail || a.ID == nil || *a.ID != mail || a.Email == nil ||
+			*a.Email != mailUser.Email {
+			t.Fatalf("%s: e-mail account %+v", name, a)
+		}
+		if a := c[3].Account; a == nil || a.Kind != cards.AccountKindDeleted || a.ID == nil || *a.ID != gone || a.Email != nil {
+			t.Fatalf("%s: deleted account %+v", name, a)
+		}
+		if c[4].Account != nil {
+			t.Fatalf("%s: unused card has an owner %+v", name, c[4].Account)
+		}
+		// The card account's placeholder address is never shown.
+		for _, x := range list {
+			if x.Account != nil && x.Account.Email != nil && *x.Account.Email == cardAccount.Email {
+				t.Fatalf("%s: a card account's placeholder address was shown", name)
+			}
+		}
+	}
+
+	// Without users:read: cards, but no owners.
+	blind := &authctx.Principal{UserID: f.emailUser(), Permissions: []authctx.Permission{cards.PermRead, cards.PermWrite, cards.PermReveal}}
+	list, err := f.svc.AdminListCards(ctx, blind, cards.CardFilter{BatchID: b.ID})
+	if err != nil || len(list) != 4 {
+		t.Fatalf("list without users:read: %d %v", len(list), err)
+	}
+	for _, c := range list {
+		if c.Account != nil {
+			t.Fatalf("owner shown without users:read: %+v", c.Account)
+		}
+	}
+	mailCard := bySerial(list)[2].ID
+	rev, err := f.svc.Reveal(ctx, blind, mailCard, "")
+	if err != nil || rev.Card.Account != nil {
+		t.Fatalf("reveal without users:read: %+v %v", rev, err)
+	}
+	if rev, err = f.svc.Reveal(ctx, f.checker, mailCard, ""); err != nil || rev.Card.Account == nil || *rev.Card.Account.Email != mailUser.Email {
+		t.Fatalf("reveal with users:read: %+v %v", rev, err)
+	}
+	unused := bySerial(list)[4].ID
+	c, err := f.svc.SuspendCard(ctx, blind, unused, "lost in the post")
+	if err != nil || c.Account != nil {
+		t.Fatalf("suspend without users:read: %+v %v", c, err)
+	}
+	c, err = f.svc.SuspendCard(ctx, f.checker, act.CardID, "fraud report")
+	if err != nil || c.Account == nil || c.Account.Kind != cards.AccountKindCard {
+		t.Fatalf("suspend with users:read: %+v %v", c, err)
+	}
+	if c, err = f.svc.ReactivateCard(ctx, blind, unused, "found"); err != nil || c.Account != nil {
+		t.Fatalf("reactivate without users:read: %+v %v", c, err)
+	}
+	// A listing without a Viewer (tools) shows no owner either.
+	all, err := f.svc.ListCards(ctx, f.pool, cards.CardFilter{BatchID: b.ID})
+	if err != nil || len(all) != 4 {
+		t.Fatal(err)
+	}
+	for _, c := range all {
+		if c.Account != nil {
+			t.Fatalf("owner shown without a viewer: %+v", c.Account)
+		}
 	}
 }

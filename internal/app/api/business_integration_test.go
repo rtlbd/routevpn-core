@@ -158,7 +158,8 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	reveal := "/api/v1/admin/cards/" + unused + "/reveal"
 	s.expect(s.do("POST", reveal, "", map[string]string{"reason": "x"}), 401, "unauthenticated")
 	s.expect(s.do("POST", reveal, support, map[string]string{"reason": "x"}), 403, "forbidden")
-	s.expect(s.do("POST", reveal, checker, map[string]string{}), 422, "validation_failed")
+	// The reason is optional (ADR-0041, amended); unknown fields are not.
+	s.expect(s.do("POST", reveal, checker, map[string]string{"why": "x"}), 422, "validation_failed")
 	s.expect(s.do("POST", "/api/v1/admin/cards/"+uuid.NewString()+"/reveal", checker, map[string]string{"reason": "x"}), 404, "not_found")
 	rv := s.do("POST", reveal, checker, map[string]string{"reason": "customer lost the card"})
 	s.expect(rv, 200, "")

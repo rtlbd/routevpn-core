@@ -566,13 +566,17 @@ func (s *Service) CardBatch(ctx context.Context, p *authctx.Principal, id uuid.U
 	return s.cards.ResellerBatch(ctx, r.ID, id)
 }
 
-// Cards lists the cards of the caller's batches.
+// Cards lists the cards of the caller's batches. Each card shows its owner
+// in full (address and account id) when the owner is one of the caller's
+// customers, and otherwise without the id and with a partly hidden address
+// (cards.ResellerViewer).
 func (s *Service) Cards(ctx context.Context, p *authctx.Principal, f cards.CardFilter) ([]*cards.Card, error) {
 	r, err := s.mine(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	f.Issuer = cards.Issuer{ResellerID: r.ID}
+	f.Viewer = cards.ResellerViewer(r.ID)
 	return s.cards.ListCards(ctx, s.pool, f)
 }
 
@@ -596,6 +600,21 @@ func (s *Service) ExportCards(ctx context.Context, p *authctx.Principal, batchID
 		return nil, ErrSuspended
 	}
 	return s.cards.ExportUnused(ctx, p.UserID, r.ID, batchID)
+}
+
+// RevealCard shows the full number of one unused card (not_active) of the
+// caller's batches (ADR-0041, amended 2026-12-18). The reseller must be
+// active. Another reseller's card is cards.ErrCardNotFound; a card that is
+// not unused is cards.ErrCardState. See cards.Service.RevealUnused.
+func (s *Service) RevealCard(ctx context.Context, p *authctx.Principal, cardID uuid.UUID) (*cards.Revealed, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	if r.Status != StatusActive {
+		return nil, ErrSuspended
+	}
+	return s.cards.RevealUnused(ctx, p.UserID, r.ID, cardID)
 }
 
 // ResetCard resets a scratch card from one of the caller's batches, by

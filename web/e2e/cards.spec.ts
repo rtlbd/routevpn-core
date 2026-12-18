@@ -16,9 +16,10 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  * The approver then makes the creator an admin: an admin's batch waits for
  * a second administrator (migration 00032), which the approver is. Then
  * the creator downloads the unused cards again, finds a card by the serial
- * printed on it, shows its number, suspends it, and suspends and removes
- * the batch. A customer signs in to the dashboard with one of the cards,
- * by its number alone (amendment of 2026-12-18 to ADR-0031). Both accounts are left with 2FA on, and the creator as an
+ * printed on it, shows its number in one click, suspends it, and suspends
+ * and removes the batch. A customer signs in to the dashboard with one of
+ * the cards, by its number alone (amendment of 2026-12-18 to ADR-0031),
+ * and the card then shows its owner. Both accounts are left with 2FA on, and the creator as an
  * admin: use new ones for each run, and not the account the Go e2e tests
  * sign in with.
  *
@@ -177,11 +178,11 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await expect(card7).toContainText("Not active");
   await page.screenshot({ path: test.info().outputPath("batch-detail.png") });
 
-  // An admin shows the full number of one card, with a reason.
+  // An admin shows the full number of one card in one click: no reason,
+  // no second step (ADR-0041, amended).
   await card7.getByRole("button", { name: "Show number" }).click();
   const reveal = page.getByRole("dialog", { name: "Show the number of card #00007" });
-  await reveal.getByLabel("Reason").fill("e2e customer lost the card");
-  await reveal.getByRole("button", { name: "Show number" }).click();
+  await expect(reveal.getByLabel("Reason")).toHaveCount(0);
   await expect(reveal).toContainText(numbers[6]!.replace(/(\d{4})(?=\d)/g, "$1 "));
   await reveal.getByRole("button", { name: "Close" }).first().click();
   await expect(reveal).toHaveCount(0);
@@ -225,6 +226,19 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await shop.waitForURL((u) => u.pathname.startsWith("/app"));
   await expect(shop.getByText("0 / 2")).toBeVisible();
   await customer.close();
+
+  // The activated card shows its owner under the number: a card account
+  // (no address), linked to the account for staff with users:read.
+  await row.getByText(name).click();
+  const owned = page.getByRole("dialog");
+  await owned.getByRole("searchbox").fill("#1");
+  const card1 = owned.getByRole("row").filter({ hasText: "#00001" });
+  await expect(card1).toContainText("Active");
+  const ownerLink = card1.getByRole("link", { name: "Card account" });
+  await expect(ownerLink).toBeVisible();
+  await expect(ownerLink).toHaveAttribute("href", /^\/admin\/users\/[0-9a-f-]{36}$/);
+  await owned.getByRole("button", { name: "Close" }).last().click();
+  await expect(owned).toHaveCount(0);
 
   // Suspend, then remove, each confirmed with a reason.
   await row.getByRole("button", { name: "Suspend" }).click();
