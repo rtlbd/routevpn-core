@@ -9,6 +9,31 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.2.6 (2026-12-18)
+
+Changes since v0.2.5: 1.
+
+### Features
+
+- feat(cards): sign in with a card number on the web, plan's device limit ([#96](https://github.com/rtlbd/routevpn-core/pull/96))
+
+### Before upgrading
+
+- **Database migrations:** none.
+- **REST API:** no operation added or removed; the specification changed (fields, descriptions or errors).
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0029: A web dashboard served from the same origin, with the refresh token in a cookie (`docs/architecture/architecture-decisions/0029-web-dashboard-and-cookie-token-transport.md`)
+- Changed: ADR-0031: Scratch cards bound to one device, and e-mail sign-in codes (`docs/architecture/architecture-decisions/0031-scratch-cards-and-email-sign-in-codes.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.5...v0.2.6
+
 ## v0.2.5 (2026-12-18)
 
 Changes since v0.2.4: 3.
