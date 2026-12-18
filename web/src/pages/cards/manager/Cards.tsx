@@ -6,7 +6,7 @@ import { date, num } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { Badge, DataTable, Empty, ErrorNote, LoadMore, Panel } from "@/ui";
 import { serialText } from "../export";
-import { AccountLink, CardActions } from "./CardActions";
+import { CardActions, OwnerLine } from "./CardActions";
 import { CardBadge, FilterSelect, SearchBox } from "./controls";
 import { parseCardSearch, useDebounced, type Card, type CardStatus, type Mode } from "./shared";
 
@@ -58,9 +58,9 @@ export function Cards({ mode, reseller, batchId, compact }: { mode: Mode; resell
             header: t("cards.number"),
             primary: true,
             cell: (c) => (
-              <span className="flex flex-col">
+              <span className="flex min-w-0 flex-col">
                 <span className="whitespace-nowrap font-mono">•••• •••• {c.hint}</span>
-                {admin && <AccountLink card={c} />}
+                <OwnerLine mode={mode} card={c} />
               </span>
             ),
           },

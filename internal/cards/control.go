@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,39 +17,52 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
-// Administrator control of single cards (ADR-0041): showing a card's full
-// number, and suspending or reactivating one card.
+// Control of single cards (ADR-0041): showing a card's full number
+// (administrators any card, a reseller their own unused ones), and
+// suspending or reactivating one card.
 
-// getCard loads one card's state.
-func getCard(ctx context.Context, db database.DBTX, id uuid.UUID) (*Card, error) {
-	return scanCard(db.QueryRow(ctx, cardSelect+` WHERE c.id = $1`, id))
+// getCard loads one card's state, its Account as v may see it.
+func getCard(ctx context.Context, db database.DBTX, id uuid.UUID, v Viewer) (*Card, error) {
+	c, err := scanCard(db.QueryRow(ctx, cardSelect+` WHERE c.id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	v.show(c)
+	return c, nil
 }
 
-// Revealed is a card's full number, shown to an administrator.
+// Revealed is a card's full number, shown to an administrator or to the
+// reseller whose card it is.
 type Revealed struct {
 	Card   *Card
 	Number string
 }
 
 // Reveal returns the full number of any card, whatever its state, to a
-// holder of cards:reveal (ADR-0041). A reason is required. Every reveal is
-// audited (admin.card_revealed, with the reason; never the number), counted
-// on the card (revealed_at, revealed_by, reveal_count), and rate limited per
-// administrator (ruleRevealActor), failing closed. A card made before
-// numbers were sealed gives ErrNumberUnavailable.
+// holder of cards:reveal (ADR-0041). The reason is optional (amendment of
+// 2026-12-18): empty or blank means none; one that is given is validated
+// (users.ValidateReason). Every reveal is audited (admin.card_revealed,
+// with the reason when one was given; never the number), counted on the
+// card (revealed_at, revealed_by, reveal_count), and rate limited per user
+// (ruleRevealActor, shared with RevealUnused), failing closed. A card made
+// before numbers were sealed gives ErrNumberUnavailable.
 func (s *Service) Reveal(ctx context.Context, actor *authctx.Principal, cardID uuid.UUID, reason string) (*Revealed, error) {
 	if !actor.Has(PermReveal) {
 		return nil, ErrForbidden
 	}
-	reason, err := users.ValidateReason(reason)
-	if err != nil {
-		return nil, err
+	if strings.TrimSpace(reason) != "" {
+		var err error
+		if reason, err = users.ValidateReason(reason); err != nil {
+			return nil, err
+		}
+	} else {
+		reason = ""
 	}
 	if err := ratelimit.Enforce(ctx, s.limiter, ruleRevealActor, actor.UserID.String()); err != nil {
 		return nil, err
 	}
 	out := &Revealed{}
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var (
 			sealed  []byte
 			serial  int
@@ -72,16 +86,87 @@ func (s *Service) Reveal(ctx context.Context, actor *authctx.Principal, cardID u
 			cardID, actor.UserID); err != nil {
 			return err
 		}
-		if out.Card, err = getCard(ctx, tx, cardID); err != nil {
+		if out.Card, err = getCard(ctx, tx, cardID, StaffViewer(actor)); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_revealed").Target("card", cardID.String()).
-			With("batch_id", batchID.String()).With("serial", serial).With("status", string(out.Card.Status)).With("reason", reason))
+		e := audit.User(actor.UserID, "admin.card_revealed").Target("card", cardID.String()).
+			With("batch_id", batchID.String()).With("serial", serial).With("status", string(out.Card.Status))
+		if reason != "" {
+			e = e.With("reason", reason)
+		}
+		return audit.Record(ctx, tx, e)
 	})
 	if err != nil {
 		return nil, err
 	}
 	s.events.WithLabelValues("number_revealed").Inc()
+	return out, nil
+}
+
+// RevealUnused returns the full number of one unused card (not_active) of
+// a reseller's batches, for the reseller to sell it again without exporting
+// the batch (ADR-0041, amended 2026-12-18). The caller (the reseller
+// module) has checked that actorID is that reseller and that it is active.
+// A card of another batch, another reseller's or a staff one, is
+// ErrCardNotFound, like a card that does not exist; a card in any other
+// state is ErrCardState (an activated card's number signs in to the
+// customer's card account, so only administrators show it); a card made
+// before numbers were sealed is ErrNumberUnavailable. Rate limited with
+// Reveal's rule, per user (failing closed), counted on the card, and
+// audited as reseller.card_revealed, never with the number.
+func (s *Service) RevealUnused(ctx context.Context, actorID, resellerID, cardID uuid.UUID) (*Revealed, error) {
+	if actorID == uuid.Nil || resellerID == uuid.Nil {
+		return nil, ErrForbidden
+	}
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleRevealActor, actorID.String()); err != nil {
+		return nil, err
+	}
+	out := &Revealed{}
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var (
+			sealed  []byte
+			serial  int
+			batchID uuid.UUID
+			owner   *uuid.UUID
+			status  string
+		)
+		// The card is locked, as activation locks it: a card being
+		// activated is either still unused here or already active.
+		err := tx.QueryRow(ctx, `SELECT c.code_sealed, c.serial, c.batch_id, b.reseller_id, `+statusSQL+`
+			FROM cards c JOIN card_batches b ON b.id = c.batch_id LEFT JOIN subscriptions s ON s.id = c.subscription_id
+			WHERE c.id = $1 FOR UPDATE OF c`, cardID).Scan(&sealed, &serial, &batchID, &owner, &status)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrCardNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if owner == nil || *owner != resellerID {
+			return ErrCardNotFound
+		}
+		if Status(status) != NotActive {
+			return ErrCardState
+		}
+		if sealed == nil {
+			return ErrNumberUnavailable
+		}
+		if out.Number, err = openNumber(s.sealer, cardID, sealed); err != nil {
+			return fmt.Errorf("cards: card %s: %w", cardID, err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE cards SET revealed_at = now(), revealed_by = $2, reveal_count = reveal_count + 1 WHERE id = $1`,
+			cardID, actorID); err != nil {
+			return err
+		}
+		if out.Card, err = getCard(ctx, tx, cardID, ResellerViewer(resellerID)); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actorID, "reseller.card_revealed").Target("card", cardID.String()).
+			With("batch_id", batchID.String()).With("serial", serial).With("reseller_id", resellerID.String()))
+	})
+	if err != nil {
+		return nil, err
+	}
+	s.events.WithLabelValues("reseller_number_revealed").Inc()
 	return out, nil
 }
 
@@ -138,7 +223,7 @@ func (s *Service) SuspendCard(ctx context.Context, actor *authctx.Principal, car
 			WHERE id = $1`, cardID, actor.UserID, reason, subSuspended); err != nil {
 			return err
 		}
-		if out, err = getCard(ctx, tx, cardID); err != nil {
+		if out, err = getCard(ctx, tx, cardID, StaffViewer(actor)); err != nil {
 			return err
 		}
 		e := audit.User(actor.UserID, "admin.card_suspended").Target("card", cardID.String()).
@@ -200,7 +285,7 @@ func (s *Service) ReactivateCard(ctx context.Context, actor *authctx.Principal, 
 			subscription_suspended = false WHERE id = $1`, cardID); err != nil {
 			return err
 		}
-		if out, err = getCard(ctx, tx, cardID); err != nil {
+		if out, err = getCard(ctx, tx, cardID, StaffViewer(actor)); err != nil {
 			return err
 		}
 		e := audit.User(actor.UserID, "admin.card_reactivated").Target("card", cardID.String()).

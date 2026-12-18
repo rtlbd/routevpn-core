@@ -7,6 +7,33 @@ export type Batch = Schemas["CardBatch"];
 export type Card = Schemas["Card"];
 export type CardStatus = Card["status"];
 export type BatchStatus = Batch["status"];
+export type CardOwner = Schemas["CardAccount"];
+
+/**
+ * The owner line's text: the account's address (partly hidden for a
+ * reseller when the owner is not one of their customers), or a translated
+ * name for an account without one. Empty when there is nothing to show.
+ */
+export function ownerLabel(owner: CardOwner, t: (key: "cards.ownerCard" | "cards.ownerDeleted") => string): string {
+  switch (owner.kind) {
+    case "card":
+      return t("cards.ownerCard");
+    case "deleted":
+      return t("cards.ownerDeleted");
+    default:
+      return owner.email ?? "";
+  }
+}
+
+/**
+ * Where the owner line links to: the account page of the caller's area,
+ * only when the API gave the account's id (staff with users:read; a
+ * reseller for their own customer). Null otherwise.
+ */
+export function ownerRoute(mode: Mode, owner: CardOwner): { to: "/admin/users/$userId" | "/reseller/customers/$userId"; userId: string } | null {
+  if (!owner.id) return null;
+  return { to: mode === "admin" ? "/admin/users/$userId" : "/reseller/customers/$userId", userId: owner.id };
+}
 
 /** Debounces a search box so typing does not fire a request per key. */
 export function useDebounced<T>(value: T, ms = 300): T {

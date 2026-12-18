@@ -88,15 +88,29 @@ type cardView struct {
 	RevealedAt         *time.Time `json:"revealed_at"`
 	RevealedBy         *uuid.UUID `json:"revealed_by"`
 	RevealCount        int        `json:"reveal_count"`
+	// Account is the card's owner as the service decided the caller may
+	// see it (cards.Viewer); null for a card never used or when hidden.
+	Account *cardAccountView `json:"account"`
+}
+
+// cardAccountView is a card's owner (CardAccount in the spec).
+type cardAccountView struct {
+	ID    *uuid.UUID `json:"id"`
+	Kind  string     `json:"kind"`
+	Email *string    `json:"email"`
 }
 
 // newCardView: staff see when a card's number was last shown (ADR-0041);
-// a reseller's listing leaves it out (null and 0).
+// a reseller's listing leaves it out (null and 0). The owner (account) is
+// whatever the service left in c.Account for the caller.
 func newCardView(c *cards.Card, staff bool) cardView {
 	v := cardView{ID: c.ID, Serial: c.Serial, Hint: c.Hint, BatchID: c.BatchID, BatchName: c.BatchName, ResellerID: c.ResellerID, Status: string(c.Status),
 		ActivatedAt: c.ActivatedAt, AccountID: c.AccountID, SubscriptionID: c.SubscriptionID, SubscriptionEndsAt: c.SubscriptionEndsAt,
 		ResetCount: c.ResetCount, RebindPending: c.RebindPending, SuspendedAt: c.SuspendedAt, SuspendReason: c.SuspendReason,
 		NumberKept: c.NumberKept}
+	if a := c.Account; a != nil {
+		v.Account = &cardAccountView{ID: a.ID, Kind: string(a.Kind), Email: a.Email}
+	}
 	if staff {
 		v.RevealedAt, v.RevealedBy, v.RevealCount = c.RevealedAt, c.RevealedBy, c.RevealCount
 	}
@@ -212,6 +226,19 @@ func decodeReason(r *http.Request) (string, error) {
 	}
 	var fc fieldCheck
 	fc.required("reason", req.Reason, 2000)
+	return req.Reason, fc.err()
+}
+
+// decodeOptionalReason reads an optional {reason}: no body (Content-Length
+// 0), {} or {"reason": "..."}. Unknown fields are still refused; the
+// service validates a reason that is given.
+func decodeOptionalReason(r *http.Request) (string, error) {
+	var req reasonRequest
+	if err := decodeOptional(r, &req); err != nil {
+		return "", err
+	}
+	var fc fieldCheck
+	fc.optional("reason", req.Reason, 2000)
 	return req.Reason, fc.err()
 }
 
@@ -533,11 +560,11 @@ func (h *handlers) adminResetCardByID(w http.ResponseWriter, r *http.Request) er
 	return writeData(w, r, http.StatusOK, newCardResetView(res))
 }
 
-// adminRevealCard is POST /api/v1/admin/cards/{cardID}/reveal {reason}
-// (cards:reveal, ADR-0041): the card's full number, whatever its state.
-// POST, because it is audited and rate limited; the answer holds a card
-// number, so it is not idempotent-cached and must not be cached by a
-// client.
+// adminRevealCard is POST /api/v1/admin/cards/{cardID}/reveal, with no
+// body, {} or {reason} (cards:reveal, ADR-0041, amended: the reason is
+// optional): the card's full number, whatever its state. POST, because it
+// is audited and rate limited; the answer holds a card number, so it is
+// not idempotent-cached and must not be cached by a client.
 func (h *handlers) adminRevealCard(w http.ResponseWriter, r *http.Request) error {
 	p, err := principal(r)
 	if err != nil {
@@ -547,7 +574,7 @@ func (h *handlers) adminRevealCard(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	reason, err := decodeReason(r)
+	reason, err := decodeOptionalReason(r)
 	if err != nil {
 		return err
 	}
@@ -725,6 +752,27 @@ func (h *handlers) resellerResetCardByID(w http.ResponseWriter, r *http.Request)
 		return err
 	}
 	return writeData(w, r, http.StatusOK, newCardResetView(res))
+}
+
+// resellerRevealCard is POST /api/v1/reseller/cards/{cardID}/reveal (no
+// body): the number of one unused card of the caller's batches (ADR-0041,
+// amended). Like the administrators' reveal, the answer is not
+// idempotent-cached and must not be cached by a client.
+func (h *handlers) resellerRevealCard(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "cardID", "card ID")
+	if err != nil {
+		return err
+	}
+	rev, err := h.Reseller.RevealCard(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	return writeData(w, r, http.StatusOK, map[string]any{"card": newCardView(rev.Card, false), "number": rev.Number})
 }
 
 // --- e-mail sign-in codes --------------------------------------------------------------------

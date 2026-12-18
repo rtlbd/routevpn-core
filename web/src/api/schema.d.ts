@@ -3215,6 +3215,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reseller/cards/{cardID}/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Show the full number of one of the reseller's unused cards
+         * @description The full 12-digit number of one unused card (`not_active`) of the
+         *     caller's own batches, to sell it again without exporting the batch
+         *     (ADR-0041, amended). Another reseller's card, or any card that is
+         *     not the caller's, is `404`. A card that is not unused (activated,
+         *     expired, pending, suspended or removed) is `409`: an activated
+         *     card's number signs in to the customer's card account, so only
+         *     administrators can show it. `409` too for a card made before numbers
+         *     were sealed (`number_kept` false). No body. Audited
+         *     (`reseller.card_revealed`, never the number) and counted on the
+         *     card. Rate limit: 20 per hour per caller, shared with the
+         *     administrators' reveal (fails closed). The answer is sent with
+         *     `Cache-Control: no-store`, is never idempotent-cached, and must not
+         *     be kept by a client. Requires an active reseller account and
+         *     two-factor authentication.
+         */
+        post: operations["resellerRevealCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/payments": {
         parameters: {
             query?: never;
@@ -3642,10 +3675,11 @@ export interface paths {
          * Show a card's full number
          * @description Permission: `cards:reveal` (superadmin and admin; ADR-0041). The full
          *     12-digit number of one card, whatever its state (active cards
-         *     included), for support. A reason is required. Every reveal is
-         *     audited (`admin.card_revealed`, with the reason, never the number)
-         *     and counted on the card (`revealed_at`, `revealed_by`,
-         *     `reveal_count`). Rate limit: 20 per hour per administrator (fails
+         *     included), for support. A reason is optional (ADR-0041, amended):
+         *     the body may be empty, `{}` or `{"reason": "..."}`. Every reveal is
+         *     audited (`admin.card_revealed`, with the reason when one was given,
+         *     never the number) and counted on the card (`revealed_at`,
+         *     `revealed_by`, `reveal_count`). Rate limit: 20 per hour per administrator (fails
          *     closed). `409` for a card made before numbers were sealed
          *     (`number_kept` false). The answer is sent with
          *     `Cache-Control: no-store`, is never idempotent-cached, and must not
@@ -4523,6 +4557,29 @@ export interface components {
             revealed_by: string | null;
             /** @description How often the number was shown. 0 in a reseller's listing. */
             reveal_count: number;
+            /**
+             * @description Who owns the card: the account it was activated or redeemed on
+             *     (ADR-0041, amended). Null for a card never used. For staff, set
+             *     only with `users:read` (null without it). For a reseller, the
+             *     address is complete and `id` set only when the owner is one of
+             *     the reseller's own customers; otherwise `id` is null and the
+             *     address is partly hidden (`ra•••@gmail.com`).
+             */
+            account: components["schemas"]["CardAccount"] | null;
+        };
+        CardAccount: {
+            /**
+             * Format: uuid
+             * @description The account, when the caller may open it (staff with users:read; a reseller for their own customer).
+             */
+            id: string | null;
+            /**
+             * @description `card`: an account that signs in with the card number (no address); `deleted`: the account was deleted (no address).
+             * @enum {string}
+             */
+            kind: "email" | "card" | "deleted";
+            /** @description Null for `card` and `deleted`. Partly hidden for a reseller when the owner is not their customer. */
+            email: string | null;
         };
         CardExport: {
             batch: components["schemas"]["CardBatch"];
@@ -11831,6 +11888,42 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    resellerRevealCard: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                cardID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The number. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            card: components["schemas"]["Card"];
+                            /** @example 431448376033 */
+                            number: string;
+                        };
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     adminListPayments: {
         parameters: {
             query?: {
@@ -12607,10 +12700,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody: {
+        requestBody?: {
             content: {
                 "application/json": {
-                    reason: string;
+                    /** @description Optional; recorded in the audit entry. */
+                    reason?: string;
                 };
             };
         };
