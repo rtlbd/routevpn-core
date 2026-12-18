@@ -851,7 +851,7 @@ func TestResellerCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := devices.Input{Name: "Phone", Platform: "android", PublicKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())}
+	dev := &devices.Input{Name: "Phone", Platform: "android", PublicKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())}
 	a, err := f.cards.Activate(f.ctx, bought.Numbers[0], dev)
 	if err != nil {
 		t.Fatal(err)

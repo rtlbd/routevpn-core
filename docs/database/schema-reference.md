@@ -2219,7 +2219,9 @@ append-only.
 
 `devices_revoked_reason_valid` and `user_sessions_revoked_reason_valid`
 also allow `card_signin`: a card account signed in on another device with
-its card, which revokes its previous device and sessions.
+its card, which revoked its previous device and sessions. Since the
+amendment of 2026-12-18 to ADR-0031 a card sign-in keeps them, so nothing
+writes this reason any more; it stays for older rows.
 
 **Down** rewrites `card_signin` to `card_reset`, restores the previous
 CHECKs and drops the table (live codes are lost; users ask for new ones).

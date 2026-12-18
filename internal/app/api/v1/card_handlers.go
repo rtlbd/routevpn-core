@@ -219,8 +219,10 @@ func decodeReason(r *http.Request) (string, error) {
 
 type cardActivationView struct {
 	Tokens tokenView `json:"tokens"`
-	// Device and Subscription are null when a card account whose term
-	// has ended signs in again: it renews before it registers a device.
+	// Device is null when no device was sent (a sign-in with the number
+	// alone), when the term has ended (Subscription is null too: the
+	// account renews before it registers a device), or when the plan's
+	// device limit is reached.
 	Device       *deviceView       `json:"device"`
 	Subscription *subscriptionView `json:"subscription"`
 	// Rebound is true when the card signed in an existing card account.
@@ -230,11 +232,15 @@ type cardActivationView struct {
 // activateCard is POST /api/v1/cards/activate: no account is needed. The
 // app sends the card number and its device (with the public key it
 // generated, or none to have the Core generate the key pair, ADR-0034);
-// the answer signs the device in.
+// the dashboard sends the number alone and adds devices afterwards. The
+// answer signs the caller in; with X-Token-Transport: cookie the refresh
+// token goes in the HttpOnly cookie (ADR-0029).
 func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
-		Code   string `json:"code"`
-		Device struct {
+		Code string `json:"code"`
+		// Device is optional: without it the card signs in only, and the
+		// customer adds devices like any account (the dashboard).
+		Device *struct {
 			Name       string `json:"name"`
 			Platform   string `json:"platform"`
 			AppVersion string `json:"app_version"`
@@ -246,16 +252,20 @@ func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
 	}
 	var fc fieldCheck
 	fc.required("code", req.Code, maxCardInput)
-	fc.required("device.name", req.Device.Name, 256)
-	fc.required("device.platform", req.Device.Platform, 16)
-	// No public key: the Core generates the key pair (ADR-0034).
-	fc.optional("device.public_key", req.Device.PublicKey, 64)
-	fc.optional("device.app_version", req.Device.AppVersion, 64)
+	var dev *devices.Input
+	if req.Device != nil {
+		fc.required("device.name", req.Device.Name, 256)
+		fc.required("device.platform", req.Device.Platform, 16)
+		// No public key: the Core generates the key pair (ADR-0034).
+		fc.optional("device.public_key", req.Device.PublicKey, 64)
+		fc.optional("device.app_version", req.Device.AppVersion, 64)
+		dev = &devices.Input{Name: req.Device.Name, Platform: devices.Platform(req.Device.Platform),
+			AppVersion: req.Device.AppVersion, PublicKey: req.Device.PublicKey}
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	a, err := h.Cards.Activate(r.Context(), req.Code, devices.Input{Name: req.Device.Name,
-		Platform: devices.Platform(req.Device.Platform), AppVersion: req.Device.AppVersion, PublicKey: req.Device.PublicKey})
+	a, err := h.Cards.Activate(r.Context(), req.Code, dev)
 	if err != nil {
 		return err
 	}
@@ -264,6 +274,11 @@ func (h *handlers) activateCard(w http.ResponseWriter, r *http.Request) error {
 		status = http.StatusOK
 	}
 	v := cardActivationView{Tokens: newTokenView(a.Tokens, h.Now()), Rebound: a.Rebound}
+	// The dashboard keeps the refresh token in an HttpOnly cookie, as at
+	// password sign-in (ADR-0029).
+	if wantsCookieTransport(r) {
+		h.setRefreshCookie(w, &v.Tokens)
+	}
 	if a.Device != nil {
 		dv := newDeviceView(a.Device)
 		v.Device = &dv

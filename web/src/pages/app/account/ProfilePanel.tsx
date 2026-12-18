@@ -25,22 +25,24 @@ export function ProfilePanel() {
     <Panel title={t("account.profile")}>
       <DefList
         items={[
-          [
-            t("auth.email"),
-            <span className="flex flex-wrap items-center gap-2">
-              {profile.email}
-              {profile.email_verified ? (
-                <Badge tone="ok">{t("account.verified")}</Badge>
-              ) : (
-                <>
-                  <Badge tone="warn">{t("account.unverified")}</Badge>
-                  <Button size="sm" variant="ghost" busy={resend.isPending} onClick={() => resend.mutate()}>
-                    {t("account.resend")}
-                  </Button>
-                </>
-              )}
-            </span>,
-          ],
+          profile.kind === "card"
+            ? [t("account.card"), <span className="num">•••• {profile.card_last4}</span>]
+            : [
+                t("auth.email"),
+                <span className="flex flex-wrap items-center gap-2">
+                  {profile.email}
+                  {profile.email_verified ? (
+                    <Badge tone="ok">{t("account.verified")}</Badge>
+                  ) : (
+                    <>
+                      <Badge tone="warn">{t("account.unverified")}</Badge>
+                      <Button size="sm" variant="ghost" busy={resend.isPending} onClick={() => resend.mutate()}>
+                        {t("account.resend")}
+                      </Button>
+                    </>
+                  )}
+                </span>,
+              ],
           [t("account.memberSince"), dateTime(profile.created_at)],
         ]}
       />

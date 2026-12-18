@@ -90,8 +90,8 @@ browser (a superadmin's batch is approved at once), and
 and approves the admin's next batch through the API (an admin's batch
 needs a second administrator). The test turns 2FA on for both, creates a
 hidden plan of its own, runs the card manager end to end (including
-showing one card's number and suspending one card) and opens the sessions
-page. It skips when either account is not
+showing one card's number and suspending one card), signs a customer in
+with a card number alone and opens the sessions page. It skips when either account is not
 set. Use new accounts for each run, and never the one `make e2e` uses: the
 Go tests skip when their superadmin already has 2FA. CI makes them.
 

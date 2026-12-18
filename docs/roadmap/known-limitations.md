@@ -143,15 +143,17 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **`auth/identify` reveals registered e-mail addresses** to anyone, within
   its limits (5 a minute per address, 10 per client address; threat model
   A18).
-- **Refresh tokens are not bound to a device.** A card account's sessions
-  end when it signs in elsewhere, but an e-mail account's refresh token
-  works from any device until it is revoked.
+- **Refresh tokens are not bound to a device.** A refresh token works from
+  any device until it is revoked. A card account signed in with its number
+  keeps its earlier sessions too (ADR-0031, amendment of 2026-12-18); only
+  a card reset by the seller or support ends them all.
 - **The mobile app is not in this repository** (`routevpn-android`). Its
   endpoints are covered by integration tests
   (`internal/app/api/mobile_integration_test.go`) and the card flow by an
   e2e test through Nginx (`tests/e2e/cards_test.go`); the app has not been
-  tested against them. The web dashboard does not offer card activation,
-  code sign-in or the e-mail codes to customers (it uses the links).
+  tested against them. The web dashboard signs in with a card number
+  (amendment of 2026-12-18), but does not offer code sign-in or the e-mail
+  codes to customers (it uses the links).
 - **`GET /api/v1/app/config` knows only Android.** Its build numbers are
   settings (`APP_ANDROID_*`); its links and texts (`links`, `about`) are
   stored in the database and changed by administrators

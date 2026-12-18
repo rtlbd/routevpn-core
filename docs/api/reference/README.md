@@ -156,7 +156,7 @@ item.
 
 | Method | Path | Summary | Access |
 |---|---|---|---|
-| `POST` | `/api/v1/cards/activate` | [Activate a scratch card on this device](cards.md#activate-a-scratch-card-on-this-device) | public |
+| `POST` | `/api/v1/cards/activate` | [Sign in with a scratch card](cards.md#sign-in-with-a-scratch-card) | public |
 | `POST` | `/api/v1/cards/redeem` | [Redeem a card on the signed-in account (renewal)](cards.md#redeem-a-card-on-the-signed-in-account-renewal) | signed in |
 
 ### [Notifications](notifications.md)

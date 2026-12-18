@@ -108,9 +108,10 @@ var (
 	// address (fail closed). Guessing shows in rejected_total.
 	ruleActivateIP = ratelimit.Rule{Name: "cards.activate.ip", Limit: 10, Window: time.Hour}
 	ruleResetActor = ratelimit.Rule{Name: "cards.reset.user", Limit: 60, Window: time.Hour}
-	// ruleSignInCard limits sign-ins with a used card on another device,
-	// per card.
-	ruleSignInCard = ratelimit.Rule{Name: "cards.signin.card", Limit: 5, Window: 24 * time.Hour}
+	// ruleSignInCard limits sign-ins with a used card, per card: a card
+	// number signs its account in like a password (amendment of
+	// 2026-12-18).
+	ruleSignInCard = ratelimit.Rule{Name: "cards.signin.card", Limit: 20, Window: time.Hour}
 	// ruleDeleteUser limits attempts to delete a card account with a card
 	// number, per account.
 	ruleDeleteUser = ratelimit.Rule{Name: "cards.delete.user", Limit: 5, Window: time.Hour}

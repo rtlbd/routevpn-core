@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, idem, unwrap, type Schemas } from "@/api/client";
+import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
 import { bytes, money, regionName } from "@/lib/format";
 import { Button, ErrorNote, Field, Input, PageHeader, Panel, useToast } from "@/ui";
 import { useCurrent } from "./Overview";
@@ -103,7 +104,7 @@ function Redeem() {
   const toast = useToast();
   const [code, setCode] = useState("");
   const m = useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/cards/redeem", { params: { header: idem() }, body: { code: code.trim() } })),
+    mutationFn: () => unwrap(api.POST("/api/v1/cards/redeem", { params: { header: idem() }, body: { code: cardDigits(code) } })),
     onSuccess: (r) => {
       setCode("");
       toast(r.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
@@ -124,21 +125,19 @@ function Redeem() {
           {(p) => (
             <Input
               {...p}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 12))}
-              className="font-mono tracking-wider"
+              value={formatCard(code)}
+              onChange={(e) => setCode(cardDigits(e.target.value))}
+              className="num font-mono tracking-[0.12em]"
               inputMode="numeric"
-              pattern="[0-9]{12}"
-              placeholder="431448376033"
+              placeholder="0000 0000 0000"
               autoComplete="off"
               spellCheck={false}
-              maxLength={12}
               required
             />
           )}
         </Field>
         <ErrorNote error={m.error} />
-        <Button type="submit" variant="primary" busy={m.isPending}>
+        <Button type="submit" variant="primary" busy={m.isPending} disabled={cardDigits(code).length !== CARD_DIGITS}>
           {t("plans.redeem")}
         </Button>
       </form>

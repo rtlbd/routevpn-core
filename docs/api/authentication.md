@@ -24,7 +24,8 @@ carry tokens have `Cache-Control: no-store`.
 ## Web clients: refresh token in a cookie
 
 Browsers send `X-Token-Transport: cookie` to `login`, `mfa/verify`,
-`refresh` and `logout`
+`refresh` and `logout`, and to `cards/activate` when a customer signs in
+with a card number
 ([ADR-0029](../architecture/architecture-decisions/0029-web-dashboard-and-cookie-token-transport.md)).
 The refresh token is then set as an `HttpOnly`, `Secure`, `SameSite=Strict`
 cookie (`__Secure-routevpn_refresh`, path `/api/v1/auth`; `routevpn_refresh`

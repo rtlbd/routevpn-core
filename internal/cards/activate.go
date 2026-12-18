@@ -21,12 +21,11 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
-// Revocation reasons written by a card reset (migration 00029) and by a
-// sign-in with the card on another device (migration 00036).
-const (
-	reasonCardReset  = "card_reset"
-	reasonCardSignIn = "card_signin"
-)
+// reasonCardReset is the revocation reason written by a card reset
+// (migration 00029). card_signin (migration 00036) was written by a card
+// sign-in on another device until the amendment of 2026-12-18; it stays in
+// the schema for the devices it marked.
+const reasonCardReset = "card_reset"
 
 // SignInMethod is recorded as the method of a card sign-in.
 const SignInMethod = "card"
@@ -46,35 +45,44 @@ type Activation struct {
 	Device       *devices.Device
 	Subscription *subscriptions.Subscription
 	// Rebound is true when the card signed in an account that existed
-	// already (after a reset, or by replacing the account's device).
+	// already (after a reset, or a sign-in with one of its cards).
 	Rebound bool
-	// Device and Subscription are nil when an existing card account whose
-	// term has ended signs in: no device is registered, and the account
-	// renews with a new card (POST /api/v1/cards/redeem) before it
-	// registers one.
-	// Replaced is the number of devices of the account that were revoked
-	// because the card signed in on this one.
-	Replaced int
+	// Device is nil when no device was asked for (a sign-in with the card
+	// number alone, as the dashboard does), when the account's term has
+	// ended (Subscription is nil too: the account renews with a new card,
+	// POST /api/v1/cards/redeem, before it registers one), or when the
+	// plan's device limit is reached (the customer removes a device first).
+	// SignedInAgain is true for a sign-in with a card the account used
+	// before (neither a first activation nor a rebind after a reset).
+	SignedInAgain bool
 }
 
-// Activate activates a card on the calling device (ADR-0031). No account
-// is needed:
+// Activate signs in with a card (ADR-0031). No account is needed. dev is
+// the device to register in the same request, or nil to sign in only (the
+// dashboard, amendment of 2026-12-18):
 //
 //   - an unused card creates a card account, starts one term of the
-//     card's plan from now, registers the device and signs it in;
-//   - a card that was reset is bound to the new device: the device is
-//     registered on the card's account and signed in;
+//     card's plan from now, registers the device if one was given and
+//     signs in;
+//   - a card that was reset is bound again: the device, if given, is
+//     registered on the card's account, which is signed in;
 //   - any other card redeemed by an active card account signs that
-//     account in on the new device (amendment of 2026-12-12): the
-//     account's devices are revoked and its sessions end, so the account
-//     keeps one device. This is limited per card (ruleSignInCard);
+//     account in, like a password: its devices and sessions are kept, and
+//     the device, if given, is registered when the plan's device limit
+//     allows (amendment of 2026-12-18). This is limited per card
+//     (ruleSignInCard);
 //   - a card redeemed by an e-mail account gives ErrCardInUse.
+//
+// A card account has as many devices as its plan allows, like an e-mail
+// account. Whoever holds a card's number can sign its account in; a reset
+// (by an administrator or the card's reseller) revokes the account's
+// devices and sessions.
 //
 // Every other number, a suspended card's included (ADR-0041), gives
 // ErrInvalidCard. Activation is rate limited per
 // client address and by the fleet-wide budget of failed attempts
 // (ruleFailedAnonymous), and fails closed.
-func (s *Service) Activate(ctx context.Context, input string, dev devices.Input) (*Activation, error) {
+func (s *Service) Activate(ctx context.Context, input string, dev *devices.Input) (*Activation, error) {
 	// The fleet-wide budget first: while it is used up, an attempt is
 	// refused without using the caller's per-address allowance.
 	if err := s.checkFailureBudget(ctx, ruleFailedAnonymous, endpointActivate); err != nil {
@@ -86,8 +94,10 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	}
 	// The device is checked before the card, so a bad request cannot tell
 	// whether a number is valid.
-	if err := dev.Validate(); err != nil {
-		return nil, err
+	if dev != nil {
+		if err := dev.Validate(); err != nil {
+			return nil, err
+		}
 	}
 	number, ok := ParseNumber(input)
 	if !ok {
@@ -146,9 +156,8 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	if out.Device != nil {
 		s.devices.Counted("registered", 1)
 	}
-	s.devices.Counted("revoked", out.Replaced)
 	switch {
-	case out.Replaced > 0:
+	case out.SignedInAgain:
 		s.events.WithLabelValues("signed_in_again").Inc()
 	case out.Rebound:
 		s.events.WithLabelValues("rebound").Inc()
@@ -159,7 +168,7 @@ func (s *Service) Activate(ctx context.Context, input string, dev devices.Input)
 	return out, nil
 }
 
-func (s *Service) activateNew(ctx context.Context, tx pgx.Tx, cardID, planID uuid.UUID, dev devices.Input) (*Activation, error) {
+func (s *Service) activateNew(ctx context.Context, tx pgx.Tx, cardID, planID uuid.UUID, dev *devices.Input) (*Activation, error) {
 	u, err := users.CreateCard(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -180,16 +189,18 @@ func (s *Service) activateNew(ctx context.Context, tx pgx.Tx, cardID, planID uui
 	if err := markRedeemed(ctx, tx, cardID, u.ID, f.Subscription.ID); err != nil {
 		return nil, err
 	}
-	d, err := s.devices.RegisterTx(ctx, tx, u.ID, dev)
-	if err != nil {
-		return nil, err
+	var d *devices.Device
+	if dev != nil {
+		if d, err = s.devices.RegisterTx(ctx, tx, u.ID, *dev); err != nil {
+			return nil, err
+		}
 	}
 	pair, err := s.sessions.StartSessionTx(ctx, tx, u.ID, SignInMethod)
 	if err != nil {
 		return nil, err
 	}
 	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.activated").Target("card", cardID.String()).
-		With("subscription_id", f.Subscription.ID.String()).With("device_id", d.ID.String())); err != nil {
+		With("subscription_id", f.Subscription.ID.String()).With("device_id", deviceIDOf(d))); err != nil {
 		return nil, err
 	}
 	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: f.Subscription}, nil
@@ -207,7 +218,7 @@ func markRedeemed(ctx context.Context, tx pgx.Tx, cardID, userID, subscriptionID
 	return nil
 }
 
-func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUID, dev devices.Input) (*Activation, error) {
+func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUID, dev *devices.Input) (*Activation, error) {
 	u, err := users.GetByIDForUpdate(ctx, tx, userID)
 	if err != nil {
 		return nil, err
@@ -234,12 +245,13 @@ func (s *Service) rebind(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUI
 	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true}, nil
 }
 
-// signInAgain signs a card account in on a new device with one of its
-// cards: the account's devices are revoked (their peers are removed from
-// the nodes) and its sessions end first. A card redeemed by an e-mail
-// account gives ErrCardInUse, as before; one of a deleted or suspended card
-// account gives ErrInvalidCard.
-func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUID, dev devices.Input) (*Activation, error) {
+// signInAgain signs a card account in with one of its cards, like a
+// password (amendment of 2026-12-18): the account's devices and sessions
+// are kept, and dev, if given, is registered when the term is current and
+// the plan's device limit allows. A card redeemed by an e-mail account
+// gives ErrCardInUse; one of a deleted or suspended card account gives
+// ErrInvalidCard.
+func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uuid.UUID, dev *devices.Input) (*Activation, error) {
 	u, err := users.GetByIDForUpdate(ctx, tx, userID)
 	if err != nil {
 		return nil, err
@@ -250,20 +262,9 @@ func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uui
 	if u.Status != users.StatusActive {
 		return nil, ErrInvalidCard // a deleted or suspended card account
 	}
-	// Whoever holds the number can take the account over; the limit keeps
-	// two holders from moving it back and forth.
 	if err := ratelimit.Enforce(ctx, s.limiter, ruleSignInCard, cardID.String()); err != nil {
 		return nil, err
 	}
-	n, err := s.devices.RevokeAllTx(ctx, tx, u.ID, reasonCardSignIn, &u.ID)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := s.sessions.RevokeSessionsTx(ctx, tx, u.ID, reasonCardSignIn); err != nil {
-		return nil, err
-	}
-	// A lapsed term signs in without a device: the customer renews with a
-	// new card, then registers this device.
 	d, sub, err := s.deviceIfCurrent(ctx, tx, u.ID, dev)
 	if err != nil {
 		return nil, err
@@ -273,21 +274,26 @@ func (s *Service) signInAgain(ctx context.Context, tx pgx.Tx, cardID, userID uui
 		return nil, err
 	}
 	if err := audit.Record(ctx, tx, audit.User(u.ID, "cards.signed_in_again").Target("card", cardID.String()).
-		With("device_id", deviceIDOf(d)).With("devices_revoked", n)); err != nil {
+		With("device_id", deviceIDOf(d))); err != nil {
 		return nil, err
 	}
-	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true, Replaced: n}, nil
+	return &Activation{CardID: cardID, UserID: u.ID, Tokens: pair, Device: d, Subscription: sub, Rebound: true, SignedInAgain: true}, nil
 }
 
-// deviceIfCurrent registers dev on a card account whose term is current and
-// returns it with the subscription; with no current term it registers
-// nothing and returns nil for both (amendment of 2026-12-12).
-func (s *Service) deviceIfCurrent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, dev devices.Input) (*devices.Device, *subscriptions.Subscription, error) {
+// deviceIfCurrent returns the subscription of a card account whose term is
+// current, with dev registered on it when dev is given and the plan's
+// device limit allows (otherwise a nil device: the customer removes a
+// device, then adds this one). With no current term it registers nothing
+// and returns nil for both (amendment of 2026-12-12).
+func (s *Service) deviceIfCurrent(ctx context.Context, tx pgx.Tx, userID uuid.UUID, dev *devices.Input) (*devices.Device, *subscriptions.Subscription, error) {
 	sub, err := subscriptions.ActiveForUpdate(ctx, tx, userID)
-	if err != nil || sub == nil {
-		return nil, nil, err
+	if err != nil || sub == nil || dev == nil {
+		return nil, sub, err
 	}
-	d, err := s.devices.RegisterTx(ctx, tx, userID, dev)
+	d, err := s.devices.RegisterTx(ctx, tx, userID, *dev)
+	if errors.Is(err, devices.ErrLimitReached) {
+		return nil, sub, nil
+	}
 	if err != nil {
 		return nil, nil, err
 	}

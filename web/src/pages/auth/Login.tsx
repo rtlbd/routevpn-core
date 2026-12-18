@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { Button, ErrorNote, Field, Input } from "@/ui";
+import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
 import { AuthLayout } from "./AuthLayout";
 
 export function safeNext(next: unknown): string {
@@ -15,7 +16,9 @@ export default function Login() {
   const { t } = useTranslation();
   const { signedIn } = useAuth();
   const navigate = useNavigate();
-  const search = useSearch({ strict: false }) as { next?: string };
+  const search = useSearch({ strict: false }) as { next?: string; with?: string };
+  const [method, setMethod] = useState<"email" | "card">(search.with === "card" ? "card" : "email");
+  const [card, setCard] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [mfa, setMfa] = useState<{ token: string } | null>(null);
@@ -33,6 +36,12 @@ export default function Login() {
       if (data.mfa_required && data.mfa) setMfa({ token: data.mfa.token });
       else if (data.tokens) await done(data.tokens);
     },
+  });
+  // A scratch card signs in with its number alone (ADR-0031): the first time
+  // it creates the card account and starts the card's term.
+  const cardLogin = useMutation({
+    mutationFn: () => unwrap(api.POST("/api/v1/cards/activate", { headers: { "X-Token-Transport": "cookie" }, body: { code: cardDigits(card) } })),
+    onSuccess: async ({ data }) => done(data.tokens),
   });
   const verify = useMutation({
     mutationFn: () => unwrap(api.POST("/api/v1/auth/mfa/verify", { body: { mfa_token: mfa!.token, code: code.trim() } })),
@@ -102,29 +111,75 @@ export default function Login() {
         </>
       }
     >
-      <form
-        className="flex flex-col gap-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          login.mutate();
-        }}
-      >
-        <Field label={t("auth.email")}>
-          {(p) => <Input {...p} type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />}
-        </Field>
-        <Field label={t("auth.password")}>
-          {(p) => (
-            <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
-          )}
-        </Field>
-        <ErrorNote error={login.error} />
-        <Button type="submit" variant="primary" busy={login.isPending}>
-          {t("auth.signIn")}
-        </Button>
-        <Link to="/forgot-password" className="text-sm text-muted underline-offset-2 hover:text-ink hover:underline">
-          {t("auth.forgot")}
-        </Link>
-      </form>
+      <div className="mb-5 grid grid-cols-2 gap-1 rounded-[var(--radius-md)] border border-line bg-surface-2 p-1" role="tablist">
+        {(["email", "card"] as const).map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="tab"
+            aria-selected={method === k}
+            onClick={() => setMethod(k)}
+            className={`h-10 rounded-[var(--radius)] text-sm font-medium ${method === k ? "border border-line bg-surface text-ink" : "text-muted hover:text-ink"}`}
+          >
+            {t(k === "email" ? "auth.withEmail" : "auth.withCard")}
+          </button>
+        ))}
+      </div>
+      {method === "card" ? (
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            cardLogin.mutate();
+          }}
+        >
+          <Field label={t("auth.cardNumber")} hint={t("auth.cardHint")}>
+            {(p) => (
+              <Input
+                {...p}
+                value={formatCard(card)}
+                onChange={(e) => setCard(e.target.value)}
+                inputMode="numeric"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="0000 0000 0000"
+                className="num h-12 font-mono text-[18px] tracking-[0.14em]"
+                required
+                autoFocus
+              />
+            )}
+          </Field>
+          <ErrorNote error={cardLogin.error} />
+          <Button type="submit" variant="primary" busy={cardLogin.isPending} disabled={cardDigits(card).length !== CARD_DIGITS}>
+            {t("auth.signIn")}
+          </Button>
+          <p className="text-sm text-muted">{t("auth.cardFirstUse")}</p>
+        </form>
+      ) : (
+        <form
+          className="flex flex-col gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            login.mutate();
+          }}
+        >
+          <Field label={t("auth.email")}>
+            {(p) => <Input {...p} type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />}
+          </Field>
+          <Field label={t("auth.password")}>
+            {(p) => (
+              <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            )}
+          </Field>
+          <ErrorNote error={login.error} />
+          <Button type="submit" variant="primary" busy={login.isPending}>
+            {t("auth.signIn")}
+          </Button>
+          <Link to="/forgot-password" className="text-sm text-muted underline-offset-2 hover:text-ink hover:underline">
+            {t("auth.forgot")}
+          </Link>
+        </form>
+      )}
     </AuthLayout>
   );
 }

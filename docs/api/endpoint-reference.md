@@ -128,7 +128,7 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
 | `POST /auth/identify` | 10 per minute, and 5 per minute | client IP, and e-mail address |
 | `POST /auth/verify-email/code`, `POST /auth/reset-password/code` | 20 per minute, and 10 requests per hour whatever their outcome (shared; a right code resets the count) | client IP, and e-mail address |
 | `POST /auth/resend-code` (`verify_email`) | 10 per hour, and 3 per 10 minutes | client IP, and e-mail address; `reset_password` uses the `forgot-password` limits |
-| `POST /cards/activate` (sign in again with a used card) | 5 per day | card |
+| `POST /cards/activate` (sign in again with a used card) | 20 per hour | card |
 | `POST /profile/2fa/setup`, `/enable`, `/disable`, `/recovery-codes` | 10 per 15 minutes, **shared** by the four | account |
 
 Paths in this table omit the `/api/v1` prefix; every request uses the

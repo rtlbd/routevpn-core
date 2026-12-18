@@ -17,7 +17,8 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  * a second administrator (migration 00032), which the approver is. Then
  * the creator downloads the unused cards again, finds a card by the serial
  * printed on it, shows its number, suspends it, and suspends and removes
- * the batch. Both accounts are left with 2FA on, and the creator as an
+ * the batch. A customer signs in to the dashboard with one of the cards,
+ * by its number alone (amendment of 2026-12-18 to ADR-0031). Both accounts are left with 2FA on, and the creator as an
  * admin: use new ones for each run, and not the account the Go e2e tests
  * sign in with.
  *
@@ -84,7 +85,7 @@ async function signIn(page: Page, secret: Buffer) {
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
 }
 
-test("staff generate, approve, export, export again, reveal, suspend and remove scratch cards", async ({ page, request }, info) => {
+test("staff generate, approve, export, export again, reveal, suspend and remove scratch cards", async ({ browser, page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_ADMIN_EMAIL / ROUTEVPN_E2E_ADMIN_PASSWORD are not set");
   test.skip(!APPROVER_EMAIL || !APPROVER_PASSWORD, "ROUTEVPN_E2E_APPROVER_EMAIL / ROUTEVPN_E2E_APPROVER_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the accounts");
@@ -196,6 +197,34 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   const stolen = await request.post("/api/v1/cards/activate", { data: { code: numbers[6], device: { name: "e2e phone", platform: "android" } } });
   expect(stolen.status(), await stolen.text()).toBe(422);
   await dialog.getByRole("button", { name: "Close" }).last().click();
+
+  // A customer signs in with a card's number alone and lands on the
+  // ordinary dashboard, with the plan's device limit (2).
+  const { baseURL, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch } = info.project.use;
+  const customer = await browser.newContext({ baseURL, viewport, userAgent, deviceScaleFactor, isMobile, hasTouch });
+  const shop = await customer.newPage();
+  shop.on("pageerror", (e) => problems.push(String(e)));
+  await shop.goto("/card");
+  await expect(shop.getByRole("tab", { name: "Card number" })).toHaveAttribute("aria-selected", "true");
+  await shop.getByLabel("Card number").fill(numbers[0]!);
+  await expect(shop.getByLabel("Card number")).toHaveValue(numbers[0]!.replace(/(\d{4})(?=\d)/g, "$1 "));
+  await shop.getByRole("button", { name: "Sign in" }).click();
+  await shop.waitForURL((u) => u.pathname.startsWith("/app"));
+  await expect(shop.getByText("0 / 2")).toBeVisible();
+  await shop.goto("/app/account");
+  await expect(shop.getByText(`•••• ${numbers[0]!.slice(-4)}`).first()).toBeVisible();
+  await expect(shop.getByText("Change password")).toHaveCount(0);
+  await shop.screenshot({ path: info.outputPath("card-account.png"), fullPage: true });
+  // Signed out and in again with the same number: the same account.
+  await shop.getByRole("button", { name: "Account menu" }).filter({ visible: true }).first().click();
+  await shop.getByRole("menuitem", { name: "Sign out" }).click();
+  await shop.waitForURL((u) => u.pathname === "/" || u.pathname.startsWith("/login"));
+  await shop.goto("/login?with=card");
+  await shop.getByLabel("Card number").fill(numbers[0]!);
+  await shop.getByRole("button", { name: "Sign in" }).click();
+  await shop.waitForURL((u) => u.pathname.startsWith("/app"));
+  await expect(shop.getByText("0 / 2")).toBeVisible();
+  await customer.close();
 
   // Suspend, then remove, each confirmed with a reason.
   await row.getByRole("button", { name: "Suspend" }).click();

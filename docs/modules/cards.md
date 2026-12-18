@@ -6,7 +6,8 @@
   [ADR-0041](../architecture/architecture-decisions/0041-administrators-control-each-card.md)).
   Scratch cards replaced the legacy 26-character vouchers (migration 00030).
 - **Purpose:** Prepaid 12-digit card numbers that give one term of a plan,
-  activated from the app without an account and bound to one device; and
+  activated from the app or the dashboard without an account and signing
+  in like a password, with the plan's device limit; and
   the card manager for staff and resellers.
 
 ## Numbers
@@ -206,8 +207,9 @@ ADR-0041, migration 00042. `POST /api/v1/admin/cards/{cardID}/suspend
   /api/v1/devices`), keeping the account. Before the amendment of
   2026-12-12 this was `403 subscription_required`.
 - **Card accounts** (`users.kind = 'card'`) have no address (a placeholder
-  in `.invalid`), no password and **one device at most**, whatever the
-  plan's device limit. They receive no e-mail.
+  in `.invalid`) and no password; the card number signs them in. Their
+  plan sets the device limit, as for an e-mail account (amendment of
+  2026-12-18). They receive no e-mail.
 - **Renewal:** `POST /api/v1/cards/redeem {code}` (signed in; rate limits
   10 per hour per account, 30 per address; accepts `Idempotency-Key`) adds
   a new subscription or one more term of the current one to the same plan.
@@ -258,15 +260,24 @@ higher threshold.
 
 ADR-0031, amendment of 2026-12-12.
 
-- **Signing in again.** A customer who reinstalls the app or changes phone
-  activates the same card (or any card the account renewed with). The
-  account's devices are revoked (`card_signin`; their peers are removed
-  from the nodes), its sessions end (`card_signin`), the new device is
-  registered and signed in, and `rebind_allowed_at` is cleared. Audited
-  `cards.signed_in_again` (devices revoked, new device); metric event
-  `signed_in_again`. Limited to 5 a day per card (`cards.signin.card`,
-  fails closed). A lapsed account is signed in without a device (see the
-  table above); its previous device is still revoked.
+- **Signing in again.** A customer who reinstalls the app, changes phone
+  or opens the dashboard activates the same card (or any card the account
+  renewed with). Since the amendment of 2026-12-18 this is a sign-in like
+  a password: the account's devices and sessions are kept, the sent
+  device (optional) is registered if the term is current and the plan's
+  limit has room, and otherwise the answer has `device: null`. Audited
+  `cards.signed_in_again` (with the new device, if any); metric event
+  `signed_in_again`. Limited to 20 an hour per card (`cards.signin.card`,
+  fails closed). Before that amendment the account's devices and sessions
+  were revoked with reason `card_signin`, which the schema still allows
+  for those rows.
+- **On the web.** The sign-in page has an "E-mail | Card number" switch
+  (`/card` opens it on the card tab). The dashboard sends no device and
+  `X-Token-Transport: cookie`, so the refresh token is the HttpOnly cookie
+  (ADR-0029); the customer then adds devices and gets QR codes and
+  configuration files as on an e-mail account. The account page shows the
+  card's last four digits instead of an address, and hides the password
+  and two-factor panels; deletion asks for the card number.
 - **Profile.** `GET /api/v1/profile` gives `kind: card` and `card_last4`,
   the last four digits of the card that created the account.
 - **Deletion.** `POST /api/v1/profile/delete {card_code}`: the number of
@@ -363,8 +374,8 @@ response:
   counting; failing closed; an uncounted failure still answering
   `invalid_card`.
 - `internal/cards/activate_test.go` (integration, real auth and devices
-  services): numbers and order, activation and its term, one device per
-  card account, every rejected number, suspension, no expiry, the address
+  services): numbers and order, activation and its term, sign-in with and
+  without a device up to the plan's device limit, every rejected number, suspension, no expiry, the address
   limit, **the fleet-wide budget** (`TestFailedAttemptsHaveAFleetWideBudget`,
   `TestRedemptionHasASignedInBudget`), reset and rebind, renewal,
   statistics, **8 parallel activations of
