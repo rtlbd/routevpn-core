@@ -100,18 +100,27 @@ func TestScratchCardsAndEmailCodes(t *testing.T) {
 	must(t, call(t, "POST", "/api/v1/admin/card-batches/"+batch["id"].(string)+"/suspend", adminToken, map[string]string{"reason": "e2e"}), 200, "")
 	must(t, call(t, "GET", "/api/v1/subscriptions/current", access, nil), 200, "")
 
-	// An administrator shows one card's full number, with a reason, even
-	// while it is in use (ADR-0041); the response is never cached.
+	// An administrator shows one card's full number in one click, even
+	// while it is in use (ADR-0041, amended: the reason is optional); the
+	// response is never cached. Unknown fields are still refused.
 	listed := must(t, call(t, "GET", "/api/v1/admin/cards?batch_id="+batch["id"].(string)+"&q="+card[8:], adminToken, nil), 200, "")
 	rows, _ := listed.body["data"].([]any)
 	if len(rows) != 1 {
 		t.Fatalf("cards ending in %s: %v", card[8:], listed.raw)
 	}
 	cardID := rows[0].(map[string]any)["id"].(string)
-	must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reveal", adminToken, map[string]string{}), 422, "validation_failed")
-	shown := must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reveal", adminToken, map[string]string{"reason": "e2e customer lost the card"}), 200, "")
-	if shown.data()["number"] != card || shown.header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("reveal %v %v", shown.data()["number"] == card, shown.header.Get("Cache-Control"))
+	must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reveal", adminToken, map[string]string{"why": "e2e"}), 422, "validation_failed")
+	for _, body := range []map[string]string{{}, {"reason": "e2e customer lost the card"}} {
+		shown := must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/reveal", adminToken, body), 200, "")
+		if shown.data()["number"] != card || shown.header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("reveal %v: %v %v", body, shown.data()["number"] == card, shown.header.Get("Cache-Control"))
+		}
+		// The card is activated on a card account: staff see its owner,
+		// without an address.
+		owner, _ := shown.data()["card"].(map[string]any)["account"].(map[string]any)
+		if owner["kind"] != "card" || owner["email"] != nil || owner["id"] == nil {
+			t.Fatalf("reveal %v: owner %v", body, owner)
+		}
 	}
 	// Suspending the card stops it signing in; reactivating lifts that.
 	must(t, call(t, "POST", "/api/v1/admin/cards/"+cardID+"/suspend", adminToken, map[string]string{"reason": "e2e stolen"}), 200, "")
