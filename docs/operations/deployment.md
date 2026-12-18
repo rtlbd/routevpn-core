@@ -48,6 +48,63 @@
     tool for the next release.
   - Protect `v*` tags with a repository ruleset.
 
+## Preparing a release
+
+Two workflows prepare the tag that runs `release.yml`
+([ADR-0024, amendment of 2026-12-17](../architecture/architecture-decisions/0024-release-supply-chain.md#amendment-2026-12-17-prepared-releases)):
+
+1. **Actions → prepare-release → Run workflow** on `main`. Choose `patch`,
+   `minor` or `major` (above the newest `vX.Y.Z` tag), or type an exact
+   `X.Y.Z`. With `dry_run` the run summary shows only the version and the
+   notes. Otherwise the workflow opens the pull request `release/vX.Y.Z`:
+   - the version in `web/package.json` and `web/package-lock.json`;
+   - the release notes at the top of [CHANGELOG.md](../../CHANGELOG.md),
+     also in the pull request's description.
+
+   Running it again for the same version rebuilds that branch from the
+   current `main` and updates the pull request.
+2. **Review and merge** the pull request once its checks pass. Edit the
+   notes in `CHANGELOG.md` in the pull request if they need it.
+3. **release-draft** runs on the merge. It makes the draft release
+   `vX.Y.Z` on the merge commit, with the version's `CHANGELOG.md` section
+   as merged, plus any pull request merged into `main` after the release
+   pull request was prepared (under "Also in this release").
+4. **Releases → the draft → Publish.** Publishing creates the tag on the
+   merge commit, and the tag runs `release.yml` as before: images, scan,
+   push and, with `DEPLOY_ENABLED`, the deploy.
+
+The notes come from `scripts/release.sh notes`, which uses only `git` and
+can be run locally (`scripts/release.sh notes v1.2.3`). They list:
+
+- every pull request merged into `main` since the previous tag, grouped by
+  its title (`feat:`, `fix:`, `docs:`, `chore(deps):` ...) or branch
+  (`feat/`, `fix/`, `security/`, `dependabot/` ...);
+- what to check before upgrading: new migrations (and a warning if a shipped
+  one changed), API operations added or removed (from the OpenAPI
+  document), changes to `api/proto`, the minimum Agent version
+  (`NODEGW_MIN_AGENT_VERSION`), settings added to or removed from
+  `.env.example`;
+- details: new or changed ADRs, images in the compose files, the Go
+  toolchain and Dockerfile arguments, direct Go modules and dashboard
+  packages that changed.
+
+`make test-release` tests the script on a made-up repository.
+
+**Repository settings the workflows need.** A pull request opened with a
+workflow's own `GITHUB_TOKEN` starts no other workflow, so its checks would
+not run. prepare-release therefore pushes and opens the pull request with
+the first of these that is set:
+
+| Setting | What |
+|---|---|
+| Variable `RELEASE_APP_CLIENT_ID` and secret `RELEASE_APP_PRIVATE_KEY` | A GitHub App installed on this repository with Contents and Pull requests: read and write. Its tokens last one hour and cover this repository only. |
+| Secret `RELEASE_PR_TOKEN` | A fine-grained personal access token for this repository only, with Contents and Pull requests: read and write. It acts as its owner, and must be renewed when it expires. |
+| Neither | `GITHUB_TOKEN`, with a warning in the run; close and reopen the pull request to start its checks. Needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". |
+
+release-draft uses only `GITHUB_TOKEN` (`contents: write`, for the draft).
+The tag still comes from a person, when they publish the draft; a draft is
+never published by a workflow.
+
 ## CI vs. deployment
 
 The workflows in `.github/workflows/` (one file per check) run checks, and

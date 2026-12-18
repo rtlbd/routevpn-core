@@ -53,8 +53,12 @@ number when there is one.
 | `ci/` | workflows, build, release | `ci/npm-audit` |
 | `chore/` | dependencies, tooling, cleanup | `chore/bump-pgx` |
 
-Automation keeps its own prefixes: `dependabot/…` and `claude/…`.
-Release tags are `vMAJOR.MINOR.PATCH` on `main` (`release.yml`).
+Automation keeps its own prefixes: `dependabot/…`, `claude/…` and
+`release/vX.Y.Z` (the prepare-release workflow's release pull request).
+Release tags are `vMAJOR.MINOR.PATCH` on `main` (`release.yml`): prepare
+them with the prepare-release workflow, merge its pull request, then
+publish the draft release
+([deployment.md](docs/operations/deployment.md#preparing-a-release)).
 
 ## Commit message conventions
 

@@ -204,6 +204,10 @@ test-cloudflare-ips: ## scripts/cloudflare-ips.sh on lists shaped like Cloudflar
 test-edge: test-cloudflare-ips ## The production edge serves only Cloudflare: real Nginx with the production site configuration in Docker (EDGE_IMAGE, default routevpn-web:dev)
 	EDGE_IMAGE="$(EDGE_IMAGE)" tests/edge/cloudflare-edge-test.sh
 
+.PHONY: test-release
+test-release: ## scripts/release.sh (next version, release notes, release files) on a made-up repository (no Docker)
+	tests/release/release-test.sh
+
 .PHONY: test-make-up
 test-make-up: ## make up's ghcr.io login and Agent release from AGENT_RELEASE_IMAGE, with a stand-in docker (no Docker)
 	tests/deploy/make-up-test.sh

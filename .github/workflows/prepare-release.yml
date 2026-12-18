@@ -1,0 +1,165 @@
+# Prepare a release, by hand: Actions → prepare-release → Run workflow, on
+# main. It works out the next version (scripts/release.sh next: patch, minor
+# or major above the newest vX.Y.Z tag, or an exact X.Y.Z), writes the
+# release notes from the pull requests merged since that tag and what an
+# operator needs before upgrading (scripts/release.sh notes), and opens the
+# pull request release/vX.Y.Z: the version in web/package.json and
+# web/package-lock.json, the notes at the top of CHANGELOG.md. Run it again
+# for the same version to rebuild that branch from the current main.
+# With dry_run it only shows the version and the notes in the run summary.
+#
+# Merging the pull request makes a draft release from the merge commit
+# (release-draft.yml). Publishing the draft creates the tag, and the tag
+# runs release.yml (build, scan, push, deploy) as before.
+# docs/operations/deployment.md#preparing-a-release.
+#
+# Token. A pull request that the workflow's own GITHUB_TOKEN opens starts no
+# other workflow, so its checks would not run. The branch is pushed and the
+# pull request opened with, in this order:
+#   - a GitHub App's token: repository variable RELEASE_APP_CLIENT_ID and
+#     secret RELEASE_APP_PRIVATE_KEY (the App installed on this repository
+#     with Contents and Pull requests: read and write);
+#   - a fine-grained personal access token in the secret RELEASE_PR_TOKEN
+#     (this repository only; Contents and Pull requests: read and write);
+#   - otherwise GITHUB_TOKEN, with a warning: then close and reopen the pull
+#     request to start its checks.
+# Opening pull requests from Actions needs Settings → Actions → General →
+# "Allow GitHub Actions to create and approve pull requests" in the last
+# case; the first two act as the App or the token's owner.
+#
+# Runners: `runs-on` reads the repository variable RUNS_ON (JSON array) and
+# defaults to ["ubuntu-latest"] (GitHub-hosted). The job needs git and the
+# gh CLI (both on GitHub-hosted runners).
+
+name: prepare-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Or an exact version X.Y.Z (overrides bump)
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: Only show the version and the notes; push and open nothing
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Version, notes and the release pull request
+    runs-on: ${{ fromJSON(vars.RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Run prepare-release on main, not on $GITHUB_REF."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Every tag and the whole history: the notes reach back to the
+          # previous release.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Next version and release notes
+        id: notes
+        env:
+          BUMP: ${{ inputs.bump }}
+          EXACT: ${{ inputs.version }}
+        run: |
+          version=$(scripts/release.sh next "${EXACT:-$BUMP}")
+          scripts/release.sh notes "$version" >"$RUNNER_TEMP/notes.md"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          {
+            echo "# $version"
+            echo
+            echo "Release notes as they will open in the pull request and CHANGELOG.md:"
+            echo
+            tail -n +3 "$RUNNER_TEMP/notes.md"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: GitHub App token
+        id: app
+        if: ${{ !inputs.dry_run && vars.RELEASE_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Release branch and pull request
+        if: ${{ !inputs.dry_run }}
+        env:
+          VERSION: ${{ steps.notes.outputs.version }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PAT: ${{ secrets.RELEASE_PR_TOKEN }}
+          WORKFLOW_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$APP_TOKEN" ]; then
+            token=$APP_TOKEN who="the GitHub App"
+          elif [ -n "$PAT" ]; then
+            token=$PAT who="RELEASE_PR_TOKEN"
+          else
+            token=$WORKFLOW_TOKEN who="GITHUB_TOKEN"
+            echo "::warning::Neither RELEASE_APP_CLIENT_ID nor RELEASE_PR_TOKEN is set: the pull request is opened with GITHUB_TOKEN, so its checks do not start. Close and reopen it to start them."
+          fi
+          branch=release/$VERSION
+
+          scripts/release.sh prepare "$VERSION" "$RUNNER_TEMP/notes.md"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add web/package.json web/package-lock.json CHANGELOG.md
+          git commit -q -m "release: $VERSION" \
+            -m "The version in web/package.json and web/package-lock.json, and the release notes in CHANGELOG.md. Made by the prepare-release workflow."
+
+          # The token goes in a header for these two commands only, never in
+          # the remote URL or the repository's configuration.
+          auth=$(printf 'x-access-token:%s' "$token" | base64 -w0)
+          echo "::add-mask::$auth"
+          gitauth() { git -c http.extraheader="AUTHORIZATION: basic $auth" "$@"; }
+          # Replace the branch only if it is what this run saw (or absent).
+          old=$(gitauth ls-remote origin "refs/heads/$branch" | cut -f1)
+          gitauth push -q --force-with-lease="refs/heads/$branch:$old" origin "HEAD:refs/heads/$branch"
+
+          body=$RUNNER_TEMP/body.md
+          {
+            echo "Release **$VERSION**, prepared by the prepare-release workflow (pushed with $who)."
+            echo
+            echo "- Merging this pull request makes the draft release $VERSION from the merge commit (release-draft.yml)."
+            echo "- The notes below are also at the top of \`CHANGELOG.md\`; edit them there, in this pull request, and the draft takes the edited text."
+            echo "- Publishing the draft creates the tag $VERSION, which runs release.yml (images, scan, push, deploy)."
+            echo
+            echo "---"
+            echo
+            tail -n +3 "$RUNNER_TEMP/notes.md"
+          } >"$body"
+          export GH_TOKEN=$token
+          number=$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$branch" --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/pulls/$number" -F "body=@$body" >/dev/null
+            what=updated
+          else
+            number=$(gh api "repos/$GITHUB_REPOSITORY/pulls" -f "title=release: $VERSION" \
+              -f "head=$branch" -f base=main -F "body=@$body" --jq .number)
+            what=opened
+          fi
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/pull/$number"
+          echo "Pull request $what: $url"
+          printf '\nPull request %s: %s\n' "$what" "$url" >>"$GITHUB_STEP_SUMMARY"

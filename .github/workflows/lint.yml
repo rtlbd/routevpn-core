@@ -54,3 +54,5 @@ jobs:
         run: make actionlint
       - name: certs/ holds no private key (only certificates and the key placeholder)
         run: make certs-check
+      - name: Release notes and release files (scripts/release.sh)
+        run: make test-release
