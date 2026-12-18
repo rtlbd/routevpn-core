@@ -51,7 +51,7 @@ async function signIn(page: Page, secret: Buffer) {
   await page.goto("/login");
   await page.getByLabel("Email").fill(EMAIL);
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   // The enrolment used this step's code; the next step's is still accepted.
   await page.getByLabel("Code").fill(totp(secret, Date.now() + 30000));
   await page.getByRole("button", { name: "Verify" }).click();

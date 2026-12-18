@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
 import { PageHeader } from "@/ui";
 import { DangerPanel } from "./account/DangerPanel";
+import { Passkeys } from "./account/Passkeys";
 import { PasswordPanel } from "./account/PasswordPanel";
 import { ProfilePanel } from "./account/ProfilePanel";
 import { Sessions } from "./account/Sessions";
@@ -18,6 +19,8 @@ export default function Account() {
       <div className="grid gap-5 lg:grid-cols-2">
         <ProfilePanel />
         {!card && <TwoFactor />}
+        {/* Every account kind, card accounts too (ADR-0043). */}
+        <Passkeys className={card ? undefined : "lg:col-span-2"} />
         {!card && <PasswordPanel />}
         <DangerPanel />
         <div className="lg:col-span-2">

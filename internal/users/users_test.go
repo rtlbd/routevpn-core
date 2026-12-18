@@ -228,6 +228,10 @@ func (f *fakeRevoker) PurgeCredentials(_ context.Context, _ database.DBTX, id uu
 	return nil
 }
 
+func (f *fakeRevoker) PurgePasskeys(context.Context, database.DBTX, uuid.UUID) (int64, error) {
+	return 0, nil
+}
+
 func setup(t *testing.T) (*pgxpool.Pool, *users.Service, *fakeRevoker) {
 	pool, _ := dbtest.NewMigratedPool(t)
 	rev := &fakeRevoker{}

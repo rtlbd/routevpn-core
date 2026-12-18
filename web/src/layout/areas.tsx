@@ -19,6 +19,15 @@ export function AppArea() {
   return <Shell area="app" nav={nav} />;
 }
 
+/**
+ * Two-factor authentication as the API's RequireMFA sees it: an
+ * authenticator app on the account, or a session started with a passkey
+ * (ADR-0043).
+ */
+function hasSecondFactor(p: { mfa_enabled: boolean; passkey_session: boolean } | undefined): boolean {
+  return !!p && (p.mfa_enabled || p.passkey_session);
+}
+
 /** Areas that need two-factor authentication show how to enable it first. */
 function NeedsMfa() {
   const { t } = useTranslation();
@@ -32,7 +41,7 @@ function NeedsMfa() {
           </Link>
         }
       >
-        {t("gate.mfaBody")}
+        {t("gate.mfaBody")} {t("gate.mfaPasskey")}
       </Empty>
     </div>
   );
@@ -58,7 +67,7 @@ export function ResellerArea() {
   const { t } = useTranslation();
   const { isReseller, profile } = useAuth();
   if (!isReseller) return <NoAccess />;
-  if (!profile?.mfa_enabled) return <NeedsMfa />;
+  if (!hasSecondFactor(profile)) return <NeedsMfa />;
   const nav: NavItem[] = [
     { to: "/reseller", label: t("nav.wallet"), icon: Wallet, tab: true, exact: true },
     { to: "/reseller/customers", label: t("nav.customers"), icon: Users, tab: true },
@@ -71,7 +80,7 @@ export function AdminArea() {
   const { t } = useTranslation();
   const { isStaff, can, profile } = useAuth();
   if (!isStaff) return <NoAccess />;
-  if (!profile?.mfa_enabled) return <NeedsMfa />;
+  if (!hasSecondFactor(profile)) return <NeedsMfa />;
   const all: (NavItem & { perm?: string })[] = [
     { to: "/admin", label: t("nav.overview"), icon: LayoutGrid, exact: true },
     { to: "/admin/users", label: t("nav.users"), icon: Users, perm: "users:read" },

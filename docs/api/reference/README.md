@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (193)
+## All endpoints (200)
 
 ### [Operations](operations.md)
 
@@ -62,6 +62,8 @@ item.
 | `POST` | `/api/v1/auth/register` | [Register an account](auth.md#register-an-account) | public |
 | `POST` | `/api/v1/auth/login` | [Sign in with e-mail and password](auth.md#sign-in-with-e-mail-and-password) | public |
 | `POST` | `/api/v1/auth/mfa/verify` | [Complete sign-in with a second factor](auth.md#complete-sign-in-with-a-second-factor) | public |
+| `POST` | `/api/v1/auth/passkey/options` | [Start a sign-in with a passkey](auth.md#start-a-sign-in-with-a-passkey) | public |
+| `POST` | `/api/v1/auth/passkey/verify` | [Complete a sign-in with a passkey](auth.md#complete-a-sign-in-with-a-passkey) | public |
 | `POST` | `/api/v1/auth/refresh` | [Rotate the refresh token](auth.md#rotate-the-refresh-token) | public |
 | `POST` | `/api/v1/auth/logout` | [Sign out the current session](auth.md#sign-out-the-current-session) | signed in |
 | `POST` | `/api/v1/auth/verify-email` | [Confirm an e-mail address](auth.md#confirm-an-e-mail-address) | public |
@@ -91,6 +93,11 @@ item.
 | `POST` | `/api/v1/profile/2fa/enable` | [Confirm two-factor enrolment](profile.md#confirm-two-factor-enrolment) | signed in |
 | `POST` | `/api/v1/profile/2fa/disable` | [Turn two-factor authentication off](profile.md#turn-two-factor-authentication-off) | signed in |
 | `POST` | `/api/v1/profile/2fa/recovery-codes` | [Replace the recovery codes](profile.md#replace-the-recovery-codes) | signed in |
+| `GET` | `/api/v1/profile/passkeys` | [List the caller's passkeys](profile.md#list-the-callers-passkeys) | signed in |
+| `POST` | `/api/v1/profile/passkeys` | [Add a passkey](profile.md#add-a-passkey) | signed in |
+| `POST` | `/api/v1/profile/passkeys/options` | [Start adding a passkey](profile.md#start-adding-a-passkey) | signed in |
+| `PATCH` | `/api/v1/profile/passkeys/{passkeyID}` | [Rename a passkey](profile.md#rename-a-passkey) | signed in |
+| `POST` | `/api/v1/profile/passkeys/{passkeyID}/remove` | [Remove a passkey](profile.md#remove-a-passkey) | signed in |
 
 ### [Mobile app](app.md)
 

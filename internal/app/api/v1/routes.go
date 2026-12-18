@@ -50,6 +50,9 @@ type Deps struct {
 	Cards    *cards.Service
 	Reseller *reseller.Service
 	Usage    *usage.Service
+	// Passkeys serves sign-in with a passkey and the caller's passkeys
+	// (ADR-0043).
+	Passkeys *auth.Passkeys
 	// Pool serves the notification inbox.
 	Pool database.DBTX
 	// Idempotency stores Idempotency-Key records for the POST endpoints
@@ -242,6 +245,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 // route pattern.
 var idempotentRoutes = map[string]bool{
 	"POST /api/v1/devices":                                     true,
+	"POST /api/v1/profile/passkeys":                            true,
 	"POST /api/v1/devices/{deviceID}/keys":                     true,
 	"POST /api/v1/admin/plans":                                 true,
 	"POST /api/v1/admin/subscriptions":                         true,
@@ -314,6 +318,8 @@ func Mount(r chi.Router, d Deps) {
 			r.Post("/verify-email/code", h.wrap(h.verifyEmailCode))
 			r.Post("/reset-password/code", h.wrap(h.resetPasswordCode))
 			r.Post("/resend-code", h.wrap(h.resendCode))
+			r.Post("/passkey/options", h.wrap(h.passkeyLoginOptions))
+			r.Post("/passkey/verify", h.wrap(h.passkeyLoginVerify))
 			r.With(requireAuth).Post("/logout", h.wrap(h.logout))
 			r.With(requireAuth).Post("/resend-verification", h.wrap(h.resendVerification))
 		})
@@ -332,6 +338,11 @@ func Mount(r chi.Router, d Deps) {
 			r.Post("/profile/2fa/enable", h.wrap(h.mfaEnable))
 			r.Post("/profile/2fa/disable", h.wrap(h.mfaDisable))
 			r.Post("/profile/2fa/recovery-codes", h.wrap(h.mfaRegenerate))
+			r.Get("/profile/passkeys", h.wrap(h.listPasskeys))
+			r.Method(http.MethodPost, "/profile/passkeys", idem(http.MethodPost, "/api/v1/profile/passkeys", h.wrap(h.addPasskey)))
+			r.Post("/profile/passkeys/options", h.wrap(h.passkeyRegistrationOptions))
+			r.Patch("/profile/passkeys/{passkeyID}", h.wrap(h.renamePasskey))
+			r.Post("/profile/passkeys/{passkeyID}/remove", h.wrap(h.removePasskey))
 
 			r.Get("/subscriptions", h.wrap(h.listSubscriptions))
 			r.Get("/subscriptions/current", h.wrap(h.currentSubscription))

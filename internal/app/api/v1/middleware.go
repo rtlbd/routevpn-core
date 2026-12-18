@@ -54,9 +54,12 @@ func RequireAuth(a Authenticator, log *slog.Logger) func(http.Handler) http.Hand
 	}
 }
 
-// RequireMFA admits only principals with two-factor authentication enabled
-// (staff endpoints). Every session of such an account passed the second
-// factor at login or is the session that enrolled it.
+// RequireMFA admits only principals with a two-factor session (staff and
+// reseller endpoints): an account with two-factor authentication enabled
+// (every session of it passed the second factor at login or is the session
+// that enrolled it), or a session started with a passkey, whose user
+// verification is the second factor (ADR-0043). A password session of an
+// account without an authenticator app is refused.
 func RequireMFA(log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +68,7 @@ func RequireMFA(log *slog.Logger) func(http.Handler) http.Handler {
 				httpx.WriteError(w, r, log, errUnauthenticated())
 				return
 			}
-			if !p.MFAEnabled {
+			if !p.StrongSession() {
 				httpx.WriteError(w, r, log, httpx.NewError(http.StatusForbidden, httpx.CodeMFAEnrollmentRequired,
 					"enable two-factor authentication to use administrative endpoints"))
 				return

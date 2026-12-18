@@ -623,7 +623,13 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   network and refresh-token reuse
   ([auth.md](../modules/auth.md#security-notices)). A browser update
   changes the user agent, so it can trigger a new sign-in e-mail.
-- No WebAuthn/passkeys; TOTP only.
+- Passkeys (ADR-0043) work on the web dashboard only; the Android app
+  does not offer them yet (it needs Credential Manager and a Digital Asset
+  Links file on `APP_HOST`). They are bound to `APP_HOST`: renaming the
+  dashboard's host invalidates every passkey. The backup restore step-up
+  still asks for an authenticator code, so a staff member with passkeys but
+  no TOTP cannot restore. Administrators cannot list or remove another
+  account's passkeys (a password or card reset removes them all).
 - Losing `AUTH_TOTP_ENCRYPTION_KEY` disables every enrolled authenticator.
   Rotating it (`admin rotate-totp-key`,
   [key-rotation.md](../operations/key-rotation.md)) is offline: every API

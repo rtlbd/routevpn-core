@@ -45,7 +45,7 @@ test("a customer registers, confirms the email, signs in and stays signed in", a
   await page.goto("/login");
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await page.waitForURL("**/app");
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 

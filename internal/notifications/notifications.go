@@ -56,6 +56,10 @@ const (
 	// or ended (ADR-0042). Sent to every superadmin and to the requester.
 	// outcome is requested, succeeded or failed; method is logical or pitr.
 	DatabaseRestore Template = "database_restore"
+	// PasskeyAdded and PasskeyRemoved: a passkey was added to or removed
+	// from an e-mail account (ADR-0043). name is the name its owner gave it.
+	PasskeyAdded   Template = "passkey_added"
+	PasskeyRemoved Template = "passkey_removed"
 )
 
 // params lists the parameters each template accepts (all required).
@@ -72,6 +76,8 @@ var params = map[Template][]string{
 	RefreshTokenReused:      {"occurred_at"},
 	VPNConfigurationChanged: {"occurred_at"},
 	DatabaseRestore:         {"occurred_at", "outcome", "method", "requested_by", "operation_id"},
+	PasskeyAdded:            {"occurred_at", "name"},
+	PasskeyRemoved:          {"occurred_at", "name"},
 }
 
 // KindSend delivers one notification.

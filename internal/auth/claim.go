@@ -20,8 +20,8 @@ import (
 // anyone may ask for a code to be sent to it. So whoever confirms an address
 // with a code becomes the account's owner, and what was set up before stops
 // working: the password becomes the one sent with the code, or none; every
-// session ends; a second factor, its challenges and the verification link
-// are removed.
+// session ends; a second factor, its challenges, the passkeys and the
+// verification link are removed.
 //
 // A confirmed account is never claimed: its owner is known. The link of the
 // verification e-mail does not claim either (Service.VerifyEmail): it signs
@@ -148,6 +148,13 @@ func (s *Service) claim(ctx context.Context, tx pgx.Tx, locked *users.User, next
 		if err := securityNotice(ctx, tx, uid, notifications.PasswordChanged); err != nil {
 			return err
 		}
+	}
+	// Passkeys too (ADR-0043): whoever set the account up may have added
+	// one. Registration needs a verified address, so a claimable account
+	// should have none; any found are removed all the same (audited, near
+	// the end for the reason below).
+	if _, err := s.removePasskeys(ctx, tx, uid, audit.User(uid, "auth.passkeys_removed"), "email_claimed"); err != nil {
+		return err
 	}
 	// Last, because audit.Record holds the audit chain lock until tx ends.
 	// The keys are pw_set, had_pw and pw_replaced on purpose: audit.Record

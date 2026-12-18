@@ -317,6 +317,9 @@ type DeviceBinder interface {
 type Sessions interface {
 	StartSessionTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, method string) (*auth.TokenPair, error)
 	RevokeSessionsTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, reason string) (int64, error)
+	// RemovePasskeysTx deletes the account's passkeys and audits it
+	// (ADR-0043).
+	RemovePasskeysTx(ctx context.Context, tx pgx.Tx, userID, actorID uuid.UUID, reason string) (int64, error)
 }
 
 // AccountDeleter deletes an account inside a transaction (implemented by

@@ -2637,3 +2637,73 @@ The previous release reads none of this and runs against it unchanged.
 **Down** deletes the `database_restore` notifications, restores the old
 template constraint, removes the permissions, the column and the four
 tables (destinations, settings and the operation history are lost).
+
+## 00044_passkeys
+
+File: `migrations/00044_passkeys.sql`. Decision:
+[ADR-0043](../architecture/architecture-decisions/0043-passkeys.md).
+
+Passkeys (WebAuthn): every kind of account, e-mail or card, can sign in with
+a discoverable, user-verifying credential, without an e-mail address,
+password or authenticator code. Only public keys are stored.
+
+### `user_passkeys`
+
+At most 10 per account (enforced by the service, `409 conflict`).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `user_id` | uuid | no | | FK `users` (`user_passkeys_user_fk`, `ON DELETE CASCADE`) |
+| `credential_id` | bytea | no | | The authenticator's credential ID, 16–1023 bytes; unique across all accounts (`user_passkeys_credential_id_uq`). The user handle is `users.id` |
+| `public_key` | bytea | no | | The credential public key as a COSE_Key (CBOR), 32–2048 bytes |
+| `sign_count` | bigint | no | `0` | The last signature counter, 0…2³²−1. A sign-in whose counter does not move past a non-zero stored value is refused and audited (`auth.passkey_clone_suspected`) |
+| `aaguid` | bytea | yes | | The authenticator model, 16 bytes (zeros with attestation `none`) |
+| `transports` | text[] | no | `'{}'` | At most 8 of `usb`, `nfc`, `ble`, `smart-card`, `hybrid`, `internal`, `cable` |
+| `backup_eligible` | boolean | no | `false` | Flag BE at registration |
+| `backup_state` | boolean | no | `false` | Flag BS at the last use; only when `backup_eligible`. The API shows it as `synced` |
+| `attestation_format` | text | yes | | `[a-z0-9-]{1,32}`, normally `none` (attestation is not requested) |
+| `name` | text | no | | 1–64 characters without control characters, chosen by the owner |
+| `created_at` | timestamptz | no | `now()` | |
+| `last_used_at` | timestamptz | yes | | The last sign-in with the passkey; not before `created_at` |
+
+Index `user_passkeys_user_idx` (`user_id, created_at`: the owner's list).
+Constraints: `user_passkeys_credential_id_length`, `_public_key_length`,
+`_sign_count_range`, `_aaguid_length`, `_transports_valid`,
+`_backup_consistency`, `_attestation_format_valid`, `_name_length`,
+`_last_used_after_creation`.
+
+Passkeys are hard-deleted: by their owner, and all of an account's (audited
+`auth.passkeys_removed` with the reason) on a password reset, a claim of
+the address by code, a card reset and the deletion of the account (an
+anonymised account keeps its row in `users`, so the cascade alone would not
+remove them).
+
+### `user_sessions` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `passkey_id` | uuid | yes | | The passkey the session was started with: the session counts as two-factor authentication for the staff and reseller endpoints. FK `user_sessions_passkey_fk` → `user_passkeys` `ON DELETE SET NULL`: removing the passkey keeps the session but it stops counting |
+
+The foreign key is added `NOT VALID` and validated at once (every row is
+NULL; the table holds roughly the live sessions). Index
+`user_sessions_passkey_idx` (partial, `passkey_id IS NOT NULL`) serves the
+`SET NULL` when a passkey is deleted.
+
+### `notifications` (changed)
+
+`notifications_template_valid` gains `passkey_added` and `passkey_removed`
+(added `NOT VALID`): an e-mail account is told when a passkey is added or
+removed. Card accounts have no mailbox.
+
+### Grants
+
+`routevpn_app` gets `SELECT`, `INSERT`, `UPDATE` and `DELETE` on
+`user_passkeys` through the default privileges (00020); nothing else
+changes.
+
+The previous release reads none of this and runs against it unchanged (its
+sessions have `passkey_id` NULL). **Down** deletes the notices of the two
+templates, restores the old template constraint and removes the column, its
+index and foreign key, and the table: every passkey is lost and passkey
+sessions become ordinary sessions.

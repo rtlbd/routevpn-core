@@ -78,7 +78,7 @@ async function signIn(page: Page, secret: Buffer) {
   await page.goto("/login");
   await page.getByLabel("Email").fill(EMAIL);
   await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
   // The enrolment used this step's code; the next step's is still accepted.
   await page.getByLabel("Code").fill(totp(secret, Date.now() + 30000));
   await page.getByRole("button", { name: "Verify" }).click();
@@ -208,7 +208,7 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await expect(shop.getByRole("tab", { name: "Card number" })).toHaveAttribute("aria-selected", "true");
   await shop.getByLabel("Card number").fill(numbers[0]!);
   await expect(shop.getByLabel("Card number")).toHaveValue(numbers[0]!.replace(/(\d{4})(?=\d)/g, "$1 "));
-  await shop.getByRole("button", { name: "Sign in" }).click();
+  await shop.getByRole("button", { name: "Sign in", exact: true }).click();
   await shop.waitForURL((u) => u.pathname.startsWith("/app"));
   await expect(shop.getByText("0 / 2")).toBeVisible();
   await shop.goto("/app/account");
@@ -221,7 +221,7 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await shop.waitForURL((u) => u.pathname === "/" || u.pathname.startsWith("/login"));
   await shop.goto("/login?with=card");
   await shop.getByLabel("Card number").fill(numbers[0]!);
-  await shop.getByRole("button", { name: "Sign in" }).click();
+  await shop.getByRole("button", { name: "Sign in", exact: true }).click();
   await shop.waitForURL((u) => u.pathname.startsWith("/app"));
   await expect(shop.getByText("0 / 2")).toBeVisible();
   await customer.close();

@@ -451,7 +451,8 @@ type Reset struct {
 // ResetByNumber resets a used card given its number; ResetByID given its
 // ID. Either lets the card be activated once more on a new device
 // (ADR-0031): the card account's devices are revoked (their peers are
-// removed from the nodes), its sessions end, and the next activation of the
+// removed from the nodes), its sessions end, its passkeys are deleted
+// (ADR-0043), and the next activation of the
 // same number binds the new device to the same account and subscription.
 //
 // resellerID scopes the reset to the cards of one reseller's batches
@@ -531,6 +532,11 @@ func (s *Service) reset(ctx context.Context, actorID, resellerID uuid.UUID, wher
 		if _, err := s.sessions.RevokeSessionsTx(ctx, tx, u.ID, reasonCardReset); err != nil {
 			return err
 		}
+		// Whoever knew the card number may have added a passkey of their
+		// own (ADR-0043); the holder of the new device adds theirs again.
+		if _, err := s.sessions.RemovePasskeysTx(ctx, tx, u.ID, actorID, reasonCardReset); err != nil {
+			return err
+		}
 		var count int
 		if err := tx.QueryRow(ctx, `UPDATE cards SET rebind_allowed_at = now(), reset_count = reset_count + 1
 			WHERE id = $1 RETURNING reset_count`, id).Scan(&count); err != nil {
@@ -566,6 +572,24 @@ func (s *Service) AdminResetByID(ctx context.Context, actor *authctx.Principal, 
 		return nil, ErrForbidden
 	}
 	return s.ResetByID(ctx, actor.UserID, uuid.Nil, cardID, reason)
+}
+
+// AccountCardMatches reports whether input is the number of a card the
+// card account userID redeemed, as DeleteOwnAccount checks it. It confirms
+// the owner of a card account before a passkey is added or removed
+// (ADR-0043); the caller limits the attempts.
+func (s *Service) AccountCardMatches(ctx context.Context, userID uuid.UUID, input string) (bool, error) {
+	number, ok := ParseNumber(input)
+	if !ok {
+		return false, nil
+	}
+	var found bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cards c JOIN users u ON u.id = c.redeemed_by
+		WHERE c.code_hash = $1 AND c.redeemed_by = $2 AND u.kind = 'card')`, numberHash(s.key, number), userID).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("cards: account card: %w", err)
+	}
+	return found, nil
 }
 
 // ErrNotCardAccount is returned when an account that is not a card account

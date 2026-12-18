@@ -1,11 +1,13 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { KeyRound } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, unwrap } from "@/api/client";
+import { ApiError, api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { Button, ErrorNote, Field, Input } from "@/ui";
 import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
+import { PasskeyError, getPasskey, passkeysSupported } from "@/lib/webauthn";
 import { AuthLayout } from "./AuthLayout";
 
 export function safeNext(next: unknown): string {
@@ -42,6 +44,27 @@ export default function Login() {
   const cardLogin = useMutation({
     mutationFn: () => unwrap(api.POST("/api/v1/cards/activate", { headers: { "X-Token-Transport": "cookie" }, body: { code: cardDigits(card) } })),
     onSuccess: async ({ data }) => done(data.tokens),
+  });
+  // A passkey (ADR-0043) needs no e-mail address: the authenticator offers
+  // the ones it holds for this site, card accounts' too. User verification
+  // makes it two-factor, so there is no code step after it.
+  const [passkeys] = useState(passkeysSupported);
+  const passkey = useMutation({
+    mutationFn: async () => {
+      const { data: ceremony } = await unwrap(api.POST("/api/v1/auth/passkey/options", { body: {} }));
+      const credential = await getPasskey(ceremony.public_key);
+      return unwrap(
+        api.POST("/api/v1/auth/passkey/verify", {
+          headers: { "X-Token-Transport": "cookie" },
+          body: { ceremony_id: ceremony.ceremony_id, credential },
+        }),
+      );
+    },
+    onMutate: () => {
+      login.reset();
+      cardLogin.reset();
+    },
+    onSuccess: async ({ data }) => done(data),
   });
   const verify = useMutation({
     mutationFn: () => unwrap(api.POST("/api/v1/auth/mfa/verify", { body: { mfa_token: mfa!.token, code: code.trim() } })),
@@ -130,6 +153,7 @@ export default function Login() {
           className="flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
+            passkey.reset();
             cardLogin.mutate();
           }}
         >
@@ -160,6 +184,7 @@ export default function Login() {
           className="flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
+            passkey.reset();
             login.mutate();
           }}
         >
@@ -180,6 +205,39 @@ export default function Login() {
           </Link>
         </form>
       )}
+      {passkeys && (
+        <div className="mt-5">
+          <div className="flex items-center gap-3 text-[13px] text-muted">
+            <span className="h-px flex-1 bg-line" aria-hidden />
+            {t("auth.or")}
+            <span className="h-px flex-1 bg-line" aria-hidden />
+          </div>
+          <Button className="mt-4 w-full" busy={passkey.isPending} onClick={() => passkey.mutate()}>
+            {!passkey.isPending && <KeyRound size={16} aria-hidden />}
+            {t("auth.withPasskey")}
+          </Button>
+          <p className="mt-2 text-[13px] text-muted">{t("auth.passkeyHint")}</p>
+          <PasskeyNote error={passkey.error} />
+        </div>
+      )}
     </AuthLayout>
   );
+}
+
+/**
+ * Why a passkey sign-in failed. A closed or timed-out prompt is the user's
+ * choice and shows nothing; every refusal by the API is the same 401, which
+ * here means the passkey, not an e-mail address or password.
+ */
+function PasskeyNote({ error }: { error: unknown }) {
+  const { t } = useTranslation();
+  if (!error || (error instanceof PasskeyError && error.kind === "cancelled")) return null;
+  if (error instanceof PasskeyError || (error instanceof ApiError && error.code === "invalid_credentials")) {
+    return (
+      <div role="alert" className="mt-3 rounded-[var(--radius)] border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger">
+        {error instanceof PasskeyError ? t("auth.passkeyFailed") : t("auth.passkeyRejected")}
+      </div>
+    );
+  }
+  return <ErrorNote error={error} className="mt-3" />;
 }
