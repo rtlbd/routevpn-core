@@ -13,6 +13,11 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  * restore dialog. Nothing is carried out: without the backup runner on the
  * host (CI has none) the page says so and offers no backup; with one, the
  * same steps hold. tests/backups/runner_test.go runs the runner itself.
+ *
+ * The same account then opens the System page (ADR-0044; superadmins have
+ * system:read): its heading and the Core version row, on desktop and phone.
+ * A fresh stack may not have a server sample yet, so nothing below depends on
+ * the host's figures.
  */
 const EMAIL = process.env.ROUTEVPN_E2E_BACKUPS_EMAIL ?? "";
 const PASSWORD = process.env.ROUTEVPN_E2E_BACKUPS_PASSWORD ?? "";
@@ -58,7 +63,7 @@ async function signIn(page: Page, secret: Buffer) {
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
 }
 
-test("staff add an off-host destination, save the schedule and open the restore dialog", async ({ page, request }, info) => {
+test("staff add an off-host destination, save the schedule, open the restore dialog and the System page", async ({ page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_BACKUPS_EMAIL / ROUTEVPN_E2E_BACKUPS_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account; the phone layout is looked at below");
   const problems: string[] = [];
@@ -128,6 +133,25 @@ test("staff add an off-host destination, save the schedule and open the restore 
   // Tables give way to cards on a phone.
   await expect(page.getByText(name).filter({ visible: true }).first()).toBeVisible();
   await page.screenshot({ path: info.outputPath("backups-phone.png"), fullPage: true });
+
+  // The System page, from the sidebar on desktop.
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await page.goto("/admin");
+  await page.getByRole("navigation", { name: "Main menu" }).getByRole("link", { name: "System", exact: true }).click();
+  await page.waitForURL((u) => u.pathname === "/admin/system");
+  await expect(page.getByRole("heading", { level: 1, name: "System" })).toBeVisible();
+  const coreRow = (p: Page) => p.locator("dt", { hasText: /^Core$/ }).filter({ visible: true }).first();
+  await expect(coreRow(page)).toBeVisible();
+  await expect(coreRow(page).locator("xpath=following-sibling::dd[1]")).not.toBeEmpty();
+  await expect(page.getByText(/^(Everything is running|Needs attention)$/).first()).toBeVisible();
+  await page.screenshot({ path: info.outputPath("system-desktop.png"), fullPage: true });
+
+  // And on a phone.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "System" })).toBeVisible();
+  await expect(coreRow(page)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("system-phone.png"), fullPage: true });
 
   expect(problems).toEqual([]);
 });

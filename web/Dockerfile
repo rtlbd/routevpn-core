@@ -13,6 +13,10 @@ WORKDIR /web
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 COPY . .
+# The release tag goes into the bundle (account menu, update banner) and
+# dist/version.json; declared after the copy so the npm layer stays cached.
+ARG VERSION=dev
+ENV ROUTEVPN_VERSION=$VERSION
 RUN npm run build
 
 FROM ${NGINX_IMAGE}

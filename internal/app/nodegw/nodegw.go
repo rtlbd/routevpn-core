@@ -36,6 +36,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
+	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/migrations"
@@ -292,6 +293,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	defer stopOps()
 	gwErr := make(chan error, 1)
 	opsErr := make(chan error, 1)
+	// The System page's process row (ADR-0044); stops with the gateway,
+	// before the pool closes.
+	beatDone := make(chan struct{})
+	go func() { defer close(beatDone); sysinfo.Heartbeat(gwCtx, pool, sysinfo.ComponentNodeGW, info, log) }()
+	defer func() { stopGW(); <-beatDone }()
 	go func() { gwErr <- g.Serve(gwCtx, gw.ShutdownTimeout) }()
 	go func() { opsErr <- opsSrv.Serve(opsCtx) }()
 

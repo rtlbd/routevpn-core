@@ -38,6 +38,13 @@ ROUTEVPN_API=http://127.0.0.1:8080 npm run dev     # http://127.0.0.1:5173, /api
 After changing the OpenAPI document, run `npm run gen:api` and fix whatever
 the type checker reports.
 
+The build takes its version from `ROUTEVPN_VERSION` (the Dockerfile sets it
+from the `VERSION` build argument; `dev` otherwise). It is shown at the
+bottom of the account menu and the phone menu, and written to
+`dist/version.json`; an open tab compares that file with its own version
+every ten minutes and offers a reload after a release is deployed (never
+for `dev` builds).
+
 ## Layout
 
 ```

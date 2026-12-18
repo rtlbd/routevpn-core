@@ -8,6 +8,7 @@ import { Button, ErrorNote, PageHeader, Panel, Stat, StatRow } from "@/ui";
 import { auditLabel } from "./Audit";
 import { buildAttention, type AttentionSource } from "./overview/attention";
 import { AttentionPanel, SkeletonRows } from "./overview/AttentionPanel";
+import { SystemPanel } from "./overview/SystemPanel";
 
 /** Payments in review fetched for the overview; a full page means "at least this many". */
 const REVIEW_LIMIT = 100;
@@ -105,6 +106,7 @@ export default function Overview() {
             )}
           </Panel>
         )}
+        <SystemPanel />
       </div>
     </>
   );

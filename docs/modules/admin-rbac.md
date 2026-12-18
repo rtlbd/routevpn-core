@@ -56,6 +56,7 @@
 | `backups:read` | See the backups, the off-host destinations (never their secret keys), the backup runner and the backup operations (ADR-0042, migration 00043) |
 | `backups:manage` | Start backups and off-host copies, test and list destinations, add, change and delete destinations, and set the backup schedule (ADR-0042, migration 00043) |
 | `backups:restore` | Restore the database from a backup, with the password, a current authenticator code, a reason and the database's name; every superadmin is e-mailed (ADR-0042, migration 00043). Not given to `support`. |
+| `system:read` | See the System page: the Core server (OS, CPU, memory, disk, load and their charts), the API, worker and node gateway processes, the database, Valkey, the Agent versions and the build (ADR-0044, migration 00045) |
 
 | System role | Permissions |
 |---|---|

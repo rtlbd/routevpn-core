@@ -32,6 +32,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/retention"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
+	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/migrations"
@@ -205,7 +206,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	observers := append([]periodic.Task{auditVerify, backupStatus}, syncer.Tasks()...)
+	// The System page's samples of the server (ADR-0044).
+	sampler := sysinfo.NewSampler(pool, cfg.System, log)
+	observers := append([]periodic.Task{auditVerify, backupStatus, sampler.Task()}, syncer.Tasks()...)
 	// The connection probe (ADR-0030) commands Agents through the same
 	// mailbox as provisioning; its permanent peers' keys are sealed under
 	// their own label of the server secret (ADR-0039).
@@ -250,6 +253,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	runnerErr := make(chan error, 1)
 	opsErr := make(chan error, 1)
+	// The System page's process row (ADR-0044); stops with the runner,
+	// before the pool closes.
+	beatDone := make(chan struct{})
+	go func() { defer close(beatDone); sysinfo.Heartbeat(runnerCtx, pool, sysinfo.ComponentWorker, info, log) }()
+	defer func() { stopRunner(); <-beatDone }()
 	go func() { runnerErr <- runner.Run(runnerCtx) }()
 	tasksDone := make(chan struct{})
 	go func() { defer close(tasksDone); tasks.Run(runnerCtx) }()

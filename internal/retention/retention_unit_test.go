@@ -14,7 +14,8 @@ import (
 )
 
 func allDays() config.RetentionConfig {
-	return config.RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30, VPNSessionsDays: 180, PeerEventsDays: 180}
+	return config.RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30, VPNSessionsDays: 180, PeerEventsDays: 180,
+		SystemSamplesDays: 30}
 }
 
 // Tables the package documents as never pruned (ADR-0023): the audit log,
@@ -53,7 +54,7 @@ func TestRulesNeverTouchProtectedTables(t *testing.T) {
 			t.Errorf("rule %s: %s", r.table, r.query)
 		}
 	}
-	for _, want := range []string{"usage_ledger", "notifications", "payment_events", "vpn_sessions", "vpn_peer_events"} {
+	for _, want := range []string{"usage_ledger", "notifications", "payment_events", "vpn_sessions", "vpn_peer_events", "core_host_samples"} {
 		if !seen[want] {
 			t.Errorf("no rule for %s", want)
 		}
@@ -78,12 +79,14 @@ func TestRulesNeverTouchProtectedTables(t *testing.T) {
 
 // Each configured window feeds its own rule; 0 disables it.
 func TestWindowsComeFromConfig(t *testing.T) {
-	cfg := config.RetentionConfig{UsageLedgerDays: 91, NotificationsDays: 7, PaymentEventsDays: 8, VPNSessionsDays: 9, PeerEventsDays: 0}
+	cfg := config.RetentionConfig{UsageLedgerDays: 91, NotificationsDays: 7, PaymentEventsDays: 8, VPNSessionsDays: 9, PeerEventsDays: 0,
+		SystemSamplesDays: 10}
 	s, err := New(nil, cfg, logger.Discard(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int{"usage_ledger": 91, "notifications": 7, "payment_events": 8, "vpn_sessions": 9, "vpn_peer_events": 0}
+	want := map[string]int{"usage_ledger": 91, "notifications": 7, "payment_events": 8, "vpn_sessions": 9, "vpn_peer_events": 0,
+		"core_host_samples": 10}
 	for _, r := range s.rules {
 		if r.days != want[r.table] {
 			t.Errorf("%s: %d days, want %d", r.table, r.days, want[r.table])
@@ -138,7 +141,7 @@ func TestMetricsPreinitialised(t *testing.T) {
 			}
 		}
 	}
-	if len(tables) != 5 {
+	if len(tables) != 6 {
 		t.Fatalf("series: %v", tables)
 	}
 	for table, v := range tables {

@@ -52,7 +52,8 @@ are open.
 - [x] **TLS to PostgreSQL, and a Valkey ACL file.** Production requires
   `sslmode=verify-full`/`verify-ca` unless explicitly co-located, which was
   tested against a TLS-only server. Valkey uses an ACL file with a hashed
-  password and no dangerous commands.
+  password and no dangerous commands except `INFO`, which the System page
+  reads (ADR-0044).
 - [x] **Backups encrypted and the restore tested.** `scripts/backup.sh`
   (age) and `scripts/restore.sh`, drilled
   ([backup-restore.md](../operations/backup-restore.md#testing)).

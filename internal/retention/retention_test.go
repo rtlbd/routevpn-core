@@ -28,8 +28,10 @@ import (
 // are never pruned.
 
 // minimum is the shortest retention the configuration accepts
-// (internal/platform/config: 90 days for the usage ledger, 7 for the rest).
-var minimum = config.RetentionConfig{UsageLedgerDays: 90, NotificationsDays: 7, PaymentEventsDays: 7, VPNSessionsDays: 7, PeerEventsDays: 7}
+// (internal/platform/config: 90 days for the usage ledger, 1 for the
+// System page's samples, 7 for the rest).
+var minimum = config.RetentionConfig{UsageLedgerDays: 90, NotificationsDays: 7, PaymentEventsDays: 7, VPNSessionsDays: 7, PeerEventsDays: 7,
+	SystemSamplesDays: 1}
 
 func ptr[T any](v T) *T { return &v }
 
@@ -173,9 +175,16 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	f.exec(`INSERT INTO vpn_peer_events (peer_id, event, to_status, generation, created_at) VALUES
 		($1, 'requested', 'provisioning', 1, now() - interval '6 days'),
 		($1, 'activated', 'active', 1, now() - interval '8 days')`, f.peer)
+	// The Core server's samples (1 day): 23 hours stays, 25 goes.
+	for _, age := range []string{"23 hours", "25 hours"} {
+		f.exec(`INSERT INTO core_host_samples (sampled_at, cpu_percent, load_1m, load_5m, load_15m, memory_used_bytes,
+			memory_total_bytes, swap_used_bytes, swap_total_bytes)
+			VALUES (date_bin('1 minute', now() - $1::interval, timestamptz '2000-01-01 00:00:00+00'), 1, 0, 0, 0, 1, 2, 0, 0)`, age)
+	}
 
 	out := f.run(minimum)
-	want := map[string]int64{"usage_ledger": 1, "notifications": 3, "payment_events": 1, "vpn_sessions": 1, "vpn_peer_events": 1}
+	want := map[string]int64{"usage_ledger": 1, "notifications": 3, "payment_events": 1, "vpn_sessions": 1, "vpn_peer_events": 1,
+		"core_host_samples": 1}
 	for table, n := range want {
 		if out[table] != n {
 			t.Errorf("%s: deleted %d, want %d (all: %v)", table, out[table], n, out)
@@ -191,6 +200,8 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 		`SELECT count(*) FROM vpn_sessions`:                                                                2,
 		`SELECT count(*) FROM vpn_peer_events WHERE event = 'requested'`:                                   1,
 		`SELECT count(*) FROM vpn_peer_events`:                                                             1,
+		`SELECT count(*) FROM core_host_samples WHERE sampled_at > now() - interval '1 day'`:               1,
+		`SELECT count(*) FROM core_host_samples`:                                                           1,
 	} {
 		if got := f.count(q); got != n {
 			t.Errorf("%s = %d, want %d", q, got, n)
@@ -198,7 +209,7 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	}
 	// Nothing is left to delete, and every table is reported.
 	again := f.run(minimum)
-	if len(again) != 5 {
+	if len(again) != 6 {
 		t.Fatalf("second run: %v", again)
 	}
 	for table, n := range again {

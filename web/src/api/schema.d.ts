@@ -2154,6 +2154,55 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/system": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The Core server, its processes, database and versions
+         * @description Permission: `system:read` (ADR-0044). What runs the control plane
+         *     now: the build of the API that answers, the server it runs on (as
+         *     the worker last sampled it, at most a minute old), every API, worker
+         *     and node gateway process seen in the last 24 hours, the database,
+         *     Valkey and the Agent versions of the nodes. Read only; nothing here
+         *     is a secret (no configuration, addresses or credentials).
+         */
+        get: operations["adminSystem"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/system/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The Core server's load over time
+         * @description Permission: `system:read`. The worker's samples of the server (one a
+         *     minute) averaged over time buckets, for charts: 1-minute buckets over
+         *     the last hour, 5-minute buckets over 24 hours, 30-minute buckets over
+         *     7 days and 2-hour buckets over 30 days. Samples are kept for
+         *     `SYSTEM_SAMPLES_DAYS` days (default 30).
+         */
+        get: operations["adminSystemMetrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vpn/servers": {
         parameters: {
             query?: never;
@@ -5474,6 +5523,155 @@ export interface components {
             panel_version: string | null;
             /** @example 25.9.11 */
             xray_version: string | null;
+        };
+        SystemOverview: {
+            /**
+             * Format: date-time
+             * @description When the API assembled this answer.
+             */
+            checked_at: string;
+            build: components["schemas"]["SystemBuild"];
+            /** @description The server as the worker last sampled it; `null` before the first sample. */
+            host: components["schemas"]["SystemHost"] | null;
+            /** @description Every API, worker and node gateway process that reported in the last 24 hours, by component then instance. */
+            processes: components["schemas"]["SystemProcess"][];
+            database: components["schemas"]["SystemDatabase"];
+            /** @description `null` when Valkey did not answer. */
+            valkey: components["schemas"]["SystemValkey"] | null;
+            /** @description Nodes that are enrolled and not decommissioned, counted by the Agent version they last reported, newest version first; `version` is `null` for nodes that never reported one. */
+            agents: {
+                version: string | null;
+                nodes: number;
+            }[];
+        };
+        /** @description The build of the API process that answered. */
+        SystemBuild: {
+            /**
+             * @description The release tag, e.g. `v0.2.7`; `dev` for a local build.
+             * @example v0.2.7
+             */
+            version: string;
+            /** @description The full commit hash; empty for a local build. */
+            commit: string;
+            /**
+             * Format: date-time
+             * @description The commit time of the build; `null` when unknown.
+             */
+            build_time: string | null;
+            /** @example go1.27.5 */
+            go_version: string;
+        };
+        SystemHost: {
+            /** Format: date-time */
+            sampled_at: string;
+            /**
+             * @description PRETTY_NAME of the server's /etc/os-release; `null` when it is not mounted.
+             * @example Ubuntu 26.04 LTS
+             */
+            os_name: string | null;
+            /** @example 6.14.0-24-generic */
+            kernel: string;
+            /** @example x86_64 */
+            architecture: string;
+            cpu_model: string | null;
+            cpu_cores: number;
+            /** Format: date-time */
+            booted_at: string;
+            /** @description Busy share of all cores over one second. */
+            cpu_percent: number;
+            load_1m: number;
+            load_5m: number;
+            load_15m: number;
+            /** @description Total minus available. */
+            memory_used_bytes: number;
+            memory_total_bytes: number;
+            swap_used_bytes: number;
+            swap_total_bytes: number;
+            /** @description The filesystem that holds Docker's volumes (the database and backups); `null` when not measured. */
+            disk_used_bytes: number | null;
+            disk_total_bytes: number | null;
+        };
+        SystemProcess: {
+            /** @enum {string} */
+            component: "api" | "worker" | "nodegw";
+            /** @description The process's host name (the container's). */
+            instance: string;
+            version: string;
+            commit: string;
+            /** Format: date-time */
+            started_at: string;
+            /**
+             * Format: date-time
+             * @description Each process reports every 30 seconds.
+             */
+            last_seen_at: string;
+            /** @description Not seen for more than 3 minutes. */
+            stale: boolean;
+            memory_rss_bytes: number | null;
+            goroutines: number;
+        };
+        SystemDatabase: {
+            /**
+             * @description PostgreSQL's server_version.
+             * @example 19.0
+             */
+            version: string;
+            size_bytes: number;
+            /** @description Connections to this database now. */
+            connections: number;
+            max_connections: number;
+            /** @description The newest migration applied. */
+            schema_current: number;
+            /** @description The newest migration this build knows. */
+            schema_latest: number;
+            /** @description Largest first, with indexes and TOAST. */
+            largest_tables: {
+                name: string;
+                bytes: number;
+            }[];
+        };
+        SystemValkey: {
+            version: string;
+            used_memory_bytes: number;
+            /** @description `null` without a limit. */
+            max_memory_bytes: number | null;
+            keys: number;
+            connected_clients: number;
+        };
+        SystemMetricsSeries: {
+            /** @enum {string} */
+            range: "1h" | "24h" | "7d" | "30d";
+            /** @description Width of a bucket: 60 (1h), 300 (24h), 1800 (7d) or 7200 (30d). */
+            step_seconds: number;
+            /**
+             * Format: date-time
+             * @description Start of the window (a whole step).
+             */
+            from: string;
+            /**
+             * Format: date-time
+             * @description End of the window (the time of the request).
+             */
+            to: string;
+            /** @description Oldest first. A bucket without samples is left out, so a longer gap means the worker did not sample. */
+            points: components["schemas"]["SystemMetricsPoint"][];
+        };
+        /** @description The average of the server's samples in one bucket. */
+        SystemMetricsPoint: {
+            /**
+             * Format: date-time
+             * @description Start of the bucket.
+             */
+            at: string;
+            samples: number;
+            cpu_percent: number;
+            memory_used_bytes: number;
+            /** @description The largest total in the bucket. */
+            memory_total_bytes: number;
+            load_1m: number;
+            /** @description The bucket's latest measurement; `null` when none. */
+            disk_used_bytes: number | null;
+            disk_total_bytes: number | null;
         };
         NodeMetricsSeries: {
             /** @enum {string} */
@@ -9976,6 +10174,60 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminSystem: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The system. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["SystemOverview"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminSystemMetrics: {
+        parameters: {
+            query?: {
+                range?: "1h" | "24h" | "7d" | "30d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The series. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["SystemMetricsSeries"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
             422: components["responses"]["ValidationFailed"];
         };
     };

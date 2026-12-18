@@ -63,6 +63,7 @@ var adminPages = []struct {
 	{"admin-resellers.md", "Admin: resellers", "Reseller accounts, their wallets, prices and customers.", []string{"resellers"}},
 	{"admin-app.md", "Admin: mobile app", "The links and texts the mobile apps show (ADR-0038).", []string{"app-info"}},
 	{"admin-backups.md", "Admin: backups and restores", "Backups, off-host destinations, the backup runner, the schedule and restores (ADR-0042).", []string{"backups"}},
+	{"admin-system.md", "Admin: system", "The Core server, its processes, the database, Valkey, the Agent versions and the build, and the server's load over time (ADR-0044).", []string{"system"}},
 }
 
 // tagPages are the pages for the non-admin tags, in reading order.

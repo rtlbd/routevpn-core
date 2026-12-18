@@ -36,7 +36,7 @@ sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
   # server it was sent to really is the primary. No Pub/Sub channels: the
   # application uses none, and a message forged on __sentinel__:hello could
   # make the Sentinels follow another "primary".
-  printf 'user default on #%s ~* resetchannels +@all -@dangerous +role\n' "$(sha "$VALKEY_PASSWORD")"
+  printf 'user default on #%s ~* resetchannels +@all -@dangerous +role +info\n' "$(sha "$VALKEY_PASSWORD")"
   printf 'user replicator on #%s resetchannels -@all +psync +sync +replconf +ping\n' "$(sha "$VALKEY_REPLICATION_PASSWORD")"
   # As documented for Sentinel (with its hello channel only).
   printf 'user routevpn-sentinel on #%s resetchannels &__sentinel__:hello -@all +multi +exec +slaveof +replicaof +ping +subscribe +publish +info +role +config|rewrite +client|setname +client|kill +script|kill\n' \

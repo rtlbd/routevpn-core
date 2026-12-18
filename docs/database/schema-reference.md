@@ -2707,3 +2707,99 @@ sessions have `passkey_id` NULL). **Down** deletes the notices of the two
 templates, restores the old template constraint and removes the column, its
 index and foreign key, and the table: every passkey is lost and passkey
 sessions become ordinary sessions.
+
+## 00045_system
+
+File: `migrations/00045_system.sql`. Decision:
+[ADR-0044](../architecture/architecture-decisions/0044-system-page.md).
+
+The admin System page: the server the Core runs on, every Core process, the
+database, Valkey and the versions, without Prometheus. Each process reports
+itself; the worker samples the server once a minute. Nothing here is a
+secret (no configuration, addresses or credentials).
+
+### `core_processes`
+
+One row per API, worker and node gateway process, upserted by the process
+every 30 seconds (`sysinfo.Heartbeat`). The worker's `system_sample` task
+deletes rows not seen for 7 days; the page shows those seen in the last 24
+hours and marks a row stale after 3 minutes (database clock).
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `component` | text | no | | `api`, `worker` or `nodegw`; PK with `instance` (`core_processes_pkey`) |
+| `instance` | text | no | | The host name (the container's), 1–255 characters. A restarted container keeps its row and resets `started_at` |
+| `version` | text | no | | The build's version (`v0.2.7`, `dev`), 1–100 |
+| `commit` | text | no | | The full commit hash; empty when unknown; at most 64 |
+| `build_time` | timestamptz | yes | | The commit time of the build; NULL when unknown |
+| `go_version` | text | no | | 1–64 |
+| `started_at` | timestamptz | no | | Database time of the process's first report |
+| `last_seen_at` | timestamptz | no | | Database time of the latest report |
+| `memory_rss_bytes` | bigint | yes | | Resident memory (`/proc/self/statm`), ≥ 0; NULL where unavailable |
+| `goroutines` | integer | no | | ≥ 0 |
+
+Index `core_processes_last_seen_idx` (`last_seen_at`: the 24-hour window and
+the 7-day prune). Constraints: `core_processes_component_valid`,
+`_instance_length`, `_version_length`, `_commit_length`,
+`_go_version_length`, `_rss_nonnegative`, `_goroutines_nonnegative`.
+
+### `core_host`
+
+One row (`id = 1`, `core_host_single_row`): the server's static facts,
+upserted by every `system_sample` run.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | smallint | no | `1` | PK (`core_host_pkey`) |
+| `os_name` | text | yes | | `PRETTY_NAME` of the host's os-release (`SYSTEM_OS_RELEASE_PATH`), 1–200; NULL when not mounted |
+| `kernel` | text | no | | `uname -r`, 1–200 |
+| `architecture` | text | no | | `uname -m`, 1–64 |
+| `cpu_model` | text | yes | | From `/proc/cpuinfo`, 1–200; NULL when it names none (common on ARM) |
+| `cpu_cores` | integer | no | | Logical CPUs, 1–4096 |
+| `booted_at` | timestamptz | no | | `btime` of `/proc/stat` |
+| `updated_at` | timestamptz | no | `now()` | Database time of the latest sample |
+
+Constraints: `core_host_os_name_length`, `_kernel_length`,
+`_architecture_length`, `_cpu_model_length`, `_cpu_cores_range`.
+
+### `core_host_samples`
+
+One row per minute, written by `system_sample`; the minute is the primary
+key and the insert does nothing on a conflict, so two workers (or a retried
+run) never double a minute. Pruned by `data_retention` after
+`SYSTEM_SAMPLES_DAYS` (default 30, 1–365; the primary key serves the
+prune). `GET /api/v1/admin/system/metrics` averages them in buckets.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `sampled_at` | timestamptz | no | | The database minute (`date_bin('1 minute', now(), '2000-01-01')`); PK (`core_host_samples_pkey`); a whole minute (`core_host_samples_whole_minute`) |
+| `cpu_percent` | real | no | | Busy share of all cores over one second, 0–100 |
+| `load_1m`, `load_5m`, `load_15m` | real | no | | ≥ 0 |
+| `memory_used_bytes` | bigint | no | | `MemTotal − MemAvailable`, 0…total |
+| `memory_total_bytes` | bigint | no | | > 0 |
+| `swap_used_bytes` | bigint | no | | 0…swap total |
+| `swap_total_bytes` | bigint | no | | ≥ 0 |
+| `disk_used_bytes` | bigint | yes | | The filesystem of `SYSTEM_DISK_PATH` (in Compose, Docker's volumes), 0…total; NULL when not measured |
+| `disk_total_bytes` | bigint | yes | | > 0; NULL exactly when `disk_used_bytes` is (`core_host_samples_disk_pair`) |
+
+Constraints: `core_host_samples_cpu_range`, `_load_nonnegative`,
+`_memory_range`, `_swap_range`, `_disk_pair`, `_disk_range`.
+
+### Permission
+
+`system:read` ("View the Core server, processes, database and versions"),
+granted to `superadmin` and `admin` (not `support`).
+
+### Grants
+
+`routevpn_app` gets `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the three
+tables through the default privileges (00020): the processes upsert their
+rows, the worker upserts the host, adds samples and deletes old processes,
+and `data_retention` deletes old samples. The overview also reads, as the
+application role, `pg_database_size(current_database())`,
+`pg_stat_activity` (the count of this database's connections),
+`pg_total_relation_size` of the tables in `public` and `goose_db_version`.
+
+Only new tables and a permission: the previous release runs against this
+schema unchanged. **Down** removes the permission (and its grants) and the
+three tables; nothing but the samples' history is lost.

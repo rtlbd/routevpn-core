@@ -1,12 +1,13 @@
 import * as D from "@radix-ui/react-dialog";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Link, Outlet, useRouterState } from "@tanstack/react-router";
-import { ChevronDown, CreditCard, Menu as MenuIcon, X, type LucideIcon } from "lucide-react";
+import { ChevronDown, CreditCard, Menu as MenuIcon, RefreshCw, X, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
 import { setLang } from "@/i18n";
-import { cx } from "@/ui";
+import { APP_VERSION, useNewerDashboard } from "@/lib/version";
+import { Button, cx } from "@/ui";
 import { Logo } from "./Logo";
 import { getTheme, setTheme, type Theme } from "./theme";
 
@@ -78,15 +79,17 @@ export function Shell({ area, nav }: { area: Area; nav: NavItem[] }) {
               </D.Close>
             </div>
             <AreaSwitch area={area} />
-            <nav aria-label={t("nav.main")} className="overflow-y-auto">
+            <nav aria-label={t("nav.main")} className="min-h-0 overflow-y-auto">
               <NavList nav={nav} path={path} />
             </nav>
+            <p className="num mt-auto border-t border-line px-4 py-3 text-[12px] text-muted safe-bottom">{t("version.app", { v: APP_VERSION })}</p>
           </D.Content>
         </D.Portal>
       </D.Root>
 
       <main className={cx("min-w-0 px-4 pt-5 pb-8 sm:px-6 md:px-8 md:pt-7", tabs.length > 0 && "pb-24 md:pb-8")}>
         <div className="mx-auto max-w-6xl">
+          <UpdateBanner />
           <Outlet />
         </div>
       </main>
@@ -244,6 +247,8 @@ function AccountMenu({ compact }: { compact?: boolean }) {
           <Menu.Item className={item} onSelect={() => void signOut()}>
             {t("account.signOut")}
           </Menu.Item>
+          <Menu.Separator className="my-1 h-px bg-line" />
+          <p className="num px-2.5 pt-1 pb-1.5 text-[12px] text-muted">{t("version.app", { v: APP_VERSION })}</p>
         </Menu.Content>
       </Menu.Portal>
     </Menu.Root>
@@ -272,6 +277,29 @@ function Seg({ value, options, onChange }: { value: string; options: [string, st
           {l}
         </button>
       ))}
+    </div>
+  );
+}
+
+/**
+ * Shown when Nginx serves another dashboard release than the one this tab
+ * runs (after a deploy), so the user reloads instead of talking to a newer
+ * API with old code.
+ */
+function UpdateBanner() {
+  const { t } = useTranslation();
+  const newer = useNewerDashboard();
+  if (!newer) return null;
+  return (
+    <div role="status" className="mb-4 flex items-center gap-3 rounded-[var(--radius-md)] border border-line bg-surface px-3.5 py-3">
+      <RefreshCw size={18} className="shrink-0 text-info" aria-hidden />
+      <div className="min-w-0 flex-1 text-sm">
+        <div className="font-medium">{t("version.updateTitle")}</div>
+        <div className="text-[13px] text-muted">{t("version.updateBody", { v: newer })}</div>
+      </div>
+      <Button size="sm" onClick={() => location.reload()}>
+        {t("version.reload")}
+      </Button>
     </div>
   );
 }
