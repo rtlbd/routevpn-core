@@ -174,7 +174,7 @@ proposal হলে সেখানেও আপডেট করুন।
 ## ৬. নিরাপত্তা
 
 - [ ] **P1** বাইরের penetration test বা external review
-- [ ] **P2** Passkey/WebAuthn (অন্তত স্টাফের জন্য)
+- [x] **P2** Passkey/WebAuthn: সব অ্যাকাউন্টে, ওয়েবে (ADR-0043); Android অ্যাপে এখনও নেই
 - [ ] **P2** Lockout-এ progressive delay বা CAPTCHA
 - [x] **P2** `AUTH_TOTP_ENCRYPTION_KEY` rotation কমান্ড: `admin rotate-totp-key` (runbook `docs/operations/key-rotation.md`)
 - [ ] **P2** Compose-এ `admin` সার্ভিসে TOTP key secret mount, যাতে rotation কমান্ড container থেকে চলে
@@ -207,4 +207,4 @@ proposal হলে সেখানেও আপডেট করুন।
 - [x] **P3** `vpn`, `billing`, `usage`, `reseller`, `notifications`, `payments`-এর পুরনো "NOT IMPLEMENTED" মন্তব্য ঠিক করা
 - [x] **P3** `docs/security/security-checklist.md` আর `docs/development/testing-strategy.md`-এর "Phase 1" লেখা আপডেট
 - [x] **P3** Root `README.md`-এর status অংশ phase table-এ সাজানো
-- [ ] **P3** ইমেইল বদলানো, passkey আর payment-এর e2e টেস্ট (ফিচার আসার পর)
+- [ ] **P3** ইমেইল বদলানো আর payment-এর e2e টেস্ট (ফিচার আসার পর); passkey-র e2e আছে (`web/e2e/passkeys.spec.ts`)
