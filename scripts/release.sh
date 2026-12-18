@@ -11,6 +11,9 @@
 #   scripts/release.sh section VERSION [FILE]  VERSION's section of CHANGELOG.md, without its heading
 #   scripts/release.sh missing NOTES SECTION   the change lines of NOTES whose pull request or
 #                                              commit SECTION does not mention
+#   scripts/release.sh pr-workflows [DIR]      the workflows in DIR (.github/workflows) that run
+#                                              on pull requests and can be started by hand: the
+#                                              checks prepare-release starts on its branch
 #
 # BUMP is patch, minor or major. REF defaults to HEAD. Release tags are
 # vMAJOR.MINOR.PATCH (release.yml). The notes list every pull request merged
@@ -456,9 +459,33 @@ cmd_missing() {
     done
 }
 
+# The top-level triggers of a workflow file, one per line.
+workflow_triggers() {
+  awk '
+    /^on:[[:space:]]*\[/ { line = $0; sub(/^on:[[:space:]]*\[/, "", line); sub(/\].*/, "", line)
+                          gsub(/[[:space:]]/, "", line); n = split(line, t, ","); for (i = 1; i <= n; i++) print t[i]; exit }
+    /^on:[[:space:]]*[a-z_]+[[:space:]]*$/ { line = $0; sub(/^on:[[:space:]]*/, "", line); gsub(/[[:space:]]/, "", line); print line; exit }
+    /^on:[[:space:]]*$/ { on = 1; next }
+    on && /^[^[:space:]#]/ { exit }
+    on && /^  [a-z_]+:/ { name = $1; sub(/:.*/, "", name); print name }
+  ' "$1"
+}
+
+cmd_pr_workflows() {
+  local dir=${1:-.github/workflows} f triggers
+  [ -d "$dir" ] || die "no directory $dir"
+  for f in "$dir"/*.yml "$dir"/*.yaml; do
+    [ -f "$f" ] || continue
+    triggers=$(workflow_triggers "$f")
+    if grep -qx pull_request <<<"$triggers" && grep -qx workflow_dispatch <<<"$triggers"; then
+      basename "$f"
+    fi
+  done | sort
+}
+
 case ${1:-} in
-  next | previous | notes | prepare | section | missing)
-    c=$1
+  next | previous | notes | prepare | section | missing | pr-workflows)
+    c=${1//-/_}
     shift
     "cmd_$c" "$@"
     ;;

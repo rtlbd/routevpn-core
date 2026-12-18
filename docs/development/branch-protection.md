@@ -181,10 +181,10 @@ runs on your machines.
     end-to-end workflow uses an action from the other, and a public
     repository cannot use an action from a private one.
 
-  Never give pull-request jobs secrets. No pull-request workflow uses one;
-  only `prepare-release.yml`, started by hand on `main`, reads the release
-  token (`RELEASE_APP_PRIVATE_KEY` or `RELEASE_PR_TOKEN`,
-  [deployment.md](../operations/deployment.md#preparing-a-release)).
+  Never give pull-request jobs secrets. The workflows use none today.
+  `prepare-release.yml` starts the pull-request workflows on its release
+  branch with `workflow_dispatch`; they keep no secrets that way either
+  ([deployment.md](../operations/deployment.md#preparing-a-release)).
 - **Releases:** `release.yml` runs on a fresh GitHub-hosted virtual machine,
   so a pull request cannot poison it
   ([ADR-0024](../architecture/architecture-decisions/0024-release-supply-chain.md)).
