@@ -38,6 +38,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx/middleware"
 	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ops"
+	"github.com/rtlbd/routevpn-core/internal/platform/promquery"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/server"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
@@ -282,7 +283,16 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
-	system := sysinfo.NewService(sysinfo.Options{Pool: pool, Valkey: vk, SchemaLatest: schema.Expected(), Build: buildinfo.Get(), Log: log})
+	// The System page's application metrics come from Prometheus when
+	// PROMETHEUS_URL is set.
+	var prom *promquery.Client
+	if cfg.Prometheus.URL != "" {
+		if prom, err = promquery.New(promquery.Options{BaseURL: cfg.Prometheus.URL}); err != nil {
+			return v1.Deps{}, fmt.Errorf("PROMETHEUS_URL: %w", err)
+		}
+	}
+	system := sysinfo.NewService(sysinfo.Options{Pool: pool, Valkey: vk, SchemaLatest: schema.Expected(), Build: buildinfo.Get(), Log: log,
+		Prometheus: prom})
 	passkeys, err := auth.NewPasskeys(auth.PasskeysConfig{Auth: authSvc, Ceremonies: auth.NewValkeyCeremonies(vk), Cards: cardsSvc,
 		RelyingParty: auth.RelyingParty{ID: cfg.WebAuthn.RPID, Name: cfg.WebAuthn.RPName, Origins: cfg.WebAuthn.RPOrigins}})
 	if err != nil {

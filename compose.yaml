@@ -2,7 +2,8 @@
 #
 #   ./scripts/gen-dev-env.sh        # create .env and secrets/ with random local secrets
 #   docker compose up --build -d    # postgres, valkey, migrate, api, worker, nodegw, nginx, mailpit
-#   docker compose --profile observability up -d   # + prometheus, alertmanager, grafana
+#   docker compose --profile observability up -d   # + prometheus, alertmanager
+#   docker compose --profile observability --profile grafana up -d   # + grafana (optional, ADR-0047)
 #   printf '%s' "$PASSWORD" | docker compose run --rm -T admin create-superadmin --email you@example.com
 #
 # Production overrides: deployments/compose.production.yaml.
@@ -213,6 +214,10 @@ services:
       # the dashboard is served from. The production overlay sets both from
       # APP_HOST.
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
+      # The System page's application metrics (ADR-0047) come from
+      # Prometheus (profile observability), reached over "backend". Empty:
+      # the page says they are not configured.
+      PROMETHEUS_URL: ${PROMETHEUS_URL-http://prometheus:9090}
       WEBAUTHN_RP_ORIGINS: ${WEBAUTHN_RP_ORIGINS:-http://localhost:8080,http://localhost:5173}
       WEBAUTHN_RP_NAME: ${WEBAUTHN_RP_NAME:-RouteVPN}
       # One-command node setup (ADR-0030, docs/operations/node-setup.md).
@@ -475,7 +480,10 @@ services:
       retries: 3
 
   grafana:
-    profiles: [observability]
+    # Optional (ADR-0047): the System page shows the application's metrics
+    # without it. Start it with the observability profile:
+    # COMPOSE_PROFILES=observability,grafana.
+    profiles: [grafana]
     image: grafana/grafana:13.4.0
     restart: unless-stopped
     environment:
@@ -494,7 +502,10 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     logging: *default-logging
-    depends_on: [prometheus]
+    depends_on:
+      # Not required: with the grafana profile alone Compose still accepts
+      # the project, and Grafana shows its data source as down.
+      prometheus: { condition: service_started, required: false }
 
 networks:
   # Data tier: PostgreSQL, Valkey, application processes, Prometheus and

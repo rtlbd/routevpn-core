@@ -118,7 +118,9 @@ Optional monitoring stack:
 
 ```bash
 docker compose --profile observability up -d
-# Prometheus http://127.0.0.1:9090, Grafana http://127.0.0.1:3000 (admin / GRAFANA_ADMIN_PASSWORD from .env)
+# Prometheus http://127.0.0.1:9090; the dashboard's Admin → System shows the application's metrics
+docker compose --profile observability --profile grafana up -d   # optional, Grafana as well (ADR-0047)
+# Grafana http://127.0.0.1:3000 (admin / GRAFANA_ADMIN_PASSWORD from .env)
 ```
 
 What happens on `up`: PostgreSQL and Valkey become healthy, `migrate up`

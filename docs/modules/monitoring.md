@@ -215,8 +215,10 @@ capacity, or check the limits); `moves_total` should stay a small share of
 connects, since each move resets two inbounds for about 15 s (ADR-0028).
 No alert is defined yet.
 
-Dashboards are provisioned from `configs/grafana/dashboards`
-([operations/monitoring.md](../operations/monitoring.md)).
+Dashboards are provisioned from `configs/grafana/dashboards` into Grafana,
+which runs only with the `grafana` profile (ADR-0047). The admin System
+page shows the main figures without it
+([operations/monitoring.md](../operations/monitoring.md#the-system-page)).
 
 ## System page (ADR-0044)
 
@@ -248,8 +250,25 @@ How the data is collected:
   (`INFO`, `DBSIZE`; null when it does not answer) and the Agent versions of
   the nodes.
 
+**Application section (ADR-0047).** The one part of the page that needs
+Prometheus: `GET /api/v1/admin/system/app-metrics?range=1h|24h|7d` runs a
+fixed set of PromQL queries (no query comes from the caller) against
+`PROMETHEUS_URL` and returns the current figures and one point per step
+(60 s, 5 min, 30 min). Rates use a window of the step, at least 5 min.
+Gauges that every replica reports from the same database value
+(`routevpn_jobs_queue_depth`, `routevpn_nodes`,
+`routevpn_vpn_sessions_open`) are taken with `max` before `sum`, so the
+HA overlay does not double them. A counter that has never counted has
+no series; where it matters the query falls back to 0 while the process
+that would count is scraped and up (`up == 1`), so "nothing happened"
+reads 0 and "nobody reports" reads `null`. Failed jobs are the attempts
+with result `retry` or `dead` (the counter has no `failed` result).
+Without Prometheus (or with an empty
+`PROMETHEUS_URL`) the answer says so (`prometheus: unreachable` or
+`not_configured`) and the dashboard shows the rest of the page as before.
+
 On a phone the page shows one section at a time under tabs (summary,
-charts, server, processes, services); a dot marks the tab that holds an
+charts, application, server, processes, services); a dot marks the tab that holds an
 issue. Charts use buckets of 60 s, 5 min, 30 min and 2 h for the four ranges. The
 page shows only figures the Core measured. Container limits and
 per-container CPU or network are not measured

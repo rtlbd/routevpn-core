@@ -213,10 +213,15 @@ $COMPOSE up -d --no-build --wait
 $COMPOSE ps
 ```
 
-   Prometheus, Alertmanager and Grafana start only with the `observability`
+   Prometheus and Alertmanager start only with the `observability`
    profile (`make up` sets it; set `PROD_PROFILES=` to leave them out). Without it
-   nothing evaluates the alert rules, and nobody is told about a failure
-   ([monitoring.md](monitoring.md#alert-delivery)).
+   nothing evaluates the alert rules, nobody is told about a failure
+   ([monitoring.md](monitoring.md#alert-delivery)), and Admin → System has no
+   Application section. Grafana is optional and has a profile of its own
+   (ADR-0047): `COMPOSE_PROFILES=observability,grafana` in the env file
+   (`/etc/routevpn/deploy.conf` on a host CI deploys to). Without it, `make up`
+   and the CI deploy remove a Grafana container an earlier release started;
+   its volume stays.
 
 5. First deployment only: create the first superadmin and enrol 2FA
    ([installation.md](installation.md#first-administrator)):

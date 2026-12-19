@@ -24,7 +24,7 @@ export function percentOf(used: number | null | undefined, total: number | null 
 }
 
 /** The System page's sections: one at a time on a phone (tabs), all at once from md up. */
-export const SYSTEM_TABS = ["summary", "charts", "server", "processes", "services"] as const;
+export const SYSTEM_TABS = ["summary", "charts", "application", "server", "processes", "services"] as const;
 export type SystemTab = (typeof SYSTEM_TABS)[number];
 
 /** The section that shows what an issue is about (the tab that gets a dot). */

@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (206)
+## All endpoints (207)
 
 ### [Operations](operations.md)
 
@@ -373,6 +373,7 @@ item.
 |---|---|---|---|
 | `GET` | `/api/v1/admin/system` | [The Core server, its processes, database and versions](admin-system.md#the-core-server-its-processes-database-and-versions) | `system:read` |
 | `GET` | `/api/v1/admin/system/metrics` | [The Core server's load over time](admin-system.md#the-core-servers-load-over-time) | `system:read` |
+| `GET` | `/api/v1/admin/system/app-metrics` | [The application's own metrics, from Prometheus](admin-system.md#the-applications-own-metrics-from-prometheus) | `system:read` |
 
 ## Errors
 

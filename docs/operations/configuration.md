@@ -301,6 +301,15 @@ these two paths. A path that does not exist leaves its figure empty
 | `SYSTEM_OS_RELEASE_PATH` | `/host/os-release` | absolute path | The host's `os-release`, for the OS name (`PRETTY_NAME`). `compose.yaml` mounts the host's `/etc/os-release` there read-only; nothing else of the host is mounted. |
 | `SYSTEM_DISK_PATH` | `/var/lib/routevpn/disk` | absolute path | A directory whose filesystem is measured (used and total, as `df` counts them). `compose.yaml` mounts the empty named volume `system-disk` there read-only, so the figure is the filesystem of Docker's volumes, which holds the database. |
 
+### Application metrics (API, ADR-0047)
+
+The System page's Application section is read from Prometheus by the API,
+with a fixed set of queries.
+
+| Variable | Default | Range | Description |
+|---|---|---|---|
+| `PROMETHEUS_URL` | empty (Compose: `http://prometheus:9090`) | `http` or `https` URL, no user, query or fragment | Prometheus's base URL. Empty: the section says it is not configured. Compose sets it unless the env file sets `PROMETHEUS_URL=` (empty); Prometheus runs with the `observability` profile and the API reaches it on `backend`. Each request waits a few seconds at most; then the section says Prometheus is not running. |
+
 ## E-mail (worker)
 
 Loaded by `cmd/worker` only; the worker does not start without `SMTP_HOST`,
@@ -425,10 +434,13 @@ API's hostname, which serves no dashboard, no admin API and no cookie
 sign-in; both behind Cloudflare, ADR-0036), `TLS_CERT_DIR` (production: the directory holding the edge's
 `fullchain.pem`, `privkey.pem` and `origin-pull-ca.pem`, default the
 repository's `certs/`, ADR-0036), `ROUTEVPN_IMAGE`, `VERSION`,
-`COMMIT`, `BUILD_TIME`, `PROMETHEUS_PORT`, `PROMETHEUS_RETENTION`,
+`COMMIT`, `BUILD_TIME`, `PROMETHEUS_PORT`, `PROMETHEUS_RETENTION` (also the
+longest the System page's Application section can show; it offers 7 days),
 `ALERTMANAGER_PORT` (loopback port of Alertmanager in development, default
 `9093`; the production override publishes none),
-`GRAFANA_PORT`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` 🔑,
+`GRAFANA_PORT`, `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` 🔑 (Grafana runs only
+with the `grafana` profile, ADR-0047, but Compose requires the password
+whatever the profiles),
 `SECRETS_DIR` (directory holding `jwt_private_key.pem` and
 `totp_encryption_key`, default `./secrets`), `MAILPIT_UI_PORT` (loopback port
 of the Mailpit web UI, default `8025`), `MAILPIT_SMTP_PORT` (loopback SMTP
@@ -563,7 +575,7 @@ described in [backup-restore.md](backup-restore.md).
 | `ROUTEVPN_E2E_BASE_URL` | `tests/e2e` (build tag `e2e`) |
 | `ROUTEVPN_E2E_MAILPIT_URL` | `tests/e2e` identity flows (Mailpit API, e.g. `http://127.0.0.1:8025`); they skip without it |
 | `ROUTEVPN_E2E_ADMIN_EMAIL`, `ROUTEVPN_E2E_ADMIN_PASSWORD` | `tests/e2e` superadmin flow (account created with `admin create-superadmin`) |
-| `ROUTEVPN_E2E_PROMETHEUS_URL`, `ROUTEVPN_E2E_GRAFANA_URL`, `ROUTEVPN_E2E_GRAFANA_PASSWORD` | `tests/e2e` `TestDashboardQueries` (stack with `--profile observability`); it skips without the Prometheus URL |
+| `ROUTEVPN_E2E_PROMETHEUS_URL`, `ROUTEVPN_E2E_GRAFANA_URL`, `ROUTEVPN_E2E_GRAFANA_PASSWORD` | `tests/e2e` `TestDashboardQueries` (stack with `--profile observability`; it skips without the Prometheus URL) and `TestSystemAppMetrics` (with the URL it expects figures from Prometheus, without it the answer for no Prometheus; Grafana needs `--profile grafana`) |
 | `LOAD_ADMIN_EMAIL`, `LOAD_ADMIN_PASSWORD`, `LOAD_USERS`, `LOAD_NODES`, `DURATION`, `READ_RATE`, `AUTH_RATE` | `tests/load/run.sh` ([load-testing.md](../testing/load-testing.md)) |
 | `ROUTEVPN_E2E_NODEGW_ADDR`, `ROUTEVPN_E2E_NODE_CA_FILE` | `tests/e2e` node enrolment and heartbeat flow: the gateway's `host:port` and the root CA certificate the test client trusts (`make e2e` defaults: `127.0.0.1:9443` and the absolute path of `secrets/pki/root/root.crt`, since `go test` runs in `tests/e2e`); it skips without them |
 

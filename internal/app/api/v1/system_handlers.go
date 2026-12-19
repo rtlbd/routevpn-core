@@ -1,6 +1,7 @@
 package v1
 
 import (
+	"errors"
 	"math"
 	"net/http"
 	"time"
@@ -184,4 +185,97 @@ func (h *handlers) adminSystemMetrics(w http.ResponseWriter, r *http.Request) er
 			DiskUsedBytes: pt.DiskUsedBytes, DiskTotalBytes: pt.DiskTotalBytes}
 	}
 	return writeData(w, r, http.StatusOK, out)
+}
+
+// systemAppMetricsView is the application's own metrics from Prometheus
+// (AppMetrics in the contract). Figures are rounded by the service.
+type systemAppMetricsView struct {
+	Prometheus  string                      `json:"prometheus"`
+	Range       string                      `json:"range"`
+	StepSeconds int                         `json:"step_seconds"`
+	From        time.Time                   `json:"from"`
+	To          time.Time                   `json:"to"`
+	Current     systemAppMetricsCurrentView `json:"current"`
+	Points      []systemAppMetricsPointView `json:"points"`
+}
+
+//nolint:misspell // "signins" is the contract's spelling
+type systemAppMetricsCurrentView struct {
+	RequestsPerMinute    *float64 `json:"requests_per_minute"`
+	ServerErrorRatio     *float64 `json:"server_error_ratio"`
+	LatencyP95Seconds    *float64 `json:"latency_p95_seconds"`
+	JobsWaiting          *int64   `json:"jobs_waiting"`
+	OldestWaitingSeconds *float64 `json:"oldest_waiting_seconds"`
+	AgentsConnected      *int64   `json:"agents_connected"`
+	Nodes                *int64   `json:"nodes"`
+	SessionsOpen         *int64   `json:"sessions_open"`
+	SigninsFailed24h     *int64   `json:"signins_failed_24h"`
+	PaymentsFailed24h    *int64   `json:"payments_failed_24h"`
+}
+
+//nolint:misspell // "signins" is the contract's spelling
+type systemAppMetricsPointView struct {
+	At                         time.Time `json:"at"`
+	RequestsPerMinute          *float64  `json:"requests_per_minute"`
+	ServerErrorsPerMinute      *float64  `json:"server_errors_per_minute"`
+	LatencyP95Seconds          *float64  `json:"latency_p95_seconds"`
+	LatencyP50Seconds          *float64  `json:"latency_p50_seconds"`
+	JobsWaiting                *float64  `json:"jobs_waiting"`
+	JobsRunning                *float64  `json:"jobs_running"`
+	JobsFailedPerHour          *float64  `json:"jobs_failed_per_hour"`
+	OldestWaitingSeconds       *float64  `json:"oldest_waiting_seconds"`
+	AgentsConnected            *float64  `json:"agents_connected"`
+	AgentCommandsFailedPerHour *float64  `json:"agent_commands_failed_per_hour"`
+	SessionsOpen               *float64  `json:"sessions_open"`
+	TrafficRxBytesPerSecond    *float64  `json:"traffic_rx_bytes_per_second"`
+	TrafficTxBytesPerSecond    *float64  `json:"traffic_tx_bytes_per_second"`
+	SigninsSucceededPerHour    *float64  `json:"signins_succeeded_per_hour"`
+	SigninsFailedPerHour       *float64  `json:"signins_failed_per_hour"`
+	RateLimitedPerMinute       *float64  `json:"rate_limited_per_minute"`
+	PaymentsSucceededPerHour   *float64  `json:"payments_succeeded_per_hour"`
+	PaymentsFailedPerHour      *float64  `json:"payments_failed_per_hour"`
+	NotificationsFailedPerHour *float64  `json:"notifications_failed_per_hour"`
+}
+
+func newSystemAppMetricsView(m *sysinfo.AppMetrics) systemAppMetricsView {
+	c := m.Current
+	v := systemAppMetricsView{Prometheus: string(m.Prometheus), Range: m.Range.Name, StepSeconds: int(m.Range.Step.Seconds()),
+		From: m.From.UTC(), To: m.To.UTC(),
+		Current: systemAppMetricsCurrentView{RequestsPerMinute: c.RequestsPerMinute, ServerErrorRatio: c.ServerErrorRatio,
+			LatencyP95Seconds: c.LatencyP95Seconds, JobsWaiting: c.JobsWaiting, OldestWaitingSeconds: c.OldestWaitingSeconds,
+			AgentsConnected: c.AgentsConnected, Nodes: c.Nodes, SessionsOpen: c.SessionsOpen, SigninsFailed24h: c.SigninsFailed24h,
+			PaymentsFailed24h: c.PaymentsFailed24h},
+		Points: make([]systemAppMetricsPointView, len(m.Points))}
+	for i, p := range m.Points {
+		v.Points[i] = systemAppMetricsPointView{At: p.At.UTC(), RequestsPerMinute: p.RequestsPerMinute,
+			ServerErrorsPerMinute: p.ServerErrorsPerMinute, LatencyP95Seconds: p.LatencyP95Seconds, LatencyP50Seconds: p.LatencyP50Seconds,
+			JobsWaiting: p.JobsWaiting, JobsRunning: p.JobsRunning, JobsFailedPerHour: p.JobsFailedPerHour,
+			OldestWaitingSeconds: p.OldestWaitingSeconds, AgentsConnected: p.AgentsConnected,
+			AgentCommandsFailedPerHour: p.AgentCommandsFailedPerHour, SessionsOpen: p.SessionsOpen,
+			TrafficRxBytesPerSecond: p.TrafficRxBytesPerSecond, TrafficTxBytesPerSecond: p.TrafficTxBytesPerSecond,
+			SigninsSucceededPerHour: p.SigninsSucceededPerHour, SigninsFailedPerHour: p.SigninsFailedPerHour,
+			RateLimitedPerMinute: p.RateLimitedPerMinute, PaymentsSucceededPerHour: p.PaymentsSucceededPerHour,
+			PaymentsFailedPerHour: p.PaymentsFailedPerHour, NotificationsFailedPerHour: p.NotificationsFailedPerHour}
+	}
+	return v
+}
+
+func (h *handlers) adminSystemAppMetrics(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	rng := r.URL.Query().Get("range")
+	if rng == "" {
+		rng = "24h"
+	}
+	m, err := h.System.AppMetrics(r.Context(), p, rng)
+	if errors.Is(err, sysinfo.ErrInvalidRange) {
+		// The shared mapping names 30d, which this endpoint does not offer.
+		return validation("range", "must be 1h, 24h or 7d")
+	}
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newSystemAppMetricsView(m))
 }

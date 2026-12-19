@@ -10,6 +10,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 |---|---|---|
 | `GET` | `/api/v1/admin/system` | [The Core server, its processes, database and versions](#the-core-server-its-processes-database-and-versions) |
 | `GET` | `/api/v1/admin/system/metrics` | [The Core server's load over time](#the-core-servers-load-over-time) |
+| `GET` | `/api/v1/admin/system/app-metrics` | [The application's own metrics, from Prometheus](#the-applications-own-metrics-from-prometheus) |
 
 ## The Core server, its processes, database and versions
 
@@ -178,6 +179,114 @@ curl -sS -X GET "$API/api/v1/admin/system/metrics" \
         "load_1m": 0,
         "disk_used_bytes": 10737418240,
         "disk_total_bytes": 10737418240
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The application's own metrics, from Prometheus
+
+`GET /api/v1/admin/system/app-metrics`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `system:read` |
+| Operation ID | `adminSystemAppMetrics` |
+
+Permission: `system:read` (ADR-0047). Request rate, errors and
+latency of the public API, the job queue, Agent connections and
+commands, VPN sessions and traffic, sign-ins, rate limits, payments
+and notifications, read from Prometheus (profile `observability`)
+so that the System page shows them without Grafana. The API runs a
+fixed set of queries; the caller cannot send one. Series have
+1-minute steps over the last hour, 5-minute steps over 24 hours and
+30-minute steps over 7 days; Prometheus keeps
+`PROMETHEUS_RETENTION` (default 15 days).
+
+When `PROMETHEUS_URL` is not set (`prometheus: not_configured`) or
+Prometheus does not answer within a few seconds
+(`prometheus: unreachable`), the answer is still 200, with every
+figure `null` and no points.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `range` | query | enum: `1h`, `24h`, `7d` | no |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/system/app-metrics" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The metrics.
+
+```json
+{
+  "data": {
+    "prometheus": "ok",
+    "range": "1h",
+    "step_seconds": 60,
+    "from": "2026-12-11T09:30:00Z",
+    "to": "2026-12-11T09:30:00Z",
+    "current": {
+      "requests_per_minute": 0,
+      "server_error_ratio": 0,
+      "latency_p95_seconds": 60,
+      "jobs_waiting": 0,
+      "oldest_waiting_seconds": 60,
+      "agents_connected": 0,
+      "nodes": 0,
+      "sessions_open": 0,
+      "signins_failed_24h": 0,
+      "payments_failed_24h": 0
+    },
+    "points": [
+      {
+        "at": "2026-12-11T09:30:00Z",
+        "requests_per_minute": 0,
+        "server_errors_per_minute": 0,
+        "latency_p95_seconds": 60,
+        "latency_p50_seconds": 60,
+        "jobs_waiting": 0,
+        "jobs_running": 0,
+        "jobs_failed_per_hour": 0,
+        "oldest_waiting_seconds": 60,
+        "agents_connected": 0,
+        "agent_commands_failed_per_hour": 0,
+        "sessions_open": 0,
+        "traffic_rx_bytes_per_second": 0,
+        "traffic_tx_bytes_per_second": 0,
+        "signins_succeeded_per_hour": 0,
+        "signins_failed_per_hour": 0,
+        "rate_limited_per_minute": 0,
+        "payments_succeeded_per_hour": 0,
+        "payments_failed_per_hour": 0,
+        "notifications_failed_per_hour": 0
       }
     ]
   },

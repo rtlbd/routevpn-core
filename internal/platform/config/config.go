@@ -80,6 +80,8 @@ type Config struct {
 	WebAuthn WebAuthnConfig
 	// System is loaded for ComponentWorker only.
 	System SystemConfig
+	// Prometheus is loaded for ComponentAPI only.
+	Prometheus PrometheusConfig
 }
 
 // LogConfig configures structured logging.
@@ -292,6 +294,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadAppRelease(l, &c)
 		loadScheduler(l, &c)
 		loadWebAuthn(l, &c)
+		loadPrometheus(l, &c)
 	}
 	if component == ComponentAPI || component == ComponentAdmin {
 		loadArgon2(l, &c)

@@ -10,6 +10,7 @@ import { newestAgent, percentOf, schemaPending, systemChartRows, systemIssues, s
 import { APP_VERSION, releasesDiffer, sameVersion } from "@/lib/version";
 import { Badge, Button, Copy, cx, DefList, Empty, ErrorNote, PageHeader, Panel, Stat, StatRow } from "@/ui";
 import { MetricChart, RangeSwitch, useChartTime, type ChartSeries } from "./MetricChart";
+import { AppSection } from "./SystemApp";
 import { retryable, useSpan, useSystemOverview } from "./systemData";
 
 const RANGES = ["1h", "24h", "7d", "30d"] as const;
@@ -24,7 +25,8 @@ const dash = <span className="text-muted">—</span>;
 /**
  * The Core itself for admins (system:read, ADR-0044): what needs attention,
  * the build, the server's load over time, every process, the database,
- * Valkey and the Agent versions of the nodes.
+ * Valkey, the Agent versions of the nodes and the application's own
+ * metrics from Prometheus.
  */
 export default function System() {
   const { t } = useTranslation();
@@ -92,6 +94,7 @@ function Body({ s }: { s: SystemOverview }) {
         <ValkeyPanel v={s.valkey} className={section("services")} />
         <AgentsPanel agents={s.agents} className={section("services")} />
       </div>
+      <AppSection className={cx("md:mt-8", section("application"))} />
     </>
   );
 }

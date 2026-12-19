@@ -93,6 +93,8 @@ check "login before the pull" [ "$(line '^login')" -lt "$(line 'compose.* pull -
 check "the Agent release image is pulled" grep -qx "pull -q $img" "$work/docker.log"
 check "the Agent release before the migration" [ "$(line "^create $img")" -lt "$(line 'compose.* run --rm --pull never migrate')" ]
 check "the migration before up" [ "$(line 'compose.* run --rm --pull never migrate')" -lt "$(line 'compose.* up -d --no-build')" ]
+check "without the grafana profile, Grafana's container is removed after up (ADR-0047)" \
+  [ "$(line 'compose.* up -d --no-build')" -lt "$(line 'compose.* rm -sf grafana$')" ]
 for f in SHA256SUMS VERSION install.sh routevpn-agent.service routevpn-agent-linux-amd64 routevpn-agent-linux-arm64; do
   check "agent-release/$f is the image's" cmp -s "$work/fixture/$f" "$ar/$f"
 done
@@ -151,6 +153,12 @@ check "make up succeeds" [ "$rc" = 0 ]
 check "no docker login" bash -c "! grep -q '^login' '$work/docker.log'"
 check "says AGENT_RELEASE_IMAGE is not set" grep -q "AGENT_RELEASE_IMAGE is not set" "$work/out"
 check "AGENT_RELEASE_DIR is left alone" [ ! -e "$work/other" ]
+
+echo "== the grafana profile: Grafana is kept"
+printf 'APP_ENV=production\nCOMPOSE_PROFILES=observability,grafana\nAGENT_RELEASE_DIR=%s\n' "$work/other" >"$work/env7"
+run up "$work/env7" && rc=0 || rc=$?
+check "make up succeeds" [ "$rc" = 0 ]
+check "Grafana's container is not removed" bash -c "! grep -q 'rm -sf grafana' '$work/docker.log'"
 
 echo "== a CI-deployed host: PROD_DIR is the release link, the pull policy is missing"
 mkdir -p "$work/release"

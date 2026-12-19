@@ -38,8 +38,9 @@ flowchart TB
 
 `api` is attached to `edge` and `backend`, `nodegw` to `agents` and
 `backend`, and the worker to `backend` and `egress` (SMTP, the nodes' VPN
-ports). Prometheus, Alertmanager and Grafana are in the `observability`
-profile. Alertmanager's API has no login, and whoever reaches port 9093 can
+ports). Prometheus and Alertmanager are in the `observability` profile;
+Grafana, optional, is in its own `grafana` profile (ADR-0047), and the API
+reads Prometheus on `backend` for the System page. Alertmanager's API has no login, and whoever reaches port 9093 can
 silence every alert or send made-up ones, so it is on no network of the
 application: Prometheus hands it the alerts on `alerting`, where nobody else
 is, and it sends them to the operator through the SMTP relay or a webhook

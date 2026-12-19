@@ -450,9 +450,10 @@ link. Compose then sees the directory the deploy used, and `up` or `run`
 finds the containers up to date instead of making PostgreSQL and Nginx
 again. The backup and restore scripts do this themselves.
 
-For Prometheus, Alertmanager and Grafana also run
-`export COMPOSE_PROFILES=observability` (the value in `deploy.conf`), as the
-deploy does: without it Compose does not know these services.
+For Prometheus and Alertmanager also run
+`export COMPOSE_PROFILES=observability` (the value in `deploy.conf`;
+`observability,grafana` where Grafana runs too), as the deploy does: without
+it Compose does not know these services.
 
 `backup.env` holds the same arguments as `COMPOSE_FILES`, for the backup and
 restore scripts. To run one of them by hand, as root:
@@ -475,7 +476,7 @@ What is deployed: `ssh deploy@host status` (the CI key can run it), or
 | Key | Default | Meaning |
 |---|---|---|
 | `KEEP_RELEASES` | 5 | release directories kept (at least 2: the current and the previous) |
-| `COMPOSE_PROFILES` | `observability` | profiles started with the stack (bundled Prometheus, Alertmanager and Grafana). Without `observability` nothing evaluates the alert rules, and the deploy says so every time |
+| `COMPOSE_PROFILES` | `observability` | profiles started with the stack (bundled Prometheus and Alertmanager). Without `observability` nothing evaluates the alert rules, the deploy says so every time, and Admin → System has no Application section. Add `grafana` (`observability,grafana`) for Grafana, which is optional (ADR-0047); without it the deploy removes a Grafana container an earlier release started, keeping its volume |
 | `BACKUP_DIR` | `/var/backups/routevpn` | where the pre-deploy backup goes |
 | `BACKUP_AGE_RECIPIENT` | empty | encrypt that backup with age to this recipient. Empty: the recipient in `backup.env`, so it is set in one place |
 | `WAIT_TIMEOUT` | 300 | seconds to wait for the services to become healthy |
