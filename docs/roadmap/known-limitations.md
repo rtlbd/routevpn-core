@@ -686,8 +686,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   retention and the logical backup
   ([backup-restore.md](../operations/backup-restore.md#scheduling-with-systemd));
   on a host that CI deploys to `bootstrap-server.sh` installs them and
-  enables each timer when it installs it; on a manual checkout installing them is part of
-  deployment. The deploy test runs their commands the way systemd starts
+  enables each timer when it installs it; on a manual checkout
+  `sudo make backup-setup` does
+  ([one-command setup](../operations/backup-restore.md#one-command-setup)):
+  `make up` itself installs nothing and only says when the runner is not
+  running. `make backup-setup` is tested with a stand-in `docker` and
+  `systemctl` (`make test-backup-setup`), not on a host with systemd. The deploy test runs their commands the way systemd starts
   them; the timers have not run on a systemd host yet. On a bootstrapped
   host dumps are kept 14 days (`BACKUP_KEEP_DAYS`); without that setting
   nothing removes them.

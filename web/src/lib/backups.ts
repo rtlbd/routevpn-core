@@ -252,3 +252,9 @@ export function scheduleBody(f: ScheduleForm, baseVersion: number) {
 }
 
 export const sameSchedule = (a: ScheduleForm, b: ScheduleForm) => (Object.keys(a) as (keyof ScheduleForm)[]).every((k) => a[k].trim() === b[k].trim());
+
+/**
+ * The command that installs and starts the backup runner and the backup
+ * timers on the database host (make backup-setup, scripts/backup-setup.sh).
+ */
+export const RUNNER_SETUP_COMMAND = "sudo make backup-setup";

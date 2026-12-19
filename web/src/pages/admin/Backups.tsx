@@ -8,6 +8,7 @@ import { bytes, dateTime, num, relative } from "@/lib/format";
 import { Badge, Button, Copy, DataTable, DefList, Empty, ErrorNote, PageHeader, Panel, useToast } from "@/ui";
 import { ActivePanel, History, useOperation } from "./backups/Operation";
 import { Destinations } from "./backups/Destinations";
+import { RunnerSetup } from "./backups/RunnerSetup";
 import { RestoreWizard } from "./backups/RestoreWizard";
 import { Schedule } from "./backups/Schedule";
 import { isOutage, KEY, Note, opKey, When, type Overview } from "./backups/shared";
@@ -120,10 +121,10 @@ function RunnerPanel({ o }: { o: Overview }) {
   return (
     <Panel title={t("backups.runner.title")} actions={badge}>
       {!r ? (
-        <Note tone="warn">{t("backups.runner.neverHint")}</Note>
+        <RunnerSetup hint={t("backups.runner.neverHint")} />
       ) : (
         <div className="flex flex-col gap-4">
-          {!r.online && <Note tone="warn" role="status">{t("backups.runner.offlineHint")}</Note>}
+          {!r.online && <RunnerSetup hint={t("backups.runner.offlineHint")} />}
           <DefList
             items={[
               [t("backups.runner.host"), <span className="font-mono text-[13px] break-all">{r.hostname}</span>],

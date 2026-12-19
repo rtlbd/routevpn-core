@@ -125,6 +125,8 @@ test("staff add an off-host destination, save the schedule, open the restore dia
     await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   } else {
     await expect(page.getByText(/backup runner on the database host (has never reported|is not running)/).first()).toBeVisible();
+    // The one command that sets it up (scripts/backup-setup.sh), ready to copy.
+    await expect(page.getByText("sudo make backup-setup", { exact: true }).first()).toBeVisible();
   }
 
   // The phone layout of the same page.

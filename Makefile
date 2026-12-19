@@ -212,6 +212,10 @@ test-release: ## scripts/release.sh (next version, release notes, release files)
 test-make-up: ## make up's ghcr.io login and Agent release from AGENT_RELEASE_IMAGE, with a stand-in docker (no Docker)
 	tests/deploy/make-up-test.sh
 
+.PHONY: test-backup-setup
+test-backup-setup: ## make backup-setup and make up's note about the backup runner, with a stand-in docker and systemctl (no Docker, no systemd)
+	tests/deploy/backup-setup-test.sh
+
 DEPLOY_TEST_CORE ?= routevpn-core:dev
 DEPLOY_TEST_WEB ?= routevpn-web:dev
 
@@ -395,6 +399,23 @@ up: prod-check ## Production: log in, pull the images and the Agent release, mig
 	$(PROD_COMPOSE) run --rm --pull never migrate /app/migrate up
 	$(PROD_COMPOSE) up -d --no-build --pull never --wait
 	$(PROD_COMPOSE) ps
+	@$(PROD_BACKUP_HINT)
+
+# The backup runner (ADR-0042) is a systemd unit that make up does not
+# start: after up, say so while it is not running. Silent where systemctl
+# cannot answer (no systemd).
+PROD_SYSTEMCTL ?= systemctl
+PROD_BACKUP_HINT = st=$$($(PROD_SYSTEMCTL) is-active routevpn-backup-runner.service 2>/dev/null | head -n 1) || true; \
+	case $$st in \
+	  ''|active|activating|reloading|deactivating) ;; \
+	  *) echo "note: the backup runner is not running ($$st), so the dashboard cannot back up or restore: sudo make backup-setup (docs/operations/backup-restore.md, One-command setup)" ;; \
+	esac
+
+.PHONY: backup-setup
+backup-setup: prod-check ## Production: install and start the scheduled backups and the dashboard's backup runner (as root; BACKUP_AGE_RECIPIENT=age1...)
+	@ROUTEVPN_CHECKOUT="$(PROD_DIR)" PROD_ENV_FILE="$(PROD_ENV_FILE)" PROD_IMAGES_FILE="$(PROD_IMAGES_FILE)" \
+	  PROD_PROFILES="$(PROD_PROFILES)" PROD_RELEASE_LINK="$(PROD_RELEASE_LINK)" \
+	  BACKUP_AGE_RECIPIENT="$(BACKUP_AGE_RECIPIENT)" "$(PROD_DIR)/scripts/backup-setup.sh"
 
 .PHONY: agent-release
 agent-release: prod-check ## Production: only fetch the Agent release node setup serves, from AGENT_RELEASE_IMAGE
