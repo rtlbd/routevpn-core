@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (203)
+## All endpoints (205)
 
 ### [Operations](operations.md)
 
@@ -329,7 +329,9 @@ item.
 | Method | Path | Summary | Access |
 |---|---|---|---|
 | `GET` | `/api/v1/admin/resellers` | [List resellers](admin-resellers.md#list-resellers) | `resellers:read` |
-| `POST` | `/api/v1/admin/resellers` | [Make an account a reseller](admin-resellers.md#make-an-account-a-reseller) | `resellers:write` |
+| `POST` | `/api/v1/admin/resellers` | [Create a reseller](admin-resellers.md#create-a-reseller) | `resellers:write` |
+| `GET` | `/api/v1/admin/resellers/summary` | [Count resellers](admin-resellers.md#count-resellers) | `resellers:read` |
+| `GET` | `/api/v1/admin/resellers/default-plans` | [Plans a new reseller could sell](admin-resellers.md#plans-a-new-reseller-could-sell) | `resellers:read` |
 | `GET` | `/api/v1/admin/resellers/{resellerID}` | [One reseller](admin-resellers.md#one-reseller) | `resellers:read` |
 | `PATCH` | `/api/v1/admin/resellers/{resellerID}` | [Rename a reseller](admin-resellers.md#rename-a-reseller) | `resellers:write` |
 | `POST` | `/api/v1/admin/resellers/{resellerID}/suspend` | [Suspend a reseller](admin-resellers.md#suspend-a-reseller) | `resellers:write` |

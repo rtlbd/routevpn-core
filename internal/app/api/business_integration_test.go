@@ -220,7 +220,9 @@ func TestBusinessHTTPFlow(t *testing.T) {
 	// Resellers: account, wallet, plan, customers, sales, cards.
 	resellerAccess, resellerID := s.staffWithMFA("partner", admin.RoleCustomer)
 	_, plainAccess, _ := s.signUp("plain")
-	s.expect(s.do("GET", "/api/v1/reseller/account", plainAccess, nil), 403, "mfa_enrollment_required")
+	// Not a reseller: forbidden, with or without two-factor authentication
+	// (optional for resellers, ADR-0046).
+	s.expect(s.do("GET", "/api/v1/reseller/account", plainAccess, nil), 403, "forbidden")
 	s.expect(s.do("GET", "/api/v1/reseller/account", resellerAccess, nil), 403, "forbidden")
 	// Nor can a reseller show or suspend any card through the admin API.
 	s.expect(s.do("POST", "/api/v1/admin/cards/"+unused+"/reveal", resellerAccess, map[string]string{"reason": "x"}), 403, "forbidden")

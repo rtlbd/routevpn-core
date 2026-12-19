@@ -1,7 +1,12 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  activePreset,
+  currencyParam,
   enumParam,
+  hasResellerFilters,
+  presetSearch,
+  resellersQuery,
   omitDefault,
   textParam,
   useDebouncedParam,
@@ -10,6 +15,7 @@ import {
   validateNodesSearch,
   validatePaymentsSearch,
   validatePeersSearch,
+  validateResellersSearch,
   validateSessionsSearch,
   validateSubscriptionsSearch,
   validateUsersSearch,
@@ -112,6 +118,75 @@ describe("route validators", () => {
 
   it("drop unknown keys", () => {
     expect(Object.keys(validateUsersSearch({ q: "a", evil: "<script>" }))).toEqual(["q", "status"]);
+  });
+});
+
+describe("resellers search", () => {
+  it("falls back to defaults on junk", () => {
+    expect(validateResellersSearch({ q: { x: 1 }, status: "pending", balance: "low", currency: "taka", sort: "oldest" })).toEqual({
+      q: undefined,
+      status: undefined,
+      balance: undefined,
+      currency: undefined,
+      sort: undefined,
+    });
+    expect(validateResellersSearch({})).toEqual({ q: undefined, status: undefined, balance: undefined, currency: undefined, sort: undefined });
+  });
+
+  it("keeps valid values, upper-cases the currency and omits the default sort", () => {
+    expect(validateResellersSearch({ q: " Dhaka ", status: "suspended", balance: "zero", currency: " bdt ", sort: "balance" })).toEqual({
+      q: "Dhaka",
+      status: "suspended",
+      balance: "zero",
+      currency: "BDT",
+      sort: "balance",
+    });
+    expect(validateResellersSearch({ sort: "name" }).sort).toBeUndefined();
+    expect(validateResellersSearch({ sort: "newest" }).sort).toBe("newest");
+    expect(validateResellersSearch({ q: "r".repeat(150) }).q).toHaveLength(100);
+    expect(currencyParam("US")).toBeUndefined();
+    expect(currencyParam("USDT")).toBeUndefined();
+    expect(currencyParam(840)).toBeUndefined();
+  });
+
+  it("maps to the API query without empty values", () => {
+    expect(resellersQuery({})).toEqual({});
+    expect(resellersQuery({ q: "dhaka", status: "active", balance: "zero", currency: "USD", sort: "newest" })).toEqual({
+      q: "dhaka",
+      status: "active",
+      balance: "zero",
+      currency: "USD",
+      sort: "newest",
+    });
+    expect(resellersQuery(validateResellersSearch({ q: "  ", status: "" }))).toEqual({});
+  });
+
+  it("turns a count into exactly the filters it counts, keeping the sort", () => {
+    const busy = { q: "dhaka", status: "active", currency: "BDT", sort: "balance" } as const;
+    expect(presetSearch("total", busy)).toEqual({ sort: "balance" });
+    expect(presetSearch("active", busy)).toEqual({ sort: "balance", status: "active" });
+    expect(presetSearch("suspended", busy)).toEqual({ sort: "balance", status: "suspended" });
+    expect(presetSearch("zero", busy)).toEqual({ sort: "balance", balance: "zero" });
+  });
+
+  it("presses a count only when the list shows exactly what it counts", () => {
+    expect(activePreset({})).toBe("total");
+    expect(activePreset({ sort: "newest" })).toBe("total");
+    expect(activePreset({ status: "active" })).toBe("active");
+    expect(activePreset({ status: "suspended" })).toBe("suspended");
+    expect(activePreset({ balance: "zero" })).toBe("zero");
+    expect(activePreset({ status: "active", balance: "zero" })).toBeUndefined();
+    expect(activePreset({ q: "dhaka" })).toBeUndefined();
+    expect(activePreset({ currency: "USD", status: "active" })).toBeUndefined();
+    for (const p of ["total", "active", "suspended", "zero"] as const) expect(activePreset(presetSearch(p, { sort: "balance" }))).toBe(p);
+  });
+
+  it("counts the sort as no filter", () => {
+    expect(hasResellerFilters({})).toBe(false);
+    expect(hasResellerFilters({ sort: "newest" })).toBe(false);
+    expect(hasResellerFilters({ q: "a" })).toBe(true);
+    expect(hasResellerFilters({ balance: "zero" })).toBe(true);
+    expect(hasResellerFilters({ currency: "USD" })).toBe(true);
   });
 });
 

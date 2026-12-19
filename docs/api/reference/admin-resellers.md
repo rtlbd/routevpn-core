@@ -9,7 +9,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/v1/admin/resellers` | [List resellers](#list-resellers) |
-| `POST` | `/api/v1/admin/resellers` | [Make an account a reseller](#make-an-account-a-reseller) |
+| `POST` | `/api/v1/admin/resellers` | [Create a reseller](#create-a-reseller) |
+| `GET` | `/api/v1/admin/resellers/summary` | [Count resellers](#count-resellers) |
+| `GET` | `/api/v1/admin/resellers/default-plans` | [Plans a new reseller could sell](#plans-a-new-reseller-could-sell) |
 | `GET` | `/api/v1/admin/resellers/{resellerID}` | [One reseller](#one-reseller) |
 | `PATCH` | `/api/v1/admin/resellers/{resellerID}` | [Rename a reseller](#rename-a-reseller) |
 | `POST` | `/api/v1/admin/resellers/{resellerID}/suspend` | [Suspend a reseller](#suspend-a-reseller) |
@@ -32,12 +34,19 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Permission | `resellers:read` |
 | Operation ID | `adminListResellers` |
 
-Permission: `resellers:read`. By name.
+Permission: `resellers:read`. Cursor-paginated, by name unless
+`sort` says otherwise. The filters combine.
 
 ### Parameters
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
+| `q` | query | string | no | Case-insensitive part of the shop name or of the account's e-mail address. |
+| `status` | query | enum: `active`, `suspended` | no |  |
+| `balance` | query | enum: `zero` | no | `zero`: only wallets with nothing in them. |
+| `currency` | query | string | no |  |
+| `sort` | query | enum: `name`, `balance`, `newest` | no | `name` (default, A to Z), `balance` (lowest first) or `newest` (newest first). |
+| `cursor` | query | string | no | Opaque pagination cursor returned as `meta.pagination.next_cursor`. |
 | `limit` | query | integer | no | Page size. |
 
 ### Example request
@@ -49,7 +58,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers" \
 
 ### Example response
 
-`200 OK` (`application/json`): Resellers.
+`200 OK` (`application/json`): One page of resellers.
 
 ```json
 {
@@ -57,6 +66,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers" \
     {
       "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
       "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "email": "customer@example.com",
       "name": "Dhaka Mobile Point",
       "status": "active",
       "currency": "BDT",
@@ -87,7 +97,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers" \
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
-## Make an account a reseller
+## Create a reseller
 
 `POST /api/v1/admin/resellers`
 
@@ -98,10 +108,24 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `adminCreateReseller` |
 
-Permission: `resellers:write`. 
-        The account must be active and not a reseller's customer; it gets the
-        `reseller` role and an empty wallet in `currency`. Not for your own
-        account. Accepts `Idempotency-Key`.
+Permission: `resellers:write`. Makes an account a reseller, in one
+transaction (ADR-0046). Give exactly one of:
+
+- **`user_id`**: an existing account. It must be active and not a
+  reseller's customer, and not your own.
+- **`account`**: a new account with a password (also needs
+  `users:create`), created exactly like `POST /api/v1/admin/users`
+  with `password` (ADR-0045): active at once, its address counted as
+  confirmed, no e-mail sent; the caller hands the sign-in details
+  over. A taken address is `409 conflict`.
+
+The account gets the `reseller` role and a wallet in `currency`.
+`deposit` puts money the reseller paid into the wallet at once,
+recorded exactly like `POST /api/v1/admin/resellers/{resellerID}/credit`
+(a `credit` row with `reason`, audited). If any part fails nothing is
+created. Audited as `admin.reseller_created` (with `new_account`),
+plus `admin.user_created` for a new account. Accepts
+`Idempotency-Key`.
 
 ### Parameters
 
@@ -113,9 +137,11 @@ Permission: `resellers:write`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `user_id` | string (uuid) | yes |  |
-| `name` | string | yes |  |
+| `user_id` | string (uuid) | no | An existing account. Not with `account`. |
+| `account` | object | no | A new account. Not with `user_id`. Needs `users:create`. |
+| `name` | string | yes | The shop's name. |
 | `currency` | string | yes |  |
+| `deposit` | object | no | An opening wallet credit, as `POST /api/v1/admin/resellers/{resellerID}/credit`. |
 
 ### Example request
 
@@ -126,8 +152,17 @@ curl -sS -X POST "$API/api/v1/admin/resellers" \
   -H "Content-Type: application/json" \
   -d '{
   "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+  "account": {
+    "email": "customer@example.com",
+    "password": "correct horse battery staple",
+    "name": "Dhaka Mobile Point"
+  },
   "name": "Dhaka Mobile Point",
-  "currency": "BDT"
+  "currency": "BDT",
+  "deposit": {
+    "amount_minor": 50000,
+    "reason": "Requested by the account holder"
+  }
 }'
 ```
 
@@ -140,6 +175,7 @@ curl -sS -X POST "$API/api/v1/admin/resellers" \
   "data": {
     "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
     "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "email": "customer@example.com",
     "name": "Dhaka Mobile Point",
     "status": "active",
     "currency": "BDT",
@@ -169,6 +205,127 @@ curl -sS -X POST "$API/api/v1/admin/resellers" \
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Count resellers
+
+`GET /api/v1/admin/resellers/summary`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `resellers:read` |
+| Operation ID | `adminResellerSummary` |
+
+Permission: `resellers:read`. Counts over every reseller, for the
+overview above the list.
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/resellers/summary" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The counts.
+
+```json
+{
+  "data": {
+    "total": 3,
+    "active": 1,
+    "suspended": 1,
+    "zero_balance": 1
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Plans a new reseller could sell
+
+`GET /api/v1/admin/resellers/default-plans`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `resellers:read` |
+| Operation ID | `adminResellerDefaultPlans` |
+
+Permission: `resellers:read`. What a reseller with a wallet in
+`currency` and no prices of its own would be offered, at what price
+(ADR-0046): every active plan with a default reseller price in that
+currency (set in the price manager), and every active public plan
+with a price in that currency, at that price. By plan name.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `currency` | query | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/resellers/default-plans?currency=BDT" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The plans.
+
+```json
+{
+  "data": [
+    {
+      "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+      "plan_code": "example",
+      "plan_name": "Monthly 2 devices",
+      "duration_days": 30,
+      "plan_status": "active",
+      "wholesale_minor": 50000,
+      "retail_minor": 50000,
+      "custom": false,
+      "price_source": "custom",
+      "default_wholesale_minor": 50000,
+      "default_retail_minor": 50000
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
@@ -207,6 +364,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
   "data": {
     "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
     "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "email": "customer@example.com",
     "name": "Dhaka Mobile Point",
     "status": "active",
     "currency": "BDT",
@@ -281,6 +439,7 @@ curl -sS -X PATCH "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea037
   "data": {
     "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
     "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "email": "customer@example.com",
     "name": "Dhaka Mobile Point",
     "status": "active",
     "currency": "BDT",
@@ -357,6 +516,7 @@ curl -sS -X POST "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea0379
   "data": {
     "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
     "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "email": "customer@example.com",
     "name": "Dhaka Mobile Point",
     "status": "active",
     "currency": "BDT",
@@ -424,6 +584,7 @@ curl -sS -X POST "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea0379
   "data": {
     "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
     "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "email": "customer@example.com",
     "name": "Dhaka Mobile Point",
     "status": "active",
     "currency": "BDT",
@@ -743,6 +904,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
       "wholesale_minor": 50000,
       "retail_minor": 50000,
       "custom": false,
+      "price_source": "custom",
       "default_wholesale_minor": 50000,
       "default_retail_minor": 50000
     }
@@ -821,6 +983,7 @@ curl -sS -X PUT "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
     "wholesale_minor": 50000,
     "retail_minor": 50000,
     "custom": false,
+    "price_source": "custom",
     "default_wholesale_minor": 50000,
     "default_retail_minor": 50000
   },

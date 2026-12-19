@@ -205,6 +205,8 @@ func (h *handlers) adminRoutes() []AdminRoute {
 
 		{http.MethodGet, "/resellers", admin.PermResellersRead, h.adminListResellers},
 		{http.MethodPost, "/resellers", admin.PermResellersWrite, h.adminCreateReseller},
+		{http.MethodGet, "/resellers/summary", admin.PermResellersRead, h.adminResellerSummary},
+		{http.MethodGet, "/resellers/default-plans", admin.PermResellersRead, h.adminResellerDefaultPlans},
 		{http.MethodGet, "/resellers/{resellerID}", admin.PermResellersRead, h.adminGetReseller},
 		{http.MethodPatch, "/resellers/{resellerID}", admin.PermResellersWrite, h.adminUpdateReseller},
 		{http.MethodPost, "/resellers/{resellerID}/suspend", admin.PermResellersWrite, h.adminResellerStatus(true)},
@@ -391,10 +393,10 @@ func Mount(r chi.Router, d Deps) {
 		r.Post("/payments/webhooks/{provider}", h.wrap(h.paymentWebhook))
 
 		// The reseller's own endpoints: authorised by the caller's
-		// reseller record; resellers handle money, so two-factor
-		// authentication is required as for staff.
+		// reseller record. Two-factor authentication is optional for
+		// resellers (ADR-0046), unlike staff (the /admin group below).
 		r.Route("/reseller", func(r chi.Router) {
-			r.Use(requireAuth, RequireMFA(d.Log))
+			r.Use(requireAuth)
 			r.Get("/account", h.wrap(h.resellerMe))
 			r.Get("/transactions", h.wrap(h.resellerTransactions))
 			r.Get("/plans", h.wrap(h.resellerPlans))

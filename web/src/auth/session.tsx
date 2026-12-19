@@ -96,3 +96,12 @@ export function useAuth(): Auth {
   if (!a) throw new Error("useAuth outside AuthProvider");
   return a;
 }
+
+/**
+ * Two-factor authentication as the API's RequireMFA sees it: an
+ * authenticator app on the account, or a session started with a passkey
+ * (ADR-0043). Staff need it; for resellers it is optional (ADR-0046).
+ */
+export function hasSecondFactor(p: Pick<Profile, "mfa_enabled" | "passkey_session"> | undefined): boolean {
+  return !!p && (p.mfa_enabled || p.passkey_session);
+}

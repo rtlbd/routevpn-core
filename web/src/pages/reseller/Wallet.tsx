@@ -2,8 +2,10 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { dateTime, money, num } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
+import { margin as planMargin } from "@/lib/resellers";
 import { Badge, DataTable, Empty, LoadMore, PageHeader, Panel, Stat, StatRow, cx } from "@/ui";
 import { useAccount, useCustomers, usePlans } from "./data";
+import { Margin } from "./Margin";
 
 export default function Wallet() {
   const { t } = useTranslation();
@@ -62,6 +64,7 @@ export default function Wallet() {
               },
               { key: "w", header: t("reseller.wholesale"), numeric: true, cell: (p) => money(p.wholesale_minor, cur) },
               { key: "r", header: t("reseller.retail"), numeric: true, cell: (p) => (p.retail_minor != null ? money(p.retail_minor, cur) : "—") },
+              { key: "m", header: t("reseller.margin"), numeric: true, cell: (p) => <Margin minor={planMargin(p)} currency={cur} /> },
             ]}
             empty={<Empty title={t("reseller.noPlans")}>{t("reseller.noPlansBody")}</Empty>}
           />

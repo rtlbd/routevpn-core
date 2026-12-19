@@ -110,11 +110,10 @@ func TestPaymentsVouchersResellersAndNotifications(t *testing.T) {
 	must(t, call(t, "POST", "/api/v1/cards/redeem", vcust, map[string]string{"code": card}), 422, "invalid_card")
 	waitForMail(t, custEmail(t, vcust), "Your RouteVPN card was redeemed")
 
-	// Resellers need 2FA; the wallet pays for sales and never overdraws.
+	// Two-factor authentication is optional for resellers (ADR-0046): a
+	// password session is enough once the account is a reseller. The
+	// wallet pays for sales and never overdraws.
 	partner, partnerID := verifiedCustomer(t, "e2e-partner")
-	must(t, call(t, "GET", "/api/v1/reseller/account", partner, nil), 403, "mfa_enrollment_required")
-	withMFA(t, partner)
-	waitForMail(t, custEmail(t, partner), "Two-factor authentication was turned on")
 	must(t, call(t, "GET", "/api/v1/reseller/account", partner, nil), 403, "forbidden")
 	rs := must(t, call(t, "POST", "/api/v1/admin/resellers", adminToken, map[string]string{"user_id": partnerID, "name": "E2E partner", "currency": "BDT"}), 201, "").data()
 	rid := rs["id"].(string)

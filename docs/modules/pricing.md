@@ -37,11 +37,18 @@ side by side) and per-account overrides with "reset to default".
   sets the reseller's own wholesale (and suggested retail) price, overriding
   the default; for a plan without a default it offers the plan to that
   reseller only (the behaviour before 00027).
+- **Plan price** (ADR-0046). An active **public** plan without a reseller
+  price but with a price in the wallet's currency is offered too, at that
+  price as both the wholesale and the suggested retail price (no margin)
+  until a reseller price is set here.
 - **Reset.** `DELETE …/plans/{planID}` removes the own price: the default
-  applies again, or, without one, the reseller can no longer sell the plan.
+  (or the plan price) applies again, or, without either, the reseller
+  can no longer sell the plan.
 - `GET /api/v1/reseller/plans` and `GET /api/v1/admin/resellers/{id}/plans`
-  return the effective prices with `custom` and the plan's
-  `default_wholesale_minor` / `default_retail_minor`.
+  return the effective prices with `custom`, `price_source` (`custom`,
+  `default` or `retail`) and the plan's `default_wholesale_minor` /
+  `default_retail_minor`. `GET /api/v1/admin/resellers/default-plans?currency=`
+  shows what a new reseller in that currency would be offered.
 - A sale or card batch purchase locks the reseller's own row and the plan row
   (`FOR SHARE`), so a price change waits for a sale in progress and the
   wallet is debited the price the sale saw.

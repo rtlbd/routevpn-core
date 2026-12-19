@@ -417,20 +417,6 @@ function AdminSale({
 function CreatedDialog({ mode, created, onClose }: { mode: PeopleMode; created: CreatedAccount; onClose: () => void }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
-  const text = signInText(
-    { title: t("people.detailsTitle"), email: t("people.detailsEmail"), password: t("people.detailsPassword"), signIn: t("people.detailsSignIn") },
-    { email: created.email, password: created.password, origin: window.location.origin },
-  );
-  const doCopy = () => {
-    // navigator.clipboard exists only in a secure context.
-    const clip = typeof navigator !== "undefined" ? (navigator.clipboard as Clipboard | undefined) : undefined;
-    if (!clip) return setCopy("failed");
-    clip.writeText(text).then(
-      () => setCopy("done"),
-      () => setCopy("failed"),
-    );
-  };
   return (
     <Dialog
       open
@@ -445,14 +431,7 @@ function CreatedDialog({ mode, created, onClose }: { mode: PeopleMode; created: 
             {t("people.planStarted", { plan: created.plan.name, date: date(created.plan.endsAt) })}
           </p>
         )}
-        <pre className="whitespace-pre-wrap break-all rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[13px] leading-6 text-ink select-all">{text}</pre>
-        <Button variant="primary" className="h-11" onClick={doCopy}>
-          {copy === "done" ? <Check className="size-4" aria-hidden /> : <CopyIcon className="size-4" aria-hidden />}
-          {t("people.copyDetails")}
-        </Button>
-        <p aria-live="polite" className={cx("text-[13px]", copy === "failed" ? "text-warn" : "text-ink-2", copy === "idle" && "sr-only")}>
-          {copy === "done" ? t("people.copied") : copy === "failed" ? t("people.copyFailed") : ""}
-        </p>
+        <SignInDetails title={t("people.detailsTitle")} email={created.email} password={created.password} />
         <p className="text-[12.5px] text-muted">{t("people.notStored")}</p>
         <DialogActions>
           <Button onClick={onClose}>{t("common.close")}</Button>
@@ -468,5 +447,39 @@ function CreatedDialog({ mode, created, onClose }: { mode: PeopleMode; created: 
         </DialogActions>
       </div>
     </Dialog>
+  );
+}
+
+/**
+ * The sign-in details of a new account (e-mail, password, the sign-in
+ * page), to copy and hand over. Shown once; never stored.
+ */
+export function SignInDetails({ title, email, password }: { title: string; email: string; password: string }) {
+  const { t } = useTranslation();
+  const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
+  const text = signInText(
+    { title, email: t("people.detailsEmail"), password: t("people.detailsPassword"), signIn: t("people.detailsSignIn") },
+    { email, password, origin: window.location.origin },
+  );
+  const doCopy = () => {
+    // navigator.clipboard exists only in a secure context.
+    const clip = typeof navigator !== "undefined" ? (navigator.clipboard as Clipboard | undefined) : undefined;
+    if (!clip) return setCopy("failed");
+    clip.writeText(text).then(
+      () => setCopy("done"),
+      () => setCopy("failed"),
+    );
+  };
+  return (
+    <>
+      <pre className="whitespace-pre-wrap break-all rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[13px] leading-6 text-ink select-all">{text}</pre>
+      <Button variant="primary" className="h-11" onClick={doCopy}>
+        {copy === "done" ? <Check className="size-4" aria-hidden /> : <CopyIcon className="size-4" aria-hidden />}
+        {t("people.copyDetails")}
+      </Button>
+      <p aria-live="polite" className={cx("text-[13px]", copy === "failed" ? "text-warn" : "text-ink-2", copy === "idle" && "sr-only")}>
+        {copy === "done" ? t("people.copied") : copy === "failed" ? t("people.copyFailed") : ""}
+      </p>
+    </>
   );
 }

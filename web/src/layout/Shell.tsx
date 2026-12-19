@@ -26,7 +26,7 @@ type Area = "app" | "reseller" | "admin";
  * Wide screens: a fixed sidebar. Phones: a top bar with a drawer for the
  * full menu, and a bottom tab bar for the most used pages (thumb reach).
  */
-export function Shell({ area, nav }: { area: Area; nav: NavItem[] }) {
+export function Shell({ area, nav, banner }: { area: Area; nav: NavItem[]; /** Above every page of the area. */ banner?: ReactNode }) {
   const { t } = useTranslation();
   const [drawer, setDrawer] = useState(false);
   const path = useRouterState({ select: (s) => s.location.pathname });
@@ -90,6 +90,7 @@ export function Shell({ area, nav }: { area: Area; nav: NavItem[] }) {
       <main className={cx("min-w-0 px-4 pt-5 pb-8 sm:px-6 md:px-8 md:pt-7", tabs.length > 0 && "pb-24 md:pb-8")}>
         <div className="mx-auto max-w-6xl">
           <UpdateBanner />
+          {banner}
           <Outlet />
         </div>
       </main>

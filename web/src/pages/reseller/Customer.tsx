@@ -5,9 +5,11 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, idem, unwrap, type Schemas } from "@/api/client";
 import { date, dateTime, money } from "@/lib/format";
+import { margin } from "@/lib/resellers";
 import { Button, DefList, Dialog, DialogActions, Empty, ErrorNote, PageHeader, Panel, cx, useToast } from "@/ui";
 import { Status } from "../status";
 import { useAccount, usePlans } from "./data";
+import { Margin } from "./Margin";
 
 export function BackLink({ to, label }: { to: string; label: string }) {
   return (
@@ -125,6 +127,11 @@ function Sell({ customer, current, onClose }: { customer: Schemas["Customer"]; c
               <span className="num text-right text-sm">
                 {money(p.wholesale_minor, cur)}
                 {p.retail_minor != null && <span className="block text-[12px] text-muted">{t("reseller.retailShort", { price: money(p.retail_minor, cur) })}</span>}
+                {margin(p) != null && (
+                  <span className="block text-[12px]">
+                    <Margin minor={margin(p)} currency={cur} label />
+                  </span>
+                )}
               </span>
             </label>
           ))}
