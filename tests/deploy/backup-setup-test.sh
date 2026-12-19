@@ -131,6 +131,26 @@ check "and left unchanged" cmp -s "$work/timer.before" "$host/systemd/routevpn-b
 check "the drop-in points at this checkout again" grep -qx "WorkingDirectory=$repo" "$host/systemd/routevpn-backup.service.d/10-routevpn-checkout.conf"
 check "and systemd reloads" grep -qx daemon-reload "$SHIM_SYSTEMCTL_LOG"
 
+# The runner's unit of v0.2.4 to v0.2.10, which systemd refused
+# (ExecStart=scripts/backup-runner.sh; scripts/lib/units.sh).
+old_runner=$work/old-runner.service
+sed 's|^ExecStart=/bin/bash scripts/backup-runner.sh$|ExecStart=scripts/backup-runner.sh|' \
+  deployments/systemd/routevpn-backup-runner.service >"$old_runner"
+check "the old runner unit is the one released" \
+  [ "$(sha256sum <"$old_runner" | cut -d' ' -f1)" = 7eaa51f37ede19ac204939d071dbfc686d9d60c88c3a92e36a87f9d8de91706f ]
+
+echo "== the runner's unit of an earlier release is replaced"
+cp "$old_runner" "$host/systemd/routevpn-backup-runner.service"
+setup BACKUP_AGE_RECIPIENT="$recipient" && rc=0 || rc=$?
+check "succeeds" [ "$rc" = 0 ]
+check "says so" grep -q 'replaced .*/routevpn-backup-runner.service of an earlier release' "$work/out"
+check "the runner's unit is the checkout's" cmp -s deployments/systemd/routevpn-backup-runner.service "$host/systemd/routevpn-backup-runner.service"
+check "systemd reloads, then the runner's timer and the runner" [ "$(cat "$SHIM_SYSTEMCTL_LOG" | grep -v list-timers)" = "daemon-reload
+enable --now routevpn-backup-runner.timer
+start routevpn-backup-runner.service" ]
+check "the operator's changed unit is still left alone" cmp -s "$work/timer.before" "$host/systemd/routevpn-backup.timer"
+check "not reported as differing" bash -c "! grep -q 'routevpn-backup-runner.service differs' '$work/out'"
+
 echo "== no recipient"
 rm -rf -- "$host"
 setup && rc=0 || rc=$?
@@ -176,6 +196,14 @@ check "only the runner's timer and the runner" [ "$(cat "$SHIM_SYSTEMCTL_LOG" | 
 start routevpn-backup-runner.service" ]
 check "docker compose with backup.env's arguments" \
   grep -q '^compose --env-file /etc/routevpn/.env --env-file /opt/routevpn/state/images.env -f compose.yaml' "$SHIM_LOG"
+cp "$old_runner" "$host/systemd/routevpn-backup-runner.service"
+setup && rc=0 || rc=$?
+check "with the runner's unit of an earlier release: succeeds" [ "$rc" = 0 ]
+check "the runner's unit is replaced" cmp -s deployments/systemd/routevpn-backup-runner.service "$host/systemd/routevpn-backup-runner.service"
+check "and nothing else changed" [ "$sum" = "$(cd "$host" && find . -type f -print0 | sort -z | xargs -0 sha256sum)" ]
+check "systemd reloads, then the runner's timer and the runner" [ "$(cat "$SHIM_SYSTEMCTL_LOG" | grep -v list-timers)" = "daemon-reload
+enable --now routevpn-backup-runner.timer
+start routevpn-backup-runner.service" ]
 
 echo "== paths with spaces are refused"
 rm -rf -- "$host"

@@ -691,8 +691,15 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   ([one-command setup](../operations/backup-restore.md#one-command-setup)):
   `make up` itself installs nothing and only says when the runner is not
   running. `make backup-setup` is tested with a stand-in `docker` and
-  `systemctl` (`make test-backup-setup`), not on a host with systemd. The deploy test runs their commands the way systemd starts
-  them; the timers have not run on a systemd host yet. On a bootstrapped
+  `systemctl` (`make test-backup-setup`), and every unit with
+  `systemd-analyze verify` (`make test-systemd-units`), not on a host with
+  systemd. The deploy test runs their commands the way systemd starts
+  them. The first run on a systemd host found the runner's unit of v0.2.4
+  to v0.2.10 refused by systemd (fixed; a rerun replaces it,
+  [backup-restore.md](../operations/backup-restore.md#the-runner-of-v024-to-v0210)).
+  With the corrected unit, `make backup-setup` succeeded on that host
+  (2026-12-19) and the runner reported to the database; the scheduled
+  timers have not been observed firing there yet. On a bootstrapped
   host dumps are kept 14 days (`BACKUP_KEEP_DAYS`); without that setting
   nothing removes them.
   `scripts/offsite-copy.sh` copies the WAL every 5 minutes and the base
@@ -730,8 +737,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - The runner applies the schedule only on a host with systemd
     (`/etc/systemd/system` drop-ins); elsewhere it reports why it could not.
     Its end-to-end test runs in CI with a stand-in for `systemctl` and an
-    S3-compatible test server, not against R2 or Garage, and the unit has
-    not run on a systemd host yet.
+    S3-compatible test server, not against R2 or Garage. Its unit of
+    v0.2.4 to v0.2.10 did not start under systemd (see Backups above).
   - While a restore runs the API is down: the dashboard says so and waits,
     but shows no progress until the API is back. The e-mail sent when the
     restore was requested can be lost if the restore replaces the database

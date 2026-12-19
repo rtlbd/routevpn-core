@@ -19,7 +19,7 @@ StartLimitIntervalSec=0
 Type=simple
 WorkingDirectory=/opt/routevpn
 EnvironmentFile=-/etc/routevpn/backup.env
-ExecStart=scripts/backup-runner.sh
+ExecStart=/bin/bash scripts/backup-runner.sh
 Restart=always
 RestartSec=30
 # The keys of a running operation live in this tmpfs only, and go with it.

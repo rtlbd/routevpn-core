@@ -212,6 +212,10 @@ test-release: ## scripts/release.sh (next version, release notes, release files)
 test-make-up: ## make up's ghcr.io login and Agent release from AGENT_RELEASE_IMAGE, with a stand-in docker (no Docker)
 	tests/deploy/make-up-test.sh
 
+.PHONY: test-systemd-units
+test-systemd-units: ## systemd-analyze verify on the units of deployments/systemd (needs systemd-analyze, not a running systemd)
+	tests/deploy/systemd-units-test.sh
+
 .PHONY: test-backup-setup
 test-backup-setup: ## make backup-setup and make up's note about the backup runner, with a stand-in docker and systemctl (no Docker, no systemd)
 	tests/deploy/backup-setup-test.sh

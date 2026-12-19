@@ -83,7 +83,9 @@ sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # the public key; its priv
    when that file names another env file or another recipient;
 3. installs the units of `deployments/systemd` that are not in
    `/etc/systemd/system` yet (one that is there and differs is reported,
-   not replaced) and, for each service, the drop-in
+   not replaced, unless it is exactly an earlier release's unit that this
+   one corrects, see [below](#the-runner-of-v024-to-v0210)) and, for each
+   service, the drop-in
    `10-routevpn-checkout.conf` with `WorkingDirectory=` this checkout. Run
    from another checkout, it points the drop-ins there;
 4. enables the four local timers it installed (a timer that was there
@@ -97,8 +99,8 @@ sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # the public key; its priv
 Running it again changes nothing that is in place. It does not enable the
 two timers of `offsite.env`: the dashboard's destinations do not need them.
 On a host that CI deploys to (`bootstrap-server.sh` installed the units),
-it writes nothing and only enables and starts the runner. Without systemd
-it stops and says so.
+it writes nothing but a corrected unit and only enables and starts the
+runner. Without systemd it stops and says so.
 
 The age recipient: `age-keygen -o routevpn-backup.key` on a machine other
 than the server prints the public key (`age1...`); keep the key file
@@ -108,8 +110,31 @@ in `backup.env` and `sudo systemctl restart routevpn-backup-runner.service`.
 
 To stop it: `sudo systemctl disable --now routevpn-backup-runner.timer
 routevpn-backup-runner.service`. Tested by `make test-backup-setup` with a
-stand-in `docker` and `systemctl`; that the units then run under systemd is
+stand-in `docker` and `systemctl`; `make test-systemd-units` checks every
+unit with `systemd-analyze verify`. That the units then run under systemd is
 not tested there ([Testing](#testing)).
+
+#### The runner of v0.2.4 to v0.2.10
+
+The runner's unit of those releases had `ExecStart=scripts/backup-runner.sh`,
+which systemd refuses ("Neither a valid executable name nor an absolute
+path"): the runner never started, and `make backup-setup` failed with "Job
+failed" and "could not enable ... routevpn-backup-runner.timer" (the other
+timers were enabled). It is now `ExecStart=/bin/bash
+scripts/backup-runner.sh`. A rerun of `sudo make backup-setup` or of
+`scripts/bootstrap-server.sh` from a newer checkout or release replaces
+that file (only when it is byte for byte the released one,
+`scripts/lib/units.sh`), reloads systemd and starts the runner's timer.
+Without updating, the same fix by hand (it made `make backup-setup` succeed
+on the host where the fault was found, 2026-12-19):
+
+```bash
+sudo sed -i 's|^ExecStart=scripts/backup-runner.sh$|ExecStart=/bin/bash scripts/backup-runner.sh|' \
+  /etc/systemd/system/routevpn-backup-runner.service
+sudo systemctl daemon-reload
+sudo make backup-setup                                      # or: sudo systemctl enable --now routevpn-backup-runner.timer
+sudo systemctl start --no-block routevpn-pitr-full.service  # the first full base backup, if the failed run did not start it
+```
 
 It also:
 
