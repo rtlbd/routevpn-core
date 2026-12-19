@@ -9,6 +9,33 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.2.10 (2026-12-19)
+
+Changes since v0.2.9: 2.
+
+### Features
+
+- feat(reseller): one-step onboarding, every active plan, optional 2FA, list filters ([#105](https://github.com/rtlbd/routevpn-core/pull/105))
+- feat(backups): one-command setup of the backup runner (make backup-setup) ([#106](https://github.com/rtlbd/routevpn-core/pull/106))
+
+### Before upgrading
+
+- **Database migrations:** none.
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/admin/resellers/default-plans`
+  - Added: `GET /api/v1/admin/resellers/summary`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- New: ADR-0046: One-step reseller creation, every active plan, and optional 2FA for resellers (`docs/architecture/architecture-decisions/0046-reseller-onboarding.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.9...v0.2.10
+
 ## v0.2.9 (2026-12-18)
 
 Changes since v0.2.8: 2.
