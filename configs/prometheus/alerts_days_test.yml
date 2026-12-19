@@ -1,0 +1,43 @@
+# Unit tests for alerts.yml over days rather than minutes: `make prom-check`
+# (promtool test rules). The rules are evaluated hourly here, so a test can
+# span weeks; alerts_test.yml evaluates them every minute.
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1h
+
+tests:
+  # Test restores: a success 40 days ago fires after 35 days; a fresh one
+  # does not; never a logical dump (0) stays quiet.
+  - interval: 1h
+    input_series:
+      - series: 'routevpn_backup_verify_last_success_timestamp_seconds{instance="worker"}'
+        values: '3600x960'
+      - series: 'routevpn_backup_verify_last_success_timestamp_seconds{instance="worker-2"}'
+        values: '0x960'
+    alert_rule_test:
+      - eval_time: 30d
+        alertname: RouteVPNBackupVerifyStale
+        exp_alerts: []
+      - eval_time: 37d
+        alertname: RouteVPNBackupVerifyStale
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "No test restore of a backup has succeeded in over 35 days (Admin -> Backups -> Test restore)"
+  - interval: 1h
+    input_series:
+      - series: 'routevpn_backup_verify_last_success_timestamp_seconds{instance="worker"}'
+        values: '0x960'
+    alert_rule_test:
+      - eval_time: 39d
+        alertname: RouteVPNBackupVerifyStale
+        exp_alerts: []
+  - interval: 1h
+    input_series:
+      - series: 'routevpn_backup_verify_last_success_timestamp_seconds{instance="worker"}'
+        values: '3600+86400x40'
+    alert_rule_test:
+      - eval_time: 39d
+        alertname: RouteVPNBackupVerifyStale
+        exp_alerts: []

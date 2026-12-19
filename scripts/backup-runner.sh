@@ -8,7 +8,8 @@
 # operations in backup_operations. This root service on the database host
 # takes them one at a time, checks every parameter again, and runs the
 # existing scripts: backup.sh, pitr-backup.sh, offsite-copy.sh,
-# offsite-fetch.sh, restore.sh and pitr-restore.sh. It never runs anything
+# offsite-fetch.sh, restore.sh (also --verify, a test restore) and
+# pitr-restore.sh. It never runs anything
 # else, and nothing it reads from the database becomes a command: every
 # value is matched against a fixed pattern first.
 #
@@ -20,7 +21,8 @@
 #   - copies the WAL to every enabled dashboard destination every few
 #     minutes, and queues the daily off-host copy at the set time.
 #
-# Secrets: the destinations' secret keys and a restore's age identity are
+# Secrets: the destinations' secret keys and a restore's (or a test
+# restore's) age identity are
 # sealed in the database. `admin backup-runner secrets` (cmd/admin), which
 # holds the key, writes them as files into a directory of this service's
 # tmpfs (RuntimeDirectory, /run/routevpn-backup), mounted into the one-off
@@ -501,6 +503,36 @@ SQL
   [ ! -d "$fetch_dir" ] || rm -rf -- "$fetch_dir"
 }
 
+# A test restore (migration 00046): the dump, fetched from a destination if
+# need be, is restored into a scratch database beside the database, checked,
+# migrated and dropped (scripts/restore.sh --verify). Nothing else is
+# touched; the outcome is the operation's result.
+op_verify_logical() {
+  if [ "$p_source" = destination ]; then
+    secrets --destination "$p_dest" --operation "$op_id"
+  else
+    secrets --operation "$op_id"
+  fi
+  take_identity
+  local fetch_dir="$backup_dir/restore-$op_id" file
+  if [ "$p_source" = destination ]; then
+    op_step "$op_id" "fetching from the destination"
+    mkdir -p "$fetch_dir"
+    ( load_destination "$p_dest"; exec scripts/offsite-fetch.sh logical "$p_dump" "$fetch_dir" )
+    file="$fetch_dir/$p_dump.dump.age"
+  else
+    if [ -f "$backup_dir/$p_dump.dump.age" ]; then file="$backup_dir/$p_dump.dump.age"; else file="$backup_dir/$p_dump.dump"; fi
+    [ -f "$file" ] && [ ! -L "$file" ] || { echo "$p_dump is not in $backup_dir"; return 1; }
+  fi
+  if [[ $file == *.age ]] && [ -z "${AGE_IDENTITY_FILE:-}" ]; then
+    echo "$p_dump is encrypted and no identity was given"
+    return 1
+  fi
+  op_step "$op_id" "test restore into a scratch database (the database and the services are not touched)"
+  RESTORE_RESULT_FILE="$opdir/result" scripts/restore.sh "$file" --verify
+  [ ! -d "$fetch_dir" ] || rm -rf -- "$fetch_dir"
+}
+
 # The outcome of the last operations, kept on the host: a restored database
 # holds a dump's own operation as still running (the dump was made while it
 # ran), and a restore marks such operations interrupted. Afterwards their
@@ -551,13 +583,13 @@ run_op() {
     backup_logical | backup_full | backup_incremental) ;;
     offsite_copy) [ -z "$p_dest" ] || [[ $p_dest =~ $uuid_re ]] || err="invalid destination" ;;
     destination_test | destination_list) [[ $p_dest =~ $uuid_re ]] || err="invalid destination" ;;
-    restore_logical | restore_pitr)
+    restore_logical | restore_pitr | verify_logical)
       case $p_source in
         local) [ -z "$p_dest" ] || err="invalid source" ;;
         destination) [[ $p_dest =~ $uuid_re ]] || err="invalid destination" ;;
         *) err="invalid source" ;;
       esac
-      if [ "$op_kind" = restore_logical ]; then
+      if [ "$op_kind" != restore_pitr ]; then
         [[ $p_dump =~ $dump_re ]] || err="invalid dump"
       else
         case $p_target in
@@ -607,7 +639,7 @@ run_op() {
     err=$(grep -v '^$' "$log" | tail -n 3 | tr '\n' ' ')
     err=${err:-exit status $rc}
   fi
-  # The fetched copies of a failed restore are not kept.
+  # The fetched copies of a failed restore or test restore are not kept.
   [ ! -d "$backup_dir/restore-$op_id" ] || rm -rf -- "$backup_dir/restore-$op_id"
   case $op_kind in
     restore_*) finish_restore "$status" "$err" "$log" ;;

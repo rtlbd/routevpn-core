@@ -2550,7 +2550,7 @@ The runner's queue.
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
-| `kind` | text | no | | `backup_logical`, `backup_full`, `backup_incremental`, `offsite_copy`, `destination_test`, `destination_list`, `restore_logical`, `restore_pitr` |
+| `kind` | text | no | | `backup_logical`, `backup_full`, `backup_incremental`, `offsite_copy`, `destination_test`, `destination_list`, `restore_logical`, `restore_pitr`, `verify_logical` (00046) |
 | `params` | jsonb | no | `'{}'` | An object of at most 2000 characters; validated by the API and again by the runner |
 | `status` | text | no | `'queued'` | `queued`, `running`, `succeeded`, `failed`, `cancelled` |
 | `step` | text | yes | | What the runner is doing (1–200) |
@@ -2558,7 +2558,7 @@ The runner's queue.
 | `result` | jsonb | yes | | Kind-specific result (a listing, a file name); ≤ 200000 |
 | `error` | text | yes | | Why it failed (1–2000) |
 | `reason` | text | yes | | Required for a restore (1–500) |
-| `secret_sealed` | bytea | yes | | A restore's age identity, sealed like the destination secrets; wiped when the runner takes it, and never kept past `running` |
+| `secret_sealed` | bytea | yes | | A restore's or a test restore's age identity, sealed like the destination secrets; wiped when the runner takes it, and never kept past `running` |
 | `requested_by` | uuid | yes | | No foreign key |
 | `created_at`, `updated_at` | timestamptz | no | `now()` | |
 | `started_at`, `finished_at` | timestamptz | yes | | Set by the runner |
@@ -2566,7 +2566,9 @@ The runner's queue.
 Indexes: `backup_operations_created_idx` (listing),
 `backup_operations_queued_idx` (partial, the runner's claim),
 `backup_operations_one_running` (unique: one running operation) and
-`backup_operations_one_restore` (unique: one restore queued or running).
+`backup_operations_one_restore` (unique: one restore queued or running) and
+`backup_operations_one_verify` (00046, unique: one test restore queued or
+running).
 Constraints: `backup_operations_kind_valid`, `_status_valid`,
 `_params_object`, `_result_size`, `_step_length`, `_log_length`,
 `_error_length`, `_reason_length`, `_restore_reason`, `_secret_length`,
@@ -2803,3 +2805,25 @@ application role, `pg_database_size(current_database())`,
 Only new tables and a permission: the previous release runs against this
 schema unchanged. **Down** removes the permission (and its grants) and the
 three tables; nothing but the samples' history is lost.
+
+## 00046_backup_verify
+
+File: `migrations/00046_backup_verify.sql`. Decision:
+[ADR-0042, amendment of 2026-12-19](../architecture/architecture-decisions/0042-backups-from-the-dashboard.md#amendment-2026-12-19-test-restores).
+
+Test restores: `backup_operations.kind` accepts `verify_logical`
+(`backup_operations_kind_valid` dropped and added again, validated at once:
+the table holds one row per operation), and the unique partial index
+`backup_operations_one_verify` (`(true)` where `kind = 'verify_logical'`
+and `status` is `queued` or `running`) allows one test restore at a time.
+The comment on `secret_sealed` names test restores too. No grant changes:
+`routevpn_app` already inserts and updates operations.
+
+The scratch database a test restore uses, `routevpn_verify`, is created and
+dropped by `scripts/restore.sh --verify` as the database owner; it is not
+part of the schema.
+
+Expand only: the previous release never writes `verify_logical` and runs
+against this schema unchanged. **Down** drops the index, deletes the
+`verify_logical` operations (the narrower CHECK cannot hold them) and puts
+the old CHECK and comment back.

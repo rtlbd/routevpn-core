@@ -172,6 +172,7 @@ is connected to (the primary) and from the backup catalogue `backup_runs`
 | `routevpn_wal_archive_failures` | gauge | — | Failed archive attempts since the statistics were reset (PostgreSQL's `failed_count`, so a gauge, not a counter) |
 | `routevpn_backup_last_success_timestamp_seconds` | gauge (Unix time) | kind (`full`, `incremental`, `logical`, `offsite`, `offsite_wal`) | When the newest recorded backup of each kind finished; 0 if none. Every kind is published, so a missing one is visible. |
 | `routevpn_backup_runner_heartbeat_timestamp_seconds` | gauge (Unix time) | — | When the dashboard's backup runner last reported (ADR-0042); 0 if it never has |
+| `routevpn_backup_verify_last_success_timestamp_seconds` | gauge (Unix time) | — | When the newest test restore of a dump succeeded (migration 00046); before the first one, when the first logical dump was recorded; 0 if neither |
 | `routevpn_backup_destination_last_success_timestamp_seconds` | gauge (Unix time) | destination (name), kind (`offsite`, `offsite_wal`) | Per enabled dashboard destination: when its newest copy of the kind finished, or when it was added or last changed if that is newer. Disabled and deleted destinations are not published |
 
 The task only observes: the backups are taken by the scripts
@@ -288,6 +289,7 @@ days (`RouteVPNAuditChainNotVerified`). Phase 8 adds the group
 | `RouteVPNOffsiteWALStale` | warning | archiving enabled and the newest `offsite_wal` run older than 1800 s (30 minutes), for 10 minutes |
 | `RouteVPNOffsiteBackupStale` | warning | archiving enabled and the newest `offsite` run older than 26 hours, for 1 hour |
 | `RouteVPNBackupRunnerDown` | warning | the runner reported at least once and not for over 600 s (10 minutes), for 5 minutes |
+| `RouteVPNBackupVerifyStale` | warning | a logical dump exists and no test restore succeeded for over 35 days (counted from the first dump until the first test restore), for 1 hour; not tied to archiving |
 | `RouteVPNBackupDestinationStale` | warning | archiving enabled and a destination's newest `offsite` copy older than 26 hours, for 1 hour |
 | `RouteVPNBackupDestinationWALStale` | warning | archiving enabled and a destination's newest `offsite_wal` copy older than 1800 s, for 10 minutes |
 
@@ -323,8 +325,9 @@ exported values, including 0 for a kind with no backup.
 `make prom-check` runs `promtool check config`, `promtool check rules` and
 the `promtool` unit tests in `configs/prometheus/alerts_test.yml` (the
 three recovery alerts, also with archiving off and with only a logical
-dump, `RouteVPNAuditChainBroken` and the two alerts about the delivery),
-and then `configs/alertmanager/entrypoint_test.sh` in the Alertmanager
+dump, `RouteVPNAuditChainBroken` and the two alerts about the delivery)
+and in `alerts_days_test.yml` (`RouteVPNBackupVerifyStale`, whose 35 days
+are evaluated hourly), and then `configs/alertmanager/entrypoint_test.sh` in the Alertmanager
 image. `make test-alerting` starts Prometheus, Alertmanager and Mailpit
 from the production files and follows a test alert into the mailbox. CI
 runs both in `.github/workflows/docker.yml`

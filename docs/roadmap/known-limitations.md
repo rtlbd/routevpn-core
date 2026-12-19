@@ -749,6 +749,19 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - The runner trusts its own release: it runs the scripts of
     `/opt/routevpn/current`, which the deploy user can write on a host CI
     deploys to (threat model T51).
+  - **Test restores** (migration 00046,
+    [backup-restore.md](../operations/backup-restore.md#test-restores))
+    cover logical dumps only: a point-in-time chain (base backups and WAL)
+    is not test-restored, since replaying it needs a second PostgreSQL
+    instance. They run only when someone asks: the age identity is not kept
+    on the host, so the runner cannot open an encrypted dump by itself;
+    `RouteVPNBackupVerifyStale` reminds after 35 days. A test restore
+    checks the row counts of the counted tables, the migrations and the
+    audit chain, not every row. It needs free space for a copy of the
+    database beside it and loads the database host for about as long as a
+    restore. The dashboard path was run on a development machine with the
+    runner's step done by hand; the runner itself runs it only in the
+    `backups` CI job.
 - **Alerts notify, they do not page.** Alertmanager (in the
   `observability` profile) mails every alert to `ALERT_EMAIL_TO` and posts
   it to an optional webhook

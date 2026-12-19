@@ -349,6 +349,18 @@ groups:
         annotations:
           summary: "No WAL copied to the backup destination {{ $labels.destination }} for over 30 minutes"
 
+      - alert: RouteVPNBackupVerifyStale
+        # A dump that was never restored is not known to work. Test restores
+        # (Admin -> Backups, migration 00046) restore one into a scratch
+        # database; this fires when none has succeeded for 35 days, counted
+        # from the first logical dump before the first test restore. Quiet
+        # where no logical dump was ever recorded.
+        expr: max(routevpn_backup_verify_last_success_timestamp_seconds) > 0 and on() (time() - max(routevpn_backup_verify_last_success_timestamp_seconds) > 35 * 86400)
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "No test restore of a backup has succeeded in over 35 days (Admin -> Backups -> Test restore)"
+
   - name: routevpn-alerting
     rules:
       # Always firing, on purpose. Alertmanager sends it to the heartbeat

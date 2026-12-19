@@ -51,6 +51,8 @@ var (
 	ErrTooManyDestinations = errors.New("backups: too many destinations")
 	// ErrRestorePending: a restore is already waiting or running.
 	ErrRestorePending = errors.New("backups: a restore is already waiting or running")
+	// ErrVerifyPending: a test restore is already waiting or running.
+	ErrVerifyPending = errors.New("backups: a test restore is already waiting or running")
 	// ErrNotCancellable: only a queued operation can be cancelled.
 	ErrNotCancellable = errors.New("backups: the operation is no longer queued")
 	// ErrDatabaseMismatch: the typed database name is not the database.
@@ -85,6 +87,9 @@ const (
 	KindDestinationList   = "destination_list"
 	KindRestoreLogical    = "restore_logical"
 	KindRestorePITR       = "restore_pitr"
+	// KindVerifyLogical is a test restore of a dump into a scratch
+	// database (migration 00046); the database is not touched.
+	KindVerifyLogical = "verify_logical"
 )
 
 // Operation statuses.
@@ -249,6 +254,8 @@ type Overview struct {
 	Destinations []Destination
 	Active       *Operation
 	Recent       []Operation
+	// LastVerified is the newest test restore that succeeded; nil if none.
+	LastVerified *Operation
 }
 
 // RestoreRequest asks for a restore. Password and Code re-confirm the
@@ -298,6 +305,9 @@ func (m *Manager) Overview(ctx context.Context, actor *authctx.Principal) (*Over
 		return nil, err
 	}
 	if o.Recent, err = m.operations(ctx, uuid.Nil, 10); err != nil {
+		return nil, err
+	}
+	if o.LastVerified, err = lastVerified(ctx, m.pool); err != nil {
 		return nil, err
 	}
 	for i := range o.Recent {
@@ -748,6 +758,9 @@ func insertOperation(ctx context.Context, tx pgx.Tx, id uuid.UUID, kind string, 
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "backup_operations_one_restore" {
 		return ErrRestorePending
 	}
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "backup_operations_one_verify" {
+		return ErrVerifyPending
+	}
 	return err
 }
 
@@ -1010,7 +1023,7 @@ func checkLocal(ctx context.Context, tx pgx.Tx, kind string, p *Params, identity
 }
 
 // CancelOperation cancels a queued operation (backups:manage, or
-// backups:restore for a restore).
+// backups:restore for a restore or a test restore).
 func (m *Manager) CancelOperation(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Operation, error) {
 	if !actor.Has(PermManage) && !actor.Has(PermRestore) {
 		return nil, ErrForbidden
@@ -1024,7 +1037,7 @@ func (m *Manager) CancelOperation(ctx context.Context, actor *authctx.Principal,
 		if err != nil {
 			return err
 		}
-		restore := kind == KindRestoreLogical || kind == KindRestorePITR
+		restore := kind == KindRestoreLogical || kind == KindRestorePITR || kind == KindVerifyLogical
 		if (restore && !actor.Has(PermRestore)) || (!restore && !actor.Has(PermManage)) {
 			return ErrForbidden
 		}

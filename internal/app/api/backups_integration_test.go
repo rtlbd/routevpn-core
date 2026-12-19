@@ -70,7 +70,7 @@ func TestBackupsHTTPFlow(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
 	boss, bossSecret := s.staffWithSecret("boss", admin.RoleSuperadmin)
-	adm, _ := s.staffWithSecret("adm", admin.RoleAdmin)
+	adm, admSecret := s.staffWithSecret("adm", admin.RoleAdmin)
 	support, _ := s.staffWithMFA("support", admin.RoleSupport)
 	_, cust, _ := s.signUp("cust")
 	owner := s.ownerPool()
@@ -220,6 +220,39 @@ func TestBackupsHTTPFlow(t *testing.T) {
 	if err := owner.QueryRow(ctx, `SELECT count(*) FROM backup_operations WHERE id = $1 AND secret_sealed IS NULL`, restoreID).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("the key outlived the cancellation: %d %v", n, err)
 	}
+
+	// A test restore: backups:restore, the key the dump needs, the
+	// password and a fresh code; no database name, nothing is replaced.
+	verify := map[string]any{"source": "local", "dump": "routevpn-20261216T034500Z", "password": pw, "code": "000000",
+		"age_identity": "AGE-SECRET-KEY-1" + strings.Repeat("Q", 58)}
+	s.expect(s.do("POST", base+"/verifications", "", verify), 401, "unauthenticated")
+	s.expect(s.do("POST", base+"/verifications", support, verify), 403, "forbidden")
+	s.expect(s.do("POST", base+"/verifications", cust, verify), 403, "")
+	noKey := map[string]any{"source": "local", "dump": "routevpn-20261216T034500Z", "password": pw, "code": "000000"}
+	s.expect(s.do("POST", base+"/verifications", adm, noKey), 422, "validation_failed")
+	s.expect(s.do("POST", base+"/verifications", adm, map[string]any{"source": "local", "dump": "routevpn-20261216T034500Z"}), 422, "validation_failed")
+	extra := map[string]any{"confirm_database": database}
+	for k, v := range verify {
+		extra[k] = v
+	}
+	s.expect(s.do("POST", base+"/verifications", adm, extra), 422, "validation_failed")
+	s.expect(s.do("POST", base+"/verifications", adm, verify), 401, "invalid_mfa_code")
+	verify["code"] = auth.TOTPCode(admSecret, time.Now().Add(30*time.Second))
+	r = s.do("POST", base+"/verifications", adm, verify)
+	s.expect(r, 202, "")
+	verifyID := r.data()["id"].(string)
+	if strings.Contains(r.raw, "AGE-SECRET-KEY") || r.data()["kind"] != "verify_logical" {
+		t.Fatalf("test restore: %s", r.raw)
+	}
+	if err := owner.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'backups.verify_requested' AND target_id = $1`, verifyID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("test restore audit: %d %v", n, err)
+	}
+	verify["code"] = auth.TOTPCode(admSecret, time.Now().Add(60*time.Second))
+	s.expect(s.do("POST", base+"/verifications", adm, verify), 409, "conflict")
+	if r = s.do("GET", base, adm, nil); r.data()["last_verified"] != nil {
+		t.Fatalf("last verified before any success: %s", r.raw)
+	}
+	s.expect(s.do("POST", base+"/operations/"+verifyID+"/cancel", adm, nil), 200, "")
 
 	// Deleting a destination: backups:manage.
 	s.expect(s.do("DELETE", base+"/destinations/"+destID, support, nil), 403, "forbidden")

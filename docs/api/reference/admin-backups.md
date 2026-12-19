@@ -14,6 +14,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/backups/operations/{operationID}` | [One backup or restore operation](#one-backup-or-restore-operation) |
 | `POST` | `/api/v1/admin/backups/operations/{operationID}/cancel` | [Cancel a queued operation](#cancel-a-queued-operation) |
 | `POST` | `/api/v1/admin/backups/restores` | [Restore the database from a backup](#restore-the-database-from-a-backup) |
+| `POST` | `/api/v1/admin/backups/verifications` | [Test-restore a dump without touching the database](#test-restore-a-dump-without-touching-the-database) |
 | `POST` | `/api/v1/admin/backups/destinations` | [Add an off-host destination](#add-an-off-host-destination) |
 | `PUT` | `/api/v1/admin/backups/destinations/{destinationID}` | [Change an off-host destination](#change-an-off-host-destination) |
 | `DELETE` | `/api/v1/admin/backups/destinations/{destinationID}` | [Remove an off-host destination](#remove-an-off-host-destination) |
@@ -172,7 +173,31 @@ curl -sS -X GET "$API/api/v1/admin/backups" \
         "finished_at": "2026-12-11T09:30:00Z",
         "updated_at": "2026-12-11T09:30:00Z"
       }
-    ]
+    ],
+    "last_verified": {
+      "id": "01931771-a2f0-7833-8810-eef0bfea0784",
+      "kind": "backup_logical",
+      "params": {
+        "destination_id": "01930876-e35a-70ab-83f5-0a725bd7a49e",
+        "source": "local",
+        "dump": "routevpn-20261216T034500Z",
+        "target": "latest",
+        "target_time": "2026-12-11T09:30:00Z",
+        "pre_backup": false
+      },
+      "status": "queued",
+      "step": "fetching from the destination",
+      "log_tail": "example log tail",
+      "result": {},
+      "error": null,
+      "reason": "Requested by the account holder",
+      "requested_by": "01935630-7eba-71e4-86ef-1cfc2babdd11",
+      "requested_by_email": "customer@example.com",
+      "created_at": "2026-12-11T09:30:00Z",
+      "started_at": "2026-12-11T09:30:00Z",
+      "finished_at": "2026-12-11T09:30:00Z",
+      "updated_at": "2026-12-11T09:30:00Z"
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -599,6 +624,126 @@ curl -sS -X POST "$API/api/v1/admin/backups/restores" \
   "target_time": "2026-12-11T09:30:00Z",
   "reason": "Restore drill",
   "confirm_database": "routevpn",
+  "password": "correct horse battery staple",
+  "code": "123456",
+  "age_identity": "AGE-SECRET-KEY-1EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEX"
+}'
+```
+
+### Example response
+
+`202 Accepted` (`application/json`): A backup or restore operation.
+
+```json
+{
+  "data": {
+    "id": "01931771-a2f0-7833-8810-eef0bfea0784",
+    "kind": "backup_logical",
+    "params": {
+      "destination_id": "01930876-e35a-70ab-83f5-0a725bd7a49e",
+      "source": "local",
+      "dump": "routevpn-20261216T034500Z",
+      "target": "latest",
+      "target_time": "2026-12-11T09:30:00Z",
+      "pre_backup": false
+    },
+    "status": "queued",
+    "step": "fetching from the destination",
+    "log_tail": "example log tail",
+    "result": {},
+    "error": null,
+    "reason": "Requested by the account holder",
+    "requested_by": "01935630-7eba-71e4-86ef-1cfc2babdd11",
+    "requested_by_email": "customer@example.com",
+    "created_at": "2026-12-11T09:30:00Z",
+    "started_at": "2026-12-11T09:30:00Z",
+    "finished_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | `unauthenticated` (missing or invalid access token), `invalid_credentials` (the password in the body is wrong) or `invalid_mfa_code` (the code in the body is wrong, or missing while two-factor authentication is enabled). The access token is still valid in the last two cases. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Test-restore a dump without touching the database
+
+`POST /api/v1/admin/backups/verifications`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `backups:restore` |
+| Operation ID | `adminStartVerify` |
+
+Permission: `backups:restore` (migration 00046, ADR-0042). Proves that
+the logical dump `dump` can be restored. The backup runner checks the
+file against its metadata, restores it into a separate scratch
+database (`routevpn_verify`) beside the database, compares the row
+counts with the metadata, migrates the copy to the running release's
+schema, verifies its audit chain and drops it
+(`scripts/restore.sh --verify`). The database, the services and the
+dashboard keep running; the host needs free space for a second copy
+of the database, which the runner checks first.
+
+- `source` `local` uses a dump on the database host (it must be in
+  the runner's inventory); `destination` first fetches it from the
+  off-host destination `destination_id`.
+- `age_identity` (`AGE-SECRET-KEY-1...`, or `AGE-SECRET-KEY-PQ-1...`)
+  opens an encrypted dump: required for an off-host source and an
+  encrypted dump. It is sealed, given to the runner once and wiped;
+  it is never stored in clear, logged or returned.
+
+The whole database is decrypted on the host, so the caller confirms
+with their `password` and a current authenticator `code` (not a
+recovery code; it is used up), as for a restore. Everything else is
+checked before the code is used. `401` with `invalid_credentials` or
+`invalid_mfa_code` for a wrong password or code; `409` when the
+runner is not running or another test restore is waiting or running.
+Audited as `backups.verify_requested`. The operation's `result`
+holds what was checked; `GET /admin/backups` gives the newest that
+succeeded in `last_verified`.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `source` | enum: `local`, `destination` | yes |  |
+| `destination_id` | string (uuid) | no |  |
+| `dump` | string | yes |  |
+| `password` | string (password) | yes |  |
+| `code` | string | yes |  |
+| `age_identity` | string (password) | no |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/backups/verifications" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "source": "local",
+  "destination_id": "01930876-e35a-70ab-83f5-0a725bd7a49e",
+  "dump": "routevpn-20261216T034500Z",
   "password": "correct horse battery staple",
   "code": "123456",
   "age_identity": "AGE-SECRET-KEY-1EXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEXAMPLEEX"

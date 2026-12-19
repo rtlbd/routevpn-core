@@ -231,13 +231,15 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPut, "/app-info", admin.PermAppWrite, h.adminSaveAppInfo},
 
 		// Backups and restores (ADR-0042). Cancelling needs backups:manage
-		// or, for a restore, backups:restore; the service checks which.
+		// or, for a restore or a test restore, backups:restore; the service
+		// checks which.
 		{http.MethodGet, "/backups", admin.PermBackupsRead, h.adminBackupOverview},
 		{http.MethodGet, "/backups/operations", admin.PermBackupsRead, h.adminListBackupOperations},
 		{http.MethodPost, "/backups/operations", admin.PermBackupsManage, h.adminStartBackupOperation},
 		{http.MethodGet, "/backups/operations/{operationID}", admin.PermBackupsRead, h.adminGetBackupOperation},
 		{http.MethodPost, "/backups/operations/{operationID}/cancel", admin.PermBackupsRead, h.adminCancelBackupOperation},
 		{http.MethodPost, "/backups/restores", admin.PermBackupsRestore, h.adminStartRestore},
+		{http.MethodPost, "/backups/verifications", admin.PermBackupsRestore, h.adminStartVerify},
 		{http.MethodPost, "/backups/destinations", admin.PermBackupsManage, h.adminCreateBackupDestination},
 		{http.MethodPut, "/backups/destinations/{destinationID}", admin.PermBackupsManage, h.adminUpdateBackupDestination},
 		{http.MethodDelete, "/backups/destinations/{destinationID}", admin.PermBackupsManage, h.adminDeleteBackupDestination},
@@ -279,8 +281,9 @@ var idempotentRoutes = map[string]bool{
 	// /admin/cards/{cardID}/reveal, POST /reseller/cards/{cardID}/reveal or
 	// POST /cards/activate: their responses hold
 	// secrets (an enrolment token, card numbers, session tokens) that must
-	// never be stored. Not POST /admin/backups/restores: it is confirmed
-	// with a one-time authenticator code, so a retry needs a new code anyway.
+	// never be stored. Not POST /admin/backups/restores or
+	// /admin/backups/verifications: they are confirmed with a one-time
+	// authenticator code, so a retry needs a new code anyway.
 }
 
 // IdempotentRoutes lists the endpoints that honour Idempotency-Key (for

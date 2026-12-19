@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { isActive, isRestore, listResult, testResult, type Operation, type RestoreDraft } from "@/lib/backups";
+import { isActive, isRestore, listResult, needsRestorePermission, testResult, verifyResult, type Operation, type RestoreDraft, type VerifyResult, type VerifyTarget } from "@/lib/backups";
 import { bytes, dateTime, decimal2, num } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { Button, DataTable, DefList, Dialog, Empty, ErrorNote, LoadMore, Panel, useToast } from "@/ui";
@@ -38,7 +38,7 @@ export function useOperation(id: string | null, initial?: Operation): UseQueryRe
 /** Who may cancel a queued operation (the API checks the same). */
 function useCanCancel() {
   const { can } = useAuth();
-  return (op: Operation) => op.status === "queued" && (isRestore(op.kind) ? can("backups:restore") : can("backups:manage"));
+  return (op: Operation) => op.status === "queued" && (needsRestorePermission(op.kind) ? can("backups:restore") : can("backups:manage"));
 }
 
 export function CancelButton({ op }: { op: Operation }) {
@@ -68,11 +68,13 @@ export function OperationView({
   op,
   destinations,
   onRestore,
+  onVerify,
 }: {
   op: Operation;
   destinations: Destination[];
   /** Offered on a listing's backups. */
   onRestore?: (d: Partial<RestoreDraft>) => void;
+  onVerify?: (v: VerifyTarget) => void;
 }) {
   const { t } = useTranslation();
   const kind = useKindLabel();
@@ -94,20 +96,51 @@ export function OperationView({
   if (op.reason) items.push([t("backups.op.reason"), <span className="break-words">{op.reason}</span>]);
   const tested = op.kind === "destination_test" ? testResult(op.result) : null;
   const listed = op.kind === "destination_list" ? listResult(op.result) : null;
+  const verified = op.kind === "verify_logical" && op.status === "succeeded" ? verifyResult(op.result) : null;
   return (
     <div className="flex flex-col gap-4">
       <DefList items={items} />
       {op.error && <Note tone="danger" role="alert"><span className="break-words">{op.error}</span></Note>}
       {tested && <Note tone="neutral">{t("backups.op.tested", { bytes: bytes(tested.bytes), seconds: decimal2(tested.seconds) })}</Note>}
-      {listed && <Listing listed={listed} destinationId={op.params.destination_id} onRestore={onRestore} />}
+      {verified && <Verified r={verified} />}
+      {listed && <Listing listed={listed} destinationId={op.params.destination_id} onRestore={onRestore} onVerify={onVerify} />}
       <Log text={op.log_tail} />
     </div>
   );
 }
 
-function Listing({ listed, destinationId, onRestore }: { listed: { logical: string[]; base: string[] }; destinationId?: string; onRestore?: (d: Partial<RestoreDraft>) => void }) {
+/** What a successful test restore found. */
+function Verified({ r }: { r: VerifyResult }) {
+  const { t } = useTranslation();
+  const items: [ReactNode, ReactNode][] = [];
+  if (r.schemaVersion != null && r.migratedTo != null) {
+    items.push([t("backups.verify.schema"), <span className="num">{t("backups.verify.schemaFromTo", { from: num(r.schemaVersion), to: num(r.migratedTo) })}</span>]);
+  }
+  if (r.auditEntries != null) items.push([t("backups.verify.audit"), <span className="num">{t("backups.verify.auditIntact", { n: num(r.auditEntries) })}</span>]);
+  for (const [table, rows] of r.rows) items.push([<span className="font-mono text-[13px]">{table}</span>, <span className="num">{num(rows)}</span>]);
+  if (r.seconds != null) items.push([t("backups.verify.took"), <span className="num">{t("backups.verify.seconds", { n: num(r.seconds) })}</span>]);
+  return (
+    <div className="flex flex-col gap-3">
+      <Note tone="neutral">{t("backups.verify.passed")}</Note>
+      <DefList items={items} />
+    </div>
+  );
+}
+
+function Listing({
+  listed,
+  destinationId,
+  onRestore,
+  onVerify,
+}: {
+  listed: { logical: string[]; base: string[] };
+  destinationId?: string;
+  onRestore?: (d: Partial<RestoreDraft>) => void;
+  onVerify?: (v: VerifyTarget) => void;
+}) {
   const { t } = useTranslation();
   const from = destinationId && onRestore ? (d: Partial<RestoreDraft>) => onRestore({ source: "destination", destinationId, ...d }) : undefined;
+  const check = destinationId && onVerify ? (dump: string) => onVerify({ source: "destination", destinationId, dump }) : undefined;
   return (
     <div className="flex flex-col gap-3">
       <div>
@@ -119,10 +152,15 @@ function Listing({ listed, destinationId, onRestore }: { listed: { logical: stri
             {listed.logical.map((name) => (
               <li key={name} className="flex min-h-11 items-center justify-between gap-2 px-3 py-1.5">
                 <span className="min-w-0 font-mono text-[13px] break-all">{name}</span>
-                {from && (
-                  <Button size="sm" variant="danger" onClick={() => from({ method: "logical", dump: name })}>
-                    {t("backups.restoreThis")}
-                  </Button>
+                {(check || from) && (
+                  <span className="flex shrink-0 flex-wrap justify-end gap-2">
+                    {check && <Button size="sm" onClick={() => check(name)}>{t("backups.verify.action")}</Button>}
+                    {from && (
+                      <Button size="sm" variant="danger" onClick={() => from({ method: "logical", dump: name })}>
+                        {t("backups.restoreThis")}
+                      </Button>
+                    )}
+                  </span>
                 )}
               </li>
             ))}
@@ -184,12 +222,14 @@ export function ActivePanel({
   destinations,
   onDismiss,
   onRestore,
+  onVerify,
   panelRef,
 }: {
   q: UseQueryResult<Operation>;
   destinations: Destination[];
   onDismiss: () => void;
   onRestore?: (d: Partial<RestoreDraft>) => void;
+  onVerify?: (v: VerifyTarget) => void;
   panelRef: Ref<HTMLDivElement>;
 }) {
   const { t } = useTranslation();
@@ -230,7 +270,7 @@ export function ActivePanel({
           {q.error && !(restoring && isOutage(q.error)) && <ErrorNote error={q.error} reason />}
           {!op && q.isLoading && <p className="text-sm text-muted" role="status">{t("common.loading")}</p>}
           {op && canCancel(op) && <CancelButton op={op} />}
-          {op && <OperationView op={op} destinations={destinations} onRestore={onRestore} />}
+          {op && <OperationView op={op} destinations={destinations} onRestore={onRestore} onVerify={onVerify} />}
         </div>
       </Panel>
     </div>
@@ -238,7 +278,15 @@ export function ActivePanel({
 }
 
 /** Every operation, newest first, paged with `before`. */
-export function History({ destinations, onRestore }: { destinations: Destination[]; onRestore?: (d: Partial<RestoreDraft>) => void }) {
+export function History({
+  destinations,
+  onRestore,
+  onVerify,
+}: {
+  destinations: Destination[];
+  onRestore?: (d: Partial<RestoreDraft>) => void;
+  onVerify?: (v: VerifyTarget) => void;
+}) {
   const { t } = useTranslation();
   const kind = useKindLabel();
   const [open, setOpen] = useState<Operation | null>(null);
@@ -266,12 +314,32 @@ export function History({ destinations, onRestore }: { destinations: Destination
         empty={<Empty title={t("backups.history.none")}>{t("backups.history.noneBody")}</Empty>}
         footer={<LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />}
       />
-      {open && <Detail initial={open} destinations={destinations} onClose={() => setOpen(null)} onRestore={onRestore && ((d) => (setOpen(null), onRestore(d)))} />}
+      {open && (
+        <Detail
+          initial={open}
+          destinations={destinations}
+          onClose={() => setOpen(null)}
+          onRestore={onRestore && ((d) => (setOpen(null), onRestore(d)))}
+          onVerify={onVerify && ((v) => (setOpen(null), onVerify(v)))}
+        />
+      )}
     </Panel>
   );
 }
 
-function Detail({ initial, destinations, onClose, onRestore }: { initial: Operation; destinations: Destination[]; onClose: () => void; onRestore?: (d: Partial<RestoreDraft>) => void }) {
+function Detail({
+  initial,
+  destinations,
+  onClose,
+  onRestore,
+  onVerify,
+}: {
+  initial: Operation;
+  destinations: Destination[];
+  onClose: () => void;
+  onRestore?: (d: Partial<RestoreDraft>) => void;
+  onVerify?: (v: VerifyTarget) => void;
+}) {
   const kind = useKindLabel();
   const canCancel = useCanCancel();
   const q = useOperation(initial.id, initial);
@@ -281,7 +349,7 @@ function Detail({ initial, destinations, onClose, onRestore }: { initial: Operat
       <div className="flex flex-col gap-4">
         {q.error && <ErrorNote error={q.error} reason />}
         {canCancel(op) && <CancelButton op={op} />}
-        <OperationView op={op} destinations={destinations} onRestore={onRestore} />
+        <OperationView op={op} destinations={destinations} onRestore={onRestore} onVerify={onVerify} />
       </div>
     </Dialog>
   );

@@ -134,6 +134,7 @@ type backupOverviewView struct {
 	Destinations []backupDestinationView `json:"destinations"`
 	Active       *backupOperationView    `json:"active"`
 	Recent       []backupOperationView   `json:"recent"`
+	LastVerified *backupOperationView    `json:"last_verified"`
 }
 
 // fieldError is a validation error of one request field.
@@ -168,6 +169,10 @@ func newBackupOverviewView(o *backups.Overview) backupOverviewView {
 	if o.Active != nil {
 		a := newBackupOperationView(o.Active)
 		v.Active = &a
+	}
+	if o.LastVerified != nil {
+		lv := newBackupOperationView(o.LastVerified)
+		v.LastVerified = &lv
 	}
 	return v
 }
@@ -283,6 +288,36 @@ func (h *handlers) adminStartRestore(w http.ResponseWriter, r *http.Request) err
 	o, err := h.Backups.StartRestore(r.Context(), p, backups.RestoreRequest{Method: req.Method, Source: req.Source,
 		DestinationID: req.DestinationID, Dump: req.Dump, Target: req.Target, TargetTime: req.TargetTime, Reason: req.Reason,
 		ConfirmDatabase: req.ConfirmDatabase, Password: req.Password, Code: req.Code, AgeIdentity: req.AgeIdentity})
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusAccepted, newBackupOperationView(o))
+}
+
+func (h *handlers) adminStartVerify(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Source        string     `json:"source"`
+		DestinationID *uuid.UUID `json:"destination_id"`
+		Dump          string     `json:"dump"`
+		Password      string     `json:"password"`
+		Code          string     `json:"code"`
+		AgeIdentity   string     `json:"age_identity"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	fc.required("password", req.Password, maxPasswordBytes)
+	fc.required("code", req.Code, maxCodeLength)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	o, err := h.Backups.StartVerify(r.Context(), p, backups.VerifyRequest{Source: req.Source, DestinationID: req.DestinationID,
+		Dump: req.Dump, Password: req.Password, Code: req.Code, AgeIdentity: req.AgeIdentity})
 	if err != nil {
 		return err
 	}
