@@ -10,14 +10,14 @@ import (
 )
 
 // TestSystemAppMetrics reads the System page's application metrics
-// (ADR-0047) through Nginx: who may, the answer without Prometheus, and,
-// when the stack runs the observability profile
-// (ROUTEVPN_E2E_PROMETHEUS_URL), the figures from it.
+// (ADR-0047) through Nginx: the answer without Prometheus and, when the
+// stack runs the observability profile (ROUTEVPN_E2E_PROMETHEUS_URL), the
+// figures from it. Who may read them (customers and support may not) is
+// covered by TestSystemAppMetricsHTTPFlow in internal/app/api; a customer
+// made here would spend the sign-up rate limits the later tests need.
 func TestSystemAppMetrics(t *testing.T) {
 	const path = "/api/v1/admin/system/app-metrics"
 	must(t, call(t, "GET", path, "", nil), 401, "")
-	customer, _ := verifiedCustomer(t, "e2e-appmetrics")
-	must(t, call(t, "GET", path, customer, nil), 403, "")
 
 	admin, _ := adminSession(t)
 	must(t, call(t, "GET", path+"?range=30d", admin, nil), 422, "")
