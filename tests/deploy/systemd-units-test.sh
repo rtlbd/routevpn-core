@@ -2,7 +2,9 @@
 # The units of deployments/systemd as systemd itself reads them:
 # `systemd-analyze verify` on every service and timer, which fails on a
 # setting systemd refuses (the runner's ExecStart=scripts/... of v0.2.4 to
-# v0.2.10 was one; scripts/lib/units.sh). Any message counts as a failure.
+# v0.2.10 was one; scripts/lib/units.sh). Any message about these units
+# counts as a failure; systemd's warnings about the machine's own units (a
+# CI runner's, for one) do not.
 # Needs systemd-analyze (systemd 255 or newer), not a running systemd.
 #
 #   make test-systemd-units
@@ -18,12 +20,17 @@ trap 'rm -r -- "$work"' EXIT
 
 fail=0
 # verify DIR: systemd-analyze verify on every unit in DIR; fails, printing
-# what it says, on an error or any message.
+# what it says, on an error or on any message that names one of them.
 verify() {
-  local out rc=0
+  local out ours rc=0
   out=$(cd "$1" && systemd-analyze verify --man=no ./*.service ./*.timer 2>&1) || rc=$?
-  [ -z "$out" ] || printf '%s\n' "$out"
-  [ "$rc" = 0 ] && [ -z "$out" ]
+  ours=$(grep -F -e "$1/" -e routevpn- <<<"$out" || true)
+  if [ "$rc" != 0 ]; then
+    printf '%s\n' "$out"
+    return 1
+  fi
+  [ -z "$ours" ] || printf '%s\n' "$ours"
+  [ -z "$ours" ]
 }
 
 mkdir "$work/units"
