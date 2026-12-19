@@ -2949,7 +2949,7 @@ export interface paths {
         };
         /**
          * The caller's reseller account
-         * @description Name, status and wallet balance. Requires an active reseller account and two-factor authentication.
+         * @description Name, status and wallet balance. Requires an active reseller account.
          */
         get: operations["resellerAccount"];
         put?: never;
@@ -2969,7 +2969,7 @@ export interface paths {
         };
         /**
          * The wallet ledger
-         * @description Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account and two-factor authentication.
+         * @description Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account.
          */
         get: operations["resellerTransactions"];
         put?: never;
@@ -2989,7 +2989,7 @@ export interface paths {
         };
         /**
          * Plans the reseller may sell
-         * @description With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account and two-factor authentication.
+         * @description With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account.
          */
         get: operations["resellerPlans"];
         put?: never;
@@ -3009,7 +3009,7 @@ export interface paths {
         };
         /**
          * The reseller's customers
-         * @description Newest first. Requires an active reseller account and two-factor authentication.
+         * @description Newest first. Requires an active reseller account.
          */
         get: operations["resellerCustomers"];
         put?: never;
@@ -3030,7 +3030,7 @@ export interface paths {
          *     own entry. Rate limit: 50 per hour per reseller, for both. Accepts
          *     `Idempotency-Key`; the password is never logged or returned, and the
          *     idempotency store keeps only a keyed hash of the request.
-         *      Requires an active reseller account and two-factor authentication.
+         *      Requires an active reseller account.
          */
         post: operations["resellerInviteCustomer"];
         delete?: never;
@@ -3050,7 +3050,7 @@ export interface paths {
         };
         /**
          * One customer with their subscription
-         * @description Another reseller's customer, or any other account, is `404`. Requires an active reseller account and two-factor authentication.
+         * @description Another reseller's customer, or any other account, is `404`. Requires an active reseller account.
          */
         get: operations["resellerGetCustomer"];
         put?: never;
@@ -3080,7 +3080,7 @@ export interface paths {
          *             transaction. Not enough balance: `409 insufficient_balance`, nothing
          *             changes. The customer's account must be active. Accepts
          *             `Idempotency-Key`.
-         *              Requires an active reseller account and two-factor authentication.
+         *              Requires an active reseller account.
          */
         post: operations["resellerSellTerm"];
         delete?: never;
@@ -3098,7 +3098,7 @@ export interface paths {
         };
         /**
          * Statistics of the reseller's cards
-         * @description Batches and cards by state, over batches that were not removed. Requires an active reseller account and two-factor authentication.
+         * @description Batches and cards by state, over batches that were not removed. Requires an active reseller account.
          */
         get: operations["resellerCardStats"];
         put?: never;
@@ -3118,13 +3118,13 @@ export interface paths {
         };
         /**
          * The reseller's card batches
-         * @description With card counts by state (never numbers). Requires an active reseller account and two-factor authentication.
+         * @description With card counts by state (never numbers). Requires an active reseller account.
          */
         get: operations["resellerCardBatches"];
         put?: never;
         /**
          * Buy a batch of scratch cards
-         * @description Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account and two-factor authentication.
+         * @description Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account.
          */
         post: operations["resellerBuyCards"];
         delete?: never;
@@ -3142,7 +3142,7 @@ export interface paths {
         };
         /**
          * One of the reseller's card batches
-         * @description Requires an active reseller account and two-factor authentication.
+         * @description Requires an active reseller account.
          */
         get: operations["resellerCardBatch"];
         put?: never;
@@ -3164,7 +3164,7 @@ export interface paths {
         put?: never;
         /**
          * Export the batch's unused cards again
-         * @description Requires an active reseller account and two-factor authentication. The numbers of the batch's cards that are not active (never
+         * @description Requires an active reseller account. The numbers of the batch's cards that are not active (never
          *     activated, in a batch that is neither suspended nor removed), in
          *     serial order, to print or sell again when the export made at
          *     creation was lost. Activated cards are never exported. Cards made
@@ -3189,7 +3189,7 @@ export interface paths {
         };
         /**
          * Cards of the reseller's batches
-         * @description States and last digits, never numbers. Requires an active reseller account and two-factor authentication.
+         * @description States and last digits, never numbers. Requires an active reseller account.
          */
         get: operations["resellerCards"];
         put?: never;
@@ -3216,7 +3216,7 @@ export interface paths {
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
          *     `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
-         *     limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
+         *     limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account.
          */
         post: operations["resellerResetCard"];
         delete?: never;
@@ -3241,7 +3241,7 @@ export interface paths {
          *     sessions end, and the card can be activated once more on a new
          *     device, keeping the account and its subscription. An unused card is
          *     `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
-         *     limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
+         *     limit: 60 per hour per caller. Requires an active reseller account.
          */
         post: operations["resellerResetCardByID"];
         delete?: never;
@@ -3273,8 +3273,7 @@ export interface paths {
          *     card. Rate limit: 20 per hour per caller, shared with the
          *     administrators' reveal (fails closed). The answer is sent with
          *     `Cache-Control: no-store`, is never idempotent-cached, and must not
-         *     be kept by a client. Requires an active reseller account and
-         *     two-factor authentication.
+         *     be kept by a client. Requires an active reseller account.
          */
         post: operations["resellerRevealCard"];
         delete?: never;
@@ -3787,18 +3786,78 @@ export interface paths {
         };
         /**
          * List resellers
-         * @description Permission: `resellers:read`. By name.
+         * @description Permission: `resellers:read`. Cursor-paginated, by name unless
+         *     `sort` says otherwise. The filters combine.
          */
         get: operations["adminListResellers"];
         put?: never;
         /**
-         * Make an account a reseller
-         * @description Permission: `resellers:write`.
-         *             The account must be active and not a reseller's customer; it gets the
-         *             `reseller` role and an empty wallet in `currency`. Not for your own
-         *             account. Accepts `Idempotency-Key`.
+         * Create a reseller
+         * @description Permission: `resellers:write`. Makes an account a reseller, in one
+         *     transaction (ADR-0046). Give exactly one of:
+         *
+         *     - **`user_id`**: an existing account. It must be active and not a
+         *       reseller's customer, and not your own.
+         *     - **`account`**: a new account with a password (also needs
+         *       `users:create`), created exactly like `POST /api/v1/admin/users`
+         *       with `password` (ADR-0045): active at once, its address counted as
+         *       confirmed, no e-mail sent; the caller hands the sign-in details
+         *       over. A taken address is `409 conflict`.
+         *
+         *     The account gets the `reseller` role and a wallet in `currency`.
+         *     `deposit` puts money the reseller paid into the wallet at once,
+         *     recorded exactly like `POST /api/v1/admin/resellers/{resellerID}/credit`
+         *     (a `credit` row with `reason`, audited). If any part fails nothing is
+         *     created. Audited as `admin.reseller_created` (with `new_account`),
+         *     plus `admin.user_created` for a new account. Accepts
+         *     `Idempotency-Key`.
          */
         post: operations["adminCreateReseller"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/resellers/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count resellers
+         * @description Permission: `resellers:read`. Counts over every reseller, for the
+         *     overview above the list.
+         */
+        get: operations["adminResellerSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/resellers/default-plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Plans a new reseller could sell
+         * @description Permission: `resellers:read`. What a reseller with a wallet in
+         *     `currency` and no prices of its own would be offered, at what price
+         *     (ADR-0046): every active plan with a default reseller price in that
+         *     currency (set in the price manager), and every active public plan
+         *     with a price in that currency, at that price. By plan name.
+         */
+        get: operations["adminResellerDefaultPlans"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4663,6 +4722,8 @@ export interface components {
             id: string;
             /** Format: uuid */
             user_id: string;
+            /** @description The reseller account's e-mail address. */
+            email: string;
             name: string;
             /** @enum {string} */
             status: "active" | "suspended";
@@ -4684,14 +4745,29 @@ export interface components {
             duration_days: number;
             /** @enum {string} */
             plan_status: "active" | "archived";
-            /** @description The effective price (the reseller's own, else the plan's default). */
+            /** @description The effective price: the reseller's own, else the plan's default reseller price, else the plan's price (see `price_source`). */
             wholesale_minor: number;
             retail_minor: number | null;
             /** @description The reseller has its own price for the plan. */
             custom: boolean;
+            /**
+             * @description Where `wholesale_minor` comes from (ADR-0046): `custom` (the
+             *     reseller's own price), `default` (the plan's default reseller
+             *     price) or `retail` (no reseller price: the plan's price in the
+             *     wallet's currency, with `retail_minor` the same, so no margin).
+             * @enum {string}
+             */
+            price_source: "custom" | "default" | "retail";
             /** @description The plan's default reseller price in the wallet's currency (null when none). */
             default_wholesale_minor: number | null;
             default_retail_minor: number | null;
+        };
+        ResellerSummary: {
+            total: number;
+            active: number;
+            suspended: number;
+            /** @description Resellers whose wallet holds nothing. */
+            zero_balance: number;
         };
         WalletTransaction: {
             id: number;
@@ -6812,7 +6888,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). */
+        /** @description `forbidden` (not a reseller, or the reseller is suspended). */
         ResellerForbidden: {
             headers: {
                 [name: string]: unknown;
@@ -12895,6 +12971,16 @@ export interface operations {
     adminListResellers: {
         parameters: {
             query?: {
+                /** @description Case-insensitive part of the shop name or of the account's e-mail address. */
+                q?: string;
+                status?: "active" | "suspended";
+                /** @description `zero`: only wallets with nothing in them. */
+                balance?: "zero";
+                currency?: string;
+                /** @description `name` (default, A to Z), `balance` (lowest first) or `newest` (newest first). */
+                sort?: "name" | "balance" | "newest";
+                /** @description Opaque pagination cursor returned as `meta.pagination.next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
                 /** @description Page size. */
                 limit?: components["parameters"]["Limit"];
             };
@@ -12904,7 +12990,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Resellers. */
+            /** @description One page of resellers. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -12945,10 +13031,29 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** Format: uuid */
-                    user_id: string;
+                    /**
+                     * Format: uuid
+                     * @description An existing account. Not with `account`.
+                     */
+                    user_id?: string;
+                    /** @description A new account. Not with `user_id`. Needs `users:create`. */
+                    account?: {
+                        /** Format: email */
+                        email: string;
+                        /** @description 12 to 128 characters, not the address, not a common password. */
+                        password: string;
+                        /** @description The profile's display name. */
+                        name?: string;
+                    };
+                    /** @description The shop's name. */
                     name: string;
                     currency: string;
+                    /** @description An opening wallet credit, as `POST /api/v1/admin/resellers/{resellerID}/credit`. */
+                    deposit?: {
+                        amount_minor: number;
+                        /** @description Why, or the payment's reference (such as a bKash TrxID). */
+                        reason: string;
+                    };
                 };
             };
         };
@@ -12974,6 +13079,59 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminResellerSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerSummary"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminResellerDefaultPlans: {
+        parameters: {
+            query: {
+                currency: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plans. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerPlan"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
             422: components["responses"]["ValidationFailed"];
         };
     };

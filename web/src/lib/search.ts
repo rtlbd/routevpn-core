@@ -107,6 +107,75 @@ export function validatePaymentsSearch(raw: Raw): PaymentsSearch {
   return { status: enumParam(raw.status, PAYMENT_STATUSES), tab: omitDefault(enumParam(raw.tab, PAYMENT_TABS), "payments") };
 }
 
+// Admin resellers (ADR-0046). Limits and values follow the API: q ≤ 100,
+// currency an ISO 4217 code, sort by name unless asked otherwise.
+export const RESELLER_STATUSES = ["active", "suspended"] as const satisfies readonly Schemas["Reseller"]["status"][];
+export const RESELLER_SORTS = ["name", "balance", "newest"] as const;
+export const RESELLER_SORT_DEFAULT = "name";
+export const RESELLER_Q_MAX = 100;
+export type ResellersSearch = {
+  q?: string;
+  status?: (typeof RESELLER_STATUSES)[number];
+  balance?: "zero";
+  currency?: string;
+  sort?: (typeof RESELLER_SORTS)[number];
+};
+/** A currency code, upper-cased, or undefined. */
+export function currencyParam(raw: unknown): string | undefined {
+  const v = typeof raw === "string" ? raw.trim().toUpperCase() : "";
+  return /^[A-Z]{3}$/.test(v) ? v : undefined;
+}
+export function validateResellersSearch(raw: Raw): ResellersSearch {
+  return {
+    q: textParam(raw.q, RESELLER_Q_MAX),
+    status: enumParam(raw.status, RESELLER_STATUSES),
+    balance: enumParam(raw.balance, ["zero"] as const),
+    currency: currencyParam(raw.currency),
+    sort: omitDefault(enumParam(raw.sort, RESELLER_SORTS), RESELLER_SORT_DEFAULT),
+  };
+}
+
+/** The query of GET /admin/resellers for the page's filters (without paging). */
+export function resellersQuery(s: ResellersSearch) {
+  return {
+    ...(s.q ? { q: s.q } : {}),
+    ...(s.status ? { status: s.status } : {}),
+    ...(s.balance ? { balance: s.balance } : {}),
+    ...(s.currency ? { currency: s.currency } : {}),
+    ...(s.sort ? { sort: s.sort } : {}),
+  };
+}
+
+/** The four counts above the list, each of them a filter. */
+export const RESELLER_PRESETS = ["total", "active", "suspended", "zero"] as const;
+export type ResellerPreset = (typeof RESELLER_PRESETS)[number];
+
+/**
+ * The filters a count stands for. A count is over every reseller, so the
+ * list it opens has no search or currency either: it then shows exactly
+ * the resellers counted. The sort is kept.
+ */
+export function presetSearch(p: ResellerPreset, s: ResellersSearch): ResellersSearch {
+  const base: ResellersSearch = { sort: s.sort };
+  if (p === "active" || p === "suspended") return { ...base, status: p };
+  if (p === "zero") return { ...base, balance: "zero" };
+  return base;
+}
+
+/** The count the list currently shows exactly, if any. */
+export function activePreset(s: ResellersSearch): ResellerPreset | undefined {
+  if (s.q || s.currency) return undefined;
+  if (!s.status && !s.balance) return "total";
+  if (s.status && !s.balance) return s.status;
+  if (!s.status && s.balance === "zero") return "zero";
+  return undefined;
+}
+
+/** Any filter set (the sort is not a filter). */
+export function hasResellerFilters(s: ResellersSearch): boolean {
+  return !!(s.q || s.status || s.balance || s.currency);
+}
+
 // Audit log. Limits follow the API (action ≤ 100, target_id ≤ 200).
 export const AUDIT_ACTION_MAX = 100;
 export const AUDIT_TARGET_MAX = 200;

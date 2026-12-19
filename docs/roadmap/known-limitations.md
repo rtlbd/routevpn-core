@@ -69,6 +69,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     `retail_minor` is a suggestion used for margin reporting.
   - A reseller cannot take over an existing account; customers must be
     invited.
+  - A public plan without a reseller price is offered to resellers at its
+    plan price, with no margin (ADR-0046); to keep a plan from resellers,
+    make it non-public.
+  - Two-factor authentication is optional for resellers (ADR-0046); there
+    is no switch to require it for one reseller, or only for showing card
+    numbers (threat model A28).
 - **Scratch cards** (ADR-0032).
   - One plan term per card. Removing a reseller's batch does not refund the
     wallet; adjust it by hand.

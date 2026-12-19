@@ -1,11 +1,12 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { Button, Copy, Dialog, DialogActions, ErrorNote, Field, Input } from "@/ui";
 
-function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+/** Recovery codes, shown once, with a copy-all button. */
+export function RecoveryCodes({ codes, onDone, doneLabel }: { codes: string[]; onDone: () => void; doneLabel?: string }) {
   const { t } = useTranslation();
   return (
     <>
@@ -20,44 +21,72 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
       </div>
       <DialogActions>
         <Button variant="primary" onClick={onDone}>
-          {t("account.codesSaved")}
+          {doneLabel ?? t("account.codesSaved")}
         </Button>
       </DialogActions>
     </>
   );
 }
 
-export function EnableMfa({ onClose }: { onClose: () => void }) {
-  const { t } = useTranslation();
+/**
+ * Turning on the authenticator app: a new secret when `start` is true (POST
+ * /profile/2fa/setup) and its QR code, then `enable(password, code)` (POST
+ * /profile/2fa/enable), which answers with the recovery codes. The password
+ * and code are kept in a ref, never as mutation variables, so they do not
+ * reach the mutation cache. `finish` refreshes what depends on it (the
+ * profile, the 2FA status, the sessions).
+ */
+export function useTotpSetup(start = true) {
   const qc = useQueryClient();
-  const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
   const [qr, setQr] = useState("");
+  const creds = useRef({ password: "", code: "" });
   const setup = useMutation({ mutationFn: () => unwrap(api.POST("/api/v1/profile/2fa/setup")).then((r) => r.data) });
-  const enable = useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/profile/2fa/enable", { body: { password, code: code.trim() } })).then((r) => r.data),
+  const enabling = useMutation({
+    gcTime: 0,
+    mutationFn: () => {
+      const { password, code } = creds.current;
+      creds.current = { password: "", code: "" };
+      return unwrap(api.POST("/api/v1/profile/2fa/enable", { body: { password, code: code.trim() } })).then((r) => r.data);
+    },
   });
   const { mutate } = setup;
-  useEffect(() => mutate(), [mutate]);
+  useEffect(() => {
+    if (start) mutate();
+  }, [mutate, start]);
   useEffect(() => {
     if (setup.data) void QRCode.toDataURL(setup.data.otpauth_uri, { margin: 1, width: 400 }).then(setQr);
   }, [setup.data]);
-  const done = () => {
+  const enable = (password: string, code: string) => {
+    creds.current = { password, code };
+    enabling.mutate();
+  };
+  const finish = () => {
     void qc.invalidateQueries({ queryKey: ["mfa"] });
     void qc.invalidateQueries({ queryKey: ["profile"] });
     void qc.invalidateQueries({ queryKey: ["my-sessions"] });
+  };
+  return { setup, qr, enable, enabled: enabling, finish };
+}
+
+export function EnableMfa({ onClose }: { onClose: () => void }) {
+  const { t } = useTranslation();
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const { setup, qr, enable, enabled, finish } = useTotpSetup();
+  const done = () => {
+    finish();
     onClose();
   };
   return (
-    <Dialog open onOpenChange={(o) => !o && (enable.data ? done() : onClose())} title={t("account.turnOn")}>
-      {enable.data ? (
-        <RecoveryCodes codes={enable.data.recovery_codes} onDone={done} />
+    <Dialog open onOpenChange={(o) => !o && (enabled.data ? done() : onClose())} title={t("account.turnOn")}>
+      {enabled.data ? (
+        <RecoveryCodes codes={enabled.data.recovery_codes} onDone={done} />
       ) : (
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
             e.preventDefault();
-            enable.mutate();
+            enable(password, code);
           }}
         >
           <ErrorNote error={setup.error} />
@@ -80,10 +109,10 @@ export function EnableMfa({ onClose }: { onClose: () => void }) {
           <Field label={t("auth.password")}>
             {(p) => <Input {...p} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required />}
           </Field>
-          <ErrorNote error={enable.error} />
+          <ErrorNote error={enabled.error} />
           <DialogActions>
             <Button onClick={onClose}>{t("common.cancel")}</Button>
-            <Button type="submit" variant="primary" busy={enable.isPending} disabled={!setup.data}>
+            <Button type="submit" variant="primary" busy={enabled.isPending} disabled={!setup.data}>
               {t("account.turnOn")}
             </Button>
           </DialogActions>

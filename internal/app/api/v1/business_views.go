@@ -154,6 +154,7 @@ func newTransactionViews(list []*billing.Transaction, admin bool) []transactionV
 type resellerView struct {
 	ID            uuid.UUID  `json:"id"`
 	UserID        uuid.UUID  `json:"user_id"`
+	Email         string     `json:"email"`
 	Name          string     `json:"name"`
 	Status        string     `json:"status"`
 	Currency      string     `json:"currency"`
@@ -165,7 +166,7 @@ type resellerView struct {
 }
 
 func newResellerView(r *reseller.Reseller) resellerView {
-	return resellerView{ID: r.ID, UserID: r.UserID, Name: r.Name, Status: r.Status, Currency: r.Currency, BalanceMinor: r.BalanceMinor,
+	return resellerView{ID: r.ID, UserID: r.UserID, Email: r.Email, Name: r.Name, Status: r.Status, Currency: r.Currency, BalanceMinor: r.BalanceMinor,
 		SuspendedAt: r.SuspendedAt, SuspendReason: r.SuspendReason, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
 }
 
@@ -178,14 +179,23 @@ type resellerPlanView struct {
 	WholesaleMinor int64     `json:"wholesale_minor"`
 	RetailMinor    *int64    `json:"retail_minor"`
 	// Custom: the reseller's own price (else the plan's default).
-	Custom                bool   `json:"custom"`
+	Custom bool `json:"custom"`
+	// PriceSource: custom, default or retail (ADR-0046).
+	PriceSource           string `json:"price_source"`
 	DefaultWholesaleMinor *int64 `json:"default_wholesale_minor"`
 	DefaultRetailMinor    *int64 `json:"default_retail_minor"`
 }
 
+type resellerSummaryView struct {
+	Total       int64 `json:"total"`
+	Active      int64 `json:"active"`
+	Suspended   int64 `json:"suspended"`
+	ZeroBalance int64 `json:"zero_balance"`
+}
+
 func newResellerPlanView(p *reseller.Plan) resellerPlanView {
 	return resellerPlanView{PlanID: p.PlanID, PlanCode: p.PlanCode, PlanName: p.PlanName, DurationDays: p.DurationDays, PlanStatus: p.PlanStatus,
-		WholesaleMinor: p.WholesaleMinor, RetailMinor: p.RetailMinor, Custom: p.Custom,
+		WholesaleMinor: p.WholesaleMinor, RetailMinor: p.RetailMinor, Custom: p.Custom, PriceSource: p.PriceSource,
 		DefaultWholesaleMinor: p.DefaultWholesaleMinor, DefaultRetailMinor: p.DefaultRetailMinor}
 }
 

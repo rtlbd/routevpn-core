@@ -254,8 +254,10 @@ func TestResellerCreateCustomerHTTP(t *testing.T) {
 		"prices": []map[string]any{{"currency": "BDT", "amount_minor": 30000}}})
 	s.expect(plan, 201, "")
 	planID := plan.data()["id"].(string)
+	// Private, without a reseller price: not offered (a public plan priced
+	// in BDT would be, at its price; ADR-0046).
 	other := s.do("POST", "/api/v1/admin/plans", boss, map[string]any{"code": "year", "name": "Year", "duration_days": 365, "device_limit": 2,
-		"prices": []map[string]any{{"currency": "BDT", "amount_minor": 300000}}})
+		"public": false, "prices": []map[string]any{{"currency": "BDT", "amount_minor": 300000}}})
 	s.expect(other, 201, "")
 	partner, partnerID := s.staffWithMFA("partner", admin.RoleCustomer)
 	_, plainAccess, _ := s.signUp("plain")
@@ -274,7 +276,9 @@ func TestResellerCreateCustomerHTTP(t *testing.T) {
 	victim := s.email("victim")
 	body := map[string]any{"email": victim, "password": createdPW, "plan_id": planID}
 	s.expect(s.do("POST", path, "", body), 401, "unauthenticated")
-	s.expect(s.do("POST", path, plainAccess, body), 403, "mfa_enrollment_required")
+	// Not a reseller: forbidden, with or without two-factor authentication
+	// (optional for resellers, ADR-0046).
+	s.expect(s.do("POST", path, plainAccess, body), 403, "forbidden")
 	s.expect(s.do("POST", path, notReseller, body), 403, "forbidden")
 	s.expectFields(s.do("POST", path, partner, map[string]any{"email": victim, "plan_id": planID}), "plan_id")
 	s.expectFields(s.do("POST", path, partner, map[string]any{"email": victim, "password": "short"}), "password")

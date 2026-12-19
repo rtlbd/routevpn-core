@@ -175,7 +175,8 @@ function SecretField({ card, value, onChange, error }: { card: boolean; value: s
   );
 }
 
-function AddPasskey({ profile, onClose }: { profile: Profile; onClose: () => void }) {
+/** Adds a passkey made on this device, after the owner's proof. `onAdded` runs after it is saved. */
+export function AddPasskey({ profile, onClose, onAdded }: { profile: Profile; onClose: () => void; onAdded?: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const toast = useToast();
@@ -203,6 +204,7 @@ function AddPasskey({ profile, onClose }: { profile: Profile; onClose: () => voi
       void qc.invalidateQueries({ queryKey: ["passkeys"] });
       void qc.invalidateQueries({ queryKey: ["profile"] });
       toast(t("passkeys.addedToast"));
+      onAdded?.();
       onClose();
     },
   });

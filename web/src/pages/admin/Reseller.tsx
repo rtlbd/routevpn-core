@@ -6,6 +6,7 @@ import { api, idem, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, dateTime, money, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
+import { priceSourceKey, priceSourceTone } from "@/lib/resellers";
 import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, Input, LoadMore, PageHeader, Panel, Select, Stat, StatRow, cx, useToast } from "@/ui";
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
@@ -30,6 +31,7 @@ export default function Reseller() {
       <PageHeader
         back={<BackLink to="/admin/resellers" label={t("nav.resellers")} />}
         title={a?.name ?? "…"}
+        description={a?.email}
         actions={
           a && write && (
             <div className="flex flex-wrap gap-2">
@@ -55,7 +57,14 @@ export default function Reseller() {
             <Stat label={t("reseller.balance")} value={money(a.balance_minor, a.currency)} />
             <Stat label={t("nav.customers")} value={customers.data ? String(customers.data.length) : "—"} />
             <Stat label={t("common.status")} value={<Status value={a.status} />} />
-            <Stat label={t("adminRes.owner")} value={<Link to="/admin/users/$userId" params={{ userId: a.user_id }} className="font-mono text-base underline decoration-line-strong underline-offset-2">{a.user_id.slice(0, 8)}</Link>} />
+            <Stat
+              label={t("adminRes.owner")}
+              value={
+                <Link to="/admin/users/$userId" params={{ userId: a.user_id }} title={a.email} className="block truncate text-base underline decoration-line-strong underline-offset-2">
+                  {a.email}
+                </Link>
+              }
+            />
           </StatRow>
           {write && (
             <div className="mt-4 flex flex-wrap gap-2">
@@ -161,9 +170,9 @@ function PlanPrices({ reseller }: { reseller: Schemas["Reseller"] }) {
             primary: true,
             cell: (p) => (
               <span className="flex flex-col">
-                <span className="flex items-center gap-2 font-medium">
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium">
                   {p.plan_name}
-                  {p.custom ? <Badge tone="info">{t("pricing.custom")}</Badge> : <Badge dot={false}>{t("pricing.default")}</Badge>}
+                  <Badge tone={priceSourceTone(p.price_source)}>{t(priceSourceKey(p.price_source))}</Badge>
                 </span>
                 <span className="text-[12.5px] text-muted">{t("plans.days", { count: p.duration_days })}{p.plan_status === "archived" && ` · ${t("status.archived")}`}</span>
               </span>

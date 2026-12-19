@@ -311,7 +311,7 @@ ADR-0031, amendment of 2026-12-12.
 `POST /api/v1/admin/cards/reset {code, reason}` or `.../cards/{cardID}/reset
 {reason}` (`cards:write`); `POST /api/v1/reseller/cards/reset` and
 `.../cards/{cardID}/reset` (only cards from the reseller's own batches;
-active reseller with 2FA). It revokes the card account's devices
+active reseller). It revokes the card account's devices
 (`card_reset`; their peers are removed from the nodes), ends its sessions
 (`card_reset`), sets `rebind_allowed_at` and increments `reset_count`. Rate
 limit: 60 per hour per caller. An unused, unknown or foreign card is `404`; a

@@ -6,7 +6,7 @@ areas, in Bangla and English, laid out for phones as well as desktops.
 | Area | Path | Who | Needs |
 | --- | --- | --- | --- |
 | Account | `/app` | every signed-in user | — |
-| Reseller | `/reseller` | users with the `reseller` role | two-step verification |
+| Reseller | `/reseller` | users with the `reseller` role | — (two-step verification optional, offered by a banner; ADR-0046) |
 | Admin | `/admin` | staff (any permission) | two-step verification; pages and actions follow the user's permissions |
 
 The API stays the only authority: hiding a button is a convenience, not a
@@ -108,6 +108,15 @@ turns 2FA on, creates a hidden plan, creates a user in the browser with a
 generated password and that plan as a free grant, reads the sign-in details
 from the "User created" window and signs the new user in with them. It
 skips when the account is not set.
+
+The reseller onboarding test (`e2e/resellers.spec.ts`, desktop only,
+ADR-0046) needs a fourth such superadmin,
+`ROUTEVPN_E2E_RESELLERS_EMAIL`/`_PASSWORD`: it turns 2FA on, creates a
+hidden plan with a default reseller price, creates a reseller in the
+browser with a new account, a generated password and an opening deposit,
+reads the sign-in details, uses the list's search and count filters, and
+signs the reseller in on a phone without two-factor (the area opens with
+the optional offer). It skips when the account is not set.
 
 ```bash
 docker compose up -d --wait

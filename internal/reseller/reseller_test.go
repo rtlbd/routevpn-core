@@ -284,8 +284,8 @@ func TestAdministration(t *testing.T) {
 	if got, err := f.svc.SetStatus(f.ctx, f.boss, r.ID, false, ""); err != nil || got.Status != reseller.StatusActive {
 		t.Fatalf("reactivate: %+v %v", got, err)
 	}
-	if list, err := f.svc.AdminList(f.ctx, support, 0); err != nil || len(list) != 1 {
-		t.Fatalf("support lists: %v %v", list, err)
+	if list, next, err := f.svc.AdminList(f.ctx, support, reseller.ListFilter{}); err != nil || len(list) != 1 || next != nil {
+		t.Fatalf("support lists: %v %v %v", list, next, err)
 	}
 	f.reconciled()
 }

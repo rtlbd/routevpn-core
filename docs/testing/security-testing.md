@@ -102,7 +102,7 @@
 | Wallet overdraw | `TestConcurrentPurchasesNeverOverdraw` (12 sales and 3 card batch purchases against a 5-term balance) |
 | Deadlocks between administrators and resellers, or between usage and connect | `TestAdministrationAndPurchasesDoNotDeadlock` (49 deadlocks without the fix), `vpn` `TestUsageAndConnectDoNotDeadlock` (deadlocks without the fix) |
 | A reseller reaching another reseller's or a pre-existing customer | `TestSalesScopeAndWallet`, HTTP `TestBusinessHTTPFlow` (404) |
-| Reseller endpoints without 2FA, or by a non-reseller | HTTP `TestBusinessHTTPFlow`, e2e (`mfa_enrollment_required`, `forbidden`) |
+| Reseller endpoints by a non-reseller (2FA is optional for resellers, ADR-0046: a reseller without it is allowed) | HTTP `TestBusinessHTTPFlow`, e2e (`forbidden`) |
 | Self-administration: paying for, refunding or crediting yourself, or redeeming your own batch | `reseller` `TestAdministration`, `TestRedemptionEligibilityAndSelfGrant`; payments through `CheckManage` |
 | Admin business endpoints without permission | `TestAdminRoutesDeclarePermissions`, HTTP (support cannot record, refund or create) |
 | A node reporting another node's peer, replays, counter resets, overflow | `vpn` `TestUsageDeltas`, `TestUsageEdgeCases` (saturation, concurrent first reports, future start) |

@@ -14,6 +14,7 @@ import {
   validateNodesSearch,
   validatePaymentsSearch,
   validatePeersSearch,
+  validateResellersSearch,
   validateSessionsSearch,
   validateSubscriptionsSearch,
   validateUsersSearch,
@@ -105,7 +106,7 @@ const admR7 = createRoute({ getParentRoute: () => admin, path: "/nodes/$nodeId",
 const admR8 = createRoute({ getParentRoute: () => admin, path: "/peers", validateSearch: validatePeersSearch, component: lazyRouteComponent(() => import("@/pages/admin/Peers")) });
 const admR9 = createRoute({ getParentRoute: () => admin, path: "/payments", validateSearch: validatePaymentsSearch, component: lazyRouteComponent(() => import("@/pages/admin/Payments")) });
 const admR10 = createRoute({ getParentRoute: () => admin, path: "/cards", component: lazyRouteComponent(() => import("@/pages/admin/Cards")) });
-const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", component: lazyRouteComponent(() => import("@/pages/admin/Resellers")) });
+const admR11 = createRoute({ getParentRoute: () => admin, path: "/resellers", validateSearch: validateResellersSearch, component: lazyRouteComponent(() => import("@/pages/admin/Resellers")) });
 const admR12 = createRoute({ getParentRoute: () => admin, path: "/resellers/$resellerId", component: lazyRouteComponent(() => import("@/pages/admin/Reseller")) });
 const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", validateSearch: validateAuditSearch, component: lazyRouteComponent(() => import("@/pages/admin/Audit")) });
 const admR14 = createRoute({ getParentRoute: () => admin, path: "/pricing", component: lazyRouteComponent(() => import("@/pages/admin/Pricing")) });

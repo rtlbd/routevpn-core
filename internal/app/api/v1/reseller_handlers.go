@@ -1,8 +1,12 @@
 package v1
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 
+	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 )
@@ -167,12 +171,34 @@ func (h *handlers) adminListResellers(w http.ResponseWriter, r *http.Request) er
 	if err != nil {
 		return err
 	}
+	q := r.URL.Query()
 	var fc fieldCheck
-	limit := listLimit(r, reseller.MaxListed, &fc)
+	f := reseller.ListFilter{
+		Query:    q.Get("q"),
+		Status:   oneOf(r, "status", &fc, reseller.StatusActive, reseller.StatusSuspended),
+		Currency: q.Get("currency"),
+		Sort:     oneOf(r, "sort", &fc, reseller.SortName, reseller.SortBalance, reseller.SortNewest),
+		Limit:    listLimit(r, reseller.MaxListed, &fc),
+	}
+	fc.optional("q", f.Query, reseller.MaxQueryLength*4)
+	switch q.Get("balance") {
+	case "":
+	case "zero":
+		f.ZeroBalance = true
+	default:
+		fc = append(fc, httpxField("balance", "must be zero"))
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	list, err := h.Reseller.AdminList(r.Context(), p, limit)
+	if c := q.Get("cursor"); c != "" {
+		var cur reseller.ListCursor
+		if herr := httpx.DecodeCursor(c, &cur); herr != nil {
+			return herr
+		}
+		f.After = &cur
+	}
+	list, next, err := h.Reseller.AdminList(r.Context(), p, f)
 	if err != nil {
 		return err
 	}
@@ -180,7 +206,64 @@ func (h *handlers) adminListResellers(w http.ResponseWriter, r *http.Request) er
 	for i, x := range list {
 		out[i] = newResellerView(x)
 	}
+	meta := &httpx.Meta{Pagination: &httpx.Pagination{Limit: f.Limit}}
+	if next != nil {
+		if meta.Pagination.NextCursor, err = httpx.EncodeCursor(next); err != nil {
+			return err
+		}
+	}
+	return httpx.WriteData(w, r, http.StatusOK, out, meta)
+}
+
+func (h *handlers) adminResellerSummary(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	sum, err := h.Reseller.AdminSummary(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, resellerSummaryView{Total: sum.Total, Active: sum.Active, Suspended: sum.Suspended,
+		ZeroBalance: sum.ZeroBalance})
+}
+
+func (h *handlers) adminResellerDefaultPlans(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	currency := r.URL.Query().Get("currency")
+	if currency == "" {
+		return validation("currency", "is required")
+	}
+	list, err := h.Reseller.DefaultPlans(r.Context(), p, currency)
+	if err != nil {
+		return err
+	}
+	out := make([]resellerPlanView, len(list))
+	for i, pl := range list {
+		out[i] = newResellerPlanView(pl)
+	}
 	return writeData(w, r, http.StatusOK, out)
+}
+
+// adminCreateResellerRequest is the body of POST /admin/resellers
+// (ADR-0046). The password is only passed to the service; it is never
+// logged or returned.
+type adminCreateResellerRequest struct {
+	UserID  *string `json:"user_id"`
+	Account *struct {
+		Email    string  `json:"email"`
+		Password *string `json:"password"`
+		Name     *string `json:"name"`
+	} `json:"account"`
+	Name     string `json:"name"`
+	Currency string `json:"currency"`
+	Deposit  *struct {
+		AmountMinor *int64 `json:"amount_minor"`
+		Reason      string `json:"reason"`
+	} `json:"deposit"`
 }
 
 func (h *handlers) adminCreateReseller(w http.ResponseWriter, r *http.Request) error {
@@ -188,21 +271,58 @@ func (h *handlers) adminCreateReseller(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	var req struct {
-		UserID   string `json:"user_id"`
-		Name     string `json:"name"`
-		Currency string `json:"currency"`
-	}
+	var req adminCreateResellerRequest
 	if err := decode(r, &req); err != nil {
 		return err
 	}
+	// A new account also needs users:create (the service checks again),
+	// before anything about it is validated.
+	if req.Account != nil && !p.Has(admin.PermUsersCreate) {
+		return httpx.ErrForbidden()
+	}
 	var fc fieldCheck
-	userID := parseUUIDField(&fc, "user_id", req.UserID)
+	n := reseller.NewReseller{Name: req.Name, Currency: req.Currency}
+	if (req.UserID == nil) == (req.Account == nil) {
+		fc = append(fc, httpxField("user_id", "give exactly one of user_id and account"))
+	}
+	if req.UserID != nil {
+		n.UserID = parseUUIDField(&fc, "user_id", *req.UserID)
+	}
+	if a := req.Account; a != nil {
+		fc.required("account.email", a.Email, maxEmailLength)
+		acc := &reseller.NewAccount{Email: a.Email}
+		switch {
+		case a.Password == nil || *a.Password == "":
+			fc = append(fc, httpxField("account.password", fmt.Sprintf("must be at least %d characters", auth.MinPasswordLength)))
+		default:
+			fc.optional("account.password", *a.Password, maxPasswordBytes)
+			acc.Password = *a.Password
+		}
+		if a.Name != nil {
+			if strings.TrimSpace(*a.Name) == "" {
+				fc = append(fc, httpxField("account.name", "must not be empty"))
+			} else {
+				fc.optional("account.name", *a.Name, 400)
+				acc.Name = *a.Name
+			}
+		}
+		n.Account = acc
+	}
 	fc.required("name", req.Name, 400)
+	if d := req.Deposit; d != nil {
+		if d.AmountMinor == nil {
+			fc = append(fc, httpxField("deposit.amount_minor", "is required"))
+		}
+		fc.required("deposit.reason", d.Reason, 2000)
+		n.Deposit = &reseller.Deposit{Reason: d.Reason}
+		if d.AmountMinor != nil {
+			n.Deposit.AmountMinor = *d.AmountMinor
+		}
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	x, err := h.Reseller.Create(r.Context(), p, userID, req.Name, req.Currency)
+	x, err := h.Reseller.CreateReseller(r.Context(), p, n)
 	if err != nil {
 		return err
 	}

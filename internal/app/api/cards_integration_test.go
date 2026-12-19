@@ -150,7 +150,9 @@ func TestCardRevealAndOwnerHTTP(t *testing.T) {
 	// The reseller's reveal: their own unused card only.
 	rreveal := "/api/v1/reseller/cards/" + unused + "/reveal"
 	s.expect(s.do("POST", rreveal, "", nil), 401, "unauthenticated")
-	s.expect(s.do("POST", rreveal, plain, nil), 403, "mfa_enrollment_required")
+	// Not a reseller (two-factor authentication is optional for resellers,
+	// ADR-0046, so the answer no longer depends on it).
+	s.expect(s.do("POST", rreveal, plain, nil), 403, "forbidden")
 	s.expect(s.do("POST", rreveal, support, nil), 403, "forbidden")
 	rv := s.do("POST", rreveal, partner, nil)
 	s.expect(rv, 200, "")

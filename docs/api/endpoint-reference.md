@@ -2463,9 +2463,9 @@ The notification object has:
 
 ### Reseller endpoints
 
-- **Who.** The caller must be a reseller and must have **2FA**:
+- **Who.** The caller must be a reseller; two-factor authentication is
+  optional for resellers (ADR-0046):
   - not a reseller: 403 `forbidden`;
-  - no 2FA: 403 `mfa_enrollment_required`;
   - suspended reseller: 403 `forbidden` on invites, sales and purchases.
 - **Customers.** A customer of another reseller, or any other account, is
   `404`.
@@ -2474,7 +2474,7 @@ The notification object has:
 |---|---|---|
 | `GET /api/v1/reseller/account` | 200 reseller with `balance_minor` | — |
 | `GET /api/v1/reseller/transactions` | 200 wallet ledger | — |
-| `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor` | — |
+| `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor`, `price_source` (`custom`, `default` or `retail`; ADR-0046) | — |
 | `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — |
 | `POST /api/v1/reseller/customers` `{email, name?, password?, plan_id?}` | 201 new customer: `active` with a password (and one term of `plan_id` sold from the wallet in the same transaction; 409 `insufficient_balance` creates nothing), otherwise invited by e-mail (409 if the address exists; 50/hour; ADR-0045) | yes |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes |
@@ -2507,9 +2507,12 @@ Sale:
 | `GET /api/v1/admin/invoices?user_id=&status=`, `GET …/{invoiceID}` | `payments:read` | 200 | — |
 | `GET /api/v1/admin/transactions?user_id=` | `payments:read` | 200 | — |
 | Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | `cards:read`, `cards:write` | | |
-| `GET /api/v1/admin/resellers`, `GET …/{resellerID}` | `resellers:read` | 200 | — |
+| `GET /api/v1/admin/resellers?q=&status=&balance=zero&currency=&sort=name\|balance\|newest&cursor=` | `resellers:read` | 200, cursor-paginated; `q` matches the shop name or the e-mail | — |
+| `GET /api/v1/admin/resellers/summary` | `resellers:read` | 200 `{total, active, suspended, zero_balance}` | — |
+| `GET /api/v1/admin/resellers/default-plans?currency=` | `resellers:read` | 200 plans a new reseller in that currency is offered (ADR-0046) | — |
+| `GET /api/v1/admin/resellers/{resellerID}` | `resellers:read` | 200 | — |
 | `GET …/{resellerID}/transactions`, `…/plans`, `…/customers` | `resellers:read` | 200 | — |
-| `POST /api/v1/admin/resellers` `{user_id, name, currency}` | `resellers:write` | 201 | yes |
+| `POST /api/v1/admin/resellers` `{user_id \| account{email, password, name?}, name, currency, deposit?{amount_minor, reason}}` | `resellers:write` (+ `users:create` for `account`) | 201, one transaction (ADR-0046); a taken address is 409 | yes |
 | `PATCH /api/v1/admin/resellers/{resellerID}` `{name}` | `resellers:write` | 200 | — |
 | `POST …/suspend` `{reason}`, `POST …/reactivate` | `resellers:write` | 200 | — |
 | `POST …/credit` `{amount_minor, reason}`, `POST …/adjust` `{amount_minor, reason}` | `resellers:write` | 201 ledger row | yes |

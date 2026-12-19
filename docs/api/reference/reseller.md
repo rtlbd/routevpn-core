@@ -3,8 +3,8 @@
 # Reseller
 
 A reseller's own account: its prepaid wallet, plans, customers and
-scratch card batches. Requires a reseller account and two-factor
-authentication.
+scratch card batches. Requires a reseller account. Two-factor
+authentication is optional for resellers (ADR-0046).
 
 Conventions, authentication and how to run the examples: [the reference index](README.md).
 
@@ -36,7 +36,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerAccount` |
 
-Name, status and wallet balance. Requires an active reseller account and two-factor authentication.
+Name, status and wallet balance. Requires an active reseller account.
 
 ### Example request
 
@@ -54,6 +54,7 @@ curl -sS -X GET "$API/api/v1/reseller/account" \
   "data": {
     "id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
     "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "email": "customer@example.com",
     "name": "Dhaka Mobile Point",
     "status": "active",
     "currency": "BDT",
@@ -78,7 +79,7 @@ curl -sS -X GET "$API/api/v1/reseller/account" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -91,7 +92,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerTransactions` |
 
-Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account and two-factor authentication.
+Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account.
 
 ### Parameters
 
@@ -147,7 +148,7 @@ curl -sS -X GET "$API/api/v1/reseller/transactions" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
@@ -161,7 +162,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerPlans` |
 
-With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account and two-factor authentication.
+With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account.
 
 ### Example request
 
@@ -186,6 +187,7 @@ curl -sS -X GET "$API/api/v1/reseller/plans" \
       "wholesale_minor": 50000,
       "retail_minor": 50000,
       "custom": false,
+      "price_source": "custom",
       "default_wholesale_minor": 50000,
       "default_retail_minor": 50000
     }
@@ -205,7 +207,7 @@ curl -sS -X GET "$API/api/v1/reseller/plans" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -218,7 +220,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerCustomers` |
 
-Newest first. Requires an active reseller account and two-factor authentication.
+Newest first. Requires an active reseller account.
 
 ### Parameters
 
@@ -262,7 +264,7 @@ curl -sS -X GET "$API/api/v1/reseller/customers" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
@@ -292,7 +294,7 @@ can never be claimed (`409`). Audited as `reseller.customer_created`
 own entry. Rate limit: 50 per hour per reseller, for both. Accepts
 `Idempotency-Key`; the password is never logged or returned, and the
 idempotency store keeps only a keyed hash of the request.
- Requires an active reseller account and two-factor authentication.
+ Requires an active reseller account.
 
 ### Parameters
 
@@ -352,7 +354,7 @@ curl -sS -X POST "$API/api/v1/reseller/customers" \
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
@@ -369,7 +371,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerGetCustomer` |
 
-Another reseller's customer, or any other account, is `404`. Requires an active reseller account and two-factor authentication.
+Another reseller's customer, or any other account, is `404`. Requires an active reseller account.
 
 ### Parameters
 
@@ -437,7 +439,7 @@ curl -sS -X GET "$API/api/v1/reseller/customers/0193ea39-da1e-7986-8f74-693b98c6
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
@@ -458,7 +460,7 @@ Gives the customer one term of an offered plan (a new subscription,
         transaction. Not enough balance: `409 insufficient_balance`, nothing
         changes. The customer's account must be active. Accepts
         `Idempotency-Key`.
-         Requires an active reseller account and two-factor authentication.
+         Requires an active reseller account.
 
 ### Parameters
 
@@ -607,7 +609,7 @@ curl -sS -X POST "$API/api/v1/reseller/customers/0193ea39-da1e-7986-8f74-693b98c
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
@@ -624,7 +626,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerCardStats` |
 
-Batches and cards by state, over batches that were not removed. Requires an active reseller account and two-factor authentication.
+Batches and cards by state, over batches that were not removed. Requires an active reseller account.
 
 ### Example request
 
@@ -663,7 +665,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-stats" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
@@ -678,7 +680,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerCardBatches` |
 
-With card counts by state (never numbers). Requires an active reseller account and two-factor authentication.
+With card counts by state (never numbers). Requires an active reseller account.
 
 ### Parameters
 
@@ -746,7 +748,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-batches" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
@@ -760,7 +762,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerBuyCards` |
 
-Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account and two-factor authentication.
+Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account.
 
 ### Request body
 
@@ -855,7 +857,7 @@ curl -sS -X POST "$API/api/v1/reseller/card-batches" \
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | `insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
@@ -873,7 +875,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerCardBatch` |
 
-Requires an active reseller account and two-factor authentication.
+Requires an active reseller account.
 
 ### Parameters
 
@@ -936,7 +938,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-batches/0193e609-c4b5-7daf-8126-d356f
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
@@ -951,7 +953,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerExportCards` |
 
-Requires an active reseller account and two-factor authentication. The numbers of the batch's cards that are not active (never
+Requires an active reseller account. The numbers of the batch's cards that are not active (never
 activated, in a batch that is neither suspended nor removed), in
 serial order, to print or sell again when the export made at
 creation was lost. Activated cards are never exported. Cards made
@@ -1030,7 +1032,7 @@ curl -sS -X POST "$API/api/v1/reseller/card-batches/0193e609-c4b5-7daf-8126-d356
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `429 Too Many Requests` | Too many requests. |
@@ -1047,7 +1049,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account |
 | Operation ID | `resellerCards` |
 
-States and last digits, never numbers. Requires an active reseller account and two-factor authentication.
+States and last digits, never numbers. Requires an active reseller account.
 
 ### Parameters
 
@@ -1116,7 +1118,7 @@ curl -sS -X GET "$API/api/v1/reseller/cards" \
 | Status | When |
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
@@ -1135,7 +1137,7 @@ the card account's devices are revoked (their peers are removed), its
 sessions end, and the card can be activated once more on a new
 device, keeping the account and its subscription. An unused card is
 `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
-limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
+limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account.
 
 ### Request body
 
@@ -1185,7 +1187,7 @@ curl -sS -X POST "$API/api/v1/reseller/cards/reset" \
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
@@ -1209,7 +1211,7 @@ the card account's devices are revoked (their peers are removed), its
 sessions end, and the card can be activated once more on a new
 device, keeping the account and its subscription. An unused card is
 `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
-limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
+limit: 60 per hour per caller. Requires an active reseller account.
 
 ### Parameters
 
@@ -1263,7 +1265,7 @@ curl -sS -X POST "$API/api/v1/reseller/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f6
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
@@ -1294,8 +1296,7 @@ were sealed (`number_kept` false). No body. Audited
 card. Rate limit: 20 per hour per caller, shared with the
 administrators' reveal (fails closed). The answer is sent with
 `Cache-Control: no-store`, is never idempotent-cached, and must not
-be kept by a client. Requires an active reseller account and
-two-factor authentication.
+be kept by a client. Requires an active reseller account.
 
 ### Parameters
 
@@ -1361,7 +1362,7 @@ curl -sS -X POST "$API/api/v1/reseller/cards/0193bbd0-b456-7114-8bbb-f39bf6ef7f6
 |---|---|
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended). |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `429 Too Many Requests` | Too many requests. |

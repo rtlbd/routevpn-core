@@ -1,9 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { Activity, Bell, Cpu, CreditCard, DatabaseBackup, FileClock, Gauge, Globe, Info, KeyRound, LayoutGrid, Network, Package, ReceiptText, Server, ShieldCheck, SlidersHorizontal, Smartphone, Store, Tags, Ticket, UserRound, Users, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { useAuth } from "@/auth/session";
+import { hasSecondFactor, useAuth } from "@/auth/session";
 import { Button, Empty } from "@/ui";
 import { Shell, type NavItem } from "./Shell";
+import { TwoFactorBanner } from "./TwoFactorBanner";
 
 export function AppArea() {
   const { t } = useTranslation();
@@ -19,16 +20,7 @@ export function AppArea() {
   return <Shell area="app" nav={nav} />;
 }
 
-/**
- * Two-factor authentication as the API's RequireMFA sees it: an
- * authenticator app on the account, or a session started with a passkey
- * (ADR-0043).
- */
-function hasSecondFactor(p: { mfa_enabled: boolean; passkey_session: boolean } | undefined): boolean {
-  return !!p && (p.mfa_enabled || p.passkey_session);
-}
-
-/** Areas that need two-factor authentication show how to enable it first. */
+/** The staff area needs two-factor authentication: it shows how to enable it first. */
 function NeedsMfa() {
   const { t } = useTranslation();
   return (
@@ -63,17 +55,20 @@ function NoAccess() {
   );
 }
 
+/**
+ * Two-factor authentication is optional for resellers (ADR-0046): the area
+ * opens without it and a banner offers to turn it on.
+ */
 export function ResellerArea() {
   const { t } = useTranslation();
-  const { isReseller, profile } = useAuth();
+  const { isReseller } = useAuth();
   if (!isReseller) return <NoAccess />;
-  if (!hasSecondFactor(profile)) return <NeedsMfa />;
   const nav: NavItem[] = [
     { to: "/reseller", label: t("nav.wallet"), icon: Wallet, tab: true, exact: true },
     { to: "/reseller/customers", label: t("nav.customers"), icon: Users, tab: true },
     { to: "/reseller/cards", label: t("nav.cardManager"), icon: Ticket, tab: true },
   ];
-  return <Shell area="reseller" nav={nav} />;
+  return <Shell area="reseller" nav={nav} banner={<TwoFactorBanner />} />;
 }
 
 export function AdminArea() {

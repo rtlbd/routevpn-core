@@ -22,7 +22,8 @@ info:
     re-checks the session and account in the database, so logout, revocation
     and suspension take effect immediately. Administrative endpoints require
     two-factor authentication to be enabled on the caller's account, plus the
-    permission listed on each operation. See `docs/api/authentication.md`.
+    permission listed on each operation. The reseller endpoints do not
+    (ADR-0046). See `docs/api/authentication.md`.
 
     Clients must branch on `error.code`, not only on the HTTP status: for
     example `401 invalid_credentials` (wrong password) is not
@@ -87,8 +88,8 @@ tags:
   - name: Reseller
     description: |
       A reseller's own account: its prepaid wallet, plans, customers and
-      scratch card batches. Requires a reseller account and two-factor
-      authentication.
+      scratch card batches. Requires a reseller account. Two-factor
+      authentication is optional for resellers (ADR-0046).
   - name: Admin
     description: |
       Administrative management of users, roles, sessions, the audit log,
@@ -4099,7 +4100,7 @@ paths:
       operationId: resellerAccount
       summary: The caller's reseller account
       description: |
-        Name, status and wallet balance. Requires an active reseller account and two-factor authentication.
+        Name, status and wallet balance. Requires an active reseller account.
       responses:
         "200":
           description: The reseller.
@@ -4120,7 +4121,7 @@ paths:
       operationId: resellerTransactions
       summary: The wallet ledger
       description: |
-        Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account and two-factor authentication.
+        Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account.
       parameters:
         - { $ref: "#/components/parameters/BeforeSeq" }
         - { $ref: "#/components/parameters/Limit" }
@@ -4147,7 +4148,7 @@ paths:
       operationId: resellerPlans
       summary: Plans the reseller may sell
       description: |
-        With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account and two-factor authentication.
+        With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account.
       responses:
         "200":
           description: Plans.
@@ -4170,7 +4171,7 @@ paths:
       operationId: resellerCustomers
       summary: The reseller's customers
       description: |
-        Newest first. Requires an active reseller account and two-factor authentication.
+        Newest first. Requires an active reseller account.
       parameters:
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -4209,7 +4210,7 @@ paths:
         own entry. Rate limit: 50 per hour per reseller, for both. Accepts
         `Idempotency-Key`; the password is never logged or returned, and the
         idempotency store keeps only a keyed hash of the request.
-         Requires an active reseller account and two-factor authentication.
+         Requires an active reseller account.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -4255,7 +4256,7 @@ paths:
       operationId: resellerGetCustomer
       summary: One customer with their subscription
       description: |
-        Another reseller's customer, or any other account, is `404`. Requires an active reseller account and two-factor authentication.
+        Another reseller's customer, or any other account, is `404`. Requires an active reseller account.
       responses:
         "200":
           description: The customer.
@@ -4296,7 +4297,7 @@ paths:
                 transaction. Not enough balance: `409 insufficient_balance`, nothing
                 changes. The customer's account must be active. Accepts
                 `Idempotency-Key`.
-                 Requires an active reseller account and two-factor authentication.
+                 Requires an active reseller account.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -4349,7 +4350,7 @@ paths:
       operationId: resellerCardStats
       summary: Statistics of the reseller's cards
       description: |
-        Batches and cards by state, over batches that were not removed. Requires an active reseller account and two-factor authentication.
+        Batches and cards by state, over batches that were not removed. Requires an active reseller account.
       responses:
         "200":
           description: OK.
@@ -4372,7 +4373,7 @@ paths:
       operationId: resellerCardBatches
       summary: The reseller's card batches
       description: |
-        With card counts by state (never numbers). Requires an active reseller account and two-factor authentication.
+        With card counts by state (never numbers). Requires an active reseller account.
       parameters:
         - { name: status, in: query, schema: { type: string, enum: [pending, active, suspended, removed] }, description: "Default: every batch that was not removed. A reseller's batches are never `pending`." }
         - { name: q, in: query, schema: { type: string, maxLength: 100 }, description: Part of the batch name. }
@@ -4400,7 +4401,7 @@ paths:
       operationId: resellerBuyCards
       summary: Buy a batch of scratch cards
       description: |
-        Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account and two-factor authentication.
+        Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account.
       requestBody:
         required: true
         content:
@@ -4438,7 +4439,7 @@ paths:
       operationId: resellerCardBatch
       summary: One of the reseller's card batches
       description: |
-        Requires an active reseller account and two-factor authentication.
+        Requires an active reseller account.
       parameters:
         - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -4463,7 +4464,7 @@ paths:
       operationId: resellerExportCards
       summary: Export the batch's unused cards again
       description: |
-        Requires an active reseller account and two-factor authentication. The numbers of the batch's cards that are not active (never
+        Requires an active reseller account. The numbers of the batch's cards that are not active (never
         activated, in a batch that is neither suspended nor removed), in
         serial order, to print or sell again when the export made at
         creation was lost. Activated cards are never exported. Cards made
@@ -4498,7 +4499,7 @@ paths:
       operationId: resellerCards
       summary: Cards of the reseller's batches
       description: |
-        States and last digits, never numbers. Requires an active reseller account and two-factor authentication.
+        States and last digits, never numbers. Requires an active reseller account.
       parameters:
         - { name: batch_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
@@ -4534,7 +4535,7 @@ paths:
         sessions end, and the card can be activated once more on a new
         device, keeping the account and its subscription. An unused card is
         `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
-        limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account and two-factor authentication.
+        limit: 60 per hour per caller. A card from another issuer's batch is `404`. Requires an active reseller account.
       requestBody:
         required: true
         content:
@@ -4579,7 +4580,7 @@ paths:
         sessions end, and the card can be activated once more on a new
         device, keeping the account and its subscription. An unused card is
         `404`; a card an e-mail account redeemed as a renewal, a suspended card, or one whose subscription is not current (ended or suspended), is `409`. Rate
-        limit: 60 per hour per caller. Requires an active reseller account and two-factor authentication.
+        limit: 60 per hour per caller. Requires an active reseller account.
       parameters:
         - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
       requestBody:
@@ -4632,8 +4633,7 @@ paths:
         card. Rate limit: 20 per hour per caller, shared with the
         administrators' reveal (fails closed). The answer is sent with
         `Cache-Control: no-store`, is never idempotent-cached, and must not
-        be kept by a client. Requires an active reseller account and
-        two-factor authentication.
+        be kept by a client. Requires an active reseller account.
       parameters:
         - { name: cardID, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -5538,12 +5538,32 @@ paths:
       operationId: adminListResellers
       summary: List resellers
       description: |
-        Permission: `resellers:read`. By name.
+        Permission: `resellers:read`. Cursor-paginated, by name unless
+        `sort` says otherwise. The filters combine.
       parameters:
+        - name: q
+          in: query
+          description: Case-insensitive part of the shop name or of the account's e-mail address.
+          schema: { type: string, minLength: 1, maxLength: 100 }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, suspended] }
+        - name: balance
+          in: query
+          description: "`zero`: only wallets with nothing in them."
+          schema: { type: string, enum: [zero] }
+        - name: currency
+          in: query
+          schema: { type: string, pattern: "^[A-Z]{3}$" }
+        - name: sort
+          in: query
+          description: "`name` (default, A to Z), `balance` (lowest first) or `newest` (newest first)."
+          schema: { type: string, enum: [name, balance, newest], default: name }
+        - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
-          description: Resellers.
+          description: One page of resellers.
           content:
             application/json:
               schema:
@@ -5560,12 +5580,26 @@ paths:
     post:
       tags: [Admin]
       operationId: adminCreateReseller
-      summary: Make an account a reseller
+      summary: Create a reseller
       description: |
-        Permission: `resellers:write`. 
-                The account must be active and not a reseller's customer; it gets the
-                `reseller` role and an empty wallet in `currency`. Not for your own
-                account. Accepts `Idempotency-Key`.
+        Permission: `resellers:write`. Makes an account a reseller, in one
+        transaction (ADR-0046). Give exactly one of:
+
+        - **`user_id`**: an existing account. It must be active and not a
+          reseller's customer, and not your own.
+        - **`account`**: a new account with a password (also needs
+          `users:create`), created exactly like `POST /api/v1/admin/users`
+          with `password` (ADR-0045): active at once, its address counted as
+          confirmed, no e-mail sent; the caller hands the sign-in details
+          over. A taken address is `409 conflict`.
+
+        The account gets the `reseller` role and a wallet in `currency`.
+        `deposit` puts money the reseller paid into the wallet at once,
+        recorded exactly like `POST /api/v1/admin/resellers/{resellerID}/credit`
+        (a `credit` row with `reason`, audited). If any part fails nothing is
+        created. Audited as `admin.reseller_created` (with `new_account`),
+        plus `admin.user_created` for a new account. Accepts
+        `Idempotency-Key`.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -5575,11 +5609,28 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [user_id, name, currency]
+              required: [name, currency]
               properties:
-                user_id: { type: string, format: uuid }
-                name: { type: string, minLength: 1, maxLength: 100 }
+                user_id: { type: string, format: uuid, description: "An existing account. Not with `account`." }
+                account:
+                  type: object
+                  additionalProperties: false
+                  description: "A new account. Not with `user_id`. Needs `users:create`."
+                  required: [email, password]
+                  properties:
+                    email: { type: string, format: email, maxLength: 320 }
+                    password: { type: string, minLength: 12, maxLength: 128, description: "12 to 128 characters, not the address, not a common password." }
+                    name: { type: string, maxLength: 100, description: The profile's display name. }
+                name: { type: string, minLength: 1, maxLength: 100, description: The shop's name. }
                 currency: { type: string, pattern: "^[A-Z]{3}$" }
+                deposit:
+                  type: object
+                  additionalProperties: false
+                  description: An opening wallet credit, as `POST /api/v1/admin/resellers/{resellerID}/credit`.
+                  required: [amount_minor, reason]
+                  properties:
+                    amount_minor: { type: integer, minimum: 1 }
+                    reason: { type: string, minLength: 1, maxLength: 500, description: "Why, or the payment's reference (such as a bKash TrxID)." }
       responses:
         "201":
           description: The reseller.
@@ -5600,6 +5651,61 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/resellers/summary:
+    get:
+      tags: [Admin]
+      operationId: adminResellerSummary
+      summary: Count resellers
+      description: |
+        Permission: `resellers:read`. Counts over every reseller, for the
+        overview above the list.
+      responses:
+        "200":
+          description: The counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerSummary" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+
+  /api/v1/admin/resellers/default-plans:
+    get:
+      tags: [Admin]
+      operationId: adminResellerDefaultPlans
+      summary: Plans a new reseller could sell
+      description: |
+        Permission: `resellers:read`. What a reseller with a wallet in
+        `currency` and no prices of its own would be offered, at what price
+        (ADR-0046): every active plan with a default reseller price in that
+        currency (set in the price manager), and every active public plan
+        with a price in that currency, at that price. By plan name.
+      parameters:
+        - name: currency
+          in: query
+          required: true
+          schema: { type: string, pattern: "^[A-Z]{3}$" }
+      responses:
+        "200":
+          description: The plans.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/ResellerPlan" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
   /api/v1/admin/resellers/{resellerID}:
@@ -6864,10 +6970,11 @@ components:
     Reseller:
       type: object
       additionalProperties: false
-      required: [id, user_id, name, status, currency, balance_minor, suspended_at, suspend_reason, created_at, updated_at]
+      required: [id, user_id, email, name, status, currency, balance_minor, suspended_at, suspend_reason, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         user_id: { type: string, format: uuid }
+        email: { type: string, description: "The reseller account's e-mail address." }
         name: { type: string }
         status: { type: string, enum: [active, suspended] }
         currency: { type: string }
@@ -6879,18 +6986,35 @@ components:
     ResellerPlan:
       type: object
       additionalProperties: false
-      required: [plan_id, plan_code, plan_name, duration_days, plan_status, wholesale_minor, retail_minor, custom, default_wholesale_minor, default_retail_minor]
+      required: [plan_id, plan_code, plan_name, duration_days, plan_status, wholesale_minor, retail_minor, custom, price_source, default_wholesale_minor, default_retail_minor]
       properties:
         plan_id: { type: string, format: uuid }
         plan_code: { type: string }
         plan_name: { type: string }
         duration_days: { type: integer }
         plan_status: { type: string, enum: [active, archived] }
-        wholesale_minor: { type: integer, description: "The effective price (the reseller's own, else the plan's default)." }
+        wholesale_minor: { type: integer, description: "The effective price: the reseller's own, else the plan's default reseller price, else the plan's price (see `price_source`)." }
         retail_minor: { type: [integer, "null"] }
         custom: { type: boolean, description: The reseller has its own price for the plan. }
+        price_source:
+          type: string
+          enum: [custom, default, retail]
+          description: |
+            Where `wholesale_minor` comes from (ADR-0046): `custom` (the
+            reseller's own price), `default` (the plan's default reseller
+            price) or `retail` (no reseller price: the plan's price in the
+            wallet's currency, with `retail_minor` the same, so no margin).
         default_wholesale_minor: { type: [integer, "null"], description: The plan's default reseller price in the wallet's currency (null when none). }
         default_retail_minor: { type: [integer, "null"] }
+    ResellerSummary:
+      type: object
+      additionalProperties: false
+      required: [total, active, suspended, zero_balance]
+      properties:
+        total: { type: integer }
+        active: { type: integer }
+        suspended: { type: integer }
+        zero_balance: { type: integer, description: Resellers whose wallet holds nothing. }
     WalletTransaction:
       type: object
       additionalProperties: false
@@ -8871,7 +8995,7 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     ResellerForbidden:
-      description: "`mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (not a reseller, or the reseller is suspended)."
+      description: "`forbidden` (not a reseller, or the reseller is suspended)."
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
