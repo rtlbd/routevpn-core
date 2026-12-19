@@ -2227,6 +2227,39 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/system/app-metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The application's own metrics, from Prometheus
+         * @description Permission: `system:read` (ADR-0047). Request rate, errors and
+         *     latency of the public API, the job queue, Agent connections and
+         *     commands, VPN sessions and traffic, sign-ins, rate limits, payments
+         *     and notifications, read from Prometheus (profile `observability`)
+         *     so that the System page shows them without Grafana. The API runs a
+         *     fixed set of queries; the caller cannot send one. Series have
+         *     1-minute steps over the last hour, 5-minute steps over 24 hours and
+         *     30-minute steps over 7 days; Prometheus keeps
+         *     `PROMETHEUS_RETENTION` (default 15 days).
+         *
+         *     When `PROMETHEUS_URL` is not set (`prometheus: not_configured`) or
+         *     Prometheus does not answer within a few seconds
+         *     (`prometheus: unreachable`), the answer is still 200, with every
+         *     figure `null` and no points.
+         */
+        get: operations["adminSystemAppMetrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/vpn/servers": {
         parameters: {
             query?: never;
@@ -5886,6 +5919,90 @@ export interface components {
             /** @description The bucket's latest measurement; `null` when none. */
             disk_used_bytes: number | null;
             disk_total_bytes: number | null;
+        };
+        AppMetrics: {
+            /**
+             * @description `ok`: Prometheus answered. `not_configured`: `PROMETHEUS_URL` is
+             *     empty. `unreachable`: Prometheus did not answer (not running,
+             *     for example because the `observability` profile is off). Unless
+             *     `ok`, every figure is `null` and `points` is empty.
+             * @enum {string}
+             */
+            prometheus: "ok" | "not_configured" | "unreachable";
+            /** @enum {string} */
+            range: "1h" | "24h" | "7d";
+            /** @description Width of a step: 60 (1h), 300 (24h) or 1800 (7d). */
+            step_seconds: number;
+            /**
+             * Format: date-time
+             * @description The first point (a whole step).
+             */
+            from: string;
+            /**
+             * Format: date-time
+             * @description The time of the request.
+             */
+            to: string;
+            current: components["schemas"]["AppMetricsCurrent"];
+            /**
+             * @description One point per step from `from`, oldest first. A figure is `null`
+             *     where Prometheus has no value (a process was not scraped, or a
+             *     metric has not been reported yet).
+             */
+            points: components["schemas"]["AppMetricsPoint"][];
+        };
+        /** @description Figures now, each `null` when Prometheus has no value. Rates are averages over the last 5 minutes. */
+        AppMetricsCurrent: {
+            /** @description Requests to the public API. */
+            requests_per_minute: number | null;
+            /** @description Share of those answered with a 5xx status. */
+            server_error_ratio: number | null;
+            latency_p95_seconds: number | null;
+            /** @description Pending jobs in all queues. */
+            jobs_waiting: number | null;
+            /** @description Age of the oldest job that is ready to run. */
+            oldest_waiting_seconds: number | null;
+            /** @description Agent streams open on the node gateways. */
+            agents_connected: number | null;
+            /** @description Enrolled nodes. */
+            nodes: number | null;
+            sessions_open: number | null;
+            /** @description Failed sign-ins (password, second factor, passkey, e-mail code) in the last 24 hours. */
+            signins_failed_24h: number | null;
+            /** @description Payments that failed or whose checkout failed in the last 24 hours. */
+            payments_failed_24h: number | null;
+        };
+        /**
+         * @description The figures at one step; each `null` when Prometheus has no value
+         *     there. Rates are averaged over the step (at least 5 minutes).
+         */
+        AppMetricsPoint: {
+            /** Format: date-time */
+            at: string;
+            requests_per_minute: number | null;
+            server_errors_per_minute: number | null;
+            latency_p95_seconds: number | null;
+            latency_p50_seconds: number | null;
+            jobs_waiting: number | null;
+            jobs_running: number | null;
+            /** @description Attempts that failed or left a job dead. */
+            jobs_failed_per_hour: number | null;
+            oldest_waiting_seconds: number | null;
+            agents_connected: number | null;
+            /** @description Commands to Agents that did not end OK (offline, timeout, error, refused). */
+            agent_commands_failed_per_hour: number | null;
+            sessions_open: number | null;
+            /** @description Accounted VPN traffic from clients (upload). */
+            traffic_rx_bytes_per_second: number | null;
+            /** @description Accounted VPN traffic to clients (download). */
+            traffic_tx_bytes_per_second: number | null;
+            signins_succeeded_per_hour: number | null;
+            signins_failed_per_hour: number | null;
+            /** @description Requests the rate limiter refused. */
+            rate_limited_per_minute: number | null;
+            payments_succeeded_per_hour: number | null;
+            payments_failed_per_hour: number | null;
+            notifications_failed_per_hour: number | null;
         };
         NodeMetricsSeries: {
             /** @enum {string} */
@@ -10472,6 +10589,35 @@ export interface operations {
                 content: {
                     "application/json": {
                         data: components["schemas"]["SystemMetricsSeries"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminSystemAppMetrics: {
+        parameters: {
+            query?: {
+                range?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The metrics. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AppMetrics"];
                         meta?: components["schemas"]["Meta"];
                     };
                 };

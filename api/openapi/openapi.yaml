@@ -3067,6 +3067,46 @@ paths:
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/system/app-metrics:
+    get:
+      tags: [Admin]
+      operationId: adminSystemAppMetrics
+      summary: The application's own metrics, from Prometheus
+      description: |
+        Permission: `system:read` (ADR-0047). Request rate, errors and
+        latency of the public API, the job queue, Agent connections and
+        commands, VPN sessions and traffic, sign-ins, rate limits, payments
+        and notifications, read from Prometheus (profile `observability`)
+        so that the System page shows them without Grafana. The API runs a
+        fixed set of queries; the caller cannot send one. Series have
+        1-minute steps over the last hour, 5-minute steps over 24 hours and
+        30-minute steps over 7 days; Prometheus keeps
+        `PROMETHEUS_RETENTION` (default 15 days).
+
+        When `PROMETHEUS_URL` is not set (`prometheus: not_configured`) or
+        Prometheus does not answer within a few seconds
+        (`prometheus: unreachable`), the answer is still 200, with every
+        figure `null` and no points.
+      parameters:
+        - name: range
+          in: query
+          schema: { type: string, enum: ["1h", "24h", "7d"], default: "24h" }
+      responses:
+        "200":
+          description: The metrics.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AppMetrics" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
   /api/v1/vpn/servers:
     get:
       tags: [VPN]
@@ -8279,6 +8319,75 @@ components:
         load_1m: { type: number, minimum: 0 }
         disk_used_bytes: { type: [integer, "null"], minimum: 0, description: "The bucket's latest measurement; `null` when none." }
         disk_total_bytes: { type: [integer, "null"], minimum: 1 }
+    AppMetrics:
+      type: object
+      additionalProperties: false
+      required: [prometheus, range, step_seconds, from, to, current, points]
+      properties:
+        prometheus:
+          type: string
+          enum: [ok, not_configured, unreachable]
+          description: |
+            `ok`: Prometheus answered. `not_configured`: `PROMETHEUS_URL` is
+            empty. `unreachable`: Prometheus did not answer (not running,
+            for example because the `observability` profile is off). Unless
+            `ok`, every figure is `null` and `points` is empty.
+        range: { type: string, enum: ["1h", "24h", "7d"] }
+        step_seconds: { type: integer, minimum: 1, description: "Width of a step: 60 (1h), 300 (24h) or 1800 (7d)." }
+        from: { type: string, format: date-time, description: The first point (a whole step). }
+        to: { type: string, format: date-time, description: The time of the request. }
+        current: { $ref: "#/components/schemas/AppMetricsCurrent" }
+        points:
+          type: array
+          description: |
+            One point per step from `from`, oldest first. A figure is `null`
+            where Prometheus has no value (a process was not scraped, or a
+            metric has not been reported yet).
+          items: { $ref: "#/components/schemas/AppMetricsPoint" }
+    AppMetricsCurrent:
+      type: object
+      additionalProperties: false
+      description: Figures now, each `null` when Prometheus has no value. Rates are averages over the last 5 minutes.
+      required: [requests_per_minute, server_error_ratio, latency_p95_seconds, jobs_waiting, oldest_waiting_seconds, agents_connected, nodes, sessions_open, signins_failed_24h, payments_failed_24h]
+      properties:
+        requests_per_minute: { type: [number, "null"], minimum: 0, description: Requests to the public API. }
+        server_error_ratio: { type: [number, "null"], minimum: 0, maximum: 1, description: Share of those answered with a 5xx status. }
+        latency_p95_seconds: { type: [number, "null"], minimum: 0 }
+        jobs_waiting: { type: [integer, "null"], minimum: 0, description: Pending jobs in all queues. }
+        oldest_waiting_seconds: { type: [number, "null"], minimum: 0, description: Age of the oldest job that is ready to run. }
+        agents_connected: { type: [integer, "null"], minimum: 0, description: Agent streams open on the node gateways. }
+        nodes: { type: [integer, "null"], minimum: 0, description: Enrolled nodes. }
+        sessions_open: { type: [integer, "null"], minimum: 0 }
+        signins_failed_24h: { type: [integer, "null"], minimum: 0, description: "Failed sign-ins (password, second factor, passkey, e-mail code) in the last 24 hours." }
+        payments_failed_24h: { type: [integer, "null"], minimum: 0, description: Payments that failed or whose checkout failed in the last 24 hours. }
+    AppMetricsPoint:
+      type: object
+      additionalProperties: false
+      description: |
+        The figures at one step; each `null` when Prometheus has no value
+        there. Rates are averaged over the step (at least 5 minutes).
+      required: [at, requests_per_minute, server_errors_per_minute, latency_p95_seconds, latency_p50_seconds, jobs_waiting, jobs_running, jobs_failed_per_hour, oldest_waiting_seconds, agents_connected, agent_commands_failed_per_hour, sessions_open, traffic_rx_bytes_per_second, traffic_tx_bytes_per_second, signins_succeeded_per_hour, signins_failed_per_hour, rate_limited_per_minute, payments_succeeded_per_hour, payments_failed_per_hour, notifications_failed_per_hour]
+      properties:
+        at: { type: string, format: date-time }
+        requests_per_minute: { type: [number, "null"], minimum: 0 }
+        server_errors_per_minute: { type: [number, "null"], minimum: 0 }
+        latency_p95_seconds: { type: [number, "null"], minimum: 0 }
+        latency_p50_seconds: { type: [number, "null"], minimum: 0 }
+        jobs_waiting: { type: [number, "null"], minimum: 0 }
+        jobs_running: { type: [number, "null"], minimum: 0 }
+        jobs_failed_per_hour: { type: [number, "null"], minimum: 0, description: Attempts that failed or left a job dead. }
+        oldest_waiting_seconds: { type: [number, "null"], minimum: 0 }
+        agents_connected: { type: [number, "null"], minimum: 0 }
+        agent_commands_failed_per_hour: { type: [number, "null"], minimum: 0, description: "Commands to Agents that did not end OK (offline, timeout, error, refused)." }
+        sessions_open: { type: [number, "null"], minimum: 0 }
+        traffic_rx_bytes_per_second: { type: [number, "null"], minimum: 0, description: Accounted VPN traffic from clients (upload). }
+        traffic_tx_bytes_per_second: { type: [number, "null"], minimum: 0, description: Accounted VPN traffic to clients (download). }
+        signins_succeeded_per_hour: { type: [number, "null"], minimum: 0 }
+        signins_failed_per_hour: { type: [number, "null"], minimum: 0 }
+        rate_limited_per_minute: { type: [number, "null"], minimum: 0, description: Requests the rate limiter refused. }
+        payments_succeeded_per_hour: { type: [number, "null"], minimum: 0 }
+        payments_failed_per_hour: { type: [number, "null"], minimum: 0 }
+        notifications_failed_per_hour: { type: [number, "null"], minimum: 0 }
     NodeMetricsSeries:
       type: object
       additionalProperties: false

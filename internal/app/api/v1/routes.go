@@ -248,6 +248,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		// The System page (ADR-0044): read only.
 		{http.MethodGet, "/system", sysinfo.PermRead, h.adminSystem},
 		{http.MethodGet, "/system/metrics", sysinfo.PermRead, h.adminSystemMetrics},
+		{http.MethodGet, "/system/app-metrics", sysinfo.PermRead, h.adminSystemAppMetrics},
 	}
 }
 

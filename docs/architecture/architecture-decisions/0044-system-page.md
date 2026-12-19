@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-18
+- **Amended by:** [ADR-0047](0047-application-metrics-without-grafana.md) (an Application section from Prometheus; Grafana optional)
 
 ## Context
 

@@ -288,6 +288,12 @@ compose-config: ## Validate compose files (base, observability, production, HA),
 	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability config --quiet
 	docker compose --env-file .env.example -f compose.yaml -f compose.ha.yaml --profile observability config --quiet
 	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml -f compose.ha.yaml --profile observability config --quiet
+	@# Grafana is optional (ADR-0047): its own profile, alone or with
+	@# observability, and never started by observability alone.
+	docker compose --env-file .env.example --profile grafana config --quiet
+	TLS_CERT_DIR=/tmp APP_HOST=app.example.com API_HOST=api.example.com docker compose --env-file .env.example -f compose.yaml -f deployments/compose.production.yaml --profile observability --profile grafana config --quiet
+	@! docker compose --env-file .env.example --profile observability config --services | grep -qx grafana || \
+		{ echo "compose-config: the observability profile starts grafana; it has a profile of its own (ADR-0047)" >&2; exit 1; }
 	@# Every service of every combination, whatever its profile, has the
 	@# shared log limit (docs/operations/monitoring.md#container-logs), and
 	@# only Prometheus, and Mailpit on alert-egress, share a network with
@@ -330,7 +336,8 @@ dev-logs: ## Development: follow api and worker logs
 # The production stack: compose.yaml plus deployments/compose.production.yaml,
 # with the host's settings (PROD_ENV_FILE: /etc/routevpn/.env, else this
 # checkout's .env) and, by default, the observability
-# profile (Prometheus, Alertmanager, Grafana). Never creates development
+# profile (Prometheus, Alertmanager; Grafana only with its own profile
+# grafana, ADR-0047). Never creates development
 # secrets. On a host that CI deploys to (ADR-0037) the files are those of the
 # running release (PROD_RELEASE_LINK), wherever make runs; elsewhere those of
 # this checkout. docs/operations/deployment.md#make-targets describes it.
@@ -402,8 +409,17 @@ up: prod-check ## Production: log in, pull the images and the Agent release, mig
 	@$(PROD_AGENT_RELEASE)
 	$(PROD_COMPOSE) run --rm --pull never migrate /app/migrate up
 	$(PROD_COMPOSE) up -d --no-build --pull never --wait
+	@$(PROD_GRAFANA_OFF)
 	$(PROD_COMPOSE) ps
 	@$(PROD_BACKUP_HINT)
+
+# Grafana has had a profile of its own since ADR-0047. Up leaves a container
+# of a profile that is no longer selected running, so without the grafana
+# profile remove Grafana's container (its volume, and so its data, stays).
+PROD_GRAFANA_OFF = case ",$(PROD_PROFILES)," in \
+	  *,grafana,*) ;; \
+	  *) $(PROD_COMPOSE) rm -sf grafana 2>&1 | grep -v '^No stopped containers' || true ;; \
+	esac
 
 # The backup runner (ADR-0042) is a systemd unit that make up does not
 # start: after up, say so while it is not running. Silent where systemctl

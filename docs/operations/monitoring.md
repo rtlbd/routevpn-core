@@ -13,7 +13,7 @@ Metric and log definitions: [modules/monitoring.md](../modules/monitoring.md).
 | Node gateway gRPC (Agents only) | `NODEGW_BIND:NODEGW_PORT`, default `9443`; TLS 1.3 with mutual TLS, not behind the HTTP Nginx. With the HA overlay it is published by `nodegw-lb`, a TCP balancer ([configuration.md](configuration.md#nginx)). |
 | Prometheus | `docker compose --profile observability up -d` → `127.0.0.1:9090` in development; production publishes no port |
 | Alertmanager | the same profile → `127.0.0.1:9093` in development; production publishes no port: use `amtool` in the container ([Alert delivery](#alert-delivery)) |
-| Grafana | `127.0.0.1:3000`, Prometheus datasource pre-provisioned |
+| Grafana (optional) | profile `grafana` (with `observability`: `COMPOSE_PROFILES=observability,grafana`) → `127.0.0.1:3000`, Prometheus datasource pre-provisioned. Not needed for the dashboard: Admin → System shows the application's metrics ([below](#the-system-page)). |
 
 ### Replicas (Phase 8)
 
@@ -354,7 +354,8 @@ Worst case on the host's disk (under `/var/lib/docker/containers`):
 
 | Stack | Containers | Logs at most |
 |---|---|---|
-| Production, one host, `observability` profile | 10 (postgres, valkey, migrate, api, worker, nodegw, nginx, prometheus, alertmanager, grafana) | 1 GB |
+| Production, one host, `observability` profile | 9 (postgres, valkey, migrate, api, worker, nodegw, nginx, prometheus, alertmanager) | 900 MB |
+| The same with the `grafana` profile | 10 | 1 GB |
 | The same without the profile | 7 | 700 MB |
 | HA overlay on one host, `observability` profile | 19 (two each of api, worker and nodegw, the standby, the replica, three Sentinels, `nodegw-lb`); 20 with Mailpit in development | 1.9 GB (2 GB) |
 
@@ -386,10 +387,32 @@ any gRPC call: they produce no `agent call` line and are not counted in
 `routevpn_nodegw_requests_total`, so diagnose them from the Agent side
 ([troubleshooting.md](troubleshooting.md#node-gateway-and-agents)).
 
+## The System page
+
+Admin → System (permission `system:read`, ADR-0044) shows the server and
+the Core's processes from the Core's own samples, with or without
+Prometheus. Its **Application** section (ADR-0047; a tab of its own on
+phones) reads Prometheus through the API
+(`GET /api/v1/admin/system/app-metrics`, `PROMETHEUS_URL`), with a fixed
+set of queries over the last hour, 24 hours or 7 days:
+
+| Panel | Figures |
+|---|---|
+| (top) | requests per minute, 5xx share, p95 latency, jobs waiting and the oldest one's age, Agents connected of the enrolled nodes, open VPN sessions, failed sign-ins and failed payments in the last 24 hours |
+| API | requests per minute and 5xx per minute; latency p95 and p50 (public API) |
+| Jobs | waiting and running; failed or dead attempts per hour; age of the oldest ready job |
+| Nodes and Agents | Agent streams; Agent commands that did not end OK, per hour; open sessions; accounted traffic down and up |
+| Sign-ins and payments | sign-ins succeeded and failed (password, second factor, passkey, e-mail code); requests refused by rate limits; payments succeeded and failed; failed notifications |
+
+Without the `observability` profile the section says Prometheus is not
+running; with `PROMETHEUS_URL=` (empty) it says it is not configured. The
+rest of the page does not change. For anything else (per route, per
+node, per job kind) use Grafana or Prometheus's own UI.
+
 ## Dashboards
 
 Four dashboards are provisioned read-only into Grafana's **RouteVPN**
-folder (compose profile `observability`; JSON in
+folder (compose profile `grafana`, with `observability`; JSON in
 `configs/grafana/dashboards/`; edit the files, not the UI):
 
 | Dashboard | Panels |

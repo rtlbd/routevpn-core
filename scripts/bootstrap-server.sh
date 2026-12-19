@@ -525,7 +525,8 @@ else
 # KEY=value lines; no shell syntax is evaluated.
 # Releases kept in $base/releases (at least 2).
 KEEP_RELEASES=5
-# Compose profiles started with the stack (the bundled Prometheus and Grafana).
+# Compose profiles started with the stack: the bundled Prometheus and
+# Alertmanager. Add ",grafana" for Grafana as well (optional, ADR-0047).
 COMPOSE_PROFILES=observability
 # Where the pre-deploy backup goes (the daily dump goes there too).
 BACKUP_DIR=$backups

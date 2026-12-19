@@ -18,6 +18,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/promquery"
 )
 
 // valkeyTimeout bounds the Valkey questions of one overview: Valkey down
@@ -39,6 +40,14 @@ type Options struct {
 	// Build is the answering process's build (buildinfo.Get).
 	Build buildinfo.Info
 	Log   *slog.Logger
+	// Prometheus answers AppMetrics; nil means PROMETHEUS_URL is not set.
+	Prometheus *promquery.Client
+	// PrometheusTimeout bounds all the queries of one AppMetrics answer
+	// (default DefaultPrometheusTimeout).
+	PrometheusTimeout time.Duration
+	// Now defaults to time.Now (AppMetrics only; the rest uses the
+	// database's clock).
+	Now func() time.Time
 }
 
 // Service answers the System page; it only reads.

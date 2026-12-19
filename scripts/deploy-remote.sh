@@ -356,6 +356,13 @@ if ! compose "$rel" up -d --no-build --wait --wait-timeout "$WAIT_TIMEOUT"; then
   rollback "the services did not become healthy"
 fi
 running_images_ok "$rel" "$core" "$web" || rollback "the running containers do not use the requested images"
+# Grafana has had a profile of its own since ADR-0047, and up leaves the
+# container an earlier release started. Without the grafana profile remove
+# it; its volume, and so its data, stays.
+case ",$COMPOSE_PROFILES," in
+  *,grafana,*) ;;
+  *) compose "$rel" rm -sf grafana >/dev/null 2>&1 || log "WARNING: could not remove Grafana's container (docker compose rm -sf grafana)" ;;
+esac
 
 # --- Record ----------------------------------------------------------------------
 {
