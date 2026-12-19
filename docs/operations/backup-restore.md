@@ -75,7 +75,9 @@ sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # the public key; its priv
 
 1. checks that the stack's PostgreSQL answers, the way the backup jobs will
    call it, and stops without writing anything when it does not (start the
-   stack first) or when the recipient is not an age public key;
+   stack first), when `age` is not installed on the host
+   (`sudo apt-get install age`) or when the recipient is not an age public
+   key;
 2. writes `/etc/routevpn/backup.env` when there is none: `COMPOSE_FILES`
    with the env file and the files `make up` uses (and the images file of a
    CI deploy, when it exists), `COMPOSE_PROFILES`, `BACKUP_AGE_RECIPIENT`
@@ -104,7 +106,9 @@ runner. Without systemd it stops and says so.
 
 The age recipient: `age-keygen -o routevpn-backup.key` on a machine other
 than the server prints the public key (`age1...`); keep the key file
-offline. Without a recipient the backups are not encrypted and no
+offline. The host needs the `age` program itself to encrypt: a host set up
+before `backup-setup` checked for it reports "age is not installed" (for
+example in a destination's test) until `sudo apt-get install age`. Without a recipient the backups are not encrypted and no
 destination can receive them; to add one later, set `BACKUP_AGE_RECIPIENT`
 in `backup.env` and `sudo systemctl restart routevpn-backup-runner.service`.
 

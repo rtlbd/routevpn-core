@@ -33,6 +33,7 @@
 # For tests: ROUTEVPN_ETC_DIR, ROUTEVPN_SYSTEMD_DIR and ROUTEVPN_BACKUP_DIR
 # move the files (root is required only for the real ones),
 # ROUTEVPN_SYSTEMCTL stands in for systemctl (then systemd need not run),
+# ROUTEVPN_AGE names the age command to look for (default age),
 # BACKUP_SETUP_WAIT is how long to wait for the runner (seconds, default 60).
 set -euo pipefail
 export LC_ALL=C
@@ -68,6 +69,11 @@ else
   die "systemd is not running on this host: the backup timers and the runner are systemd units (docs/operations/backup-restore.md#one-command-setup)"
 fi
 command -v docker >/dev/null || die "docker is not installed"
+# The encrypted backups, the destinations' copies (and their test) and the
+# copy of the secrets all run age on this host, as bootstrap-server.sh
+# requires too.
+command -v "${ROUTEVPN_AGE:-age}" >/dev/null ||
+  die "age is not installed: the backups, the off-host copies and the copy of the secrets are encrypted with it (sudo apt-get install age), then run this again"
 
 if [ -n "$recipient_arg" ]; then
   if ! [[ $recipient_arg =~ $recipient_re ]] || { [ ${#recipient_arg} != 62 ] && [ ${#recipient_arg} != 1959 ]; }; then

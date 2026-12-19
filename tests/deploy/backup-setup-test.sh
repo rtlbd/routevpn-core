@@ -47,6 +47,9 @@ case "$*" in
 esac
 exit 0
 SHIM
+# age need not be installed where the test runs: the script only looks for it.
+printf '#!/bin/sh\nexit 0\n' >"$work/bin/age"
+chmod 0755 "$work/bin/age"
 cat >"$work/bin/systemctl" <<'SHIM'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$SHIM_SYSTEMCTL_LOG"
@@ -173,6 +176,14 @@ setup BACKUP_AGE_RECIPIENT='age1short' && rc=0 || rc=$?
 check "fails" [ "$rc" != 0 ]
 check "says why" grep -q 'is not an age public key' "$work/out"
 check "no file written" [ ! -e "$host" ]
+
+echo "== age is not installed: nothing is written"
+rm -rf -- "$host"
+ROUTEVPN_AGE=age-not-installed setup BACKUP_AGE_RECIPIENT="$recipient" && rc=0 || rc=$?
+check "fails" [ "$rc" != 0 ]
+check "says how to install it" grep -q 'age is not installed.*apt-get install age' "$work/out"
+check "no file written" [ ! -e "$host" ]
+check "systemd is not asked" [ ! -s "$SHIM_SYSTEMCTL_LOG" ]
 
 echo "== the runner never reports"
 : >"$SHIM_RUNNER_SILENT"
