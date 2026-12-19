@@ -199,7 +199,7 @@
             "type": "prometheus",
             "uid": "routevpn-prometheus"
           },
-          "expr": "sum by (kind) (increase(routevpn_jobs_processed_total{result=~\"dead|failed\"}[1h]))",
+          "expr": "sum by (kind) (increase(routevpn_jobs_processed_total{result=~\"retry|dead\"}[1h]))",
           "refId": "A",
           "range": true,
           "legendFormat": "{{kind}}"
