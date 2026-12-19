@@ -78,6 +78,13 @@ func (a *testAgent) serve() {
 			r := &agentv1.ReconcileResult{}
 			next := map[string]uint64{}
 			for _, p := range c.Reconcile.GetDesired() {
+				// A reconciliation (the Agent connected, an engine
+				// changed, the periodic one) makes a provisioning peer
+				// it applied active, so the connection can be active
+				// before the peer's EnsurePeer reaches the Agent.
+				if a.sent != nil {
+					a.sent[p.GetPeerId()] = p
+				}
 				next[p.GetPeerId()] = p.GetGeneration()
 				r.Applied = append(r.Applied, &agentv1.AppliedPeer{PeerId: p.GetPeerId(), Generation: p.GetGeneration()})
 			}
