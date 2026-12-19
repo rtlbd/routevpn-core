@@ -3,6 +3,7 @@
 # (docs/operations/backup-restore.md, docs/operations/disaster-recovery.md).
 #
 #   scripts/restore.sh <backup.dump|backup.dump.age> [--yes]
+#   scripts/restore.sh <backup.dump|backup.dump.age> --verify
 #
 # Steps:
 #   1. verify the file against its .json metadata (SHA-256);
@@ -22,6 +23,13 @@
 # current primary, scripts/lib/postgres.sh), RESTORE_KEEP_EDGE=1 (keep nginx
 # running).
 #
+# --verify is a test restore (migration 00046): steps 1 and 3 into a scratch
+# database, routevpn_verify, beside the database, then migrate and verify
+# the audit chain of that copy, and drop it. The database and the services
+# are not touched and nothing is asked. It needs free space for a copy of
+# the database; RESTORE_RESULT_FILE receives the outcome as JSON (the
+# backup runner shows it in the dashboard).
+#
 # If a step before the swap fails, the current database is untouched and the
 # stopped services are started again. The SHA-256 check detects corruption,
 # not tampering: whoever can replace the backup can replace its metadata, and
@@ -32,8 +40,10 @@ set -euo pipefail
 # -P: the real path, also when started through /opt/routevpn/current, so that
 # Compose sees the project directory the deploy used (docs/operations/ci-deploy.md).
 cd -P "$(dirname "$0")/.."
-file=${1:?usage: scripts/restore.sh <backup.dump|backup.dump.age> [--yes]}
+usage="usage: scripts/restore.sh <backup.dump|backup.dump.age> [--yes|--verify]"
+file=${1:?$usage}
 yes=${2:-}
+case $yes in '' | --yes | --verify) ;; *) echo "$usage" >&2; exit 2 ;; esac
 meta="${file%.age}"
 meta="${meta%.dump}.json"
 # shellcheck disable=SC2086 # COMPOSE_FILES is a list of arguments
@@ -54,17 +64,97 @@ got=$(sha256sum "$file" | cut -d' ' -f1)
 [ "$want" = "$got" ] || { echo "restore: checksum mismatch for $file" >&2; exit 1; }
 echo "restore: checksum ok"
 
-if [ "$yes" != "--yes" ]; then
-  read -r -p "Stop the services and replace database '$dbname'? Type the database name to continue: " answer
-  [ "$answer" = "$dbname" ] || { echo "restore: aborted"; exit 1; }
-fi
-
 reader() {
   case "$file" in
     *.age) age -d -i "${AGE_IDENTITY_FILE:?set AGE_IDENTITY_FILE to decrypt}" "$file" ;;
     *) cat "$file" ;;
   esac
 }
+
+# The application group role is cluster-wide: a fresh cluster lacks it, and
+# the dump's GRANTs refer to it.
+ensure_app_role() {
+  psql_owner -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'routevpn_app') THEN CREATE ROLE routevpn_app NOLOGIN; END IF; END \$\$;"
+}
+
+# check_counts DB: the row counts in DB must match what was backed up; they
+# are left in $counts as JSON members.
+counts=''
+check_counts() {
+  local db=$1 t expect actual
+  counts=''
+  for t in users subscriptions devices vpn_peers audit_logs transactions usage_ledger jobs; do
+    expect=$(sed -n "s/.*\"$t\" *: *\([0-9]*\).*/\1/p" "$meta")
+    actual=$(psql_db "$db" -c "SELECT count(*) FROM $t")
+    [ "$expect" = "$actual" ] || { echo "restore: $t has $actual rows, the backup had $expect" >&2; return 1; }
+    counts+="${counts:+,}\"$t\":$actual"
+  done
+  echo "restore: row counts match the backup"
+}
+
+# meta_number KEY: a number from the metadata, or null.
+meta_number() {
+  local v
+  v=$(sed -n "s/.*\"$1\" *: *\([0-9][0-9]*\).*/\1/p" "$meta" | head -n 1)
+  printf '%s' "${v:-null}"
+}
+
+if [ "$yes" = --verify ]; then
+  vdb=routevpn_verify
+  [ "$dbname" != "$vdb" ] || { echo "restore: the database is called $vdb; a test restore needs that name" >&2; exit 1; }
+  # shellcheck disable=SC2329 # run by the EXIT trap
+  drop_verify() {
+    psql_owner -c "DROP DATABASE IF EXISTS $vdb WITH (FORCE)" >/dev/null 2>&1 ||
+      echo "restore: could not drop $vdb; drop it by hand: DROP DATABASE $vdb WITH (FORCE);" >&2
+  }
+  trap drop_verify EXIT
+  # The copy needs about as much room as the database (indexes included).
+  size=$(psql_owner -c "SELECT pg_database_size('$dbname')")
+  data_dir=$(psql_owner -c "SHOW data_directory")
+  free=$(dc exec -T "$pgsvc" df -Pk "$data_dir" | awk 'NR == 2 { print $4 }')
+  if [[ $size =~ ^[0-9]+$ && $free =~ ^[0-9]+$ ]]; then
+    need=$((size * 12 / 10 / 1024))
+    if [ "$free" -lt "$need" ]; then
+      echo "restore: not enough space for a test restore: $((free / 1024)) MiB free beside the database, about $((need / 1024)) MiB needed" >&2
+      exit 1
+    fi
+  else
+    echo "restore: could not check the free space; going on" >&2
+  fi
+  # The services reach the copy only through these runs: the URLs in the
+  # compose files must follow POSTGRES_DB.
+  grep -q "@[^/]*/$vdb?" < <(POSTGRES_DB=$vdb dc config 2>/dev/null) ||
+    { echo "restore: the compose files do not take the database name from POSTGRES_DB" >&2; exit 1; }
+
+  echo "restore: test restore into $vdb; database '$dbname' and the services are not touched"
+  ensure_app_role >/dev/null
+  psql_owner -c "SET client_min_messages = warning" -c "DROP DATABASE IF EXISTS $vdb WITH (FORCE)" -c "CREATE DATABASE $vdb" \
+    -c "REVOKE CONNECT, TEMPORARY ON DATABASE $vdb FROM PUBLIC" -c "GRANT CONNECT ON DATABASE $vdb TO routevpn_app" >/dev/null
+  reader | dc exec -T "$pgsvc" sh -c 'pg_restore -U "$POSTGRES_USER" -d "$1" --no-owner --exit-on-error' -- "$vdb"
+  check_counts "$vdb"
+  echo "restore: applying the migrations to the copy"
+  POSTGRES_DB=$vdb dc run --rm --no-deps -T migrate >/dev/null
+  migrated=$(psql_db "$vdb" -c "SELECT max(version_id) FROM goose_db_version")
+  out=$(POSTGRES_DB=$vdb dc run --rm --no-deps -T admin audit-verify)
+  printf 'restore: %s\n' "$out"
+  entries=$(sed -n 's/.*intact: \([0-9][0-9]*\) entries verified.*/\1/p' <<<"$out" | tail -n 1)
+  dump=$(basename "$file")
+  dump=${dump%.age}
+  dump=${dump%.dump}
+  seconds=$(($(date +%s) - start))
+  if [ -n "${RESTORE_RESULT_FILE:-}" ]; then
+    printf '{"dump":"%s","bytes":%s,"seconds":%s,"schema_version":%s,"migrated_to":%s,"row_counts":{%s},"audit_entries":%s}' \
+      "$dump" "$(meta_number bytes)" "$seconds" "$(meta_number schema_version)" "${migrated:-null}" "$counts" "${entries:-null}" \
+      > "$RESTORE_RESULT_FILE"
+  fi
+  echo "restore: test restore of $dump passed in ${seconds}s; $vdb is dropped"
+  exit 0
+fi
+
+if [ "$yes" != "--yes" ]; then
+  read -r -p "Stop the services and replace database '$dbname'? Type the database name to continue: " answer
+  [ "$answer" = "$dbname" ] || { echo "restore: aborted"; exit 1; }
+fi
 
 swapped=
 on_exit() {
@@ -99,20 +189,12 @@ for svc in "${stopped[@]}"; do
 done
 dc up -d --wait "$pgsvc" >/dev/null
 
-# The application group role is cluster-wide: a fresh cluster lacks it, and
-# the dump's GRANTs refer to it.
-psql_owner -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'routevpn_app') THEN CREATE ROLE routevpn_app NOLOGIN; END IF; END \$\$;"
+ensure_app_role
 psql_owner -c "DROP DATABASE IF EXISTS routevpn_restore" -c "CREATE DATABASE routevpn_restore"
 echo "restore: restoring into routevpn_restore"
 reader | dc exec -T "$pgsvc" sh -c 'pg_restore -U "$POSTGRES_USER" -d routevpn_restore --no-owner --exit-on-error'
 
-# Row counts must match what was backed up.
-for t in users subscriptions devices vpn_peers audit_logs transactions usage_ledger jobs; do
-  expect=$(sed -n "s/.*\"$t\" *: *\([0-9]*\).*/\1/p" "$meta")
-  actual=$(psql_db routevpn_restore -c "SELECT count(*) FROM $t")
-  [ "$expect" = "$actual" ] || { echo "restore: $t has $actual rows, the backup had $expect" >&2; exit 1; }
-done
-echo "restore: row counts match the backup"
+check_counts routevpn_restore
 
 ts=$(date -u +%Y%m%dt%H%M%Sz) # lower case: unquoted names are folded
 # No new connections, then end the remaining ones, then both renames in one

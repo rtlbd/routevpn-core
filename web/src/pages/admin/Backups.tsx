@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, idem, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { archiveFailing, DAILY_LIMIT_MS, isActive, isRestore, newest, WAL_LIMIT_MS, type Operation, type RestoreDraft } from "@/lib/backups";
+import { archiveFailing, DAILY_LIMIT_MS, isActive, isRestore, newest, VERIFY_LIMIT_MS, verifyResult, WAL_LIMIT_MS, type Operation, type RestoreDraft, type VerifyTarget } from "@/lib/backups";
 import { bytes, dateTime, num, relative } from "@/lib/format";
 import { Badge, Button, Copy, DataTable, DefList, Empty, ErrorNote, PageHeader, Panel, useToast } from "@/ui";
 import { ActivePanel, History, useOperation } from "./backups/Operation";
@@ -11,6 +11,7 @@ import { Destinations } from "./backups/Destinations";
 import { RunnerSetup } from "./backups/RunnerSetup";
 import { RestoreWizard } from "./backups/RestoreWizard";
 import { Schedule } from "./backups/Schedule";
+import { VerifyDialog } from "./backups/VerifyDialog";
 import { isOutage, KEY, Note, opKey, When, type Overview } from "./backups/shared";
 
 const load = () => unwrap(api.GET("/api/v1/admin/backups")).then((r) => r.data);
@@ -58,6 +59,8 @@ export default function Backups() {
   const online = !!o?.runner?.online;
   const canRestore = can("backups:restore");
   const openRestore = canRestore && online && !restoring ? (d: Partial<RestoreDraft>) => setRestore(d) : undefined;
+  const [verify, setVerify] = useState<VerifyTarget | null>(null);
+  const openVerify = canRestore && online && !restoring ? (v: VerifyTarget) => setVerify(v) : undefined;
 
   return (
     <>
@@ -91,13 +94,13 @@ export default function Backups() {
             <StatusPanel o={o} />
           </div>
           {follow && (
-            <ActivePanel q={fq} destinations={o.destinations} onDismiss={() => setFollow(null)} onRestore={openRestore} panelRef={panel} />
+            <ActivePanel q={fq} destinations={o.destinations} onDismiss={() => setFollow(null)} onRestore={openRestore} onVerify={openVerify} panelRef={panel} />
           )}
           <BackUpNow online={online} busy={restoring} hasDestinations={o.destinations.some((d) => d.enabled)} onStarted={started} />
           <Destinations destinations={o.destinations} online={online} busy={restoring} onStarted={started} />
-          <LocalBackups o={o} onRestore={openRestore} />
+          <LocalBackups o={o} onRestore={openRestore} onVerify={openVerify} />
           <Schedule settings={o.settings} busy={restoring} />
-          <History destinations={o.destinations} onRestore={openRestore} />
+          <History destinations={o.destinations} onRestore={openRestore} onVerify={openVerify} />
         </>
       )}
       {restore && o && (
@@ -107,6 +110,15 @@ export default function Backups() {
           destinations={o.destinations}
           initial={restore}
           onClose={() => setRestore(null)}
+          onStarted={started}
+        />
+      )}
+      {verify && o && (
+        <VerifyDialog
+          target={verify}
+          dumps={o.runner?.inventory.logical ?? []}
+          destinations={o.destinations}
+          onClose={() => setVerify(null)}
           onStarted={started}
         />
       )}
@@ -194,6 +206,7 @@ function StatusPanel({ o }: { o: Overview }) {
       </span>,
     ],
     [t("backups.status.logical"), <When iso={last.logical} limit={DAILY_LIMIT_MS} />],
+    [t("backups.status.verified"), <LastVerified o={o} />],
     [t("backups.status.offsite"), offsite ? <When iso={last.offsite} limit={DAILY_LIMIT_MS} /> : <span className="text-muted">{t("backups.status.noDestination")}</span>],
     [t("backups.status.offsiteWal"), offsite ? <When iso={last.offsite_wal} limit={a.archiving ? WAL_LIMIT_MS : undefined} /> : <span className="text-muted">{t("backups.status.noDestination")}</span>],
   ];
@@ -204,6 +217,41 @@ function StatusPanel({ o }: { o: Overview }) {
       <DefList items={items} />
       <p className="mt-3 text-[12.5px] text-muted">{t("backups.status.limits")}</p>
     </Panel>
+  );
+}
+
+/**
+ * The newest test restore that succeeded: late after 35 days, as the
+ * RouteVPNBackupVerifyStale alert; before the first one there is nothing to
+ * be late, as long as no dump exists either.
+ */
+function LastVerified({ o }: { o: Overview }) {
+  const { t } = useTranslation();
+  const lv = o.last_verified;
+  if (!lv) {
+    return o.archive.last_backup_at.logical ? (
+      <span className="flex flex-col gap-1">
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-muted">{t("backups.never")}</span>
+          <Badge tone="warn">{t("backups.missing")}</Badge>
+        </span>
+        <span className="text-[12.5px] text-muted">{t("backups.status.verifiedNever")}</span>
+      </span>
+    ) : (
+      <span className="text-muted">{t("backups.never")}</span>
+    );
+  }
+  const r = verifyResult(lv.result);
+  return (
+    <span className="flex flex-col gap-1">
+      <When iso={lv.finished_at} limit={VERIFY_LIMIT_MS} />
+      {lv.params.dump && (
+        <span className="text-[12.5px] text-muted">
+          <span className="font-mono break-all">{lv.params.dump}</span>
+          {r?.auditEntries != null && <span className="num"> · {t("backups.verify.auditShort", { n: num(r.auditEntries) })}</span>}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -247,7 +295,7 @@ function BackUpNow({ online, busy, hasDestinations, onStarted }: { online: boole
   );
 }
 
-function LocalBackups({ o, onRestore }: { o: Overview; onRestore?: (d: Partial<RestoreDraft>) => void }) {
+function LocalBackups({ o, onRestore, onVerify }: { o: Overview; onRestore?: (d: Partial<RestoreDraft>) => void; onVerify?: (v: VerifyTarget) => void }) {
   const { t } = useTranslation();
   const inv = o.runner?.inventory;
   const noRunner = <Empty title={t("backups.local.noRunner")}>{t("backups.local.noRunnerBody")}</Empty>;
@@ -268,8 +316,11 @@ function LocalBackups({ o, onRestore }: { o: Overview; onRestore?: (d: Partial<R
               {
                 key: "x",
                 header: <span className="sr-only">{t("common.actions")}</span>,
-                cell: (d) => onRestore && (
-                  <Button size="sm" variant="danger" onClick={() => onRestore({ method: "logical", source: "local", dump: d.name })}>{t("backups.local.restore")}</Button>
+                cell: (d) => (onVerify || onRestore) && (
+                  <span className="flex flex-wrap justify-end gap-2">
+                    {onVerify && <Button size="sm" onClick={() => onVerify({ source: "local", dump: d.name })}>{t("backups.verify.action")}</Button>}
+                    {onRestore && <Button size="sm" variant="danger" onClick={() => onRestore({ method: "logical", source: "local", dump: d.name })}>{t("backups.local.restore")}</Button>}
+                  </span>
                 ),
               },
             ]}

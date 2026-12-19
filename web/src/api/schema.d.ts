@@ -4346,6 +4346,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups/verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test-restore a dump without touching the database
+         * @description Permission: `backups:restore` (migration 00046, ADR-0042). Proves that
+         *     the logical dump `dump` can be restored. The backup runner checks the
+         *     file against its metadata, restores it into a separate scratch
+         *     database (`routevpn_verify`) beside the database, compares the row
+         *     counts with the metadata, migrates the copy to the running release's
+         *     schema, verifies its audit chain and drops it
+         *     (`scripts/restore.sh --verify`). The database, the services and the
+         *     dashboard keep running; the host needs free space for a second copy
+         *     of the database, which the runner checks first.
+         *
+         *     - `source` `local` uses a dump on the database host (it must be in
+         *       the runner's inventory); `destination` first fetches it from the
+         *       off-host destination `destination_id`.
+         *     - `age_identity` (`AGE-SECRET-KEY-1...`, or `AGE-SECRET-KEY-PQ-1...`)
+         *       opens an encrypted dump: required for an off-host source and an
+         *       encrypted dump. It is sealed, given to the runner once and wiped;
+         *       it is never stored in clear, logged or returned.
+         *
+         *     The whole database is decrypted on the host, so the caller confirms
+         *     with their `password` and a current authenticator `code` (not a
+         *     recovery code; it is used up), as for a restore. Everything else is
+         *     checked before the code is used. `401` with `invalid_credentials` or
+         *     `invalid_mfa_code` for a wrong password or code; `409` when the
+         *     runner is not running or another test restore is waiting or running.
+         *     Audited as `backups.verify_requested`. The operation's `result`
+         *     holds what was checked; `GET /admin/backups` gives the newest that
+         *     succeeded in `last_verified`.
+         */
+        post: operations["adminStartVerify"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/backups/destinations": {
         parameters: {
             query?: never;
@@ -6738,7 +6784,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "backup_logical" | "backup_full" | "backup_incremental" | "offsite_copy" | "destination_test" | "destination_list" | "restore_logical" | "restore_pitr";
+            kind: "backup_logical" | "backup_full" | "backup_incremental" | "offsite_copy" | "destination_test" | "destination_list" | "restore_logical" | "restore_pitr" | "verify_logical";
             params: {
                 /** Format: uuid */
                 destination_id?: string;
@@ -6762,7 +6808,7 @@ export interface components {
             step: string | null;
             /** @description The end of the scripts' output. */
             log_tail: string | null;
-            /** @description `destination_list`: `{logical: [names], base: [IDs]}`; `destination_test`: `{bytes, seconds}`; else null. */
+            /** @description `destination_list`: `{logical: [names], base: [IDs]}`; `destination_test`: `{bytes, seconds}`; `verify_logical`, when it succeeded: `{dump, bytes, seconds, schema_version, migrated_to, row_counts: {table: rows}, audit_entries}`; else null. */
             result: null | {
                 [key: string]: unknown;
             };
@@ -6851,6 +6897,8 @@ export interface components {
             destinations: components["schemas"]["BackupDestination"][];
             active: null | components["schemas"]["BackupOperation"];
             recent: components["schemas"]["BackupOperation"][];
+            /** @description The newest test restore (`verify_logical`) that succeeded; null if none. */
+            last_verified: null | components["schemas"]["BackupOperation"];
         };
     };
     responses: {
@@ -13873,6 +13921,43 @@ export interface operations {
                     reason: string;
                     /** @example routevpn */
                     confirm_database: string;
+                    /** Format: password */
+                    password: string;
+                    /** @example 123456 */
+                    code: string;
+                    /** Format: password */
+                    age_identity?: string;
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["BackupOperation"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminStartVerify: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    source: "local" | "destination";
+                    /** Format: uuid */
+                    destination_id?: string;
+                    /** @example routevpn-20261216T034500Z */
+                    dump: string;
                     /** Format: password */
                     password: string;
                     /** @example 123456 */

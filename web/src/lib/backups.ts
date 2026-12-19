@@ -39,6 +39,11 @@ export function archiveFailing(lastArchive: string | null, lastFailure: string |
 
 export const isActive = (s: OperationStatus) => s === "queued" || s === "running";
 export const isRestore = (k: OperationKind) => k === "restore_logical" || k === "restore_pitr";
+/** Restores and test restores need backups:restore, also to cancel. */
+export const needsRestorePermission = (k: OperationKind) => isRestore(k) || k === "verify_logical";
+
+/** A test restore is due after 35 days, as RouteVPNBackupVerifyStale. */
+export const VERIFY_LIMIT_MS = 35 * 24 * HOUR;
 
 /** A logical dump's name, as the API accepts it. */
 export const DUMP_NAME = /^routevpn-[0-9]{8}T[0-9]{6}Z$/;
@@ -258,3 +263,53 @@ export const sameSchedule = (a: ScheduleForm, b: ScheduleForm) => (Object.keys(a
  * timers on the database host (make backup-setup, scripts/backup-setup.sh).
  */
 export const RUNNER_SETUP_COMMAND = "sudo make backup-setup";
+
+/** What to test-restore: a dump on the host or in a destination. */
+export type VerifyTarget = { source: "local" | "destination"; destinationId?: string; dump: string };
+
+/** Whether a test restore needs the age identity: off-host copies and encrypted dumps are encrypted. */
+export function verifyNeedsIdentity(v: VerifyTarget, local: LocalDump[]): boolean {
+  if (v.source === "destination") return true;
+  return local.find((x) => x.name === v.dump)?.encrypted ?? false;
+}
+
+export type VerifyBody = { source: "local" | "destination"; destination_id?: string; dump: string; password: string; code: string; age_identity?: string };
+
+/** The request body of a test restore: only the fields it uses (the API rejects the others). */
+export function verifyBody(v: VerifyTarget, s: { password: string; code: string; identity: string }): VerifyBody {
+  const b: VerifyBody = { source: v.source, dump: v.dump, password: s.password, code: s.code.trim() };
+  if (v.source === "destination" && v.destinationId) b.destination_id = v.destinationId;
+  const id = s.identity.trim();
+  if (id) b.age_identity = id;
+  return b;
+}
+
+/** The tables whose rows a dump counts (scripts/backup.sh), in its order. */
+const COUNTED = ["users", "subscriptions", "devices", "vpn_peers", "audit_logs", "transactions", "usage_ledger", "jobs"];
+
+export type VerifyResult = {
+  dump: string | null;
+  seconds: number | null;
+  schemaVersion: number | null;
+  migratedTo: number | null;
+  rows: [string, number][];
+  auditEntries: number | null;
+};
+
+/** The result of a successful `verify_logical` operation, if it has the expected shape. */
+export function verifyResult(r: Operation["result"]): VerifyResult | null {
+  if (!r || typeof r.row_counts !== "object" || r.row_counts === null || Array.isArray(r.row_counts)) return null;
+  const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const at = (t: string) => (COUNTED.indexOf(t) + COUNTED.length + 1) % (COUNTED.length + 1); // unknown tables last
+  const rows = Object.entries(r.row_counts as Record<string, unknown>)
+    .filter((e): e is [string, number] => typeof e[1] === "number")
+    .sort(([a], [b]) => at(a) - at(b) || a.localeCompare(b));
+  return {
+    dump: typeof r.dump === "string" ? r.dump : null,
+    seconds: n(r.seconds),
+    schemaVersion: n(r.schema_version),
+    migratedTo: n(r.migrated_to),
+    rows,
+    auditEntries: n(r.audit_entries),
+  };
+}

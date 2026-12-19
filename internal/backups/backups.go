@@ -33,6 +33,7 @@ type Metrics struct {
 	lastBackup  *prometheus.GaugeVec
 	runner      prometheus.Gauge
 	destination *prometheus.GaugeVec
+	verified    prometheus.Gauge
 }
 
 // NewMetrics creates the gauges and registers them on reg (which may be nil).
@@ -53,9 +54,11 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		destination: prometheus.NewGaugeVec(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "backup_destination", Name: "last_success_timestamp_seconds",
 			Help: "Per enabled dashboard destination (ADR-0042): when its newest copy of the kind finished, or when it was added or last changed if that is newer (Unix time)."},
 			[]string{"destination", "kind"}),
+		verified: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "backup_verify", Name: "last_success_timestamp_seconds",
+			Help: "When the newest test restore of a dump succeeded (migration 00046), or before the first one when the first logical dump was recorded (Unix time; 0 if neither)."}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{m.archiving, m.lastArchive, m.lastFailure, m.failures, m.lastBackup, m.runner, m.destination} {
+		for _, c := range []prometheus.Collector{m.archiving, m.lastArchive, m.lastFailure, m.failures, m.lastBackup, m.runner, m.destination, m.verified} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -77,6 +80,9 @@ type State struct {
 	// off-host kind, the newest copy or else when the destination was
 	// added or last changed.
 	Destinations map[string]map[string]time.Time
+	// Verified is when the newest test restore succeeded or, before the
+	// first, when the first logical dump was recorded; zero if neither.
+	Verified time.Time
 }
 
 // destinationKinds are the backup_runs kinds a destination receives.
@@ -132,13 +138,18 @@ func Observe(ctx context.Context, db database.DBTX) (State, error) {
 // observeDashboard reads the runner's heartbeat and the dashboard's
 // destinations (ADR-0042).
 func observeDashboard(ctx context.Context, db database.DBTX, st *State) error {
-	var hb *time.Time
-	err := db.QueryRow(ctx, `SELECT (SELECT heartbeat_at FROM backup_runner_state)`).Scan(&hb)
+	var hb, verified *time.Time
+	err := db.QueryRow(ctx, `SELECT (SELECT heartbeat_at FROM backup_runner_state),
+		coalesce((SELECT max(finished_at) FROM backup_operations WHERE kind = 'verify_logical' AND status = 'succeeded'),
+			(SELECT min(finished_at) FROM backup_runs WHERE kind = 'logical'))`).Scan(&hb, &verified)
 	if err != nil {
 		return fmt.Errorf("backups: read the runner's heartbeat: %w", err)
 	}
 	if hb != nil {
 		st.RunnerHeartbeat = *hb
+	}
+	if verified != nil {
+		st.Verified = *verified
 	}
 	rows, err := db.Query(ctx, `
 		SELECT d.name, k.kind, greatest(max(b.finished_at), d.updated_at)
@@ -186,6 +197,7 @@ func (m *Metrics) Set(st State) {
 		m.lastBackup.WithLabelValues(k).Set(unix(st.LastBackup[k]))
 	}
 	m.runner.Set(unix(st.RunnerHeartbeat))
+	m.verified.Set(unix(st.Verified))
 	// A destination deleted or disabled leaves the series.
 	m.destination.Reset()
 	for name, kinds := range st.Destinations {

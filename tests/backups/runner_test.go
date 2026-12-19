@@ -3,8 +3,9 @@
 // Package backups tests the dashboard's backups end to end (ADR-0042): the
 // admin API queues an operation, scripts/backup-runner.sh (run here once per
 // step, as root) carries it out against the compose stack and an
-// S3-compatible server, and the API shows the result. The last step restores
-// the database from the off-host copy.
+// S3-compatible server, and the API shows the result. A test restore checks
+// the off-host copy in a scratch database; the last step restores the
+// database from it.
 //
 //	ROUTEVPN_BACKUPS_RUNNER_TEST=1 \
 //	ROUTEVPN_E2E_BASE_URL=http://127.0.0.1:8080 \
@@ -356,6 +357,38 @@ func TestBackupRunner(t *testing.T) {
 	}
 	dump := listed[0].(string)
 	s.sql("INSERT INTO ci_runner_marker VALUES ('B')")
+
+	// A test restore of the copy: into a scratch database that is dropped
+	// afterwards; the database and the services are not touched.
+	verify := map[string]any{"source": "destination", "destination_id": destID, "dump": dump, "password": password,
+		"code": "000000", "age_identity": ageKey}
+	s.must(s.call("POST", "/api/v1/admin/backups/verifications", verify), 401, "")
+	nextStep()
+	verify["code"] = auth.TOTPCode(secret, time.Now())
+	verifyID := s.must(s.call("POST", "/api/v1/admin/backups/verifications", verify), 202, "").data()["id"].(string)
+	if out := s.runner(); !strings.Contains(out, verifyID+": verify_logical succeeded") {
+		t.Fatalf("test restore: %s", out)
+	}
+	op = s.finished(verifyID)
+	res, _ := op["result"].(map[string]any)
+	counts, _ := res["row_counts"].(map[string]any)
+	if res == nil || res["dump"] != dump || counts == nil || counts["users"] == nil || res["migrated_to"] == nil ||
+		res["audit_entries"] == nil || fmt.Sprint(res["audit_entries"]) != fmt.Sprint(counts["audit_logs"]) {
+		t.Fatalf("test restore result: %v", op)
+	}
+	if n := s.sql("SELECT count(*) FROM pg_database WHERE datname = 'routevpn_verify'"); n != "0" {
+		t.Fatal("the scratch database was not dropped")
+	}
+	if got := s.sql("SELECT string_agg(v, ',' ORDER BY v) FROM ci_runner_marker"); got != "A,B" {
+		t.Fatalf("markers after the test restore: %q", got)
+	}
+	if n := s.sql("SELECT count(*) FROM backup_operations WHERE id = '" + verifyID + "' AND secret_sealed IS NOT NULL"); n != "0" {
+		t.Fatal("the identity outlived the test restore")
+	}
+	lv, _ := s.must(s.call("GET", "/api/v1/admin/backups", nil), 200, "").data()["last_verified"].(map[string]any)
+	if lv == nil || lv["id"] != verifyID {
+		t.Fatalf("last verified: %v", lv)
+	}
 
 	// A restore needs the step-up and the database's name.
 	restore := map[string]any{

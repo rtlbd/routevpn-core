@@ -207,6 +207,8 @@ func apiError(err error) error {
 		return conflict("at most 8 destinations can be configured")
 	case errors.Is(err, backups.ErrRestorePending):
 		return conflict("a restore is already waiting or running")
+	case errors.Is(err, backups.ErrVerifyPending):
+		return conflict("a test restore is already waiting or running")
 	case errors.Is(err, backups.ErrNotCancellable):
 		return conflict("only a queued operation can be cancelled")
 	case errors.Is(err, backups.ErrDatabaseMismatch):

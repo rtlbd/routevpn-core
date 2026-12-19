@@ -13,6 +13,7 @@ import {
   localNow,
   localToUtc,
   needsIdentity,
+  needsRestorePermission,
   newest,
   regionFor,
   restoreBody,
@@ -24,6 +25,10 @@ import {
   weekdayNames,
   type LocalDump,
   type RestoreDraft,
+  VERIFY_LIMIT_MS,
+  verifyBody,
+  verifyNeedsIdentity,
+  verifyResult,
 } from "./backups";
 
 const now = Date.parse("2026-12-17T12:00:00Z");
@@ -190,5 +195,55 @@ describe("database_restore notification", () => {
       expect(text).toBe(t(`notifications.restore.${outcome}`, data));
     }
     expect(t("notifications.t.database_restore", { ...data, outcome: "succeeded", method: "logical" })).toContain(t("notifications.restore.method_logical"));
+  });
+});
+
+describe("test restores", () => {
+  const key = "AGE-SECRET-KEY-1" + "Q".repeat(58);
+  const local = [
+    { name: "routevpn-20261216T034500Z", bytes: 1, encrypted: true, modified_at: "2026-12-16T03:45:10Z" },
+    { name: "routevpn-20261215T034500Z", bytes: 1, encrypted: false, modified_at: "2026-12-15T03:45:10Z" },
+  ];
+
+  it("asks for the key of encrypted dumps and off-host copies only", () => {
+    expect(verifyNeedsIdentity({ source: "local", dump: "routevpn-20261216T034500Z" }, local)).toBe(true);
+    expect(verifyNeedsIdentity({ source: "local", dump: "routevpn-20261215T034500Z" }, local)).toBe(false);
+    expect(verifyNeedsIdentity({ source: "destination", destinationId: "d", dump: "routevpn-20261215T034500Z" }, local)).toBe(true);
+  });
+
+  it("builds the request body with only the fields used", () => {
+    expect(verifyBody({ source: "local", destinationId: "d", dump: "routevpn-20261215T034500Z" }, { password: "p", code: " 123456 ", identity: " " })).toEqual({
+      source: "local",
+      dump: "routevpn-20261215T034500Z",
+      password: "p",
+      code: "123456",
+    });
+    expect(verifyBody({ source: "destination", destinationId: "d", dump: "routevpn-20261215T034500Z" }, { password: "p", code: "1", identity: `${key}\n` })).toEqual({
+      source: "destination",
+      destination_id: "d",
+      dump: "routevpn-20261215T034500Z",
+      password: "p",
+      code: "1",
+      age_identity: key,
+    });
+  });
+
+  it("reads a test restore's result defensively", () => {
+    expect(verifyResult(null)).toBeNull();
+    expect(verifyResult({ bytes: 1 })).toBeNull();
+    expect(verifyResult({ row_counts: [1] })).toBeNull();
+    expect(
+      verifyResult({ dump: "routevpn-20261215T034500Z", seconds: 5, schema_version: 45, migrated_to: 46, row_counts: { users: 3, devices: "x" }, audit_entries: 12 }),
+    ).toEqual({ dump: "routevpn-20261215T034500Z", seconds: 5, schemaVersion: 45, migratedTo: 46, rows: [["users", 3]], auditEntries: 12 });
+    expect(verifyResult({ row_counts: {}, seconds: "5" })).toMatchObject({ dump: null, seconds: null, rows: [] });
+    // In the dump's order (JSONB orders keys by length), other tables last.
+    expect(verifyResult({ row_counts: { jobs: 1, zeta: 2, users: 3, alpha: 4, audit_logs: 5 } })!.rows.map(([t]) => t)).toEqual(["users", "audit_logs", "jobs", "alpha", "zeta"]);
+  });
+
+  it("needs backups:restore for restores and test restores", () => {
+    expect(needsRestorePermission("verify_logical")).toBe(true);
+    expect(needsRestorePermission("restore_pitr")).toBe(true);
+    expect(needsRestorePermission("backup_logical")).toBe(false);
+    expect(VERIFY_LIMIT_MS).toBe(35 * 24 * 3_600_000);
   });
 });

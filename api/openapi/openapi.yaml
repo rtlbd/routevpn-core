@@ -6418,6 +6418,65 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/admin/backups/verifications:
+    post:
+      tags: [Admin]
+      operationId: adminStartVerify
+      summary: Test-restore a dump without touching the database
+      description: |
+        Permission: `backups:restore` (migration 00046, ADR-0042). Proves that
+        the logical dump `dump` can be restored. The backup runner checks the
+        file against its metadata, restores it into a separate scratch
+        database (`routevpn_verify`) beside the database, compares the row
+        counts with the metadata, migrates the copy to the running release's
+        schema, verifies its audit chain and drops it
+        (`scripts/restore.sh --verify`). The database, the services and the
+        dashboard keep running; the host needs free space for a second copy
+        of the database, which the runner checks first.
+
+        - `source` `local` uses a dump on the database host (it must be in
+          the runner's inventory); `destination` first fetches it from the
+          off-host destination `destination_id`.
+        - `age_identity` (`AGE-SECRET-KEY-1...`, or `AGE-SECRET-KEY-PQ-1...`)
+          opens an encrypted dump: required for an off-host source and an
+          encrypted dump. It is sealed, given to the runner once and wiped;
+          it is never stored in clear, logged or returned.
+
+        The whole database is decrypted on the host, so the caller confirms
+        with their `password` and a current authenticator `code` (not a
+        recovery code; it is used up), as for a restore. Everything else is
+        checked before the code is used. `401` with `invalid_credentials` or
+        `invalid_mfa_code` for a wrong password or code; `409` when the
+        runner is not running or another test restore is waiting or running.
+        Audited as `backups.verify_requested`. The operation's `result`
+        holds what was checked; `GET /admin/backups` gives the newest that
+        succeeded in `last_verified`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [source, dump, password, code]
+              properties:
+                source: { type: string, enum: [local, destination] }
+                destination_id: { type: string, format: uuid }
+                dump: { type: string, pattern: "^routevpn-[0-9]{8}T[0-9]{6}Z$", examples: ["routevpn-20261216T034500Z"] }
+                password: { type: string, format: password, maxLength: 1024 }
+                code: { type: string, maxLength: 32, examples: ["123456"] }
+                age_identity: { type: string, format: password, pattern: "^AGE-SECRET-KEY-(PQ-)?1[0-9A-Z]{58}$" }
+      responses:
+        "202": { $ref: "#/components/responses/BackupOperation" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/admin/backups/destinations:
     post:
       tags: [Admin]
@@ -8876,7 +8935,7 @@ components:
         id: { type: string, format: uuid }
         kind:
           type: string
-          enum: [backup_logical, backup_full, backup_incremental, offsite_copy, destination_test, destination_list, restore_logical, restore_pitr]
+          enum: [backup_logical, backup_full, backup_incremental, offsite_copy, destination_test, destination_list, restore_logical, restore_pitr, verify_logical]
         params:
           type: object
           properties:
@@ -8890,7 +8949,7 @@ components:
         step: { type: [string, "null"], description: "What the runner is doing (or did last), in its words.", examples: ["fetching from the destination"] }
         log_tail: { type: [string, "null"], description: The end of the scripts' output. }
         result:
-          description: "`destination_list`: `{logical: [names], base: [IDs]}`; `destination_test`: `{bytes, seconds}`; else null."
+          description: "`destination_list`: `{logical: [names], base: [IDs]}`; `destination_test`: `{bytes, seconds}`; `verify_logical`, when it succeeded: `{dump, bytes, seconds, schema_version, migrated_to, row_counts: {table: rows}, audit_entries}`; else null."
           oneOf:
             - type: "null"
             - type: object
@@ -8940,7 +8999,7 @@ components:
             archive_free_bytes: { type: integer, format: int64 }
     BackupOverview:
       type: object
-      required: [database, archive, runner, settings, destinations, active, recent]
+      required: [database, archive, runner, settings, destinations, active, recent, last_verified]
       properties:
         database: { type: string, examples: ["routevpn"] }
         archive:
@@ -8966,6 +9025,11 @@ components:
             - type: "null"
             - $ref: "#/components/schemas/BackupOperation"
         recent: { type: array, items: { $ref: "#/components/schemas/BackupOperation" } }
+        last_verified:
+          description: The newest test restore (`verify_logical`) that succeeded; null if none.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/BackupOperation"
   responses:
     BackupOperation:
       description: A backup or restore operation.

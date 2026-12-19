@@ -161,7 +161,7 @@ $(DEV_SECRETS):
 prom-check: ## Validate the Prometheus configuration and alert rules, run the rule unit tests (promtool) and the alert delivery tests (amtool, alertmanager)
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) check config prometheus.yml
 	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) check rules alerts.yml
-	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml
+	docker run --rm -v "$$PWD/configs/prometheus:/p:ro" -w /p --entrypoint promtool $(PROMETHEUS_IMAGE) test rules alerts_test.yml alerts_days_test.yml
 	@# The alertmanager service's entrypoint and delivery test, run the way
 	@# compose runs the service: the image's user, a read-only root, no
 	@# capabilities, /tmp the only writable place. No network: loopback only.

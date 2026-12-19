@@ -56,8 +56,9 @@ All under `/api/v1/admin/backups` ([OpenAPI](../api/openapi.yaml)):
 | `GET /admin/backups` | `backups:read` | The page: archiving, newest backups, runner, schedule, destinations, recent operations, the database's name |
 | `GET /admin/backups/operations`, `GET …/{operationID}` | `backups:read` | Operations, newest first; one with its log |
 | `POST /admin/backups/operations` | `backups:manage` | Start `backup_logical`, `backup_full`, `backup_incremental`, `offsite_copy`, `destination_test` or `destination_list` |
-| `POST /admin/backups/operations/{operationID}/cancel` | `backups:manage` (`backups:restore` for a restore) | Cancel a queued operation |
+| `POST /admin/backups/operations/{operationID}/cancel` | `backups:manage` (`backups:restore` for a restore or a test restore) | Cancel a queued operation |
 | `POST /admin/backups/restores` | `backups:restore` | Queue a restore (step-up below) |
+| `POST /admin/backups/verifications` | `backups:restore` | Queue a test restore of a dump (password and authenticator code) |
 | `POST /admin/backups/destinations`, `PUT`/`DELETE …/{destinationID}` | `backups:manage` | Manage destinations; `version` guards against lost updates; the secret key is write-only |
 | `PUT /admin/backups/settings` | `backups:manage` | The schedule and the retention, with `version` |
 
@@ -80,6 +81,20 @@ operations the restored database still shows as running. Every active
 superadmin and the requester get the `database_restore` e-mail when the
 restore is requested and when it ends.
 
+## Test restores
+
+`verify_logical` (migration 00046, ADR-0042 amendment) restores one dump,
+from the host or a destination, into a scratch database `routevpn_verify`,
+compares the row counts, migrates it, verifies its audit chain and drops it
+(`scripts/restore.sh --verify`). Nothing else is touched. It needs
+`backups:restore`, the password and a current authenticator code, and the
+age identity for an encrypted dump; there is no reason or database name.
+One waits or runs at a time (`ErrVerifyPending`, `409 conflict`). The
+result (`dump`, `bytes`, `seconds`, `schema_version`, `migrated_to`,
+`row_counts`, `audit_entries`) is the operation's; `GET /admin/backups`
+returns the newest success as `last_verified`. Audited as
+`backups.verify_requested`.
+
 ## Security
 
 - The runner is the only thing that runs as root, and it accepts only the
@@ -99,20 +114,22 @@ Threat model: T61 and A23 in
 
 ## Monitoring
 
-`routevpn_backup_runner_heartbeat_timestamp_seconds` and
-`routevpn_backup_destination_last_success_timestamp_seconds`, with the
-alerts `RouteVPNBackupRunnerDown`, `RouteVPNBackupDestinationStale` and
-`RouteVPNBackupDestinationWALStale`
+`routevpn_backup_runner_heartbeat_timestamp_seconds`,
+`routevpn_backup_destination_last_success_timestamp_seconds` and
+`routevpn_backup_verify_last_success_timestamp_seconds`, with the alerts
+`RouteVPNBackupRunnerDown`, `RouteVPNBackupDestinationStale`,
+`RouteVPNBackupDestinationWALStale` and `RouteVPNBackupVerifyStale`
 ([monitoring.md](../operations/monitoring.md#alerts-and-first-response)).
 
 ## Tests
 
 | Test | What |
 |---|---|
-| `internal/backups` (`manage_db_test.go`, `backups_test.go`) | Validation, permissions, sealing, key rotation, the queue, metrics (PostgreSQL) |
+| `internal/backups` (`manage_db_test.go`, `verify_db_test.go`, `backups_test.go`) | Validation, permissions, sealing, key rotation, the queue, test restores, metrics (PostgreSQL) |
 | `internal/auth` `TestConfirmStaffAction` | The step-up |
 | `internal/app/api` `TestBackupsHTTPFlow` | The API end to end, including forbidden and unauthenticated requests |
-| `tests/backups` (tag `e2e`, `ROUTEVPN_BACKUPS_RUNNER_TEST=1`) | The real runner against the compose stack and an S3 test server: backups, copies, a restore from a destination |
-| `web/src/lib/backups.test.ts`, `web/e2e/backups.spec.ts` | The page's logic; the page on desktop and phone |
+| `tests/backups` (tag `e2e`, `ROUTEVPN_BACKUPS_RUNNER_TEST=1`) | The real runner against the compose stack and an S3 test server: backups, copies, a test restore and a restore from a destination |
+| `configs/prometheus/alerts_days_test.yml` | `RouteVPNBackupVerifyStale` (promtool, hourly evaluation) |
+| `web/src/lib/backups.test.ts`, `web/src/pages/admin/backups/VerifyDialog.test.tsx`, `web/e2e/backups.spec.ts` | The page's logic and the test-restore dialog; the page on desktop and phone |
 
 Limits: [known-limitations.md](../roadmap/known-limitations.md#operations).

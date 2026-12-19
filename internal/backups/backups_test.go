@@ -90,9 +90,18 @@ routevpn_backup_last_success_timestamp_seconds{kind="offsite_wal"} %d
 `, finished.Unix(), finished.Add(-time.Hour).Unix(), finished.Add(time.Hour).Unix(), finished.Add(2*time.Hour).Unix())), "routevpn_backup_last_success_timestamp_seconds"); err != nil {
 		t.Fatal(err)
 	}
-	// The archive's four, one per kind, and the runner's heartbeat (0: never).
-	if n, err := testutil.GatherAndCount(reg); err != nil || n != 5+len(backups.Kinds) {
+	// The archive's four, one per kind, the runner's heartbeat (0: never)
+	// and the last test restore.
+	if n, err := testutil.GatherAndCount(reg); err != nil || n != 6+len(backups.Kinds) {
 		t.Fatalf("series %d %v", n, err)
+	}
+	// No test restore yet: the clock starts at the first logical dump.
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(fmt.Sprintf(`
+# HELP routevpn_backup_verify_last_success_timestamp_seconds When the newest test restore of a dump succeeded (migration 00046), or before the first one when the first logical dump was recorded (Unix time; 0 if neither).
+# TYPE routevpn_backup_verify_last_success_timestamp_seconds gauge
+routevpn_backup_verify_last_success_timestamp_seconds %d
+`, finished.Add(-time.Hour).Unix())), "routevpn_backup_verify_last_success_timestamp_seconds"); err != nil {
+		t.Fatal(err)
 	}
 	if err := testutil.GatherAndCompare(reg, strings.NewReader(`
 # HELP routevpn_wal_archive_enabled 1 when PostgreSQL archives WAL (archive_mode on or always), else 0.

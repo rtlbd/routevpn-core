@@ -38,6 +38,8 @@ The page:
 - sets the **schedule and retention**: the full-backup day, the times of
   the base backup, pruning, the dump and the daily copy, the full chains
   and days of dumps to keep, and the WAL copy interval;
+- **test-restores** a dump into a scratch database, without replacing
+  anything ([below](#test-restores));
 - **restores** the database (below).
 
 Permissions: `backups:read`, `backups:manage` and `backups:restore`. All
@@ -175,6 +177,38 @@ audit log records `backups.restore_requested` and
 
 After a restore, do what the [restore procedure](#restore-scriptsrestoresh)
 says (nodes, revocations): the dashboard does not do it.
+
+### Test restores
+
+A backup is only known to work once it has been restored. **Test
+restore…**, on a dump on the host or in a destination's listing, proves it
+without replacing anything (migration 00046):
+
+1. It asks for the age identity when the dump is encrypted (a dump from a
+   destination always is), your password and a fresh authenticator code:
+   the whole database is decrypted on the host, so it needs
+   `backups:restore`, as a restore does. No reason and no database name:
+   nothing is replaced.
+2. The runner fetches the dump from the destination, if that is where it
+   is, and runs `scripts/restore.sh <dump> --verify`
+   ([below](#test-restore-scriptsrestoresh---verify)). The database, the
+   services and the dashboard are not touched.
+3. The operation's result shows the dump, the schema version it was made
+   at and the one the copy was migrated to, the row counts, the audit
+   entries verified and the time it took. The Status panel shows the last
+   test restore that succeeded.
+
+One test restore waits or runs at a time; it queues behind other
+operations like any of them. It needs free space beside the database for a
+copy of it (`restore.sh` checks for 1.2 times the database's size) and
+takes about as long as a restore. The audit log records
+`backups.verify_requested`.
+
+`RouteVPNBackupVerifyStale` fires when no test restore has succeeded for
+35 days, counted from the first logical dump until the first test restore
+([monitoring.md](monitoring.md#alerts-and-first-response)). Run one a month,
+of the newest off-host copy if there is one: that is the copy a lost host
+leaves you.
 
 ## Where the scripts run
 
@@ -797,6 +831,31 @@ after a removal, and loses them with its state). Before re-enabling nodes:
 - re-apply those changes from the audit log and the application logs;
 - disable nodes, or keep the API closed, until that is done.
 
+### Test restore: `scripts/restore.sh --verify`
+
+```bash
+AGE_IDENTITY_FILE=/secure/age.key scripts/restore.sh /var/backups/routevpn/routevpn-<UTC>.dump.age --verify
+```
+
+The dashboard's test restore runs this; it works by hand the same way (on a
+host that CI deploys to, from the running release with `backup.env`
+loaded, under the backup lock, as above). It:
+
+1. checks the file against the metadata's SHA-256;
+2. checks that the database host has room for a copy (1.2 times
+   `pg_database_size`), and that the compose files take the database's
+   name from `POSTGRES_DB`;
+3. restores into `routevpn_verify`, a scratch database beside the
+   database (CONNECT for `routevpn_app` only), and compares the row counts
+   with the metadata;
+4. runs `migrate` and `admin audit-verify` against the copy
+   (`POSTGRES_DB=routevpn_verify`, without starting anything else);
+5. drops `routevpn_verify`, also when a step fails.
+
+It asks nothing and touches neither the database nor the services. With
+`RESTORE_RESULT_FILE` set it writes the outcome there as JSON, as the
+operation's result shows it.
+
 ### Idle peers after a restore
 
 Handshakes that nodes reported after the backup are lost with that part of
@@ -883,6 +942,16 @@ rows.
 
 These times are for a small database on one host. Larger databases scale
 roughly with the dump size; repeat the drill with production-sized data.
+
+**Test restore, run on 2026-12-19** on the development stack (198 users,
+1 281 audit records), with `restore.sh --verify` of a plain dump made at
+schema version 45 by an image at version 46:
+
+| Step | Result |
+|---|---|
+| Test restore | **5 s**. Row counts matched; the copy was migrated from 45 to 46; audit chain intact (1 281 records); `routevpn_verify` dropped. The running containers were unchanged. |
+| Altered metadata (a row count) | Refused at the count check; no result written; `routevpn_verify` dropped |
+| From the dashboard | Queued with password and authenticator code; the runner's part was done by hand (the runner itself needs the host's TOTP key file, not used on the development machine); the result and "Last test restore" shown in both languages, on desktop and phone. `tests/backups` covers the whole path with the runner, from an off-host copy, in CI (not run on the development machine). |
 
 **Point-in-time recovery, drilled on 2026-11-28** (Phase 8), on the compose
 stack (`archive_timeout` 60 s for the drill):

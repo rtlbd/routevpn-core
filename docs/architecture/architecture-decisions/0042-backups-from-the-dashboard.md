@@ -182,3 +182,30 @@ once.
 - **The age identity kept on the host for restores**: a key that can read
   every backup would sit next to them. It is pasted for each restore and
   wiped afterwards.
+
+## Amendment (2026-12-19): test restores
+
+Nothing showed that a backup could be restored until someone restored it,
+and the drills in [backup-restore.md](../../operations/backup-restore.md#testing)
+were by hand. The owner chose a test restore from the dashboard, for
+logical dumps first, with a monthly alert rather than a schedule:
+
+- **A ninth operation kind, `verify_logical`** (migration 00046). The
+  runner restores one dump, local or fetched from a destination, into a
+  scratch database `routevpn_verify` beside the database, compares the row
+  counts, runs `migrate` and `admin audit-verify` against it and drops it
+  (`scripts/restore.sh --verify`). The database and the services are not
+  touched, so the API stays up.
+- **The same gate as a restore.** The whole database is decrypted on the
+  host: `backups:restore`, the password and a fresh authenticator code,
+  the age identity sealed in the row and wiped when the runner takes it.
+  No reason or database name, since nothing is replaced. One test restore
+  waits or runs at a time (`backup_operations_one_verify`); it does not
+  block a restore, and the runner runs one operation at a time anyway.
+- **Not scheduled.** The age identity is not kept on the host (see
+  "Alternatives considered"), so the runner cannot open an encrypted dump
+  by itself. Instead `routevpn_backup_verify_last_success_timestamp_seconds`
+  and `RouteVPNBackupVerifyStale` (35 days, counted from the first dump
+  until the first test restore) remind the operator.
+- **Point-in-time chains are not test-restored** yet: replaying them needs
+  a second PostgreSQL instance (known limitation).
