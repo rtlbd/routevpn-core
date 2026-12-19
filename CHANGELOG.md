@@ -9,6 +9,33 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.2.9 (2026-12-18)
+
+Changes since v0.2.8: 2.
+
+### Features
+
+- feat(cards): one-click number reveal and the card's owner in listings ([#102](https://github.com/rtlbd/routevpn-core/pull/102))
+- feat(users): create accounts with a password, and sell a plan at once ([#103](https://github.com/rtlbd/routevpn-core/pull/103))
+
+### Before upgrading
+
+- **Database migrations:** none.
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `POST /api/v1/reseller/cards/{cardID}/reveal`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0041: Administrators see and control each scratch card (`docs/architecture/architecture-decisions/0041-administrators-control-each-card.md`)
+- New: ADR-0045: Staff and resellers create accounts with a password, and can sell a plan at once (`docs/architecture/architecture-decisions/0045-create-accounts-with-password.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.8...v0.2.9
+
 ## v0.2.8 (2026-12-18)
 
 Changes since v0.2.7: 1.
