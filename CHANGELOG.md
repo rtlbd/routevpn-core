@@ -9,6 +9,42 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.2.11 (2026-12-19)
+
+Changes since v0.2.10: 4.
+
+### Features
+
+- feat(backups): test restores of a logical dump from the dashboard ([#108](https://github.com/rtlbd/routevpn-core/pull/108))
+- feat(system): application metrics on the System page; Grafana optional ([#110](https://github.com/rtlbd/routevpn-core/pull/110))
+
+### Fixes
+
+- fix(backups): start the backup runner under systemd ([#109](https://github.com/rtlbd/routevpn-core/pull/109))
+- fix: Grafana failed-jobs panel, e2e reconciled peers; backup-setup installs age and asks for its key ([#111](https://github.com/rtlbd/routevpn-core/pull/111))
+
+### Before upgrading
+
+- **Database migrations** (1), applied by `make up` and the CI deploy before the services start:
+  - `00046_backup_verify.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/admin/system/app-metrics`
+  - Added: `POST /api/v1/admin/backups/verifications`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings** (`.env.example`; see `docs/operations/configuration.md`):
+  - New: `PROMETHEUS_URL`
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0042: Backups and restores from the dashboard, carried out by a runner on the database host (`docs/architecture/architecture-decisions/0042-backups-from-the-dashboard.md`)
+- Changed: ADR-0044: A System page for the Core server, its processes and versions (`docs/architecture/architecture-decisions/0044-system-page.md`)
+- New: ADR-0047: The System page shows the application's metrics from Prometheus, and Grafana is optional (`docs/architecture/architecture-decisions/0047-application-metrics-without-grafana.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.10...v0.2.11
+
 ## v0.2.10 (2026-12-19)
 
 Changes since v0.2.9: 2.
