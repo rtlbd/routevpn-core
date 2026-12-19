@@ -17,19 +17,23 @@
 #   1. writes /etc/routevpn/backup.env (only when there is none): the docker
 #      compose arguments of the stack and BACKUP_AGE_RECIPIENT;
 #   2. installs the units of deployments/systemd (a unit that is there
-#      already is never replaced; one that differs is reported) and, for
+#      already is replaced only when it is exactly an earlier release's that
+#      this one corrects, scripts/lib/units.sh; any other that differs is
+#      reported) and, for
 #      each service, the drop-in 10-routevpn-checkout.conf that runs it in
 #      this checkout;
 #   3. enables the timers it installed, and always the runner's, starts the
 #      runner and, on a first installation, the first full base backup;
 #   4. waits until the runner reports to the database.
 # On a host that CI deploys to, scripts/bootstrap-server.sh installed all of
-# this already: it only enables and starts the runner. Running it again
+# this already: it only replaces a superseded unit and enables and starts
+# the runner. Running it again
 # changes nothing that is in place.
 #
 # For tests: ROUTEVPN_ETC_DIR, ROUTEVPN_SYSTEMD_DIR and ROUTEVPN_BACKUP_DIR
 # move the files (root is required only for the real ones),
 # ROUTEVPN_SYSTEMCTL stands in for systemctl (then systemd need not run),
+# ROUTEVPN_AGE names the age command to look for (default age),
 # BACKUP_SETUP_WAIT is how long to wait for the runner (seconds, default 60).
 set -euo pipefail
 export LC_ALL=C
@@ -65,6 +69,11 @@ else
   die "systemd is not running on this host: the backup timers and the runner are systemd units (docs/operations/backup-restore.md#one-command-setup)"
 fi
 command -v docker >/dev/null || die "docker is not installed"
+# The encrypted backups, the destinations' copies (and their test) and the
+# copy of the secrets all run age on this host, as bootstrap-server.sh
+# requires too.
+command -v "${ROUTEVPN_AGE:-age}" >/dev/null ||
+  die "age is not installed: the backups, the off-host copies and the copy of the secrets are encrypted with it (sudo apt-get install age), then run this again"
 
 if [ -n "$recipient_arg" ]; then
   if ! [[ $recipient_arg =~ $recipient_re ]] || { [ ${#recipient_arg} != 62 ] && [ ${#recipient_arg} != 1959 ]; }; then
@@ -110,6 +119,25 @@ stack_up() {
 }
 psql_q() { dc exec -T "$pgsvc" sh -c 'psql -X -At -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
 
+# replace_superseded: an installed unit that is exactly an earlier release's,
+# corrected since (scripts/lib/units.sh), is replaced by this checkout's on
+# either kind of host. Any other unit that differs is left alone.
+# shellcheck source=scripts/lib/units.sh
+. "$checkout/scripts/lib/units.sh"
+replaced=''
+replace_superseded() {
+  local unit name
+  for unit in "$checkout"/deployments/systemd/routevpn-*.service "$checkout"/deployments/systemd/routevpn-*.timer; do
+    name=${unit##*/}
+    if [ ! -e "$systemd_dir/$name" ] || cmp -s "$unit" "$systemd_dir/$name" || ! unit_superseded "$systemd_dir/$name"; then
+      continue
+    fi
+    install -m 0644 "${own[@]}" "$unit" "$systemd_dir/$name"
+    replaced=1
+    say "replaced $systemd_dir/$name of an earlier release with this checkout's"
+  done
+}
+
 if [ -n "$ci_deploy" ]; then
   say "this host is deployed by CI (scripts/bootstrap-server.sh installed the backup units): only the runner is enabled and started"
   [ -e "$systemd_dir/$runner" ] && [ -e "$systemd_dir/$runner_timer" ] ||
@@ -118,6 +146,7 @@ if [ -n "$ci_deploy" ]; then
   compose_files=$(sed -n 's/^COMPOSE_FILES=//p' "$etc/backup.env" | tail -n 1 | tr -d "'\"")
   profiles=''
   stack_up
+  replace_superseded
   new_units=''
   new_timers=()
 else
@@ -168,6 +197,7 @@ EOF
 
   # --- units and drop-ins ------------------------------------------------------
   install -d -m 0755 "${own[@]}" "$systemd_dir"
+  replace_superseded
   new_units=''
   new_timers=()
   for unit in "$checkout"/deployments/systemd/routevpn-*.service "$checkout"/deployments/systemd/routevpn-*.timer; do
@@ -201,7 +231,7 @@ WorkingDirectory=$checkout"
 fi
 
 # --- Enable and start ---------------------------------------------------------
-[ -z "$new_units" ] || "$systemctl" daemon-reload
+[ -z "$new_units$replaced" ] || "$systemctl" daemon-reload
 # The timers this run installed (one that was there before is the
 # operator's: a timer turned off stays off), and the runner's always. The
 # off-host timers are for offsite.env; the dashboard's destinations need

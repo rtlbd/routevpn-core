@@ -35,8 +35,11 @@
 #                                 deployments/systemd (the backups), with a
 #                                 drop-in each that points the job at
 #                                 /opt/routevpn/current; a timer is enabled
-#                                 by the run that installs its unit file
-#                                 (docs/operations/backup-restore.md)
+#                                 by the run that installs its unit file; a
+#                                 unit exactly as an earlier release had it,
+#                                 corrected since, is replaced
+#                                 (scripts/lib/units.sh,
+#                                 docs/operations/backup-restore.md)
 #   user "deploy" (--deploy-user) in the docker group, whose only SSH key runs
 #   /usr/local/bin/routevpn-deploy and nothing else.
 # /etc/routevpn stays mode 0755: the deploy user reads .env and deploy.conf
@@ -578,18 +581,30 @@ recipient=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$etc/backup.env" | tail -n 1 |
   warn "--backup-recipient was not applied: $etc/backup.env exists. Edit BACKUP_AGE_RECIPIENT there."
 
 # The units of deployments/systemd as they are, and for each service a
-# drop-in that points it at the running release. A file that exists is never
-# replaced; a unit that differs from this checkout's is reported.
+# drop-in that points it at the running release. A file that exists is
+# replaced only when it is exactly an earlier release's unit that this one
+# corrects (scripts/lib/units.sh); any other that differs from this
+# checkout's is reported.
+# shellcheck source=scripts/lib/units.sh
+. "$checkout/scripts/lib/units.sh"
 [ -d "$systemd_dir" ] || dir "$systemd_dir" 0755 root:root
 new_timers=()
 units_new=''
+units_replaced=()
 for unit in "$checkout"/deployments/systemd/routevpn-*.service "$checkout"/deployments/systemd/routevpn-*.timer; do
   name=${unit##*/}
   if [ ! -e "$systemd_dir/$name" ]; then
     install -m 0644 -o root -g root "$unit" "$systemd_dir/$name"
     units_new=1
     case $name in *.timer) new_timers+=("$name") ;; esac
-  elif ! cmp -s "$unit" "$systemd_dir/$name"; then
+  elif cmp -s "$unit" "$systemd_dir/$name"; then
+    :
+  elif unit_superseded "$systemd_dir/$name"; then
+    install -m 0644 -o root -g root "$unit" "$systemd_dir/$name"
+    units_new=1
+    units_replaced+=("$name")
+    say "replaced $systemd_dir/$name of an earlier release with this release's"
+  else
     warn "$systemd_dir/$name differs from this release's; left unchanged (to take the release's: install -m 0644 $unit $systemd_dir/$name && systemctl daemon-reload)"
   fi
   case $name in *.timer) continue ;; esac
@@ -664,6 +679,19 @@ if [ ${#to_enable[@]} -gt 0 ]; then
 else
   say "the backup timers were installed before; not changed (their state is in the list below)"
 fi
+# A replaced service's timer that is enabled may never have started (the
+# runner's, while its unit was refused): start it now; starting a running
+# timer changes nothing.
+for u in "${units_replaced[@]}"; do
+  case $u in *.service) ;; *) continue ;; esac
+  t=${u%.service}.timer
+  if [ -z "$have_systemd" ] || ! systemctl is-enabled "$t" >/dev/null 2>&1; then continue; fi
+  if systemctl start "$t"; then
+    say "started $t"
+  else
+    warn "could not start $t: systemctl start $t"
+  fi
+done
 # timer_state NAME: what systemd says about a timer (enabled, disabled,
 # masked, ...), or "unknown" where it cannot be asked.
 timer_state() {

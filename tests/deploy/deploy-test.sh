@@ -266,6 +266,16 @@ check "first installation with systemd: it reloads the units and enables the fou
 check "first installation with systemd: the closing list says the backups run by themselves" grep -q 'Backups run by themselves once the first deploy is done' "$work/bootstrap3.log"
 check "a new backup.env over older dumps: the closing list says they are removed after 14 days" grep -q 'DUMPS OLDER THAN 14 DAYS ARE REMOVED FROM NOW ON' "$work/bootstrap3.log"
 check "that bootstrap changed nothing either" [ "$sum_before" = "$(sums)" ]
+# A host that v0.2.4 to v0.2.10 prepared has the runner's unit that systemd
+# refused (ExecStart=scripts/backup-runner.sh; scripts/lib/units.sh): a rerun
+# replaces it, reloads systemd and starts the runner's (enabled) timer.
+on_srv sh -c "rm -f $work/systemctl.log && sed -i 's|^ExecStart=/bin/bash scripts/backup-runner.sh\$|ExecStart=scripts/backup-runner.sh|' $sysd/routevpn-backup-runner.service"
+check "the runner's unit of v0.2.4 to v0.2.10 is in place" on_srv grep -qx 'ExecStart=scripts/backup-runner.sh' "$sysd/routevpn-backup-runner.service"
+bootstrap >"$work/bootstrap3a.log" 2>&1 || { cat "$work/bootstrap3a.log"; exit 1; }
+check "the old runner unit: replaced, and said" grep -q "replaced $sysd/routevpn-backup-runner.service of an earlier release" "$work/bootstrap3a.log"
+check "the old runner unit: systemd reloads and starts the runner's timer" [ "$(on_srv cat "$work/systemctl.log")" = "daemon-reload
+start routevpn-backup-runner.timer" ]
+check "that bootstrap left the units as the release has them" [ "$sum_before" = "$(sums)" ]
 # A rerun after the operator turned the pruning timer off, with an
 # offsite.env that others can read: no timer is touched, the closing list
 # says which one is off, how to enable it, and that offsite.env is open.
