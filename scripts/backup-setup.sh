@@ -13,6 +13,13 @@
 #   PROD_PROFILES       its Compose profiles
 #   PROD_RELEASE_LINK   the running release on a host that CI deploys to
 #
+# On either kind of host it installs age with apt-get when it is missing,
+# and, at a terminal, asks for the age public key when BACKUP_AGE_RECIPIENT
+# is not given and backup.env names none (Enter: none). A recipient given or
+# asked for goes into an existing backup.env that names none (one that names
+# another is replaced only when the operator says yes at the terminal), and
+# the runner is then restarted. The private key is never asked for.
+#
 # On a manual checkout it
 #   1. writes /etc/routevpn/backup.env (only when there is none): the docker
 #      compose arguments of the stack and BACKUP_AGE_RECIPIENT;
@@ -26,14 +33,16 @@
 #      runner and, on a first installation, the first full base backup;
 #   4. waits until the runner reports to the database.
 # On a host that CI deploys to, scripts/bootstrap-server.sh installed all of
-# this already: it only replaces a superseded unit and enables and starts
-# the runner. Running it again
+# this already: it only sets the recipient as above, replaces a superseded
+# unit and enables and starts the runner. Running it again
 # changes nothing that is in place.
 #
 # For tests: ROUTEVPN_ETC_DIR, ROUTEVPN_SYSTEMD_DIR and ROUTEVPN_BACKUP_DIR
 # move the files (root is required only for the real ones),
 # ROUTEVPN_SYSTEMCTL stands in for systemctl (then systemd need not run),
-# ROUTEVPN_AGE names the age command to look for (default age),
+# ROUTEVPN_AGE names the age command (default age), ROUTEVPN_APT_GET the
+# apt-get that installs it, ROUTEVPN_ASSUME_TTY=1 asks on a stdin that is
+# not a terminal,
 # BACKUP_SETUP_WAIT is how long to wait for the runner (seconds, default 60).
 set -euo pipefail
 export LC_ALL=C
@@ -71,15 +80,33 @@ fi
 command -v docker >/dev/null || die "docker is not installed"
 # The encrypted backups, the destinations' copies (and their test) and the
 # copy of the secrets all run age on this host, as bootstrap-server.sh
-# requires too.
-command -v "${ROUTEVPN_AGE:-age}" >/dev/null ||
-  die "age is not installed: the backups, the off-host copies and the copy of the secrets are encrypted with it (sudo apt-get install age), then run this again"
-
-if [ -n "$recipient_arg" ]; then
-  if ! [[ $recipient_arg =~ $recipient_re ]] || { [ ${#recipient_arg} != 62 ] && [ ${#recipient_arg} != 1959 ]; }; then
-    die "BACKUP_AGE_RECIPIENT is not an age public key (age1..., from age-keygen -y)"
-  fi
+# requires too. It is installed with apt-get when it is missing.
+age=${ROUTEVPN_AGE:-age}
+apt_get=${ROUTEVPN_APT_GET:-apt-get}
+if ! command -v "$age" >/dev/null; then
+  command -v "$apt_get" >/dev/null ||
+    die "age is not installed and this host has no apt-get: install age (the backups, the off-host copies and the copy of the secrets are encrypted with it), then run this again"
+  say "age is not installed: installing it (apt-get install age)"
+  # A host whose package lists are old or empty needs them first.
+  DEBIAN_FRONTEND=noninteractive "$apt_get" install -y -q age ||
+    { DEBIAN_FRONTEND=noninteractive "$apt_get" update -q && DEBIAN_FRONTEND=noninteractive "$apt_get" install -y -q age; } ||
+    die "could not install age (sudo apt-get install age): the backups, the off-host copies and the copy of the secrets are encrypted with it"
+  command -v "$age" >/dev/null || die "age is still not installed after apt-get install age"
+  say "installed age"
 fi
+
+# is_recipient KEY: KEY is an age public key (X25519 or post-quantum), and
+# age itself accepts it (its checksum catches a mistyped key).
+is_recipient() {
+  [[ $1 =~ $recipient_re ]] && { [ ${#1} = 62 ] || [ ${#1} = 1959 ]; } &&
+    printf 'routevpn' | "$age" -r "$1" >/dev/null 2>&1
+}
+if [ -n "$recipient_arg" ]; then
+  is_recipient "$recipient_arg" || die "BACKUP_AGE_RECIPIENT is not an age public key (age1..., from age-keygen -y)"
+fi
+# Asked for at a terminal only; a run from a script or CI is never asked.
+interactive=''
+[ ! -t 0 ] && [ -z "${ROUTEVPN_ASSUME_TTY:-}" ] || interactive=1
 
 # The checkout's path ends up in drop-ins and in COMPOSE_FILES, which the
 # scripts split on spaces.
@@ -119,6 +146,94 @@ stack_up() {
 }
 psql_q() { dc exec -T "$pgsvc" sh -c 'psql -X -At -w -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' -- "$1"; }
 
+# --- The age recipient -------------------------------------------------------
+# short KEY: the start and the end of a key, to recognise it by.
+short() { printf '%s...%s' "${1:0:12}" "${1: -6}"; }
+
+# ask_recipient: at a terminal, asks for the public key until it is one, at
+# most three times; sets recipient_arg (Enter: none).
+ask_recipient() {
+  local key tries=0
+  say "the backups are encrypted with age to a public key; its private key stays off this host. Make the pair on another machine: age-keygen -o routevpn-backup.key (it prints the public key, age1...)"
+  while [ "$tries" -lt 3 ]; do
+    tries=$((tries + 1))
+    printf 'backup-setup: age public key (age1...; Enter for none: the backups are then not encrypted): ' >&2
+    IFS= read -r key || key=''
+    # A pasted "# public key: age1..." line of age-keygen is taken too.
+    key=${key//[[:space:]]/}
+    key=${key##*:}
+    case ${key^^} in
+      AGE-SECRET-KEY-*)
+        warn "that is the private key: it must never be on this host. Give the public key (age-keygen -y routevpn-backup.key)"
+        continue
+        ;;
+    esac
+    if [ -z "$key" ]; then
+      recipient_arg=''
+      return 0
+    fi
+    if is_recipient "$key"; then
+      recipient_arg=$key
+      return 0
+    fi
+    warn "that is not an age public key (age1..., from age-keygen -y)"
+  done
+  die "no age public key after 3 tries: $etc/backup.env was not changed. Run this again, or: sudo make backup-setup BACKUP_AGE_RECIPIENT=age1..."
+}
+
+# confirm QUESTION: the operator answers yes at the terminal.
+confirm() {
+  local answer
+  printf 'backup-setup: %s [y/N] ' "$1" >&2
+  IFS= read -r answer || answer=''
+  case $answer in y | Y | yes | Yes | YES) return 0 ;; esac
+  return 1
+}
+
+# set_recipient KEY: BACKUP_AGE_RECIPIENT of the existing backup.env is
+# KEY; its other lines, its mode and its owner are kept.
+set_recipient() {
+  local tmp
+  tmp=$(mktemp "$etc/.backup.env.XXXXXX")
+  if grep -q '^BACKUP_AGE_RECIPIENT=' "$etc/backup.env"; then
+    sed "s|^BACKUP_AGE_RECIPIENT=.*|BACKUP_AGE_RECIPIENT=\"$1\"|" "$etc/backup.env" >"$tmp"
+  else
+    {
+      cat "$etc/backup.env"
+      [ -z "$(tail -c 1 "$etc/backup.env")" ] || echo
+      printf '# Encrypt the dumps and everything that is copied off the host with age to\n# this recipient (the public key). Its private key stays off this host.\nBACKUP_AGE_RECIPIENT="%s"\n' "$1"
+    } >"$tmp"
+  fi
+  chmod "$(stat -c %a "$etc/backup.env")" "$tmp"
+  [ "$(id -u)" != 0 ] || chown --reference="$etc/backup.env" "$tmp"
+  mv "$tmp" "$etc/backup.env"
+  say "set BACKUP_AGE_RECIPIENT in $etc/backup.env: $(short "$1")"
+}
+
+# settle_recipient: the recipient of this run. With no BACKUP_AGE_RECIPIENT
+# given and none in backup.env it is asked for at a terminal. An existing
+# backup.env gets it when it names none, or, at a terminal and when the
+# operator says yes, in place of another; then recipient_changed is set and
+# the runner is restarted.
+recipient_changed=''
+settle_recipient() {
+  local have=''
+  [ ! -e "$etc/backup.env" ] || have=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$etc/backup.env" | tail -n 1 | tr -d "'\"")
+  if [ -z "$recipient_arg" ] && [ -z "$have" ] && [ -n "$interactive" ]; then
+    ask_recipient
+  fi
+  if [ ! -e "$etc/backup.env" ] || [ -z "$recipient_arg" ] || [ "$recipient_arg" = "$have" ]; then
+    return 0
+  fi
+  if [ -n "$have" ] && { [ -z "$interactive" ] ||
+    ! confirm "$etc/backup.env encrypts to $(short "$have"). Replace it with $(short "$recipient_arg")? The backups made so far still need the old private key."; }; then
+    warn "BACKUP_AGE_RECIPIENT was not applied: $etc/backup.env names another. Edit BACKUP_AGE_RECIPIENT there, then: sudo systemctl restart $runner"
+    return 0
+  fi
+  set_recipient "$recipient_arg"
+  recipient_changed=1
+}
+
 # replace_superseded: an installed unit that is exactly an earlier release's,
 # corrected since (scripts/lib/units.sh), is replaced by this checkout's on
 # either kind of host. Any other unit that differs is left alone.
@@ -146,6 +261,7 @@ if [ -n "$ci_deploy" ]; then
   compose_files=$(sed -n 's/^COMPOSE_FILES=//p' "$etc/backup.env" | tail -n 1 | tr -d "'\"")
   profiles=''
   stack_up
+  settle_recipient
   replace_superseded
   new_units=''
   new_timers=()
@@ -156,16 +272,14 @@ else
   compose_files+=" -f compose.yaml -f deployments/compose.production.yaml"
   [ -n "$profiles" ] || profiles=observability
   stack_up
+  settle_recipient
 
   # --- backup.env --------------------------------------------------------------
   install -d -m 0755 "${own[@]}" "$etc"
   if [ -e "$etc/backup.env" ]; then
-    say "$etc/backup.env exists; left unchanged"
+    [ -n "$recipient_changed" ] || say "$etc/backup.env exists; left unchanged"
     grep -qF -- "--env-file $env_file" "$etc/backup.env" ||
       warn "COMPOSE_FILES in $etc/backup.env does not name $env_file: the backup jobs may not see the stack that make up started. For this checkout it is: COMPOSE_FILES=\"$compose_files\""
-    have=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$etc/backup.env" | tail -n 1 | tr -d "'\"")
-    [ -z "$recipient_arg" ] || [ "$recipient_arg" = "$have" ] ||
-      warn "BACKUP_AGE_RECIPIENT was not applied: $etc/backup.env exists. Edit BACKUP_AGE_RECIPIENT there, then: sudo systemctl restart $runner"
   else
     tmp=$(mktemp "$etc/.backup.env.XXXXXX")
     cat >"$tmp" <<EOF
@@ -244,7 +358,13 @@ done
 enable+=("$runner_timer")
 "$systemctl" enable --now "${enable[@]}" || die "could not enable ${enable[*]}"
 say "enabled: ${enable[*]}"
-"$systemctl" start "$runner" || die "could not start $runner: journalctl -u $runner"
+if [ -n "$recipient_changed" ]; then
+  # The runner reads backup.env when it starts.
+  "$systemctl" restart "$runner" || die "could not restart $runner: journalctl -u $runner"
+  say "restarted $runner with the new recipient"
+else
+  "$systemctl" start "$runner" || die "could not start $runner: journalctl -u $runner"
+fi
 case " ${new_timers[*]} " in
   *" routevpn-pitr-full.timer "*)
     if "$systemctl" start --no-block routevpn-pitr-full.service; then
@@ -273,6 +393,9 @@ until reported; do
 done
 say "the runner is online: Admin → Backups shows it"
 recipient=$(sed -n 's/^BACKUP_AGE_RECIPIENT=//p' "$etc/backup.env" 2>/dev/null | tail -n 1 | tr -d "'\"") || recipient=''
-[ -n "$recipient" ] ||
-  warn "BACKUP_AGE_RECIPIENT is empty in $etc/backup.env: the backups are not encrypted and cannot go to an off-host destination. Set it (age-keygen; keep the private key off this host), then: sudo systemctl restart $runner"
+if [ -n "$recipient" ]; then
+  say "the backups are encrypted to $(short "$recipient"); keep its private key off this host"
+else
+  warn "BACKUP_AGE_RECIPIENT is empty in $etc/backup.env: the backups are not encrypted and cannot go to an off-host destination. Run sudo make backup-setup again at a terminal and give the public key (age-keygen -o routevpn-backup.key on another machine)"
+fi
 "$systemctl" --no-pager list-timers 'routevpn-*' || true

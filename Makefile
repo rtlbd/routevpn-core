@@ -432,7 +432,7 @@ PROD_BACKUP_HINT = st=$$($(PROD_SYSTEMCTL) is-active routevpn-backup-runner.serv
 	esac
 
 .PHONY: backup-setup
-backup-setup: prod-check ## Production: install and start the scheduled backups and the dashboard's backup runner (as root; BACKUP_AGE_RECIPIENT=age1...)
+backup-setup: prod-check ## Production: install age, the scheduled backups and the dashboard's backup runner, and start it (as root; asks for the age public key, or BACKUP_AGE_RECIPIENT=age1...)
 	@ROUTEVPN_CHECKOUT="$(PROD_DIR)" PROD_ENV_FILE="$(PROD_ENV_FILE)" PROD_IMAGES_FILE="$(PROD_IMAGES_FILE)" \
 	  PROD_PROFILES="$(PROD_PROFILES)" PROD_RELEASE_LINK="$(PROD_RELEASE_LINK)" \
 	  BACKUP_AGE_RECIPIENT="$(BACKUP_AGE_RECIPIENT)" "$(PROD_DIR)/scripts/backup-setup.sh"

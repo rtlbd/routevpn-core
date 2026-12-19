@@ -68,49 +68,68 @@ journalctl -u routevpn-backup-runner.service -n 50
 On the database host, in the folder where you run `make up`:
 
 ```bash
-sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # the public key; its private key stays off the host
+sudo make backup-setup        # asks for the age public key (age1...); its private key stays off the host
+sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # the same without the question
 ```
 
 `scripts/backup-setup.sh` then:
 
-1. checks that the stack's PostgreSQL answers, the way the backup jobs will
+1. installs `age` with `apt-get install age` when the host does not have
+   it (after `apt-get update` when the first try fails), and stops when it
+   cannot (no `apt-get`, or the install fails);
+2. at a terminal, when no `BACKUP_AGE_RECIPIENT` is given and
+   `backup.env` names none, asks for the public key: it takes `age1...` or
+   the `# public key: age1...` line that `age-keygen` prints, refuses a
+   private key (`AGE-SECRET-KEY-...`) and anything age itself does not
+   accept as a recipient (so a mistyped key is caught), and asks again, at
+   most three times. Enter gives no recipient. Run from a script or CI
+   (no terminal), it never asks;
+3. checks that the stack's PostgreSQL answers, the way the backup jobs will
    call it, and stops without writing anything when it does not (start the
-   stack first), when `age` is not installed on the host
-   (`sudo apt-get install age`) or when the recipient is not an age public
-   key;
-2. writes `/etc/routevpn/backup.env` when there is none: `COMPOSE_FILES`
+   stack first) or when the recipient is not an age public key;
+4. writes `/etc/routevpn/backup.env` when there is none: `COMPOSE_FILES`
    with the env file and the files `make up` uses (and the images file of a
    CI deploy, when it exists), `COMPOSE_PROFILES`, `BACKUP_AGE_RECIPIENT`
-   and `BACKUP_KEEP_DAYS=14`. An existing file is never replaced: it says
-   when that file names another env file or another recipient;
-3. installs the units of `deployments/systemd` that are not in
+   and `BACKUP_KEEP_DAYS=14`. An existing file is not replaced: it says
+   when that file names another env file. Its `BACKUP_AGE_RECIPIENT` is set
+   to the recipient given or asked for when it names none, or, at a
+   terminal and only when you answer yes, in place of another (the backups
+   made so far still need the old private key); without a terminal it says
+   that the other recipient was not applied. The file's other lines, mode
+   and owner stay as they are, and the runner is restarted so it encrypts
+   to the new recipient;
+5. installs the units of `deployments/systemd` that are not in
    `/etc/systemd/system` yet (one that is there and differs is reported,
    not replaced, unless it is exactly an earlier release's unit that this
    one corrects, see [below](#the-runner-of-v024-to-v0210)) and, for each
    service, the drop-in
    `10-routevpn-checkout.conf` with `WorkingDirectory=` this checkout. Run
    from another checkout, it points the drop-ins there;
-4. enables the four local timers it installed (a timer that was there
+6. enables the four local timers it installed (a timer that was there
    before keeps its state: one you turned off stays off) and always
    `routevpn-backup-runner.timer`, starts the runner and, on a first
    installation, the first full base backup;
-5. waits up to 60 seconds until the runner reports to the database, says
-   so, and lists the timers. If it does not report, it fails and points at
-   the runner's journal.
+7. waits up to 60 seconds until the runner reports to the database, says
+   so, names the recipient (its start and end) and lists the timers. If it
+   does not report, it fails and points at the runner's journal.
 
 Running it again changes nothing that is in place. It does not enable the
 two timers of `offsite.env`: the dashboard's destinations do not need them.
 On a host that CI deploys to (`bootstrap-server.sh` installed the units),
-it writes nothing but a corrected unit and only enables and starts the
-runner. Without systemd it stops and says so.
+it writes nothing but the recipient (steps 1, 2 and 4) and a corrected unit,
+and only enables and starts the runner. Without systemd it stops and says so.
 
 The age recipient: `age-keygen -o routevpn-backup.key` on a machine other
 than the server prints the public key (`age1...`); keep the key file
-offline. The host needs the `age` program itself to encrypt: a host set up
-before `backup-setup` checked for it reports "age is not installed" (for
-example in a destination's test) until `sudo apt-get install age`. Without a recipient the backups are not encrypted and no
-destination can receive them; to add one later, set `BACKUP_AGE_RECIPIENT`
-in `backup.env` and `sudo systemctl restart routevpn-backup-runner.service`.
+offline, and never give it to `backup-setup` (it asks only for the public
+key). The host needs the `age` program itself to encrypt: a host set up
+before `backup-setup` installed it reports "age is not installed" (for
+example in a destination's test) until `sudo make backup-setup` is run
+again. Without a recipient the backups are not encrypted and no
+destination can receive them; to add one later, run `sudo make
+backup-setup` again at a terminal and give the public key (or set
+`BACKUP_AGE_RECIPIENT` in `backup.env` and `sudo systemctl restart
+routevpn-backup-runner.service`).
 
 To stop it: `sudo systemctl disable --now routevpn-backup-runner.timer
 routevpn-backup-runner.service`. Tested by `make test-backup-setup` with a

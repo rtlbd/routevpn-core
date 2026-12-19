@@ -86,7 +86,10 @@ file it wrote before.
   on another machine (`age-keygen -o routevpn-backup.key`) and keep the
   file offline, in two places: it is the only thing that opens the backups.
   The script installs the backup jobs and turns their timers on when it
-  installs them; what is left to you is in [Backups](#backups).
+  installs them; what is left to you is in [Backups](#backups). Without
+  `--backup-recipient`, `sudo make backup-setup` (it acts on the running
+  release) later asks for the public key, puts it into `backup.env` and
+  restarts the runner ([backup-restore.md](backup-restore.md#one-command-setup)).
 - **Alerts**: `--alert-email` is who receives the alerts by e-mail, through
   the same SMTP relay (`ALERT_EMAIL_TO`,
   [monitoring.md](monitoring.md#alert-delivery)). Without it no alert is
