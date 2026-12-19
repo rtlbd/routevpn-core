@@ -62,6 +62,10 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: make test-make-up
+      - name: make backup-setup installs and starts the backup runner (no Docker, no systemd)
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: make test-backup-setup
       - name: The edge serves only Cloudflare (ADR-0036)
         env:
           TMPDIR: ${{ runner.temp }}

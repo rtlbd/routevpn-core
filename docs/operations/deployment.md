@@ -198,6 +198,7 @@ deploy automates; it stays valid for hosts without CI access.
 
 ```bash
 make up                                        # login, pull, Agent release, migrate up, up --wait, ps
+sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # once: scheduled backups and the dashboard's backup runner
 make e2e E2E_BASE_URL=https://api.example.com
 ```
 
@@ -239,6 +240,7 @@ targets (`make dev-up`, `make dev-down`, `make dev-logs`;
 |---|---|
 | `make up` | `docker login ghcr.io` when `GHCR_TOKEN` is set ([below](#registry-login)), `pull` (policy `PROD_PULL`), a check that every image is now on the host, the Agent release from `AGENT_RELEASE_IMAGE` when set ([below](#agent-release)), `run --rm --pull never migrate /app/migrate up`, `up -d --no-build --pull never --wait`, `ps` |
 | `make agent-release` | the login and the Agent release only; starts nothing |
+| `sudo make backup-setup` (`BACKUP_AGE_RECIPIENT=age1...`) | installs and starts the backup timers and the dashboard's backup runner for this stack, then waits for the runner's first report ([backup-restore.md](backup-restore.md#one-command-setup)); `make up` says when the runner is not running |
 | `make down` | `down` (volumes are kept) |
 | `make ps` | `ps` |
 | `make logs` | `logs -f api worker` |

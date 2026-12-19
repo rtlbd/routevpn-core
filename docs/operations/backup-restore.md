@@ -50,12 +50,64 @@ The API only queues. `scripts/backup-runner.sh`, the service
 operation at a time with the scripts below. It runs as root, from the
 running release, with `/etc/routevpn/backup.env`. Its timer,
 `routevpn-backup-runner.timer`, starts it again whenever it is not
-running. `scripts/bootstrap-server.sh` installs and enables both.
+running. `scripts/bootstrap-server.sh` installs and enables both on a host
+that CI deploys to; on a host that runs the stack with `make up`,
+[`sudo make backup-setup`](#one-command-setup) does. `make up` does not:
+after it starts the stack it prints a note while the runner is not
+running, and the dashboard shows the command while the runner is offline.
 
 ```bash
 systemctl status routevpn-backup-runner.service
 journalctl -u routevpn-backup-runner.service -n 50
 ```
+
+#### One-command setup
+
+On the database host, in the folder where you run `make up`:
+
+```bash
+sudo make backup-setup BACKUP_AGE_RECIPIENT=age1...   # the public key; its private key stays off the host
+```
+
+`scripts/backup-setup.sh` then:
+
+1. checks that the stack's PostgreSQL answers, the way the backup jobs will
+   call it, and stops without writing anything when it does not (start the
+   stack first) or when the recipient is not an age public key;
+2. writes `/etc/routevpn/backup.env` when there is none: `COMPOSE_FILES`
+   with the env file and the files `make up` uses (and the images file of a
+   CI deploy, when it exists), `COMPOSE_PROFILES`, `BACKUP_AGE_RECIPIENT`
+   and `BACKUP_KEEP_DAYS=14`. An existing file is never replaced: it says
+   when that file names another env file or another recipient;
+3. installs the units of `deployments/systemd` that are not in
+   `/etc/systemd/system` yet (one that is there and differs is reported,
+   not replaced) and, for each service, the drop-in
+   `10-routevpn-checkout.conf` with `WorkingDirectory=` this checkout. Run
+   from another checkout, it points the drop-ins there;
+4. enables the four local timers it installed (a timer that was there
+   before keeps its state: one you turned off stays off) and always
+   `routevpn-backup-runner.timer`, starts the runner and, on a first
+   installation, the first full base backup;
+5. waits up to 60 seconds until the runner reports to the database, says
+   so, and lists the timers. If it does not report, it fails and points at
+   the runner's journal.
+
+Running it again changes nothing that is in place. It does not enable the
+two timers of `offsite.env`: the dashboard's destinations do not need them.
+On a host that CI deploys to (`bootstrap-server.sh` installed the units),
+it writes nothing and only enables and starts the runner. Without systemd
+it stops and says so.
+
+The age recipient: `age-keygen -o routevpn-backup.key` on a machine other
+than the server prints the public key (`age1...`); keep the key file
+offline. Without a recipient the backups are not encrypted and no
+destination can receive them; to add one later, set `BACKUP_AGE_RECIPIENT`
+in `backup.env` and `sudo systemctl restart routevpn-backup-runner.service`.
+
+To stop it: `sudo systemctl disable --now routevpn-backup-runner.timer
+routevpn-backup-runner.service`. Tested by `make test-backup-setup` with a
+stand-in `docker` and `systemctl`; that the units then run under systemd is
+not tested there ([Testing](#testing)).
 
 It also:
 
@@ -383,6 +435,8 @@ reports a unit that differs from the release's without replacing it.
 
 #### On a manual checkout
 
+[`sudo make backup-setup`](#one-command-setup) does all of this. By hand:
+
 ```bash
 install -m 0644 deployments/systemd/routevpn-*.service deployments/systemd/routevpn-*.timer /etc/systemd/system/
 install -d -m 0755 /etc/routevpn
@@ -394,8 +448,12 @@ BACKUP_AGE_RECIPIENT=age1...
 BACKUP_KEEP_DAYS=14
 ENV
 systemctl daemon-reload
+# One drop-in per service when the checkout is not /opt/routevpn:
+#   systemctl edit routevpn-backup.service   ([Service] WorkingDirectory=<path>)
 systemctl enable --now routevpn-pitr-full.timer routevpn-pitr-incremental.timer \
-  routevpn-pitr-prune.timer routevpn-backup.timer
+  routevpn-pitr-prune.timer routevpn-backup.timer \
+  routevpn-backup-runner.timer   # the dashboard's runner
+systemctl start routevpn-backup-runner.service
 systemctl start routevpn-pitr-full.service   # the first full backup now
 systemctl list-timers 'routevpn-*'
 ```
