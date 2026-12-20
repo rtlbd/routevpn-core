@@ -259,8 +259,10 @@ func (p *Peer) AllowedIPs() []string {
 }
 
 // CreatePeer inserts a peer in state provisioning and queues its
-// provisioning, in tx. The caller has locked the node (scheduler.Lock) and
-// allocated the address (ipam.Allocate) in the same transaction.
+// provisioning, in tx. On a node that syncs by revision it also records the
+// upsert in the change log (changes.go). The caller has locked the node
+// (scheduler.Lock) and allocated the address (ipam.Allocate) in the same
+// transaction.
 func CreatePeer(ctx context.Context, tx pgx.Tx, n NewPeer) (*Peer, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -283,20 +285,26 @@ func CreatePeer(ctx context.Context, tx pgx.Tx, n NewPeer) (*Peer, error) {
 	if err := EnqueueProvisionPeer(ctx, tx, id, 1); err != nil {
 		return nil, err
 	}
+	if err := writeChange(ctx, tx, n.NodeID, id, 1, ChangeUpsert, PriorityNormal); err != nil {
+		return nil, err
+	}
 	return GetPeer(ctx, tx, id, false)
 }
 
 // RequestRevoke moves a provisioning or active peer to revoking with a new
-// generation and queues its removal, in tx. It reports false if the peer
-// was not live (already revoking, revoked or failed).
+// generation and queues its removal, in tx. On a node that syncs by
+// revision it also records the removal in the change log, with the
+// priority of the reason (RevokePriority). It reports false, and changes
+// nothing, if the peer was not live (already revoking, revoked or failed).
 func RequestRevoke(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, reason string) (bool, error) {
 	var from PeerStatus
 	var gen int64
+	var nodeID uuid.UUID
 	err := tx.QueryRow(ctx, `
 		UPDATE vpn_peers p SET status = 'revoking', generation = p.generation + 1, revoke_requested_at = now(), revoke_reason = $2
 		FROM (SELECT id, status FROM vpn_peers WHERE id = $1 FOR UPDATE) old
 		WHERE p.id = old.id AND old.status IN ('provisioning', 'active')
-		RETURNING old.status, p.generation`, peerID, reason).Scan(&from, &gen)
+		RETURNING old.status, p.generation, p.node_id`, peerID, reason).Scan(&from, &gen, &nodeID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -304,6 +312,9 @@ func RequestRevoke(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, reason stri
 		return false, err
 	}
 	if err := recordEvent(ctx, tx, peerID, "revoke_requested", &from, PeerRevoking, gen, reason); err != nil {
+		return false, err
+	}
+	if err := writeChange(ctx, tx, nodeID, peerID, gen, ChangeRemove, RevokePriority(reason)); err != nil {
 		return false, err
 	}
 	return true, EnqueueRevokePeer(ctx, tx, peerID, gen)

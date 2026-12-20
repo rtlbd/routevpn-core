@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -29,9 +30,9 @@ import (
 
 // minimum is the shortest retention the configuration accepts
 // (internal/platform/config: 90 days for the usage ledger, 1 for the
-// System page's samples, 7 for the rest).
+// System page's samples and the node change log, 7 for the rest).
 var minimum = config.RetentionConfig{UsageLedgerDays: 90, NotificationsDays: 7, PaymentEventsDays: 7, VPNSessionsDays: 7, PeerEventsDays: 7,
-	SystemSamplesDays: 1}
+	NodeChangesDays: 1, SystemSamplesDays: 1}
 
 func ptr[T any](v T) *T { return &v }
 
@@ -175,6 +176,12 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	f.exec(`INSERT INTO vpn_peer_events (peer_id, event, to_status, generation, created_at) VALUES
 		($1, 'requested', 'provisioning', 1, now() - interval '6 days'),
 		($1, 'activated', 'active', 1, now() - interval '8 days')`, f.peer)
+	// Node changes (1 day) of a node without a sync row: 23 hours stays,
+	// 25 goes.
+	for _, age := range []string{"23 hours", "25 hours"} {
+		f.exec(`INSERT INTO vpn_node_changes (node_id, peer_id, generation, kind, created_at)
+			VALUES ($1, $2, 1, 'upsert', now() - $3::interval)`, f.node, f.peer, age)
+	}
 	// The Core server's samples (1 day): 23 hours stays, 25 goes.
 	for _, age := range []string{"23 hours", "25 hours"} {
 		f.exec(`INSERT INTO core_host_samples (sampled_at, cpu_percent, load_1m, load_5m, load_15m, memory_used_bytes,
@@ -184,7 +191,7 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 
 	out := f.run(minimum)
 	want := map[string]int64{"usage_ledger": 1, "notifications": 3, "payment_events": 1, "vpn_sessions": 1, "vpn_peer_events": 1,
-		"core_host_samples": 1}
+		"vpn_node_changes": 1, "core_host_samples": 1}
 	for table, n := range want {
 		if out[table] != n {
 			t.Errorf("%s: deleted %d, want %d (all: %v)", table, out[table], n, out)
@@ -200,6 +207,8 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 		`SELECT count(*) FROM vpn_sessions`:                                                                2,
 		`SELECT count(*) FROM vpn_peer_events WHERE event = 'requested'`:                                   1,
 		`SELECT count(*) FROM vpn_peer_events`:                                                             1,
+		`SELECT count(*) FROM vpn_node_changes WHERE created_at > now() - interval '1 day'`:                1,
+		`SELECT count(*) FROM vpn_node_changes`:                                                            1,
 		`SELECT count(*) FROM core_host_samples WHERE sampled_at > now() - interval '1 day'`:               1,
 		`SELECT count(*) FROM core_host_samples`:                                                           1,
 	} {
@@ -209,7 +218,7 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	}
 	// Nothing is left to delete, and every table is reported.
 	again := f.run(minimum)
-	if len(again) != 6 {
+	if len(again) != 7 {
 		t.Fatalf("second run: %v", again)
 	}
 	for table, n := range again {
@@ -278,5 +287,125 @@ func TestRetentionNeverPrunesProtectedTables(t *testing.T) {
 	}
 	if n := f.count(`SELECT count(*) FROM transactions WHERE created_at < now() - interval '999 days'`); n != 2 {
 		t.Errorf("ancient ledger rows: %d", n)
+	}
+}
+
+// TestNodeChangesRetentionGuard: the node change log is pruned by age
+// except what a node needs (ADR-0048 decisions 8 and 27). A node in
+// contact within the window keeps every change it has not durably stored;
+// a node away longer, or one that stored them, loses its old sealed
+// changes (it gets a full snapshot when it returns); a pending change of a
+// sync node is never pruned (it has no revision, so its loss could not be
+// noticed); a node without a sync row loses old rows of any kind.
+func TestNodeChangesRetentionGuard(t *testing.T) {
+	f := newFixture(t)
+	node := func(name, heartbeat string) uuid.UUID {
+		var id uuid.UUID
+		f.scan(&id, `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps)
+			VALUES ($1, 'SG', 'Singapore', 'sg', 'h.example.net', 51820, 100, 1000) RETURNING id`, name)
+		f.exec(`INSERT INTO vpn_node_status (node_id, last_heartbeat_at) VALUES ($1, now() - $2::interval)`, id, heartbeat)
+		return id
+	}
+	// rows inserts one change per revision (0 = pending), aged days.
+	rows := func(nodeID uuid.UUID, days int, revisions ...int) {
+		for _, rev := range revisions {
+			var r *int
+			if rev > 0 {
+				r = ptr(rev)
+			}
+			f.exec(`INSERT INTO vpn_node_changes (node_id, revision, peer_id, generation, kind, created_at, sealed_at)
+				VALUES ($1, $2, $3, 1, 'remove', now() - make_interval(days => $4),
+				        CASE WHEN $2::bigint IS NOT NULL THEN now() - make_interval(days => $4) END)`, nodeID, r, f.peer, days)
+		}
+	}
+	active := node("active-1", "1 day")   // in contact within the window
+	away := node("away-1", "8 days")      // last contact before the window
+	never := node("never-1", "0 seconds") // heartbeat erased below (a re-enrolment)
+	f.exec(`UPDATE vpn_node_status SET last_heartbeat_at = NULL WHERE node_id = $1`, never)
+	plain := node("plain-1", "1 hour") // no sync row: the mailbox path
+	f.exec(`INSERT INTO vpn_node_sync (node_id, desired_revision, durable_revision) VALUES ($1, 4, 2), ($2, 2, 0), ($3, 1, 0)`,
+		active, away, never)
+
+	rows(active, 8, 1, 2, 3, 4, 0) // 1, 2 stored; 3, 4 not yet; one pending
+	rows(active, 1, 0)             // inside the window
+	rows(away, 8, 1, 2, 0)
+	rows(never, 8, 1, 0)
+	rows(plain, 8, 0, 0)
+	rows(plain, 1, 0)
+
+	out := f.run(config.RetentionConfig{NodeChangesDays: 7})
+	if len(out) != 1 || out["vpn_node_changes"] != 2+2+1+2 {
+		t.Fatalf("deleted %v, want 7 node changes", out)
+	}
+	left := func(nodeID uuid.UUID) []string {
+		t.Helper()
+		var got []string
+		f.scan(&got, `SELECT COALESCE(array_agg(COALESCE(revision::text, 'pending') ORDER BY id), '{}') FROM vpn_node_changes WHERE node_id = $1`, nodeID)
+		return got
+	}
+	for _, c := range []struct {
+		name string
+		node uuid.UUID
+		want []string
+	}{
+		{"active node: unstored and pending kept, stored pruned", active, []string{"3", "4", "pending", "pending"}},
+		{"node away: sealed pruned, pending kept", away, []string{"pending"}},
+		{"node never seen: sealed pruned, pending kept", never, []string{"pending"}},
+		{"node without sync row: old rows pruned", plain, []string{"pending"}},
+	} {
+		if got := left(c.node); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: left %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Once the node has stored them, they go too; nothing else changes.
+	f.exec(`UPDATE vpn_node_sync SET durable_revision = 4 WHERE node_id = $1`, active)
+	if out := f.run(config.RetentionConfig{NodeChangesDays: 7}); out["vpn_node_changes"] != 2 {
+		t.Fatalf("after the receipt: %v", out)
+	}
+	if got := left(active); strings.Join(got, ",") != "pending,pending" {
+		t.Errorf("active node after the receipt: %v", got)
+	}
+}
+
+// TestNodeChangesRetentionCap: a sealed change older than four windows is
+// pruned whatever its node, so a node that heartbeats but never stores
+// cannot grow the log without bound (it gets a cursor_pruned snapshot);
+// sealed changes younger than that stay, and pending changes of a sync
+// node stay at any age (ADR-0048).
+func TestNodeChangesRetentionCap(t *testing.T) {
+	f := newFixture(t)
+	var node uuid.UUID
+	f.scan(&node, `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps)
+		VALUES ('stuck-1', 'SG', 'Singapore', 'sg', 'h.example.net', 51820, 100, 1000) RETURNING id`)
+	// In contact a minute ago, never stored anything.
+	f.exec(`INSERT INTO vpn_node_status (node_id, last_heartbeat_at) VALUES ($1, now() - interval '1 minute')`, node)
+	f.exec(`INSERT INTO vpn_node_sync (node_id, desired_revision, durable_revision) VALUES ($1, 4, 0)`, node)
+	// Window 7 days, cap 28 days. Revisions 1-4 sealed, aged 8 days, 27
+	// days 23 hours, 28 days 1 hour and 100 days; two pending rows aged 29
+	// and 100 days.
+	for _, c := range []struct {
+		rev *int
+		age string
+	}{
+		{ptr(4), "8 days"}, {ptr(3), "27 days 23 hours"}, {ptr(2), "28 days 1 hour"}, {ptr(1), "100 days"},
+		{nil, "29 days"}, {nil, "100 days"},
+	} {
+		f.exec(`INSERT INTO vpn_node_changes (node_id, revision, peer_id, generation, kind, created_at, sealed_at)
+			VALUES ($1, $2, $3, 1, 'remove', now() - $4::interval, CASE WHEN $2::bigint IS NOT NULL THEN now() - $4::interval END)`,
+			node, c.rev, f.peer, c.age)
+	}
+	out := f.run(config.RetentionConfig{NodeChangesDays: 7})
+	if len(out) != 1 || out["vpn_node_changes"] != 2 {
+		t.Fatalf("deleted %v, want 2 node changes", out)
+	}
+	var left []string
+	f.scan(&left, `SELECT COALESCE(array_agg(COALESCE(revision::text, 'pending') ORDER BY created_at DESC), '{}')
+		FROM vpn_node_changes WHERE node_id = $1`, node)
+	if got := strings.Join(left, ","); got != "4,3,pending,pending" {
+		t.Errorf("left %s, want 4,3,pending,pending (sealed within four windows, every pending row)", got)
+	}
+	// Nothing more goes on the next run.
+	if out := f.run(config.RetentionConfig{NodeChangesDays: 7}); out["vpn_node_changes"] != 0 {
+		t.Fatalf("second run: %v", out)
 	}
 }

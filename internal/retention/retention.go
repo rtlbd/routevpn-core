@@ -75,6 +75,32 @@ func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg p
 			{table: "vpn_peer_events", days: cfg.PeerEventsDays,
 				query: `DELETE FROM vpn_peer_events WHERE id IN (SELECT id FROM vpn_peer_events
 					WHERE created_at < $1 ORDER BY created_at LIMIT $2)`},
+			// The node change log (ADR-0048 decisions 8 and 27): the
+			// active-node window is the retention window ($1). A sealed
+			// change is kept while its node has a sync row, was in
+			// contact within the window (a heartbeat: last_heartbeat_at
+			// survives a closed stream, stream_seen_at does not) and
+			// has not durably stored it (revision > durable_revision);
+			// a node away longer gets a full snapshot when it returns.
+			// A pending change (revision NULL) of a sync node is never
+			// pruned: it has no revision yet, so its loss could not be
+			// detected as a gap and the node would never receive it.
+			// Rows of nodes without a sync row are pruned by age.
+			// Hard cap: a sealed change older than four windows is
+			// pruned whatever its node, so a node that heartbeats but
+			// never stores bounds the log; it gets a cursor_pruned
+			// snapshot instead. The cap is now - 4 windows =
+			// $1 - 3 * (now() - $1), so the rule still binds only the
+			// cutoff and the batch. Pending rows have no cap.
+			{table: "vpn_node_changes", days: cfg.NodeChangesDays,
+				query: `DELETE FROM vpn_node_changes WHERE id IN (SELECT c.id FROM vpn_node_changes c
+					WHERE c.created_at < $1
+					  AND ((c.revision IS NOT NULL AND c.created_at < $1::timestamptz - 3 * (now() - $1::timestamptz))
+					       OR NOT EXISTS (SELECT 1 FROM vpn_node_sync s LEFT JOIN vpn_node_status ns ON ns.node_id = s.node_id
+					                      WHERE s.node_id = c.node_id
+					                        AND (c.revision IS NULL
+					                             OR (c.revision > s.durable_revision AND ns.last_heartbeat_at >= $1))))
+					ORDER BY c.created_at LIMIT $2)`},
 			// The worker's samples of the Core server (ADR-0044); the
 			// primary key is the sample's minute.
 			{table: "core_host_samples", days: cfg.SystemSamplesDays,

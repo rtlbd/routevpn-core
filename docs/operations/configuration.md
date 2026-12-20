@@ -276,7 +276,7 @@ re-hashed with the current ones at the user's next successful login.
 
 The hourly `data_retention` task deletes rows older than these windows, in
 batches ([ADR-0023](../architecture/architecture-decisions/0023-data-retention.md)).
-`0` keeps a table forever. The audit log, money ledgers, invoices, payments
+`0` keeps a table forever, except where the range says otherwise. The audit log, money ledgers, invoices, payments
 and usage totals are never pruned.
 
 | Variable | Default | Range | Deletes |
@@ -286,6 +286,7 @@ and usage totals are never pruned.
 | `RETENTION_PAYMENT_EVENTS_DAYS` | `30` | 0 or 7–3650 | processed webhook events |
 | `RETENTION_VPN_SESSIONS_DAYS` | `180` | 0 or 7–3650 | ended VPN sessions. When on, it must cover `VPN_PEER_IDLE_TTL` (days × 24 h ≥ the TTL), or the worker refuses to start: the idle sweep reads handshakes from these sessions, and deleting them earlier would revoke peers in use as idle. |
 | `RETENTION_PEER_EVENTS_DAYS` | `180` | 0 or 7–3650 | peer state history |
+| `RETENTION_NODE_CHANGES_DAYS` | `7` | 1–3650 (never forever) | the node change log (`vpn_node_changes`, ADR-0048). It is also the active-node window: a sealed change a node has not durably stored is kept while the node sent a heartbeat within it, and a pending change of a sync node is never pruned. A node away longer gets a full snapshot when it returns. Hard cap: a sealed change older than four windows (28 days by default) is deleted whatever the node; that node gets a full snapshot (`cursor_pruned`). `0` is refused: the window must be finite. |
 | `SYSTEM_SAMPLES_DAYS` | `30` | 1–365 (never forever) | the worker's per-minute samples of the Core server for the System page (`core_host_samples`, ADR-0044). The page's longest chart covers 30 days; with fewer days it starts later. |
 
 ### System page (worker, ADR-0044)

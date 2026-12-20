@@ -32,8 +32,10 @@ the application role may not delete from it
    | `payment_events` | processed events | 30 | 7 |
    | `vpn_sessions` | ended sessions | 180 | 7 |
    | `vpn_peer_events` | all | 180 | 7 |
+   | `vpn_node_changes` | the node change log (ADR-0048), except sealed changes a node in contact within the window has not stored and pending changes of sync nodes; a sealed change older than four windows goes whatever the node | 7 | 1 (maximum 3650; 0 is refused) |
 
-   `0` keeps a table forever.
+   `0` keeps a table forever, except `vpn_node_changes`, whose window is
+   also ADR-0048's active-node window and must be finite.
 2. **The roll-up is kept forever.** `usage_daily` and `usage_terms`, the
    per-day and per-term totals, are never pruned. Pruning the ledger
    removes only per-sample detail.
