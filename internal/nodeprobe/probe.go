@@ -210,23 +210,20 @@ func (p *Prober) Run(ctx context.Context, t Target) (res Result) {
 	}
 
 	// add_peer: the Agent adds the probe's client to the inbound, or finds
-	// it there unchanged (no change to the inbound, no session reset).
+	// it there unchanged (no change to the inbound, no session reset). A
+	// node that syncs by revision gets the peer from the change log; the
+	// probe waits for the engine's result instead of sending a command.
 	res.Stage = StageAddPeer
-	engine := ""
-	if t.Engine.ID != nodes.DefaultEngineID {
-		engine = t.Engine.ID
-	}
-	r, err := p.Commands.Execute(ctx, t.NodeID, provisioning.CommandEnsurePeer, &agentv1.ConnectResponse{
-		Command: &agentv1.ConnectResponse_EnsurePeer{EnsurePeer: &agentv1.EnsurePeer{Peer: &agentv1.Peer{
-			PeerId: t.Peer.ID.String(), PublicKey: key.PublicKey().Bytes(), AllowedIps: allowed,
-			Generation: provisioning.ProbePeerGeneration, EngineId: engine,
-		}}},
-	})
+	synced, err := p.nodeSyncs(ctx, t.NodeID)
 	if err != nil {
-		return fail(fmt.Errorf("the Agent did not add the probe peer: %w", err))
+		return fail(err)
 	}
-	if r.GetStatus() != agentv1.CommandStatus_COMMAND_STATUS_OK {
-		return fail(fmt.Errorf("the Agent refused the probe peer (%s): %s", strings.ToLower(strings.TrimPrefix(r.GetStatus().String(), "COMMAND_STATUS_")), r.GetMessage()))
+	if synced {
+		if err := p.waitInstalled(ctx, t.Peer.ID); err != nil {
+			return fail(err)
+		}
+	} else if err := p.ensurePeer(ctx, t, key.PublicKey().Bytes(), allowed); err != nil {
+		return fail(err)
 	}
 	res.PeerApplied = true
 
@@ -257,6 +254,28 @@ func (p *Prober) Run(ctx context.Context, t Target) (res Result) {
 	res.HTTPStatus = status
 	res.Stage, res.OK = StageDone, true
 	return res
+}
+
+// ensurePeer asks the Agent to add the probe peer (EnsurePeer by the
+// mailbox).
+func (p *Prober) ensurePeer(ctx context.Context, t Target, publicKey []byte, allowed []string) error {
+	engine := ""
+	if t.Engine.ID != nodes.DefaultEngineID {
+		engine = t.Engine.ID
+	}
+	r, err := p.Commands.Execute(ctx, t.NodeID, provisioning.CommandEnsurePeer, &agentv1.ConnectResponse{
+		Command: &agentv1.ConnectResponse_EnsurePeer{EnsurePeer: &agentv1.EnsurePeer{Peer: &agentv1.Peer{
+			PeerId: t.Peer.ID.String(), PublicKey: publicKey, AllowedIps: allowed,
+			Generation: provisioning.ProbePeerGeneration, EngineId: engine,
+		}}},
+	})
+	if err != nil {
+		return fmt.Errorf("the Agent did not add the probe peer: %w", err)
+	}
+	if r.GetStatus() != agentv1.CommandStatus_COMMAND_STATUS_OK {
+		return fmt.Errorf("the Agent refused the probe peer (%s): %s", strings.ToLower(strings.TrimPrefix(r.GetStatus().String(), "COMMAND_STATUS_")), r.GetMessage())
+	}
+	return nil
 }
 
 // uapiConfig renders the client's device configuration (the UAPI form of

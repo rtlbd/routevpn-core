@@ -969,6 +969,7 @@ health sweep.
 | `panel_version`, `xray_version` | text | yes | | the 3x-ui and Xray versions the Agent's panel reports, ≤ 200 characters (00040) |
 | `engine_backend` | text | yes | | the engine backend the Agent drives (`host_info.engine_backend`): `xui` (3x-ui) or `awg` (direct AmneziaWG engines, ADR-0048); other values from newer Agents are stored as reported; ≤ 200 characters; NULL when not reported (00047) |
 | `awg_version` | text | yes | | with `engine_backend` `awg`, the pinned amneziawg-go release (`host_info.awg_version`), ≤ 200 characters; NULL when not reported (00047) |
+| `sync_snapshot_started_at` | timestamptz | yes | | when the node gateway last started a revision sync snapshot of the node (written with `vpn_node_sync.last_full_at`); kept when the node leaves revision sync, so the per-node snapshot build limit survives a leave and a new join; NULL before the first (00049) |
 
 Constraints:
 
@@ -2872,12 +2873,18 @@ File: `migrations/00048_node_sync.sql`. Decision:
 (decisions 8, 25 and 27); module:
 [vpn-provisioning](../modules/vpn-provisioning.md#node-change-log-adr-0048-phase-2).
 
-Storage for node revision sync (Phase 2): nodes that report
-`peersync.v1` (a later release) will receive their desired peers as
-node-scoped revisions instead of mailbox commands. A node syncs by
-revision exactly when it has a `vpn_node_sync` row. **No node has one
-yet** (Phase 2B creates them), so nothing is written to either table and
-the mailbox path is unchanged.
+Storage for node revision sync (Phase 2): nodes whose Agent reports
+`peersync.v1` with the `awg` engine backend receive their desired peers
+as node-scoped revisions instead of mailbox commands. A node syncs by
+revision exactly when it has a `vpn_node_sync` row. The node gateway
+creates the row when such an Agent sends its first `sync_status`
+(`JoinSync`), deletes it, with the node's change rows, when a sync node's
+Agent stops sending one (`LeaveSync`), and decommissioning deletes it
+(`DropNodeSync`); other nodes have none and keep the mailbox path
+([vpn-provisioning](../modules/vpn-provisioning.md#revision-sync-adr-0048-phase-2b)).
+A new row starts at `desired_revision` 1, the empty initial state, which
+has no change row (an Agent's cursor 0 means "no sync state", so no
+snapshot targets revision 0).
 
 ### `vpn_node_sync`
 
@@ -2895,7 +2902,7 @@ times a second, contends with neither.
 | `snapshot_id` | uuid | yes | | snapshot in progress or last completed |
 | `snapshot_target_revision` | bigint | yes | | revision `snapshot_id` was built at; set exactly with `snapshot_id` |
 | `last_full_reason` | text | yes | | why the last full snapshot was sent: `cursor_unknown`, `cursor_pruned`, `cursor_regressed`, `node_mismatch`, `digest_mismatch`, `agent_request`, `admin` |
-| `last_full_at` | timestamptz | yes | | set exactly with `last_full_reason` |
+| `last_full_at` | timestamptz | yes | | set exactly with `last_full_reason`, when the gateway starts a snapshot transfer (Phase 2B); the per-node snapshot build limit (one per minute; against the later of this and `vpn_node_status.sync_snapshot_started_at`, 00049) and the `agent_request` and `digest_mismatch` request limits are checked against it |
 | `last_ack_at` | timestamptz | yes | | |
 | `store_id` | uuid | yes | | the Agent's store identity, recorded by the gateway (Phase 2B); NULL until reported |
 | `full_requested_at` | timestamptz | yes | | a full snapshot was requested and not yet served; set exactly with `full_requested_reason` |
@@ -2943,7 +2950,7 @@ and never blocks a peer's deletion.
 | `vpn_node_changes_node_revision_uq` | UNIQUE `(node_id, revision) WHERE revision IS NOT NULL` | no revision twice per node; deltas by revision range |
 | `vpn_node_changes_pending_idx` | `(node_id, id) WHERE revision IS NULL` | the sealer's pending rows in id order |
 | `vpn_node_changes_created_idx` | `(created_at)` | retention |
-| `vpn_node_changes_peer_generation_idx` | `(peer_id, generation)` | the Phase 2B mailbox fallback's per-(peer, generation) lookup |
+| `vpn_node_changes_peer_generation_idx` | `(peer_id, generation)` | the job fallback's per-(peer, generation) lookup (a provisioning job on a sync node writes the missing row) |
 
 | Trigger | Function | Rule |
 |---|---|---|
@@ -2953,9 +2960,11 @@ and never blocks a peer's deletion.
 transaction that changes a peer's desired state inserts pending rows
 (revision NULL) only, for nodes that have a `vpn_node_sync` row, reading
 that row without a lock: `CreatePeer` (upsert, generation 1, priority 0),
-`RequestRevoke` (remove at the new generation, priority by reason) and
+`RequestRevoke` (remove at the new generation, priority by reason),
 `RetireNodePeers` (one remove per peer that was provisioning or active,
-priority 1). So transactions that touch several nodes take no node locks
+priority 1), `ReplaceProbePeer` (upsert of the new probe peer at 1,
+remove of the old one at 2) and the job fallback (the job's own
+change, if no row has its peer and generation). So transactions that touch several nodes take no node locks
 in any order, and a rolled-back savepoint takes its rows with it. The
 sealer (`SealChanges`), in its own short transaction, locks the node's
 `vpn_node_sync` row, numbers up to 10 000 pending rows
@@ -3001,7 +3010,7 @@ snapshot instead. Pending rows have no cap.
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
 | `last_apply_error` | text | yes | | the Agent-reported failure of the latest apply (`PeerApplyStatus`, Phase 2B), for display; ≤ 500 characters. `last_error` keeps its meaning (command errors). |
-| `apply_failed_at` | timestamptz | yes | | set exactly with `last_apply_error` |
+| `apply_failed_at` | timestamptz | yes | | set exactly with `last_apply_error`; the same reason again within a minute leaves the row unwritten (resent results), so it is refreshed at most once a minute |
 
 | Constraint | Rule |
 |---|---|
@@ -3016,3 +3025,30 @@ against the schema unchanged. **Down** drops the peer constraints and
 columns, the seal-once trigger and function, the
 `(peer_id, generation)` index and both tables; sync nodes then start
 again from a full snapshot.
+
+## 00049_node_snapshot_started
+
+File: `migrations/00049_node_snapshot_started.sql`. Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md); behaviour:
+[vpn-provisioning.md](../modules/vpn-provisioning.md) (snapshot build limit).
+
+The node gateway builds at most one revision sync snapshot per node per
+minute, measured from `vpn_node_sync.last_full_at`. Leaving revision sync
+deletes that row, so a node that alternated streams with and without
+`sync_status` got a new row, and an unlimited first snapshot, on every
+join. The start is now also kept on the node's status row, which lives as
+long as the node.
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `sync_snapshot_started_at` | timestamptz | yes | | the last snapshot start of the node (database clock), written in the same statement as `vpn_node_sync.last_full_at`; `SnapshotWait` uses the later of the two |
+
+No constraint: any time is valid, and NULL means no snapshot was ever
+started. A nullable column without a default rewrites no row. No new
+grant: `routevpn_app` already updates the table. The previous release
+neither reads nor writes it (it measures the limit from `last_full_at`
+only) and runs against the schema unchanged. **Down** drops the column;
+the limit then falls back to `last_full_at` (a leave and a join again get
+one free snapshot, as before).

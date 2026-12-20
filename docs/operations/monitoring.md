@@ -272,6 +272,11 @@ Alertmanager.
 | `RouteVPNAgentCommandTimeouts` | Commands get no result within 20 s: the gateway cannot deliver (stream dropped, send queue full: `msg="agent stream send queue full"`), or the Agent or 3x-ui is stalled | Gateway logs for the node, `routevpn_nodegw_streams`, the Agent's logs. Jobs retry on their own. |
 | `RouteVPNNoAgentStreams` | No gateway holds any Agent stream while nodes are enabled: gateway restart loop, firewall, or every Agent down | `nodegw` target and logs (`agent stream opened`); one Agent's logs. Nothing can be provisioned or revoked meanwhile; revocations wait and complete when the Agents reconnect. |
 | `RouteVPNEngineOutOfSync` | A Core-managed VPN engine (ADR-0035) has been `key_mismatch`, `pending` or `failed` for 15 minutes: its Agent refuses `EnsureEngine` or `ExportEngineKey`, the node is offline, or (`key_mismatch`) a reinstalled node runs another key and no settings exist to push. It gets no new peers meanwhile. | Engine states and `last_error`: `SELECT n.name, m.engine_id, m.sync_attempts, m.last_error FROM vpn_managed_engines m JOIN vpn_nodes n ON n.id = m.node_id WHERE m.last_error IS NOT NULL`; `routevpn_vpn_engine_syncs_total{outcome="failed"}` by `action`; worker logs `msg="engine sync failed"`; the Agent's logs. `key_mismatch`: save the settings (the key is pushed with them). The scan retries with backoff up to 15 minutes. ([engine-settings.md](../modules/engine-settings.md)) |
+| `RouteVPNNodeSyncSealStalled` (critical) | For 5 minutes a sync node (ADR-0048 revision sync) has had a change older than 5 minutes that is not sealed into a revision: the worker's `node_sync_seal` task fails or no worker runs, and the gateways fail to seal too. Sync nodes get no new peers and no revocations | Worker logs `msg="periodic task failed"` with `task=node_sync_seal`, `RouteVPNPeriodicTaskFailing`, database errors. `SELECT node_id, count(*), min(created_at) FROM vpn_node_changes WHERE revision IS NULL GROUP BY node_id`. |
+| `RouteVPNNodeSyncRevokePending` (critical) | For 2 minutes a peer of a sync node has been `revoking` for more than 5 minutes (from its revocation request) without the node's confirmed removal. The gauge reads `vpn_peers` only, so it fires whatever the cause and is not cleared by retention pruning the change row: the node is offline or cannot reach the gateway; delivery is stuck (`routevpn_vpn_node_sync_lag_seconds`, `routevpn_nodegw_sync_acks_total{outcome=~"invalid.*\|timeout"}`); the node stored the removal but its engine keeps failing to remove the key (`routevpn_vpn_node_sync_revoke_unconfirmed_seconds` above zero, `vpn_peers.last_apply_error`); or results were lost (`routevpn_nodegw_sync_apply_failures_total`, `routevpn_nodegw_sync_events_dropped_total{event="peer_apply"}`). The key may still work on that node. A node that is gone for good keeps it firing until it is decommissioned | `SELECT p.id, p.node_id, p.last_apply_error, p.apply_failed_at, p.revoke_requested_at FROM vpn_peers p JOIN vpn_node_sync s ON s.node_id = p.node_id WHERE p.status = 'revoking' ORDER BY p.revoke_requested_at`; the Agent's logs (engine remove and read-back). An operator reconciliation (`admin` snapshot) resends the removal; disabling `NODE_SYNC_ENABLED` moves every node back to the mailbox. |
+| `RouteVPNNodeSyncRemoveFailed` (warning) | In the last 15 minutes a sync node reported a failed `REMOVE` for a peer the Core already counts as `revoked` or `failed` (`routevpn_nodegw_sync_results_dropped_total{reason="remove_failed"}`, started at 0 by the gateway; a series that first appears above 0 fires too): revoked by a mailbox reconciliation after a leave, by decommissioning, or confirmed earlier. The key may still be in the node's engine; no pending gauge shows it, because the peer is final | Gateway logs for the node, the Agent's engine logs (remove and read-back). An operator reconciliation (`admin` snapshot) sends the removal again; the Agent's local reconcile retries it. |
+| `RouteVPNMailboxRevokePending` (critical) | For 5 minutes a peer of a node without a sync row (the mailbox path, including a node that just left revision sync) has been `revoking` for more than 15 minutes. A connected node removes it within seconds; 15 minutes is past the revocation job's normal retries (offline: every 30 s; failed commands: from 2 s, doubling, which passes 15 minutes only after about eight failures) and one periodic reconciliation. The node is offline or keeps failing the removal; the key may still work there | `SELECT p.id, p.node_id, p.last_error, p.revoke_requested_at FROM vpn_peers p WHERE p.status = 'revoking' AND NOT EXISTS (SELECT 1 FROM vpn_node_sync s WHERE s.node_id = p.node_id) ORDER BY p.revoke_requested_at`; the `vpn.revoke_peer` jobs and `routevpn_vpn_agent_commands_total{kind="revoke_peer"}`; the node's status. Decommission a node that is gone for good. |
+| `RouteVPNNodeSyncLagging` (warning) | For 10 minutes a sync node with an open Agent stream has not durably stored a sealed revision older than 10 minutes: its Agent fails to store (`routevpn_nodegw_sync_acks_total{outcome="unavailable"}`), refuses `PeerSync` as invalid (`outcome=~"invalid_argument|invalid"`, a Core/Agent version mismatch), answers nothing (`timeout`), or a snapshot never finishes. Its revocations wait too. Offline nodes are not counted | Gateway logs for the node (`msg="the Agent refused a PeerSync as invalid; backing off"`, `"no answer to a PeerSync; sending again"`, `"snapshot transfer started"`), `SELECT * FROM vpn_node_sync WHERE durable_revision < desired_revision`, the Agent's logs and version. A request for a fresh snapshot: the admin reconcile endpoint. |
 | `RouteVPNPaymentsHeldForReview` | A provider reported an amount or currency that differs from the invoice, a second payment for a settled invoice, or a refused fulfilment (another current plan, inactive account) | `GET /api/v1/admin/payments?status=review`; read `review_reason`. Approve with the received amount (`…/approve`), or return the money (`…/refund` with the full received amount). |
 | `RouteVPNWebhookInvalidSignatures` | Forged requests, or the provider's signing secret was rotated without updating the Core | Compare the provider dashboard's secret with the `_FILE` secret. If unchanged, treat it as probing: the edge rate limit applies, and nothing is stored. |
 | `RouteVPNWebhookErrors` | Database trouble, or an adapter returning invalid events | API logs for `payments` with the request ID; `payment_events` keeps verified events only. The provider retries delivery. |
@@ -300,8 +305,12 @@ backup catalogue (`backup_runs`, migration 00022)
 
 `configs/prometheus/alerts_test.yml` holds `promtool` unit tests: they feed
 synthetic series and state which alerts must fire. They cover the three
-recovery alerts, `RouteVPNTargetsMissing`, `RouteVPNAuditChainBroken` and the
-two alerts about the delivery itself; `alerts_days_test.yml` covers
+recovery alerts, `RouteVPNTargetsMissing`, `RouteVPNAuditChainBroken`, the
+three revision sync alerts (`RouteVPNNodeSyncSealStalled`,
+`RouteVPNNodeSyncLagging`, `RouteVPNNodeSyncRevokePending`, including
+two worker replicas and short spikes that must not fire),
+`RouteVPNNodeSyncRemoveFailed` (only its own drop reason),
+`RouteVPNMailboxRevokePending` (a 10-minute retry does not fire) and the two alerts about the delivery itself; `alerts_days_test.yml` covers
 `RouteVPNBackupVerifyStale`, evaluated hourly over 40 days. `make prom-check` runs
 `promtool check config` on `prometheus.yml`, `promtool check rules` on
 `alerts.yml` and `promtool test rules` on the tests (in the Prometheus
@@ -321,6 +330,51 @@ mean the provider adapter returned unusable data. Nothing was recorded, and
 the event is still unprocessed (`payment_events.processed_at IS NULL`).
 Fix the adapter, then re-run the job.
 
+## Revision sync
+
+Nodes whose Agent reports `peersync.v1` with the `awg` backend get their
+peers as revisions on the Connect stream (ADR-0048 Phase 2B,
+[vpn-provisioning.md](../modules/vpn-provisioning.md#revision-sync-adr-0048-phase-2b)).
+All label values are fixed sets.
+
+| Metric | Process | Labels | Meaning |
+|---|---|---|---|
+| `routevpn_vpn_node_sync_nodes` (gauge) | worker | none | Nodes with a `vpn_node_sync` row, as of the last `node_sync_seal` run (every 30 s) |
+| `routevpn_vpn_node_sync_oldest_pending_seconds` (gauge) | worker | none | Age of the oldest change of any sync node not yet sealed into a revision; normally under 40 s; alert `RouteVPNNodeSyncSealStalled` |
+| `routevpn_vpn_node_sync_lag_seconds` (gauge) | worker | none | Largest age, over sync nodes with an open stream, of the oldest sealed change the node has not durably stored; alert `RouteVPNNodeSyncLagging` |
+| `routevpn_vpn_node_sync_revoke_unconfirmed_seconds` (gauge) | worker | none | Over sync nodes with an open stream, the age of the oldest `revoking` peer whose remove the node has durably stored (change row at or below `durable_revision`) without an engine result, from the later of the revocation request and the sealing; normally seconds. Diagnostic (stored but not confirmed); the alert uses the next gauge |
+| `routevpn_vpn_node_sync_revoke_pending_seconds` (gauge) | worker | none | The age of the oldest `revoking` peer of any sync node, connected or not, from its revocation request, read from `vpn_peers` only (the cursor and the change log do not matter); normally seconds; alert `RouteVPNNodeSyncRevokePending` |
+| `routevpn_vpn_mailbox_revoke_pending_seconds` (gauge) | worker | none | The same age over the peers of nodes without a sync row (the mailbox path, and a node in the window after it left revision sync), connected or not, from `vpn_peers` only; updated by the worker's `node_sync_seal` task every 30 s whether or not revision sync is on; normally seconds; alert `RouteVPNMailboxRevokePending` |
+| `routevpn_vpn_node_sync_jobs_total` | worker | `kind` (`vpn.provision_peer`, `vpn.revoke_peer`), `outcome` (`present`, `written`) | Provisioning jobs of sync nodes that used the change log instead of the mailbox; `written`: the job wrote a change that committed while the node joined (also logged at info) |
+| `routevpn_nodegw_sync_messages_total` | gateway | `mode` (`delta`, `snapshot_begin`, `snapshot_chunk`, `snapshot_end`, `remove_only`) | `PeerSync` messages sent |
+| `routevpn_nodegw_sync_acks_total` | gateway | `outcome` (`ok`, `failed_precondition`, `unavailable`, `invalid_argument`, `invalid`, `timeout`, `late`) | Answers to `PeerSync`; `invalid_argument` and `invalid` back off a minute and mean a contract mismatch (`invalid` includes answers that claim no disagreement or no progress: `FAILED_PRECONDITION` for a delta at the reported cursor or for `REMOVE_ONLY`, `OK` for a delta with a cursor below its `to_revision`, `OK` for `SNAPSHOT_CHUNK` *i* that does not count chunk *i* stored, `OK` for `SNAPSHOT_END` at another cursor than its target); resumes after `failed_precondition` back off 1 s doubling to 30 s, reset only by a recorded delta ack or a committed snapshot; `failed_precondition` to snapshot messages doubles the transfer's retry backoff. Every fixed label value of the gateway's sync counters starts at 0 |
+| `routevpn_nodegw_sync_membership_total` | gateway | `event` (`joined`, `resumed`, `left`, `refused`) | Nodes joining revision sync (new row), resuming on a new stream, leaving it (no `sync_status`: back to the mailbox) or refused (no `peersync.v1` with `awg` within 30 s) |
+| `routevpn_nodegw_sync_resume_total` | gateway | `decision` (`delta` or a snapshot reason: `cursor_unknown`, `cursor_pruned`, `cursor_regressed`, `node_mismatch`, `digest_mismatch`, `agent_request`, `admin`) | Resume decisions from the Agent's cursor. `cursor_regressed` and `node_mismatch` after a restore are expected; otherwise they mean a node's store was replaced or a misbehaving Agent |
+| `routevpn_nodegw_sync_snapshots_total` | gateway | `reason` (the snapshot reasons) | Snapshot transfers started (a retry counts again) |
+| `routevpn_nodegw_sync_requests_total` | gateway | `outcome` (`accepted`, `rate_limited`, `ignored`) | Agent `SyncRequest`s; `ignored`: before the node joined |
+| `routevpn_nodegw_sync_results_total` | gateway | `outcome` (`activated`, `revoked`, `applied`, `failed`, `probe_installed`) | Engine apply results that changed something |
+| `routevpn_nodegw_sync_results_dropped_total` | gateway | `reason` (`invalid`, `foreign_node`, `foreign_peer`, `stale`, `future_generation`, `not_owner`, `not_sync_node`, `repeated`, `remove_failed`, `too_many`) | Results that changed nothing; `stale` and `repeated` are normal (results are resent on every stream, unconfirmed ones every 60 s for about 10 minutes; `repeated`: a failure with the reason the peer row already records, within a minute, which writes nothing); `remove_failed`: a failed `REMOVE` for a peer that is already `revoked` or `failed`, alert `RouteVPNNodeSyncRemoveFailed`; `not_sync_node`: the node has no sync row (revision sync off, or it left); `foreign_*` and `future_generation` point to an Agent bug |
+| `routevpn_nodegw_sync_snapshot_builds_total` | gateway | `result` (`built`, `reused`, `rate_limited`) | Snapshot reads of a node's state, transfers that resent the last read at an unchanged desired revision, and reads held back by the one-per-node-and-minute limit (database). Many `rate_limited`: an Agent keeps forcing snapshots (a changing `store_id`, a regressing cursor) |
+| `routevpn_nodegw_sync_violations_total` | gateway | `message` (`sync_status`) | Agent messages that break the contract and are ignored with a one-minute backoff (a cursor report for another node) |
+| `routevpn_nodegw_sync_events_dropped_total` | gateway | `event` (`peer_apply`, `sync_status`, `sync_request`) | Revision sync events over the per-node limit of this gateway (token buckets kept across the node's streams: `peer_apply` in results, 80,000 then 2000/s; `sync_status` 10 then 1 per 5 s; `sync_request` 5 then 1 per 10 s). Any value: a misbehaving Agent; a dropped `peer_apply` is recovered only when the Agent sends its results again |
+| `routevpn_nodegw_sync_apply_failures_total` | gateway | none | Engine results that could not be recorded; each ends the Agent's stream (`UNAVAILABLE`) so it sends them again |
+| `routevpn_nodegw_sync_state_failures_total` | gateway | none | Agent streams ended `UNAVAILABLE` because the node's revision sync membership could not be read at stream open, or a leave failed (the database); the next stream tries again. A lasting rate: the database |
+| `routevpn_nodegw_sync_digest_checks_total` | gateway | `outcome` (`match`, `mismatch`) | Desired-set digest checks; a mismatch requests a snapshot (at most one per 15 minutes per node) |
+| `routevpn_nodegw_sync_legacy_commands_dropped_total` | gateway | none | Mailbox `EnsurePeer`, `RevokePeer` and `Reconcile` commands expired instead of sent to a sync node (their jobs take the change log) |
+| `routevpn_vpn_peer_ready_seconds{path="sync"}`, `routevpn_vpn_peer_revoke_seconds{path="sync"}` (histograms) | gateway | `path` = `sync` | Seconds from a peer's creation to its activation, and from its revocation request to the confirmed removal, by engine results (database time; the buckets below) |
+
+```promql
+# resume decisions in the last hour (delta, or the snapshot reason)
+sum by (decision) (increase(routevpn_nodegw_sync_resume_total[1h]))
+# p95 time to an active peer on sync nodes
+histogram_quantile(0.95, sum by (le) (rate(routevpn_vpn_peer_ready_seconds_bucket{path="sync"}[1h])))
+```
+
+Node-reported text (failure reasons, Agent messages) is never logged at
+info level: failure reasons are stored on the peer (`last_apply_error`,
+at most 64 bytes) and Agent messages appear only in debug logs, cleaned
+and cut to 120 bytes.
+
 ## Connect latency baseline
 
 Two histograms measure how long a new peer takes to carry traffic. They
@@ -330,7 +384,7 @@ yet.
 
 | Metric | Labels | Measures | Observed |
 |---|---|---|---|
-| `routevpn_vpn_peer_ready_seconds` (worker) | `path` = `provision` or `reconcile` | From the peer's `created_at` to its `activated_at`, both database time: queueing, the EnsurePeer round trip to the Agent and its retries | Once per peer, when the provisioning job (`provision`) or a node reconciliation (`reconcile`) makes it active, after that transaction commits |
+| `routevpn_vpn_peer_ready_seconds` (worker; the node gateway exports `path="sync"`, [Revision sync](#revision-sync)) | `path` = `provision` or `reconcile` | From the peer's `created_at` to its `activated_at`, both database time: queueing, the EnsurePeer round trip to the Agent and its retries | Once per peer, when the provisioning job (`provision`) or a node reconciliation (`reconcile`) makes it active, after that transaction commits |
 | `routevpn_vpn_first_handshake_seconds` (node gateway; the worker exports it too, always empty) | none | From the peer's `activated_at` to the `started_at` of its first session, which is the first handshake the node reported | Once per peer, when its first `vpn_sessions` row is opened, and only if the peer was active by then |
 
 Both use the buckets 0.25, 0.5, 1, 2, 3, 5, 10, 15, 20, 30, 60 and 120

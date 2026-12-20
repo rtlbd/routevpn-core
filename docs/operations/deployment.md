@@ -603,10 +603,40 @@ Valkey, Nginx, Prometheus and Grafana now have a bounded container log
 too, not only those whose image changed. Valkey's data is lost, as on any
 restart. A rollback to an earlier release recreates them once more.
 
+### Revision sync rollout
+
+Revision sync (ADR-0048 Phase 2B, [vpn-provisioning.md](../modules/vpn-provisioning.md#revision-sync-adr-0048-phase-2b))
+is off until `NODE_SYNC_ENABLED=true`
+([configuration.md](configuration.md#node-gateway-cmdnodegw)). Turn it on in this
+order:
+
+1. **Upgrade every `nodegw` replica and every worker** to a release that
+   supports it, with `NODE_SYNC_ENABLED` still `false`. The worker must
+   know the change log's job fallback, and every gateway must be able to
+   serve a sync node, before any node syncs: an older gateway would send
+   a sync node mailbox commands its jobs no longer queue.
+2. **Set `NODE_SYNC_ENABLED=true`** in `.env` and recreate the gateways
+   (`up -d nodegw`; with the HA overlay all replicas take the same value).
+   Nothing changes yet: Agents without `peersync.v1` stay on the mailbox.
+3. **Roll out Agents with `peersync.v1`** (the `awg` backend only), a few
+   nodes first. Each joins on its next stream with one full snapshot.
+   Watch `routevpn_nodegw_sync_membership_total`,
+   `routevpn_nodegw_sync_resume_total` and the revision sync alerts
+   ([monitoring.md](monitoring.md#revision-sync)).
+
+**Disabling is safe at any time:** set `NODE_SYNC_ENABLED=false` and
+recreate the gateways. Every Agent reconnects, and each node that synced
+leaves revision sync on its new stream and is reconciled in full by the
+mailbox (one `Reconcile` per node). The Agents can stay on their release.
+A Core rollback to a release without revision sync needs this first,
+while the release that knows the switch is still running.
+
 ## Rollback
 
 - Application: redeploy the previous image digests (Core and edge). This is safe because
-  migrations are backward compatible.
+  migrations are backward compatible. If revision sync was enabled, first
+  disable it ([Revision sync rollout](#revision-sync-rollout)) and let the
+  nodes reconnect.
 - Schema: prefer a roll-forward fix. If a down migration is unavoidable:
   backup, then `migrate down --confirm` (refused in production without
   `--confirm`).

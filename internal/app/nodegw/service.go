@@ -24,6 +24,8 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
+	"github.com/rtlbd/routevpn-core/internal/provisioning"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
 )
 
 // NodeService is the part of *nodes.Service the gateway uses.
@@ -69,6 +71,116 @@ type metrics struct {
 	expiry         *prometheus.GaugeVec
 	streams        prometheus.Gauge
 	streamMessages *prometheus.CounterVec
+	sync           *syncMetrics
+}
+
+// syncMetrics are the revision sync metrics (ADR-0048). Every label has a
+// fixed, small set of values.
+type syncMetrics struct {
+	// sent: PeerSync messages by mode.
+	sent *prometheus.CounterVec
+	// acks: answers to PeerSync by outcome.
+	acks *prometheus.CounterVec
+	// membership: joins, resumptions, leaves and refusals.
+	membership *prometheus.CounterVec
+	// resume: the resume decision on a stream open or a cursor report.
+	resume *prometheus.CounterVec
+	// snapshots: snapshot transfers started, by reason.
+	snapshots *prometheus.CounterVec
+	// requests: Agent snapshot requests, accepted or rate-limited.
+	requests *prometheus.CounterVec
+	// results: engine apply results that changed something, by outcome.
+	results *prometheus.CounterVec
+	// dropped: engine apply results that changed nothing, by reason.
+	dropped *prometheus.CounterVec
+	// digests: desired-set digest checks, by outcome.
+	digests *prometheus.CounterVec
+	// legacyDropped: mailbox peer commands not sent to a sync node.
+	legacyDropped prometheus.Counter
+	// builds: snapshot reads (built), resends of the last read (reused)
+	// and reads held back by the per-node limit (rate_limited).
+	builds *prometheus.CounterVec
+	// violations: Agent messages that break the contract, by message.
+	violations *prometheus.CounterVec
+	// eventsDropped: revision sync events over the per-stream limit.
+	eventsDropped *prometheus.CounterVec
+	// applyFailures: engine apply results that could not be recorded (the
+	// stream is ended so the Agent sends them again).
+	applyFailures prometheus.Counter
+	// stateFailures: streams ended because the node's sync membership
+	// could not be read or ended.
+	stateFailures prometheus.Counter
+	// ready and revoke: seconds to activation and to confirmed removal
+	// on the sync path (database clock).
+	ready  *prometheus.HistogramVec
+	revoke *prometheus.HistogramVec
+}
+
+func newSyncMetrics() *syncMetrics {
+	counter := func(name, help string, labels ...string) *prometheus.CounterVec {
+		return prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "nodegw", Name: name, Help: help}, labels)
+	}
+	m := &syncMetrics{
+		sent: counter("sync_messages_total", "PeerSync messages sent to Agents, by mode (delta, snapshot_begin, snapshot_chunk, snapshot_end, remove_only).", "mode"),
+		acks: counter("sync_acks_total", "Answers to PeerSync messages, by outcome (ok, failed_precondition, unavailable, invalid_argument, "+
+			"invalid, timeout, late).", "outcome"),
+		membership: counter("sync_membership_total", "Revision sync membership events: joined (new sync row), resumed, left "+
+			"(back to the mailbox), refused (no peersync.v1 with the awg backend).", "event"),
+		resume: counter("sync_resume_total", "Resume decisions from the Agent's reported cursor: delta, or the snapshot reason "+
+			"(cursor_unknown, cursor_pruned, cursor_regressed, node_mismatch, digest_mismatch, agent_request, admin).", "decision"),
+		snapshots: counter("sync_snapshots_total", "Snapshot transfers started (a retry counts again), by reason.", "reason"),
+		requests:  counter("sync_requests_total", "Agent snapshot requests (SyncRequest), by outcome (accepted, rate_limited, ignored).", "outcome"),
+		results: counter("sync_results_total", "Engine apply results that changed something, by outcome (activated, revoked, applied, "+
+			"failed, probe_installed).", "outcome"),
+		dropped: counter("sync_results_dropped_total", "Engine apply results that changed nothing, by reason (invalid, foreign_node, "+
+			"foreign_peer, stale, future_generation, not_owner, not_sync_node, repeated, remove_failed, too_many).", "reason"),
+		builds: counter("sync_snapshot_builds_total", "Snapshot reads of a node's desired state (built), transfers that sent the "+
+			"last read again at an unchanged desired revision (reused), and reads held back by the per-node limit (rate_limited).", "result"),
+		violations: counter("sync_violations_total", "Agent messages that break the peersync.v1 contract and are ignored, by message "+
+			"(sync_status: a cursor report for another node).", "message"),
+		eventsDropped: counter("sync_events_dropped_total", "Revision sync events dropped over the per-stream limit, by event "+
+			"(peer_apply, sync_status, sync_request).", "event"),
+		digests: counter("sync_digest_checks_total", "Desired-set digest checks, by outcome (match, mismatch).", "outcome"),
+		legacyDropped: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "nodegw", Name: "sync_legacy_commands_dropped_total",
+			Help: "Mailbox peer commands (EnsurePeer, RevokePeer, Reconcile) expired instead of sent, because the node syncs by revision."}),
+		applyFailures: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "nodegw", Name: "sync_apply_failures_total",
+			Help: "Engine apply results (PeerApplyStatus) that could not be recorded; each ends the Agent's stream so it sends them again."}),
+		stateFailures: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "nodegw", Name: "sync_state_failures_total",
+			Help: "Agent streams ended UNAVAILABLE because the node's revision sync membership could not be read or ended (the next stream tries again)."}),
+		ready: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_ready_seconds",
+			Help: "Seconds from a VPN peer's creation to its activation (database clock), observed once per peer when it becomes active, " +
+				"by the path that activated it (the node gateway: sync).",
+			Buckets: sessions.ConnectLatencyBuckets()}, []string{"path"}),
+		revoke: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_revoke_seconds",
+			Help: "Seconds from a VPN peer's revocation request (revoke_requested_at) to the node's confirmed removal (database clock), " +
+				"by path (sync: an engine apply result).",
+			Buckets: sessions.ConnectLatencyBuckets()}, []string{"path"}),
+	}
+	// Every fixed label value starts at 0, so an alert on increase() sees
+	// the first event after a restart (a series that appears at 1 has no
+	// increase).
+	for vec, values := range map[*prometheus.CounterVec][]string{
+		m.sent:          {"delta", "snapshot_begin", "snapshot_chunk", "snapshot_end", "remove_only"},
+		m.acks:          {"ok", "failed_precondition", "unavailable", "invalid_argument", "invalid", "timeout", "late"},
+		m.membership:    {"joined", "resumed", "left", "refused"},
+		m.requests:      {"accepted", "rate_limited", "ignored"},
+		m.results:       {"activated", "revoked", "applied", "failed", "probe_installed"},
+		m.dropped:       append(provisioning.ApplyDropReasons(), "foreign_node", "too_many"),
+		m.builds:        {"built", "reused", "rate_limited"},
+		m.violations:    {"sync_status"},
+		m.eventsDropped: {eventPeerApply.String(), eventSyncStatus.String(), eventSyncRequest.String()},
+		m.digests:       {"match", "mismatch"},
+	} {
+		for _, v := range values {
+			vec.WithLabelValues(v)
+		}
+	}
+	return m
+}
+
+func (m *syncMetrics) collectors() []prometheus.Collector {
+	return []prometheus.Collector{m.sent, m.acks, m.membership, m.resume, m.snapshots, m.requests, m.results, m.dropped, m.digests,
+		m.legacyDropped, m.builds, m.violations, m.eventsDropped, m.applyFailures, m.stateFailures, m.ready, m.revoke}
 }
 
 func newMetrics(reg prometheus.Registerer) (*metrics, error) {
@@ -95,7 +207,8 @@ func newMetrics(reg prometheus.Registerer) (*metrics, error) {
 		Namespace: "routevpn", Subsystem: "nodegw", Name: "stream_messages_total",
 		Help: "Messages received on Agent streams, by type.",
 	}, []string{"type"})
-	for _, c := range []prometheus.Collector{m.requests, m.duration, m.expiry, m.streams, m.streamMessages} {
+	m.sync = newSyncMetrics()
+	for _, c := range append([]prometheus.Collector{m.requests, m.duration, m.expiry, m.streams, m.streamMessages}, m.sync.collectors()...) {
 		if err := reg.Register(c); err != nil {
 			return nil, err
 		}

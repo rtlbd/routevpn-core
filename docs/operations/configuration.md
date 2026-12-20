@@ -359,6 +359,7 @@ production: [pki.md](pki.md)).
 | `NODEGW_SHUTDOWN_TIMEOUT` | `20s` | 1s–10m | Wait for in-flight calls on shutdown, then close the remaining connections. Keep Compose `stop_grace_period` (30 s) above this plus `NODEGW_DRAIN_DELAY`. |
 | `NODEGW_DRAIN_DELAY` | `0s` | 0–5m | After SIGTERM, report `draining` on `/readyz` for this long before stopping the gRPC server. The production override sets `5s`. |
 | `NODEGW_PROXY_PROTOCOL_FROM` | *(empty = off)* | comma-separated IPs/CIDRs (a bare IP is one host) | Phase 8. Layer-4 load balancers that send a PROXY protocol header (v1 or v2) with the Agent's address. A connection **from these sources must start with the header** (within 5 s), and its source address becomes the peer address (enrolment rate limit, logs). A header **from any other source is refused**, so it cannot be spoofed; direct connections without a header keep working. The HA overlay sets it to `HA_AGENTS_SUBNET`. Test: `TestProxyListener` (`internal/app/nodegw`). |
+| `NODE_SYNC_ENABLED` | `false` | `true` or `false` | ADR-0048 Phase 2B rollout switch, read by the node gateway only. `true`: a node whose Agent sends `sync_status` and reports `peersync.v1` with the `awg` backend joins revision sync (its peers are delivered as revisions on the Connect stream instead of mailbox commands). `false`: no node joins, and a node that synced is moved back to the mailbox path as soon as its next stream opens (its sync row and change log are deleted and it is reconciled in full), so setting it back to `false` and restarting the gateways is the rollback; it is safe at any time. Set the same value on every gateway replica: with mixed values a node flips between the two paths each time it reconnects to another replica (safe, but each flip costs a snapshot or a full reconciliation). Enable it only after every `nodegw` replica and worker runs a release that supports it ([deployment.md](deployment.md#revision-sync-rollout)). Compose passes it from `.env`. Test: `TestSyncDisabled` (`internal/app/nodegw`). |
 
 `NODEGW_CLIENT_CA_FILE` and `NODEGW_ISSUING_CA_CERT_FILE` are plain paths
 (there is no inline variant). The issuing CA key is a secret like the others:
@@ -457,8 +458,8 @@ copies into `AGENT_RELEASE_DIR`), `GHCR_USER` and `GHCR_TOKEN` 🔑 (or
 `GHCR_TOKEN_FILE`; the ghcr.io login `make up` uses,
 [deployment.md](deployment.md#registry-login)). See `.env.example`.
 
-`NODEGW_NODE_CERT_TTL` and `NODEGW_MIN_AGENT_VERSION` in `.env` are passed
-through to the gateway. Its PKI files are Compose secrets under
+`NODEGW_NODE_CERT_TTL`, `NODEGW_MIN_AGENT_VERSION` and `NODE_SYNC_ENABLED`
+in `.env` are passed through to the gateway. Its PKI files are Compose secrets under
 `${SECRETS_DIR:-./secrets}/pki`:
 
 | Compose secret | Host file | Variable in the container |

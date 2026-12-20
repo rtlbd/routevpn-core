@@ -355,11 +355,19 @@ func TestLoadNodeGateway(t *testing.T) {
 	g := c.NodeGateway
 	if g.Addr != ":9443" || c.Ops.Addr != ":9091" || g.CertificateTTL != 30*24*time.Hour || g.MinAgentVersion != "0.1.0" ||
 		string(g.ClientCA) != "root" || string(g.IssuingCACert) != "issuing" || g.IssuingCAKey.Reveal() != "issuing-key" ||
-		len(c.Valkey.Addrs) != 1 {
+		len(c.Valkey.Addrs) != 1 || g.SyncEnabled {
 		t.Fatalf("defaults: %+v", c)
 	}
 	if strings.Contains(fmt.Sprintf("%+v", g), "issuing-key") {
 		t.Fatal("issuing CA key printed")
+	}
+	// The revision sync rollout switch (NODE_SYNC_ENABLED): off by default.
+	on := map[string]string{"NODE_SYNC_ENABLED": "true"}
+	for k, v := range env {
+		on[k] = v
+	}
+	if c, err := Load(FromMap(on, files), ComponentNodeGateway); err != nil || !c.NodeGateway.SyncEnabled {
+		t.Fatalf("NODE_SYNC_ENABLED=true: %v", err)
 	}
 
 	// Everything missing is reported together.
@@ -377,8 +385,9 @@ func TestLoadNodeGateway(t *testing.T) {
 	bad["NODEGW_NODE_CERT_TTL"] = "1h"
 	bad["NODEGW_GRPC_ADDR"] = ":9091"
 	bad["NODEGW_CLIENT_CA_FILE"] = "/pki/missing.crt"
+	bad["NODE_SYNC_ENABLED"] = "maybe"
 	_, err = Load(FromMap(bad, files), ComponentNodeGateway)
-	for _, want := range []string{"NODEGW_MIN_AGENT_VERSION", "NODEGW_NODE_CERT_TTL", "must differ", "/pki/missing.crt"} {
+	for _, want := range []string{"NODEGW_MIN_AGENT_VERSION", "NODEGW_NODE_CERT_TTL", "must differ", "/pki/missing.crt", "NODE_SYNC_ENABLED"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s not reported: %v", want, err)
 		}

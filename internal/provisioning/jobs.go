@@ -35,6 +35,14 @@ type Provisioner struct {
 	transitions *prometheus.CounterVec
 	commands    *prometheus.CounterVec
 	ready       *prometheus.HistogramVec
+	// Revision sync (ADR-0048), as of the last node_sync_seal run.
+	syncNodes   prometheus.Gauge
+	syncPending prometheus.Gauge
+	syncLag     prometheus.Gauge
+	syncRevoke  prometheus.Gauge
+	syncRevokeP prometheus.Gauge
+	mailRevokeP prometheus.Gauge
+	syncSkipped *prometheus.CounterVec
 }
 
 // Values of the path label of routevpn_vpn_peer_ready_seconds: the job
@@ -56,14 +64,36 @@ func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg pro
 		transitions: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_transitions_total",
 			Help: "VPN peer status changes made by provisioning jobs, by new status."}, []string{"status"}),
 		commands: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "agent_commands_total",
-			Help: "Agent commands by kind and outcome (ok, rejected, failed, offline, timeout, error)."}, []string{"kind", "outcome"}),
+			Help: "Agent commands by kind and outcome (ok, rejected, failed, offline, timeout, expired, error)."}, []string{"kind", "outcome"}),
 		ready: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_ready_seconds",
 			Help: "Seconds from a VPN peer's creation to its activation (database clock), observed once per peer when it becomes active, " +
 				"by the job that activated it (path: provision, reconcile).",
 			Buckets: sessions.ConnectLatencyBuckets()}, []string{"path"}),
+		syncNodes: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "node_sync_nodes",
+			Help: "Nodes that sync by revision (ADR-0048), as of the last node_sync_seal run."}),
+		syncPending: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "node_sync_oldest_pending_seconds",
+			Help: "Age of the oldest unsealed change of any sync node (database clock), as of the last node_sync_seal run; 0 when none."}),
+		syncLag: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "node_sync_lag_seconds",
+			Help: "Largest age, over the sync nodes with an open Agent stream, of the oldest sealed change the node has not " +
+				"durably stored, as of the last node_sync_seal run; 0 when none."}),
+		syncRevoke: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "node_sync_revoke_unconfirmed_seconds",
+			Help: "Age of the oldest revoking peer of a sync node with an open Agent stream whose remove the node has durably stored " +
+				"but whose engine result has not arrived (from the later of the revocation request and the sealing), as of the last " +
+				"node_sync_seal run; 0 when none."}),
+		syncRevokeP: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "node_sync_revoke_pending_seconds",
+			Help: "Age of the oldest revoking peer of any sync node, connected or not, from its revocation request (read from vpn_peers " +
+				"only: neither the node's cursor nor the change log matters), as of the last node_sync_seal run; 0 when none. While it " +
+				"is above zero the revoked key may still be configured on the node."}),
+		mailRevokeP: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "mailbox_revoke_pending_seconds",
+			Help: "Age of the oldest revoking peer of any node without a sync row (the mailbox path), connected or not, from its " +
+				"revocation request (read from vpn_peers only), as of the last node_sync_seal run; 0 when none. While it is above " +
+				"zero the revoked key may still be configured on the node."}),
+		syncSkipped: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "node_sync_jobs_total",
+			Help: "Provisioning jobs for peers of sync nodes, which use the change log instead of the mailbox, by kind and outcome " +
+				"(present: the change row existed; written: the job wrote the missing row)."}, []string{"kind", "outcome"}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{p.transitions, p.commands, p.ready} {
+		for _, c := range []prometheus.Collector{p.transitions, p.commands, p.ready, p.syncNodes, p.syncPending, p.syncLag, p.syncRevoke, p.syncRevokeP, p.mailRevokeP, p.syncSkipped} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -132,6 +162,12 @@ func (p *Provisioner) execute(ctx context.Context, nodeID uuid.UUID, kind string
 	case errors.Is(err, ErrCommandTimeout):
 		p.commands.WithLabelValues(kind, "timeout").Inc()
 		return nil, err
+	case errors.Is(err, ErrCommandExpired):
+		// The gateway expired it unsent: the node joined revision sync
+		// meanwhile. The retry takes the job fallback (or the mailbox
+		// again), at once.
+		p.commands.WithLabelValues(kind, "expired").Inc()
+		return nil, queue.RetryAfter(err, 0)
 	case err != nil:
 		p.commands.WithLabelValues(kind, "error").Inc()
 		return nil, err
@@ -178,9 +214,17 @@ func (p *Provisioner) handleProvision(ctx context.Context, job *queue.Job) error
 	if peer.Status != PeerProvisioning || peer.Generation != pl.Generation {
 		return nil // superseded (revoked, moved, or a newer generation)
 	}
+	// A node that syncs by revision gets the peer from the change log
+	// (decision 28); the peer becomes active from the engine's result.
+	if synced, err := p.syncFallback(ctx, peer, KindProvisionPeer, ChangeUpsert, PriorityNormal); err != nil || synced {
+		return err
+	}
 	res, err := p.execute(ctx, peer.NodeID, CommandEnsurePeer, &agentv1.ConnectResponse{
 		Command: &agentv1.ConnectResponse_EnsurePeer{EnsurePeer: &agentv1.EnsurePeer{Peer: protoPeer(peer)}},
 	})
+	if errors.Is(err, ErrCommandExpired) {
+		return err // not a failure of the peer: retried at once
+	}
 	if err != nil {
 		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, err)
 		return p.failIfExhausted(ctx, job, peer, err)
@@ -276,10 +320,22 @@ func (p *Provisioner) handleRevoke(ctx context.Context, job *queue.Job) error {
 	if peer.Status != PeerRevoking || peer.Generation != pl.Generation {
 		return nil
 	}
+	// A node that syncs by revision gets the removal from the change log
+	// (decision 28); the peer becomes revoked from the engine's result.
+	reason := ""
+	if peer.RevokeReason != nil {
+		reason = *peer.RevokeReason
+	}
+	if synced, err := p.syncFallback(ctx, peer, KindRevokePeer, ChangeRemove, RevokePriority(reason)); err != nil || synced {
+		return err
+	}
 	res, err := p.execute(ctx, peer.NodeID, CommandRevokePeer, &agentv1.ConnectResponse{
 		Command: &agentv1.ConnectResponse_RevokePeer{RevokePeer: &agentv1.RevokePeer{
 			PeerId: peer.ID.String(), Generation: uint64(peer.Generation)}}, //nolint:gosec // generation >= 1
 	})
+	if errors.Is(err, ErrCommandExpired) {
+		return err // not a failure of the peer: retried at once
+	}
 	if err != nil {
 		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, err)
 		return err
@@ -299,17 +355,30 @@ func (p *Provisioner) handleRevoke(ctx context.Context, job *queue.Job) error {
 }
 
 func (p *Provisioner) markRevoked(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, gen int64, detail string) error {
-	tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'revoked', revoked_at = now(), applied_generation = $2, last_error = NULL
-		WHERE id = $1 AND status = 'revoking' AND generation = $2`, peerID, gen)
-	if err != nil || tag.RowsAffected() == 0 {
-		return err
-	}
-	if err := sessions.CloseForPeer(ctx, tx, peerID); err != nil {
+	ok, _, err := confirmRevoked(ctx, tx, peerID, gen, uuid.Nil, detail)
+	if err != nil || !ok {
 		return err
 	}
 	p.transitions.WithLabelValues(string(PeerRevoked)).Inc()
-	from := PeerRevoking
-	return recordEvent(ctx, tx, peerID, "revoked", &from, PeerRevoked, gen, detail)
+	return nil
+}
+
+// syncFallback runs the job fallback (sync.go) for the job's peer and
+// generation and counts it; synced reports that the node syncs by revision
+// and the job is done.
+func (p *Provisioner) syncFallback(ctx context.Context, peer *Peer, kind, change string, priority int16) (bool, error) {
+	synced, wrote, err := syncFallback(ctx, p.pool, peer.NodeID, peer.ID, peer.Generation, change, priority)
+	if err != nil || !synced {
+		return false, err
+	}
+	outcome := "present"
+	if wrote {
+		outcome = "written"
+		p.log.InfoContext(ctx, "change row written by the job fallback", slog.String("peer_id", peer.ID.String()),
+			slog.String("node_id", peer.NodeID.String()), slog.Int64("generation", peer.Generation), slog.String("kind", change))
+	}
+	p.syncSkipped.WithLabelValues(kind, outcome).Inc()
+	return true, nil
 }
 
 // handleRevokePeers fans a user-, device- or key-level revocation out to
@@ -358,6 +427,24 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 	var r ReconcileNode
 	if err := job.DecodePayload(&r); err != nil {
 		return err
+	}
+	// A node that syncs by revision is not reconciled by the mailbox: its
+	// anti-entropy is the desired-set digest (ADR-0048 item 3). An
+	// operator's reconciliation and a re-enrolment ask for a full snapshot;
+	// the other reasons (periodic, agent_connected, engine_restarted,
+	// peer_drift, node_recovered, snapshot_superseded) need nothing.
+	if synced, err := NodeSyncs(ctx, p.pool, r.NodeID); err != nil || synced {
+		if err != nil {
+			return err
+		}
+		if r.Reason == ReconcileNodeAdmin || r.Reason == ReconcileNodeReEnrolled {
+			if _, err := RequestFullSync(ctx, p.pool, r.NodeID, SyncReasonAdmin); err != nil {
+				return err
+			}
+			p.log.InfoContext(ctx, "full snapshot requested for a sync node", slog.String("node_id", r.NodeID.String()),
+				slog.String("reason", r.Reason))
+		}
+		return nil
 	}
 	// An Agent without engines.v1 (one that was downgraded, for example)
 	// has one engine and ignores engine_id: it would put every peer on that
@@ -542,9 +629,12 @@ const ReconcileInterval = 15 * time.Minute
 
 // ScheduleReconciles queues a periodic reconciliation for every node with
 // an open stream and the peer capability (once per interval per node).
+// Nodes that sync by revision are left out: the desired-set digest
+// replaces the periodic reconciliation for them.
 func ScheduleReconciles(ctx context.Context, db *pgxpool.Pool, now time.Time) (int, error) {
 	rows, err := db.Query(ctx, `SELECT s.node_id FROM vpn_node_status s
-		WHERE s.stream_seen_at > now() - make_interval(secs => $1) AND 'peers.v1' = ANY(s.capabilities)`, StreamFreshness.Seconds())
+		WHERE s.stream_seen_at > now() - make_interval(secs => $1) AND 'peers.v1' = ANY(s.capabilities)
+		  AND NOT EXISTS (SELECT 1 FROM vpn_node_sync y WHERE y.node_id = s.node_id)`, StreamFreshness.Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -572,6 +662,7 @@ func (p *Provisioner) Tasks() []periodic.Task {
 			_, err := PruneCommands(ctx, p.pool, 24*time.Hour)
 			return err
 		}},
+		{Name: "node_sync_seal", Interval: SealInterval, Run: p.sealSyncNodes},
 		{Name: "vpn_idle_peer_sweep", Interval: 5 * time.Minute, Run: func(ctx context.Context) error {
 			n, err := SweepIdlePeers(ctx, p.pool, p.IdleTTL)
 			if n > 0 {
@@ -580,4 +671,27 @@ func (p *Provisioner) Tasks() []periodic.Task {
 			return err
 		}},
 	}
+}
+
+// SealInterval is how often the worker seals the sync nodes' pending
+// changes (node_sync_seal).
+const SealInterval = 30 * time.Second
+
+// sealSyncNodes seals the pending changes older than SealAfter of every
+// sync node, connected or not, and updates the sync gauges.
+func (p *Provisioner) sealSyncNodes(ctx context.Context) error {
+	n, err := SealDue(ctx, p.pool, SealAfter)
+	if n > 0 {
+		p.log.DebugContext(ctx, "sealed pending node changes", slog.Int("nodes", n))
+	}
+	h, herr := ReadSyncHealth(ctx, p.pool)
+	if herr == nil {
+		p.syncNodes.Set(float64(h.Nodes))
+		p.syncPending.Set(h.OldestPendingSeconds)
+		p.syncLag.Set(h.LagSeconds)
+		p.syncRevoke.Set(h.RevokeUnconfirmedSeconds)
+		p.syncRevokeP.Set(h.RevokePendingSeconds)
+		p.mailRevokeP.Set(h.MailboxRevokePendingSeconds)
+	}
+	return errors.Join(err, herr)
 }

@@ -76,6 +76,10 @@ type Options struct {
 	// ProxyProtocolFrom are the load balancers that send a PROXY protocol
 	// header (v1 or v2) carrying the Agent's address; empty disables it.
 	ProxyProtocolFrom []netip.Prefix
+	// SyncEnabled turns revision sync on (NODE_SYNC_ENABLED, ADR-0048).
+	// Off, no node joins it and a node that has a sync row is moved back
+	// to the mailbox path on its next stream.
+	SyncEnabled bool
 }
 
 // proxyHeaderTimeout bounds how long a trusted load balancer may take to
@@ -136,6 +140,7 @@ func New(o Options) (*Gateway, *metrics, error) {
 		o.ID = NewID()
 	}
 	h := newHub(o.ID, o.Pool, o.Nodes, o.Sessions, o.Usage, o.Log, m)
+	h.syncEnabled = o.SyncEnabled
 	s := &server{nodes: o.Nodes, limiter: o.Limiter, log: o.Log, metrics: m, hub: h}
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(serverTLS(reloader, o.ClientCAs))),
@@ -260,7 +265,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	g, m, err := New(Options{
 		Addr: gw.Addr, CertFile: gw.TLSCertFile, KeyFile: gw.TLSKeyFile, ClientCAs: roots,
 		Nodes: svc, Limiter: ratelimit.New(vk, reg), Log: log, Registerer: reg,
-		Pool: pool, Sessions: sess, Usage: use, ProxyProtocolFrom: gw.ProxyProtocolFrom,
+		Pool: pool, Sessions: sess, Usage: use, ProxyProtocolFrom: gw.ProxyProtocolFrom, SyncEnabled: gw.SyncEnabled,
 	})
 	if err != nil {
 		return err

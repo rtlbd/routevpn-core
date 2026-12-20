@@ -240,3 +240,32 @@ func TestClaimRequiresTheStreamMarker(t *testing.T) {
 		t.Fatalf("owning gateway: %v %v", got, err)
 	}
 }
+
+// TestMailboxExpiredReturnsAtOnce: a command the gateway expires unsent (a
+// node that joined revision sync) ends the wait at once with
+// ErrCommandExpired, not after the 20 s deadline; the job retries at once.
+func TestMailboxExpiredReturnsAtOnce(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	node := mailboxNode(t, pool, true)
+	go func() {
+		for ctx.Err() == nil {
+			claimed, err := ClaimCommands(ctx, pool, "gw-1", []uuid.UUID{node}, 10)
+			if err == nil && len(claimed) > 0 {
+				ids := []uuid.UUID{claimed[0].ID}
+				_, _ = ExpireCommands(ctx, pool, node, ids)
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	start := time.Now()
+	_, err := NewMailbox(pool).Execute(ctx, node, CommandRevokePeer, ensure())
+	if !errors.Is(err, ErrCommandExpired) {
+		t.Fatalf("got %v, want ErrCommandExpired", err)
+	}
+	if el := time.Since(start); el > 5*time.Second {
+		t.Fatalf("waited %v", el)
+	}
+}

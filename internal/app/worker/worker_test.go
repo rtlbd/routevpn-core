@@ -178,7 +178,7 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 		names[tk.Name] = true
 	}
 	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep",
-		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "subscription_reminders",
+		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "node_sync_seal", "subscription_reminders",
 		"payments_expire", "data_retention", "audit_chain_verify", "backup_status", "system_sample"} {
 		if !names[want] {
 			t.Errorf("task %s missing", want)

@@ -192,6 +192,77 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "{{ $value }} managed VPN engines are out of sync with the Core (see the engine status and vpn_managed_engines.last_error)"
+      - alert: RouteVPNNodeSyncSealStalled
+        # Revision sync (ADR-0048): a change is sealed into a revision within
+        # about 40 s (the gateway seals before it sends; the worker's
+        # node_sync_seal task every 30 s). Older unsealed changes mean sealing
+        # fails: sync nodes get no new peers and no revocations. max: every
+        # worker replica reports the same value.
+        expr: max(routevpn_vpn_node_sync_oldest_pending_seconds) > 300
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "Node revision sync: peer changes are not being sealed into revisions (see the worker log, task node_sync_seal)"
+      - alert: RouteVPNNodeSyncLagging
+        # A sync node with an open Agent stream has not stored a sealed
+        # revision for 10 minutes: delivery is stuck (the Agent fails to
+        # store, refuses PeerSync as invalid, or a snapshot never ends), and
+        # its revocations wait too. Offline nodes are not counted.
+        expr: max(routevpn_vpn_node_sync_lag_seconds) > 600
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "A connected node has not stored peer changes for over 10 minutes (see routevpn_nodegw_sync_acks_total and the gateway log)"
+      - alert: RouteVPNNodeSyncRevokePending
+        # A peer of a sync node was revoked more than 5 minutes ago and no
+        # engine result has confirmed its removal: the key may still work on
+        # that node. The gauge reads vpn_peers only, so it covers every
+        # cause: the node is offline or its Agent cannot reach the gateway,
+        # delivery is stuck (no ack, a lying or crash-looping Agent), the
+        # engine keeps failing to remove the key, or the results are lost;
+        # retention pruning the change row does not clear it. It clears on
+        # the confirmed removal, or when the node stops syncing (decommission
+        # it if it is gone for good). routevpn_vpn_node_sync_revoke_
+        # unconfirmed_seconds and routevpn_vpn_node_sync_lag_seconds tell
+        # stored-but-unconfirmed from not delivered.
+        expr: max(routevpn_vpn_node_sync_revoke_pending_seconds) > 300
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: "A sync node has not confirmed a peer revocation for over 5 minutes; the revoked key may still work there (see the node, vpn_peers.last_apply_error and the gateway log)"
+      - alert: RouteVPNNodeSyncRemoveFailed
+        # A sync node reported that it failed to remove the key of a peer
+        # the Core already counts as revoked (revoked by a mailbox
+        # reconciliation after a leave, by decommissioning, or confirmed
+        # earlier): the key may still be in the node's engine, and no
+        # pending-revocation gauge shows it because the peer is final. The
+        # Agent resends unconfirmed results every 60 s for 10 minutes, so
+        # one failure keeps this firing for a while. The gateway starts the
+        # series at 0; the second clause also catches a series that first
+        # appears above 0 (no earlier sample, so no increase).
+        expr: >-
+          sum(increase(routevpn_nodegw_sync_results_dropped_total{reason="remove_failed"}[15m])) > 0
+          or sum(routevpn_nodegw_sync_results_dropped_total{reason="remove_failed"}
+                 unless routevpn_nodegw_sync_results_dropped_total{reason="remove_failed"} offset 15m) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "A sync node failed to remove the key of an already revoked peer (see the gateway log and the Agent's engine)"
+      - alert: RouteVPNMailboxRevokePending
+        # A peer of a node on the mailbox path (no sync row, including the
+        # window after a node left revision sync) was revoked more than
+        # 15 minutes ago and is still revoking: the key may still work on
+        # that node. A connected node removes it within seconds (a 20 s
+        # command deadline); the revocation job retries an offline node
+        # every 30 s and failed commands with a backoff from 2 s, doubling,
+        # which passes 15 minutes only after about eight failed attempts,
+        # and the periodic reconciliation runs every 15 minutes. So 15
+        # minutes (for 5 more) does not page on normal retries, only on a
+        # node that stays offline or keeps failing the removal.
+        expr: max(routevpn_vpn_mailbox_revoke_pending_seconds) > 900
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "A mailbox node has not removed a revoked peer for over 15 minutes; the revoked key may still work there (see the revocation jobs, the node and vpn_peers.last_error)"
 
   - name: routevpn-business
     rules:

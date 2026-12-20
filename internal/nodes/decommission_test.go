@@ -90,6 +90,10 @@ func TestDecommission(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_status SET stream_gateway = 'gw', stream_seen_at = now(), probe_requested_at = now() WHERE node_id = $1`, n.ID); err != nil {
 		t.Fatal(err)
 	}
+	// The node syncs by revision (ADR-0048).
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO vpn_node_sync (node_id, desired_revision) VALUES ($1, 1)`, n.ID); err != nil {
+		t.Fatal(err)
+	}
 	if err := pgxTx(f, func(ctx context.Context, tx pgx.Tx) error {
 		if err := provisioning.EnqueueProvisionPeer(ctx, tx, prov, 1); err != nil {
 			return err
@@ -197,6 +201,14 @@ func TestDecommission(t *testing.T) {
 	}
 	if f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND stream_gateway IS NULL AND stream_seen_at IS NULL`, n.ID) != 1 {
 		t.Error("stream marker kept")
+	}
+	// Its sync row goes in the same transaction; the removals it logged
+	// stay unsealed (never sent) until retention prunes them.
+	if f.count(`SELECT count(*) FROM vpn_node_sync WHERE node_id = $1`, n.ID) != 0 {
+		t.Error("sync row kept")
+	}
+	if got := f.count(`SELECT count(*) FROM vpn_node_changes WHERE node_id = $1 AND kind = 'remove' AND revision IS NULL`, n.ID); got != 2 {
+		t.Errorf("logged removals: %d, want 2", got)
 	}
 
 	// Credentials: certificates revoked, tokens invalid, the gateway refuses
