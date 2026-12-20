@@ -35,6 +35,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/vpn/settings` | [VPN engine settings and the sync state of every engine](#vpn-engine-settings-and-the-sync-state-of-every-engine) |
 | `PUT` | `/api/v1/admin/vpn/settings` | [Save the VPN engine settings](#save-the-vpn-engine-settings) |
 | `POST` | `/api/v1/admin/vpn/settings/preview` | [What saving these VPN engine settings would affect](#what-saving-these-vpn-engine-settings-would-affect) |
+| `GET` | `/api/v1/admin/vpn/fleet` | [The fleet's address pools and installations](#the-fleets-address-pools-and-installations) |
 
 ## List VPN nodes
 
@@ -265,7 +266,15 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
       "decommission_reason": null,
       "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
       "created_at": "2026-12-11T09:30:00Z",
-      "updated_at": "2026-12-11T09:30:00Z"
+      "updated_at": "2026-12-11T09:30:00Z",
+      "fleet": {
+        "eligible": false,
+        "reason": "not_enrolled",
+        "installations": 0,
+        "provisioning": 0,
+        "revoking": 0,
+        "failed": 0
+      }
     }
   ],
   "meta": {
@@ -546,7 +555,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -793,7 +810,15 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -1070,7 +1095,15 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -1386,7 +1419,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -1645,7 +1686,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -1903,7 +1952,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -2161,7 +2218,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -2441,7 +2506,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -2792,7 +2865,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
       "decommission_reason": null,
       "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
       "created_at": "2026-12-11T09:30:00Z",
-      "updated_at": "2026-12-11T09:30:00Z"
+      "updated_at": "2026-12-11T09:30:00Z",
+      "fleet": {
+        "eligible": false,
+        "reason": "not_enrolled",
+        "installations": 0,
+        "provisioning": 0,
+        "revoking": 0,
+        "failed": 0
+      }
     },
     "ipv4_pool": "10.65.0.0/16",
     "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
@@ -3050,7 +3131,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
       "decommission_reason": null,
       "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
       "created_at": "2026-12-11T09:30:00Z",
-      "updated_at": "2026-12-11T09:30:00Z"
+      "updated_at": "2026-12-11T09:30:00Z",
+      "fleet": {
+        "eligible": false,
+        "reason": "not_enrolled",
+        "installations": 0,
+        "provisioning": 0,
+        "revoking": 0,
+        "failed": 0
+      }
     },
     "ipv4_pool": "10.65.0.0/16",
     "token": "rvn_enrol_Vq3Lm8Tz1Rk6Wp0Yx4Nb7Hc2Fd9Js5Ga3Ue8Ko1Ih6Q",
@@ -3308,7 +3397,15 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
     "decommission_reason": null,
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
-    "updated_at": "2026-12-11T09:30:00Z"
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -4588,5 +4685,77 @@ curl -sS -X POST "$API/api/v1/admin/vpn/settings/preview" \
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The fleet's address pools and installations
+
+`GET /api/v1/admin/vpn/fleet`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:read` |
+| Operation ID | `adminGetVPNFleet` |
+
+Permission: `nodes:read`. The fleet mode, the fleet address pools'
+usage (live, in quarantine, capacity), the eligible nodes, the
+installations by status, and the coverage, renewal and key-sharing
+counts (ADR-0048 Phase 3). Read only; computed on request. The
+coverage counts (`missing`, `coverage_gap`) join every eligible
+device with every eligible node and are given at most 5 seconds;
+`null` when they take longer.
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/vpn/fleet" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The fleet's state.
+
+```json
+{
+  "data": {
+    "mode": "off",
+    "pools": [
+      {
+        "family": 4,
+        "cidr": "10.200.0.0/16",
+        "capacity": 65532,
+        "live": 1200,
+        "quarantined": 3
+      }
+    ],
+    "eligible_nodes": 0,
+    "installations": {
+      "provisioning": 0,
+      "active": 0,
+      "revoking": 0
+    },
+    "missing": 0,
+    "coverage_gap": 0,
+    "renewal_late": 0,
+    "key_shared_devices": 0
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

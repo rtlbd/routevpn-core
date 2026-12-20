@@ -147,6 +147,11 @@ Code: `internal/devices/sealed.go`, `internal/devices/rotate.go`,
   key is device-held. Each response is audited as `devices.config_viewed`
   (device, connection and key IDs; never the key). No staff or reseller
   endpoint returns a private key.
+- **Fleet network profile.** `GET /api/v1/devices/{deviceID}/network`
+  (ADR-0048, [vpn-provisioning.md](vpn-provisioning.md#fleet-profile))
+  returns the device's fleet address and the fleet servers it may use,
+  never a private key. Owner only like the configuration; another
+  account's device and a device without a profile are both `404`.
 - **Wiping.** The trigger `device_keys_wipe_revoked_private_key` clears the
   sealed key whenever a key row is revoked (rotation, device revocation,
   account deletion, any binary), and the CHECK

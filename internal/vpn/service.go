@@ -171,6 +171,34 @@ const maxPlacementAttempts = 3
 // handler puts in ctx (geo.WithClient). It is used for this placement only
 // and never logged or stored.
 func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, region string) (*provisioning.Peer, bool, error) {
+	return s.ConnectScope(ctx, p, deviceID, region, ConnectAuto)
+}
+
+// Kinds of connection a connect may ask for (POST /api/v1/vpn/connect
+// "scope", ADR-0048 Phase 3).
+const (
+	// ConnectAuto: the device's fleet installation when the fleet can
+	// serve the request, else a session peer.
+	ConnectAuto = ""
+	// ConnectSession: a session peer; the fleet is not used.
+	ConnectSession = provisioning.ScopeSession
+	// ConnectFleet: a fleet installation only; ErrNoServer when the fleet
+	// cannot serve the request (no usable fleet node, the address pool is
+	// exhausted, or the mode does not include the account).
+	ConnectFleet = provisioning.ScopeFleet
+)
+
+// ErrInvalidScope: a connect asked for an unknown scope.
+var ErrInvalidScope = errors.New("vpn: unknown connection scope")
+
+// ConnectScope is Connect for the given kind of connection (ConnectAuto,
+// ConnectSession or ConnectFleet).
+func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, region, scope string) (*provisioning.Peer, bool, error) {
+	switch scope {
+	case ConnectAuto, ConnectSession, ConnectFleet:
+	default:
+		return nil, false, ErrInvalidScope
+	}
 	region, err := NormalizeRegion(region)
 	if err != nil {
 		return nil, false, err
@@ -182,7 +210,7 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 	// DNS (bounded), which must not happen while rows are locked. Legacy
 	// mode ignores the location, so it does not look.
 	var client geo.Client
-	if region == "" && s.sched.Mode() != scheduler.ModeLegacy {
+	if region == "" && scope != ConnectFleet && s.sched.Mode() != scheduler.ModeLegacy {
 		client = s.clientLocation(ctx)
 	}
 	var out *provisioning.Peer
@@ -234,7 +262,7 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		}
 		// The fleet first (ADR-0048 Phase 3): with the mode on and a
 		// usable fleet node, the device's fleet installation answers.
-		if s.fleet.On() {
+		if scope != ConnectSession && s.fleet.On() {
 			peer, made, ok, err := s.connectFleet(ctx, tx, p.UserID, deviceID, *keyID, sub, region)
 			if err != nil {
 				return err
@@ -243,6 +271,9 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 				out, created = peer, made
 				return nil
 			}
+		}
+		if scope == ConnectFleet {
+			return ErrNoServer
 		}
 		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier, Client: client}
 		newPeer := provisioning.NewPeer{UserID: p.UserID, DeviceID: deviceID, DeviceKeyID: *keyID}

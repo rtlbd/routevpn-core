@@ -409,6 +409,7 @@ worker replica reports the same values, so alerts use `max`.
 | `routevpn_vpn_fleet_address_reclaims_total` | worker | `step` (`marked`, `released`, `cancelled`, `revoked_device`) | Address reclaim steps (`vpn_fleet_address_reclaim`, hourly) |
 | `routevpn_vpn_fleet_mailbox_live_total` | worker | none | Live installations a mailbox reconciliation found on a node without a sync row (left out of its desired set and logged; the reconciler revokes them as `node_drained`). Any value: look at the node's sync membership |
 | `routevpn_vpn_fleet_address_exhausted_total` | API | `family` | Fleet address allocations refused because the pool is full (the connect took the session path, or the profile request failed); alert `RouteVPNFleetAddressesExhausted` |
+| `routevpn_vpn_fleet_profile_requests_total` | API | `outcome` | Network profile requests (`GET /api/v1/devices/{deviceID}/network`) by outcome: `ok`, `not_modified`, `not_found` (no such device of the caller), `unavailable` (the device has no fleet profile now), `rate_limited`, `fleet_full`, `error`. A rise of `not_found` or `rate_limited` from few accounts suggests probing for fleet endpoints (threat T68); no alert yet |
 
 ```promql
 # fleet address use, by family

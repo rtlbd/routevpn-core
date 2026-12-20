@@ -69,6 +69,10 @@ func loadEngine(ctx context.Context, db database.DBTX, nodeID uuid.UUID, engineI
 	return e, nil
 }
 
+// clientAllowedIPs are a client's tunnel routes: everything, IPv6 too, so
+// that IPv6 does not leak outside a tunnel without an IPv6 address.
+func clientAllowedIPs() []string { return []string{"0.0.0.0/0", "::/0"} }
+
 // Build renders the configuration of an active peer.
 func (c ClientSettings) Build(peer *provisioning.Peer, host string, port int, eng *nodes.Engine) (*ClientConfig, error) {
 	if len(eng.ServerPublicKey) != 32 {
@@ -80,7 +84,7 @@ func (c ClientSettings) Build(peer *provisioning.Peer, host string, port int, en
 		Obfuscation:         eng.Params,
 		ServerPublicKey:     base64.StdEncoding.EncodeToString(eng.ServerPublicKey),
 		Endpoint:            net.JoinHostPort(host, strconv.Itoa(port)),
-		AllowedIPs:          []string{"0.0.0.0/0", "::/0"},
+		AllowedIPs:          clientAllowedIPs(),
 		PersistentKeepalive: c.PersistentKeepalive,
 	}
 	for _, d := range c.DNS {

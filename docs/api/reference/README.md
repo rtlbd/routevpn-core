@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (207)
+## All endpoints (209)
 
 ### [Operations](operations.md)
 
@@ -129,6 +129,7 @@ item.
 | `DELETE` | `/api/v1/devices/{deviceID}` | [Revoke a device](devices.md#revoke-a-device) | signed in |
 | `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's key](devices.md#replace-the-devices-key) | signed in |
 | `GET` | `/api/v1/devices/{deviceID}/config` | [Get the device's complete configuration](devices.md#get-the-devices-complete-configuration) | signed in |
+| `GET` | `/api/v1/devices/{deviceID}/network` | [Get the device's fleet network profile](devices.md#get-the-devices-fleet-network-profile) | signed in |
 
 ### [VPN](vpn.md)
 
@@ -279,6 +280,7 @@ item.
 | `GET` | `/api/v1/admin/vpn/settings` | [VPN engine settings and the sync state of every engine](admin-nodes.md#vpn-engine-settings-and-the-sync-state-of-every-engine) | `nodes:read` |
 | `PUT` | `/api/v1/admin/vpn/settings` | [Save the VPN engine settings](admin-nodes.md#save-the-vpn-engine-settings) | `nodes:write` |
 | `POST` | `/api/v1/admin/vpn/settings/preview` | [What saving these VPN engine settings would affect](admin-nodes.md#what-saving-these-vpn-engine-settings-would-affect) | `nodes:read` |
+| `GET` | `/api/v1/admin/vpn/fleet` | [The fleet's address pools and installations](admin-nodes.md#the-fleets-address-pools-and-installations) | `nodes:read` |
 
 ### [Admin: devices, connections and sessions](admin-vpn.md)
 

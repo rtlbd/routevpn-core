@@ -227,7 +227,9 @@ type PeerFilter struct {
 	DeviceID uuid.UUID
 	NodeID   uuid.UUID
 	LiveOnly bool
-	Limit    int
+	// Scope is ScopeSession or ScopeFleet; empty lists both.
+	Scope string
+	Limit int
 }
 
 // MaxPeersListed bounds ListPeers.
@@ -243,7 +245,8 @@ func ListPeers(ctx context.Context, db database.DBTX, f PeerFilter) ([]*Peer, er
 		  AND ($2 = '00000000-0000-0000-0000-000000000000'::uuid OR p.device_id = $2)
 		  AND ($3 = '00000000-0000-0000-0000-000000000000'::uuid OR p.node_id = $3)
 		  AND (NOT $4 OR p.status IN ('provisioning', 'active', 'revoking'))
-		ORDER BY p.created_at DESC, p.id DESC LIMIT $5`, f.UserID, f.DeviceID, f.NodeID, f.LiveOnly, f.Limit)
+		  AND ($6 = '' OR p.scope = $6)
+		ORDER BY p.created_at DESC, p.id DESC LIMIT $5`, f.UserID, f.DeviceID, f.NodeID, f.LiveOnly, f.Limit, f.Scope)
 	if err != nil {
 		return nil, err
 	}

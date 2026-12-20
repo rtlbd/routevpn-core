@@ -1187,6 +1187,13 @@ export interface paths {
          *     `200` with the version fields, and `links` and `about` themselves
          *     are `null`: "not available now", not "not set", so an app keeps
          *     the values it stored from an earlier answer.
+         *
+         *     `features.local_switching` is `true` when every account may switch
+         *     servers locally with `GET /api/v1/devices/{deviceID}/network`
+         *     (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
+         *     for everyone, so it is `false` while the mode is `staff` even for
+         *     staff accounts: an app may still request the profile, which answers
+         *     `404` when the device has none.
          */
         get: operations["appConfig"];
         put?: never;
@@ -1368,9 +1375,76 @@ export interface paths {
          *     (create a new configuration with `POST /api/v1/devices/{deviceID}/keys`
          *     without `public_key`). Another user's device is `404`. Every
          *     response is audited (`devices.config_viewed`) and is never cached
-         *     (`Cache-Control: no-store`).
+         *     (`Cache-Control: no-store`). The connection is the device's active
+         *     session connection or, without one, its most recently used active
+         *     fleet installation (ADR-0048): the file then names that fleet
+         *     server only.
          */
         get: operations["getDeviceConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{deviceID}/network": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the device's fleet network profile
+         * @description The device's network profile for local switching (ADR-0048 Phase 3):
+         *     its fleet address, DNS, MTU and keepalive, and every fleet server
+         *     the device is installed on and may use now, so that the app switches
+         *     servers by reconfiguring its tunnel without asking the Core. **No
+         *     private key** and no server identifiers: the app adds the device's
+         *     own key, as for a connection.
+         *
+         *     Only the device's owner gets a profile, and only while the device
+         *     may use the fleet: the deployment's `VPN_FLEET_MODE` includes the
+         *     account (`all`, or `staff` for an account that holds a permission),
+         *     the account, its subscription and the device are active, the
+         *     plan's data allowance is not used up, and the device has a key.
+         *     Anything else, including another account's device and a full fleet
+         *     address pool, is `404 not_found` with the same body: the answer
+         *     does not tell whether the device exists or why it has no profile.
+         *     Staff cannot read customers' profiles. An app that gets `404` falls
+         *     back to `POST /api/v1/vpn/connect`.
+         *
+         *     The first request allocates the device's fleet address and queues
+         *     its installation on every fleet server; `servers` is empty until the
+         *     servers have applied it (usually seconds). A server is listed when
+         *     it is enabled (not in maintenance), healthy, serves the plan's tier
+         *     and allowed regions, and has applied the device's installation.
+         *     `servers` is sorted by region, country, city and endpoint.
+         *
+         *     **Versioning:** the response carries a strong `ETag` that changes
+         *     with any field of the profile, including `expires_at` (a renewal).
+         *     Send it back in `If-None-Match`: an unchanged profile is `304` with
+         *     no body (weak comparison, so a `W/` tag added by an intermediary
+         *     also matches; `*` matches any profile). The answer is
+         *     `Cache-Control: private, no-store` with `Vary: Authorization`: no
+         *     HTTP cache, shared or private, keeps it. The app stores the profile
+         *     itself and sends `If-None-Match` explicitly. A `304` costs the
+         *     server as much as a `200` (the profile is rebuilt to compare tags);
+         *     it saves the transfer.
+         *
+         *     **Rate limits:** 120 requests per hour per device and 600 per hour
+         *     per account, counted before anything else (a `304` and a `404`
+         *     count too). A request that allocates the device's fleet address
+         *     (the first one, or the first after an unused address was marked
+         *     for reclaim) also counts against 6 per hour per device and 100 per
+         *     hour per account. `429` with `Retry-After` when exceeded, `503
+         *     service_unavailable` when the limiter cannot decide.
+         */
+        get: operations["getDeviceNetwork"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2306,6 +2380,13 @@ export interface paths {
          *     Accepts `Idempotency-Key`. Rate limits: 60 per hour per device, at
          *     most 240 per hour per account.
          *
+         *     Fleet (ADR-0048 Phase 3): when `VPN_FLEET_MODE` includes the account
+         *     and a usable fleet server exists, the connection is the device's
+         *     fleet installation on a server in the requested region (an existing
+         *     one is `200`, a new one `201`); the device's session connection, if
+         *     any, is left in place and is not revoked. `scope` selects the kind
+         *     explicitly. The response has the same shape either way.
+         *
          *     Auto (`region_code` absent, empty or `auto`): depending on the
          *     deployment's placement mode (ADR-0040), the Core may use the
          *     approximate location of the caller's IP address, from Cloudflare,
@@ -2358,7 +2439,11 @@ export interface paths {
         };
         /**
          * The caller's connections
-         * @description Live connections (provisioning, active, revoking) by default; `status=all` includes ended ones. Newest first, at most 100. Without configuration.
+         * @description Live connections (provisioning, active, revoking) by default;
+         *     `status=all` includes ended ones. Newest first, at most 100. Without
+         *     configuration. A device's session connections are listed as they
+         *     are; of its fleet installations (ADR-0048), only the most recently
+         *     used one per device is listed, not one per fleet server.
          */
         get: operations["listVPNConnections"];
         put?: never;
@@ -2592,6 +2677,32 @@ export interface paths {
          *     `confirm_affected_peers` when saving.
          */
         post: operations["adminPreviewVPNSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/vpn/fleet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The fleet's address pools and installations
+         * @description Permission: `nodes:read`. The fleet mode, the fleet address pools'
+         *     usage (live, in quarantine, capacity), the eligible nodes, the
+         *     installations by status, and the coverage, renewal and key-sharing
+         *     counts (ADR-0048 Phase 3). Read only; computed on request. The
+         *     coverage counts (`missing`, `coverage_gap`) join every eligible
+         *     device with every eligible node and are given at most 5 seconds;
+         *     `null` when they take longer.
+         */
+        get: operations["adminGetVPNFleet"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -5645,6 +5756,65 @@ export interface components {
              */
             text: string;
         };
+        /**
+         * @description A device's fleet network profile (ADR-0048). It never contains a
+         *     private key or a server identifier.
+         */
+        NetworkProfile: {
+            /** Format: uuid */
+            device_id: string;
+            /**
+             * @description The device's IPv4 fleet address, the same on every fleet server.
+             * @example 10.200.0.2/32
+             */
+            address: string;
+            /** @description The device's IPv6 fleet address; `null` until IPv6 fleet installations are enabled. */
+            address_v6: string | null;
+            /**
+             * @example [
+             *       "1.1.1.1",
+             *       "1.0.0.1"
+             *     ]
+             */
+            dns: string[];
+            /** @example 1280 */
+            mtu: number;
+            /** @example 25 */
+            persistent_keepalive: number;
+            /**
+             * @example [
+             *       "0.0.0.0/0",
+             *       "::/0"
+             *     ]
+             */
+            allowed_ips: string[];
+            /**
+             * Format: date-time
+             * @description The end of the active subscription: every server removes the
+             *     device's installation on its own at this time unless a renewal
+             *     reaches it first. Refresh the profile before it.
+             */
+            expires_at: string;
+            /** @description The fleet servers the device may use now. */
+            servers: components["schemas"]["NetworkProfileServer"][];
+        };
+        NetworkProfileServer: {
+            /** @example sg */
+            region_code: string;
+            /** @example SG */
+            country_code: string;
+            /** @example Singapore */
+            city: string;
+            /**
+             * @description Host and port.
+             * @example sg-1.vpn.example.net:51820
+             */
+            endpoint: string;
+            /** @description The server's public key (standard base64). */
+            server_public_key: string;
+            /** @description The server's AmneziaWG parameters, as in `ClientConfig.obfuscation`; use exactly these values. */
+            obfuscation: components["schemas"]["EngineParam"][];
+        };
         DeviceEnvelope: {
             data: components["schemas"]["Device"];
             meta?: components["schemas"]["Meta"];
@@ -6218,6 +6388,101 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             updated_at: string;
+            fleet?: components["schemas"]["NodeFleet"];
+        };
+        /**
+         * @description The node's fleet state (ADR-0048 Phase 3). Present in
+         *     `GET /admin/nodes` and `GET /admin/nodes/{nodeID}` while
+         *     `VPN_FLEET_MODE` is not `off`, or while the node still holds live
+         *     fleet installations; absent otherwise and in the answers of the
+         *     node's write operations.
+         */
+        NodeFleet: {
+            /** @description The node may hold fleet installations. */
+            eligible: boolean;
+            /**
+             * @description Why the node is not eligible (the first failed condition); `null`
+             *     when it is. `admin_state`: disabled or draining; `not_synced`: no
+             *     revision sync; `no_capability`: its Agent does not report
+             *     `fleet_address.v1`; `not_awg`: not the `awg` backend;
+             *     `engine_count`, `engine_not_default`, `engine_subnet`,
+             *     `engine_ipv6`: not exactly one engine named `default` on the IPv4
+             *     fleet range without IPv6; `session_peers`: it holds live session
+             *     connections. New values may be added.
+             * @enum {string|null}
+             */
+            reason: "not_enrolled" | "decommissioned" | "admin_state" | "not_synced" | "no_capability" | "not_awg" | "engine_count" | "engine_not_default" | "engine_subnet" | "engine_ipv6" | "session_peers" | null;
+            /** @description Active fleet installations on the node. */
+            installations: number;
+            /** @description Fleet installations the node has not applied yet. */
+            provisioning: number;
+            /** @description Fleet installations the node has not removed yet. */
+            revoking: number;
+            /** @description Live fleet installations (any of the three above) whose latest apply the Agent reported as failed. */
+            failed: number;
+        };
+        /**
+         * @description The fleet's state (ADR-0048 Phase 3), computed on request with the
+         *     database's clock: the same values the fleet gauges show, without
+         *     waiting for the worker's next run.
+         */
+        FleetOverview: {
+            /**
+             * @description `VPN_FLEET_MODE`: which accounts get fleet installations (`staff`: accounts that hold a permission).
+             * @enum {string}
+             */
+            mode: "off" | "staff" | "all";
+            /** @description The fleet address pools, IPv4 first; IPv6 only when its range is configured. */
+            pools: components["schemas"]["FleetPool"][];
+            /** @description Nodes that may hold fleet installations now. */
+            eligible_nodes: number;
+            installations: {
+                provisioning: number;
+                active: number;
+                revoking: number;
+            };
+            /**
+             * @description Pairs of an eligible device and an eligible node that serves it
+             *     without a live installation (0 while the mode is off). `null`
+             *     when the count did not finish within 5 s (a large fleet): the
+             *     gauge `routevpn_vpn_fleet_reconcile_backlog{kind="create"}` has
+             *     it.
+             */
+            missing: number | null;
+            /**
+             * @description Such pairs on healthy nodes without an active installation (0
+             *     while the mode is off); `null` like `missing` (gauge
+             *     `routevpn_vpn_fleet_coverage_gap`).
+             */
+            coverage_gap: number | null;
+            /** @description Live installations that end within an hour (or have ended) while their subscription ends later. */
+            renewal_late: number;
+            /** @description Devices whose key had handshakes on two or more nodes in two 3-minute windows in a row (detection only, nothing is blocked). */
+            key_shared_devices: number;
+        };
+        FleetPool: {
+            /** @enum {integer} */
+            family: 4 | 6;
+            /** @example 10.200.0.0/16 */
+            cidr: string;
+            /**
+             * Format: int64
+             * @description Usable addresses.
+             * @example 65532
+             */
+            capacity: number;
+            /**
+             * Format: int64
+             * @description Addresses held by a device.
+             * @example 1200
+             */
+            live: number;
+            /**
+             * Format: int64
+             * @description Addresses released less than 24 h ago.
+             * @example 3
+             */
+            quarantined: number;
         };
         /**
          * @description The connection probe (ADR-0030): the Core connects to the node's public
@@ -6839,6 +7104,13 @@ export interface components {
             /** Format: uuid */
             node_id: string;
             engine_id: string;
+            /**
+             * @description `session`: a device's connection placed by the scheduler (at most
+             *     one live per device). `fleet`: one of the device's fleet
+             *     installations, one per fleet server (ADR-0048).
+             * @enum {string}
+             */
+            scope: "session" | "fleet";
             address: string;
             address_v6: string | null;
             status: components["schemas"]["PeerStatus"];
@@ -7663,6 +7935,8 @@ export interface components {
         "Idempotent-Replayed": "true";
         /** @description Seconds to wait before retrying (on 429 and some 503 responses). */
         "Retry-After": number;
+        /** @description A strong entity tag of the representation (quoted); send it back in `If-None-Match`. */
+        ETag: string;
     };
     pathItems: never;
 }
@@ -9310,6 +9584,11 @@ export interface operations {
                             links: components["schemas"]["AppLinks"] | null;
                             /** @description Null when the stored values could not be read. */
                             about: components["schemas"]["AppAbout"] | null;
+                            /** @description Optional capabilities of this deployment; new members may be added. */
+                            features?: {
+                                /** @description Every account may use `GET /api/v1/devices/{deviceID}/network` (`VPN_FLEET_MODE=all`). */
+                                local_switching: boolean;
+                            };
                         };
                         meta?: components["schemas"]["Meta"];
                     };
@@ -9602,6 +9881,70 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    getDeviceNetwork: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The `ETag` of the profile the app holds; a list of tags or `*` is accepted. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The profile. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    /** @description `private, no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description `Authorization`. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["NetworkProfile"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            /** @description The profile has not changed since the tag in `If-None-Match`; no body. */
+            304: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    /** @description `private, no-store`. */
+                    "Cache-Control"?: string;
+                    /** @description `Authorization`. */
+                    Vary?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            /**
+             * @description `not_found`, the same body in every case: no such device,
+             *     another account's device, or the device has no fleet profile now
+             *     (fleet mode off or excluding the account, an inactive account,
+             *     subscription, device or key, the data allowance used up, or no
+             *     free fleet address).
+             */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminListPlans: {
@@ -10767,6 +11110,20 @@ export interface operations {
                      *     means auto: the Core chooses the server.
                      */
                     region_code?: string;
+                    /**
+                     * @description Optional kind of connection (ADR-0048). Absent: the
+                     *     connection comes from the fleet when the deployment's
+                     *     `VPN_FLEET_MODE` includes the account and a usable fleet
+                     *     server exists (in the requested region, if any), else a
+                     *     session connection as before. `session`: always a session
+                     *     connection (the fleet is not used). `fleet`: only a fleet
+                     *     installation; `503 no_server_available` when the fleet
+                     *     cannot serve the request now (no usable fleet server, the
+                     *     address pool is exhausted, or the mode does not include the
+                     *     account).
+                     * @enum {string}
+                     */
+                    scope?: "session" | "fleet";
                 };
             };
         };
@@ -11159,6 +11516,31 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    adminGetVPNFleet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The fleet's state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["FleetOverview"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
     adminListPeers: {
         parameters: {
             query?: {
@@ -11166,6 +11548,8 @@ export interface operations {
                 device_id?: string;
                 node_id?: string;
                 status?: "all" | "live";
+                /** @description Only session peers or only fleet installations (ADR-0048); absent: both. */
+                scope?: "session" | "fleet";
                 limit?: number;
             };
             header?: never;

@@ -874,12 +874,26 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **The connection response still has one endpoint**: a client cannot be
   offered several engines of the same node to choose from.
 
-## Fleet installations (ADR-0048 Phase 3D)
+## Fleet installations (ADR-0048 Phase 3D and 3E)
 
-- **No HTTP profile yet.** The profile service exists
-  (`vpn.Service.Profile`, with its ETag); the endpoint and the app's use of
-  it come with step 3E. Until then a client sees a fleet installation only
-  through `POST /vpn/connect` and the device configuration.
+- **The profile discloses fleet endpoints and server keys.** Since step 3E,
+  `GET /api/v1/devices/{deviceID}/network` gives every eligible customer
+  the host, port, public key and AmneziaWG parameters of every fleet node
+  that serves the plan (threat T68), where a session configuration shows
+  one node. A paying account can map the fleet and its obfuscation
+  parameters, and a blocklist can be built from one account. Mitigations
+  are partial: owner only, `404` for everyone else and for ineligible
+  devices, rate limits (120/hour/device, 600/hour/account), a metric of
+  outcomes, no node IDs. Rotating a leaked endpoint means moving the node.
+- **A `304` costs as much as a `200`.** The profile is rebuilt to compute
+  its tag (about eight statements, independent of the node count); the
+  tag is not cached.
+- **The app is not using it yet.** The Android app's local switching is
+  Phase 4; `features.local_switching` in `GET /app/config` is `true` only
+  with `VPN_FLEET_MODE=all`.
+- **Fleet overview coverage may be missing.** `GET /admin/vpn/fleet` gives
+  the coverage count 5 seconds and returns `missing` and `coverage_gap` as
+  `null` when it takes longer (large fleets); the gauges have them.
 - **IPv4 only.** No IPv6 fleet installation is made (decision 33), and a
   fleet node whose engine has an IPv6 subnet is not eligible.
 - **65,532 fleet devices per deployment.** The IPv4 fleet range is a fixed

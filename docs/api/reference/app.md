@@ -37,6 +37,13 @@ read in time (or there is no stored record), the answer is still
 are `null`: "not available now", not "not set", so an app keeps
 the values it stored from an earlier answer.
 
+`features.local_switching` is `true` when every account may switch
+servers locally with `GET /api/v1/devices/{deviceID}/network`
+(`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
+for everyone, so it is `false` while the mode is `staff` even for
+staff accounts: an app may still request the profile, which answers
+`404` when the device has none.
+
 ### Parameters
 
 | Name | In | Type | Required | Description |
@@ -74,6 +81,9 @@ curl -sS -X GET "$API/api/v1/app/config?platform=android"
         "bn": "যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"
       },
       "company": "Route Technologies"
+    },
+    "features": {
+      "local_switching": false
     }
   },
   "meta": {

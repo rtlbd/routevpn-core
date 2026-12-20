@@ -931,14 +931,24 @@ stable per device, spread over the nodes), then queues the device job that
 installs the rest. The device's session peer is left alone (the idle sweep
 removes it): no 3x-ui session reset. Without a usable fleet node, or with
 the fleet address pool exhausted (`routevpn_vpn_fleet_address_exhausted_total`),
-the connect takes the session path as before. The HTTP contract is
-unchanged: the response is the installation's peer (`scope` is not shown).
+the connect takes the session path as before. The response has the same
+shape: the installation's peer (`scope` is not shown).
+
+The optional request field `scope` (step 3E) selects the kind explicitly:
+absent is the behaviour above; `session` never uses the fleet (the session
+path as before Phase 3); `fleet` never takes the session path and answers
+`503 no_server_available` (`vpn.ErrNoServer`) when the fleet cannot serve
+the request: no usable fleet node (in the region), the address pool
+exhausted, the mode off or excluding the account (all alike, so the answer
+does not tell which). An unknown scope is `422`.
 
 ### Fleet profile
 
-`vpn.Service.Profile` (the HTTP handler comes with step 3E) returns, for a
+`vpn.Service.Profile` returns, for a
 device of the caller: its IPv4 fleet address (IPv6 only once enabled,
-decision 33: never in 3D), DNS, MTU, keepalive, and for each usable fleet
+decision 33: never in 3D), DNS, MTU, keepalive, the tunnel routes
+(`allowed_ips`, as in a session configuration), `expires_at` (the active
+subscription's `ends_at`, decisions 9 and 37), and for each usable fleet
 node on which the device's current key has an **active** installation:
 region, country, city, endpoint (`public_host:vpn_port`), server public key
 (base64) and the engine's AWG parameters, sorted by region, country, city
@@ -949,8 +959,86 @@ one (or one for a marked address) allocates the address in Connect's lock
 order and queues the device job (`address`). Another user's device:
 `ErrDeviceNotFound`; mode off or excluding the account, an inactive
 account, device or key, no active subscription, or the data limit
-reached: `ErrProfileUnavailable` (3E maps it to 404); no free address:
-`ErrFleetFull`.
+reached: `ErrProfileUnavailable`; no free address: `ErrFleetFull`.
+`expires_at` is part of the tagged content, so a renewal changes the tag.
+
+**`GET /api/v1/devices/{deviceID}/network`** (step 3E) serves it through
+`vpn.Service.RequestProfile`:
+
+- **Owner only.** The device must belong to the caller, as for
+  `GET /devices/{id}/config`; no permission lets staff read another
+  account's profile. `ErrDeviceNotFound`, `ErrProfileUnavailable` and
+  `ErrFleetFull` all answer `404 not_found` with the same body, so the
+  answer never tells whether the device exists, why it has no profile, or
+  anything about the pool; the app falls back to `POST /vpn/connect`.
+- **Rate limits** before anything else (also for `304` and `404`):
+  `vpn.profile.device` 120 per hour per account and device, and
+  `vpn.profile.user` 600 per hour per account (bounds made-up device IDs).
+  The writing path (allocating the address or ending a reclaim mark, with
+  its device job) also counts against `vpn.profile.allocate.device` (6 per
+  hour) and `vpn.profile.allocate.user` (100 per hour, the largest device
+  limit). All fail closed (`503 service_unavailable` when Valkey cannot
+  decide). Nginx's per-IP `/api/` limit applies in front.
+- **ETag and caching.** The response carries `ETag`; `If-None-Match` is
+  compared weakly (`httpx.ETagMatches`: a `W/` tag an intermediary added
+  still matches, `*` matches any profile, lists are accepted) and a match
+  is `304` with the `ETag` and no body. 200 and 304 are
+  `Cache-Control: private, no-store` with `Vary: Authorization`: the
+  profile lists server endpoints and keys, so no HTTP cache (shared or
+  private) keeps it; the app stores it itself and sends `If-None-Match`
+  explicitly (decision 35). Nginx does not cache (`configs/nginx` has no
+  `proxy_cache`) and passes the headers through.
+- **Cost.** A request reads a constant number of rows, whatever the node
+  count: the eligibility checks, the address, the usable nodes
+  (`FleetEligibleNodes` and one filter query), and one query for the
+  active installations joined with their engines (no read per node),
+  about eight statements and two Valkey calls. A `304` costs the same as a
+  `200`: the profile is rebuilt to compute its tag (no tag cache, so a
+  stale tag can never be answered `304`); only the transfer is saved.
+- **Logging.** Nothing of the profile (address, endpoints, keys) is
+  logged; errors carry no profile data.
+- **View.** The JSON names the fleet nodes `servers` (as the client API
+  does elsewhere); no node ID, no private key, no user ID.
+- **Metric** `routevpn_vpn_fleet_profile_requests_total{outcome}`
+  (pre-initialised; no device or user label): `ok`, `not_modified`,
+  `not_found` (no such device of the caller), `unavailable` (no profile
+  now), `rate_limited`, `fleet_full`, `error`.
+
+`GET /vpn/connections` and `GET /devices/{id}/config` follow decision 36
+since step 3C/3D: session rows as before plus, per device, only its most
+recently used fleet installation (`provisioning.ListConnections`,
+`activeConnectionOf`); the configuration file of a fleet installation names
+that one node.
+
+`GET /api/v1/app/config` (public, no account) has `features.local_switching`:
+`true` only with `VPN_FLEET_MODE=all`. With `staff` it is `false` for
+everyone, staff included, because the answer is the same for every
+caller; a staff app learns it from a `200` profile.
+
+### Fleet administration (step 3E)
+
+- `GET /admin/nodes` and `GET /admin/nodes/{nodeID}` (`nodes:read`) add a
+  `fleet` object while the mode is on, or while the node still holds live
+  fleet installations: `eligible`, `reason` (the first failed condition of
+  `FleetNodeState.Ineligible`, `null` when eligible), `installations`
+  (active), `provisioning`, `revoking` and `failed` (live installations
+  whose latest apply the Agent reported as failed). The counts come from
+  one grouped query over `vpn_peers_node_live_idx`
+  (`provisioning.FleetNodeInstallations`). Write answers (create, update,
+  state changes) do not include it.
+- `GET /admin/peers` (`peers:read`) accepts `scope=session|fleet`, and
+  every item has `scope`.
+- `GET /admin/vpn/fleet` (`nodes:read`, like the VPN settings) returns the
+  mode, each fleet pool (family, CIDR, capacity, live, quarantined; IPv6
+  only when its range is stored), the eligible nodes, the installations by
+  status, `missing`, `coverage_gap`, `renewal_late` and
+  `key_shared_devices`: the queries behind the fleet gauges, run on
+  request. The coverage counts (`missing`, `coverage_gap`) come from
+  `provisioning.ReadFleetHealth`, which joins every eligible device with
+  every eligible node (tens of seconds at 65,000 devices × 20 nodes); they
+  are given `vpn.FleetCoverageTimeout` (5 s) and are `null` when that is
+  not enough, so the request stays well inside the API's timeout. The
+  gauges have them every minute.
 
 ### Fleet address reclaim
 
@@ -1082,6 +1170,7 @@ about six minutes can still count. Rows not seen for a day are deleted.
 | `routevpn_vpn_fleet_address_reclaims_total` (worker) | `step` (`marked`, `released`, `cancelled`, `revoked_device`) | Reclaim steps |
 | `routevpn_vpn_fleet_mailbox_live_total` (worker) | none | Live installations a mailbox reconciliation found on a node without a sync row |
 | `routevpn_vpn_fleet_address_exhausted_total` (API) | `family` | Fleet address allocations refused (connect fell back to a session peer, or no profile) |
+| `routevpn_vpn_fleet_profile_requests_total` (API) | `outcome` | `GET /devices/{id}/network` requests: `ok`, `not_modified`, `not_found`, `unavailable`, `rate_limited`, `fleet_full`, `error` |
 | `routevpn_vpn_peer_ready_seconds{path="fleet"}` (gateway) | | Creation-to-activation of fleet installations, from the PeerApplyStatus results |
 | `routevpn_node_events_total` | `event` = `idle_clocks_restarted` | Heartbeats that restarted the idle clocks of a node's peers (exported by the gateway with the other node events, [nodes.md](nodes.md)) |
 

@@ -12,6 +12,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/usage"
@@ -52,6 +54,12 @@ type Profile struct {
 	DNS                 []string `json:"dns"`
 	MTU                 int      `json:"mtu"`
 	PersistentKeepalive int      `json:"persistent_keepalive"`
+	// AllowedIPs are the tunnel's routes, as in a session configuration.
+	AllowedIPs []string `json:"allowed_ips"`
+	// ExpiresAt is the active subscription's ends_at: every node removes
+	// the installations on its own then unless a renewal reaches it
+	// (decisions 9 and 37). A renewal changes it, and so the ETag.
+	ExpiresAt time.Time `json:"expires_at"`
 	// Nodes are the usable fleet nodes the device is installed on now,
 	// sorted by region, country, city and endpoint. Empty right after the
 	// first request: the installations follow within seconds.
@@ -76,6 +84,7 @@ type fleetUser struct {
 	keyID  uuid.UUID
 	tier   string
 	region []string
+	endsAt time.Time
 }
 
 // Profile returns the fleet profile of one of the caller's devices
@@ -95,6 +104,10 @@ func (s *Service) Profile(ctx context.Context, p *authctx.Principal, deviceID uu
 	switch {
 	case err == nil && addr.ReclaimRequestedAt == nil:
 	case err == nil, errors.Is(err, ipam.ErrNoDeviceAddress):
+		// The writing path (address, job) has its own, tighter limit.
+		if err := s.enforceAllocateLimits(ctx, p.UserID, deviceID); err != nil {
+			return nil, err
+		}
 		if u, addr, err = s.allocateForProfile(ctx, p.UserID, deviceID); err != nil {
 			return nil, err
 		}
@@ -177,8 +190,8 @@ func (s *Service) fleetEligible(ctx context.Context, db database.DBTX, userID, d
 		return u, ErrProfileUnavailable
 	}
 	var subID uuid.UUID
-	err = db.QueryRow(ctx, `SELECT s.id, s.tier, s.allowed_regions FROM subscriptions s
-		WHERE s.user_id = $1 AND s.status = 'active' AND s.ends_at > now()`, userID).Scan(&subID, &u.tier, &u.region)
+	err = db.QueryRow(ctx, `SELECT s.id, s.tier, s.allowed_regions, s.ends_at FROM subscriptions s
+		WHERE s.user_id = $1 AND s.status = 'active' AND s.ends_at > now()`, userID).Scan(&subID, &u.tier, &u.region, &u.endsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return u, ErrProfileUnavailable
 	}
@@ -199,7 +212,7 @@ func (s *Service) fleetEligible(ctx context.Context, db database.DBTX, userID, d
 // which the device's current key has an active installation.
 func (s *Service) buildProfile(ctx context.Context, db database.DBTX, deviceID uuid.UUID, u fleetUser, addr *ipam.DeviceAddress) (*Profile, error) {
 	out := &Profile{Address: addr.Address.String(), MTU: s.client.MTU, PersistentKeepalive: s.client.PersistentKeepalive,
-		DNS: []string{}, Nodes: []ProfileNode{}}
+		DNS: []string{}, AllowedIPs: clientAllowedIPs(), ExpiresAt: u.endsAt.UTC(), Nodes: []ProfileNode{}}
 	for _, d := range s.client.DNS {
 		out.DNS = append(out.DNS, d.String())
 	}
@@ -211,36 +224,38 @@ func (s *Service) buildProfile(ctx context.Context, db database.DBTX, deviceID u
 	for i, n := range usable {
 		ids[i] = n.NodeID
 	}
-	rows, err := db.Query(ctx, `SELECT n.id, n.region_code, n.country_code, n.city, n.public_host, n.vpn_port
+	// One query for the installations and their nodes' engines (no read
+	// per node).
+	rows, err := db.Query(ctx, `SELECT n.region_code, n.country_code, n.city, n.public_host, n.vpn_port, e.server_public_key, e.params
 		FROM vpn_peers p JOIN vpn_nodes n ON n.id = p.node_id
+		JOIN vpn_node_engines e ON e.node_id = p.node_id AND e.engine_id = p.engine_id
 		WHERE p.device_id = $1 AND p.device_key_id = $2 AND p.scope = 'fleet' AND p.status = 'active'
 		  AND p.engine_id = $3 AND p.node_id = ANY($4)`, deviceID, u.keyID, nodes.DefaultEngineID, ids)
 	if err != nil {
 		return nil, fmt.Errorf("vpn: read fleet installations: %w", err)
 	}
 	type nodeRow struct {
-		id                  uuid.UUID
 		region, country, cy string
 		host                string
 		port                int
+		key, params         []byte
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (nodeRow, error) {
 		var n nodeRow
-		err := r.Scan(&n.id, &n.region, &n.country, &n.cy, &n.host, &n.port)
+		err := r.Scan(&n.region, &n.country, &n.cy, &n.host, &n.port, &n.key, &n.params)
 		return n, err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("vpn: read fleet installations: %w", err)
 	}
 	for _, n := range list {
-		eng, err := nodes.GetEngine(ctx, db, n.id, nodes.DefaultEngineID)
-		if err != nil {
-			return nil, err
-		}
-		if eng == nil || len(eng.ServerPublicKey) != 32 {
+		if len(n.key) != 32 {
 			continue // not reported yet
 		}
-		params := slices.Clone(eng.Params)
+		params, err := nodes.DecodeEngineParams(n.params)
+		if err != nil {
+			return nil, fmt.Errorf("vpn: stored engine parameters: %w", err)
+		}
 		if params == nil {
 			params = []nodes.EngineParam{}
 		}
@@ -248,7 +263,7 @@ func (s *Service) buildProfile(ctx context.Context, db database.DBTX, deviceID u
 		// (which may be NAT-mapped), as in a session configuration.
 		out.Nodes = append(out.Nodes, ProfileNode{RegionCode: n.region, CountryCode: n.country, City: n.cy,
 			Endpoint:        net.JoinHostPort(n.host, strconv.Itoa(n.port)),
-			ServerPublicKey: base64.StdEncoding.EncodeToString(eng.ServerPublicKey), Obfuscation: params})
+			ServerPublicKey: base64.StdEncoding.EncodeToString(n.key), Obfuscation: params})
 	}
 	slices.SortFunc(out.Nodes, func(a, b ProfileNode) int {
 		return cmp.Or(cmp.Compare(a.RegionCode, b.RegionCode), cmp.Compare(a.CountryCode, b.CountryCode),
@@ -271,4 +286,90 @@ func profileETag(p *Profile) (string, error) {
 	}
 	sum := sha256.Sum256(b)
 	return `"` + hex.EncodeToString(sum[:]) + `"`, nil
+}
+
+// Profile request limits (GET /api/v1/devices/{deviceID}/network). The app
+// refreshes its profile at sign-in and start, when the tunnel comes up, on
+// a network change and periodically (decision 9), normally getting a 304;
+// 120 an hour per device leaves room for flapping networks, and the
+// account ceiling bounds calls with made-up device IDs, which are looked
+// up only after the limits are checked. Both fail closed: the profile
+// discloses fleet endpoints and server keys (threat T68).
+//
+// A request that allocates the device's fleet address (or ends a pending
+// reclaim) writes (the address row, a device job), so it also counts
+// against vpn.profile.allocate.*: a device needs that once, and again only
+// after a reclaim; the account allowance covers the largest device limit.
+var (
+	ruleProfileDevice  = ratelimit.Rule{Name: "vpn.profile.device", Limit: 120, Window: time.Hour}
+	ruleProfileUser    = ratelimit.Rule{Name: "vpn.profile.user", Limit: 600, Window: time.Hour}
+	ruleAllocateDevice = ratelimit.Rule{Name: "vpn.profile.allocate.device", Limit: 6, Window: time.Hour}
+	ruleAllocateUser   = ratelimit.Rule{Name: "vpn.profile.allocate.user", Limit: 100, Window: time.Hour}
+)
+
+// enforceAllocateLimits checks the writing path's limits (device first,
+// so a device over its limit does not use the account's allowance).
+func (s *Service) enforceAllocateLimits(ctx context.Context, userID, deviceID uuid.UUID) error {
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleAllocateDevice, userID.String()+":"+deviceID.String()); err != nil {
+		return fmt.Errorf("vpn: profile allocation limit per device: %w", err)
+	}
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleAllocateUser, userID.String()); err != nil {
+		return fmt.Errorf("vpn: profile allocation limit per account: %w", err)
+	}
+	return nil
+}
+
+// Outcomes of routevpn_vpn_fleet_profile_requests_total.
+const (
+	ProfileOK          = "ok"
+	ProfileNotModified = "not_modified"
+	ProfileNotFound    = "not_found"
+	ProfileUnavailable = "unavailable"
+	ProfileRateLimited = "rate_limited"
+	ProfileFleetFull   = "fleet_full"
+	ProfileError       = "error"
+)
+
+var profileOutcomes = []string{ProfileOK, ProfileNotModified, ProfileNotFound, ProfileUnavailable, ProfileRateLimited,
+	ProfileFleetFull, ProfileError}
+
+// RequestProfile serves one profile request of the caller for its device:
+// it checks the rate limits, builds the profile (Profile) and reports
+// whether matches accepts its ETag (the request's If-None-Match; nil
+// matches nothing), and counts the outcome. Ineligible devices give
+// ErrProfileUnavailable and other accounts' devices ErrDeviceNotFound,
+// which the HTTP layer answers alike (404).
+func (s *Service) RequestProfile(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, matches func(etag string) bool,
+) (prof *Profile, notModified bool, err error) {
+	defer func() { s.fleetM.profiles.WithLabelValues(profileOutcome(notModified, err)).Inc() }()
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleProfileDevice, p.UserID.String()+":"+deviceID.String()); err != nil {
+		return nil, false, fmt.Errorf("vpn: profile limit per device: %w", err)
+	}
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleProfileUser, p.UserID.String()); err != nil {
+		return nil, false, fmt.Errorf("vpn: profile limit per account: %w", err)
+	}
+	prof, err = s.Profile(ctx, p, deviceID)
+	if err != nil {
+		return nil, false, err
+	}
+	return prof, matches != nil && matches(prof.ETag), nil
+}
+
+func profileOutcome(notModified bool, err error) string {
+	var rl *ratelimit.ExceededError
+	switch {
+	case err == nil && notModified:
+		return ProfileNotModified
+	case err == nil:
+		return ProfileOK
+	case errors.Is(err, ErrDeviceNotFound):
+		return ProfileNotFound
+	case errors.Is(err, ErrProfileUnavailable):
+		return ProfileUnavailable
+	case errors.As(err, &rl):
+		return ProfileRateLimited
+	case errors.Is(err, ErrFleetFull):
+		return ProfileFleetFull
+	}
+	return ProfileError
 }

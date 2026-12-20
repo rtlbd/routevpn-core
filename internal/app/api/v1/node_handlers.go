@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 )
 
@@ -188,6 +189,46 @@ type nodeView struct {
 	CreatedBy          *uuid.UUID `json:"created_by"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+	// Fleet is the node's fleet state (ADR-0048 Phase 3), in the GET
+	// answers while the fleet mode is on or the node still holds live
+	// fleet installations; absent otherwise.
+	Fleet *nodeFleetView `json:"fleet,omitempty"`
+}
+
+// nodeFleetView is a node's fleet state.
+type nodeFleetView struct {
+	Eligible      bool    `json:"eligible"`
+	Reason        *string `json:"reason"`
+	Installations int64   `json:"installations"`
+	Provisioning  int64   `json:"provisioning"`
+	Revoking      int64   `json:"revoking"`
+	Failed        int64   `json:"failed"`
+}
+
+// withFleet adds the nodes' fleet state to their views (nodes:read).
+func (h *handlers) withFleet(r *http.Request, p *authctx.Principal, views []nodeView) error {
+	ids := make([]uuid.UUID, len(views))
+	for i, v := range views {
+		ids[i] = v.ID
+	}
+	states, err := h.VPN.AdminNodeFleet(r.Context(), p, ids)
+	if err != nil {
+		return err
+	}
+	for i := range views {
+		st, ok := states[views[i].ID]
+		if !ok {
+			continue
+		}
+		fv := &nodeFleetView{Eligible: st.Eligible, Installations: st.Active, Provisioning: st.Provisioning, Revoking: st.Revoking,
+			Failed: st.Failed}
+		if st.Reason != "" {
+			reason := st.Reason
+			fv.Reason = &reason
+		}
+		views[i].Fleet = fv
+	}
+	return nil
 }
 
 // nodeProbeView is the state of the node's connection probe.
@@ -432,6 +473,9 @@ func (h *handlers) adminListNodes(w http.ResponseWriter, r *http.Request) error 
 	for i, n := range list {
 		out[i] = newNodeView(n)
 	}
+	if err := h.withFleet(r, p, out); err != nil {
+		return err
+	}
 	return writeData(w, r, http.StatusOK, out)
 }
 
@@ -468,7 +512,11 @@ func (h *handlers) adminGetNode(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newNodeView(n))
+	out := []nodeView{newNodeView(n)}
+	if err := h.withFleet(r, p, out); err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, out[0])
 }
 
 func (h *handlers) adminUpdateNode(w http.ResponseWriter, r *http.Request) error {

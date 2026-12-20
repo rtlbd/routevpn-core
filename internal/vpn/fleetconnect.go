@@ -47,15 +47,24 @@ type FleetSettings struct {
 // fleetMetrics are the API's fleet metrics.
 type fleetMetrics struct {
 	exhausted *prometheus.CounterVec // family
+	profiles  *prometheus.CounterVec // outcome
 }
 
 func newFleetMetrics() *fleetMetrics {
 	m := &fleetMetrics{exhausted: prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "vpn", Name: "fleet_address_exhausted_total",
 		Help: "Fleet address allocations refused because every usable address of the family is live or in quarantine.",
-	}, []string{"family"})}
+	}, []string{"family"}),
+		profiles: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "routevpn", Subsystem: "vpn", Name: "fleet_profile_requests_total",
+			Help: "Network profile requests (GET /api/v1/devices/{deviceID}/network) by outcome (ok, not_modified, not_found: " +
+				"no such device of the caller, unavailable: the device has no fleet profile now, rate_limited, fleet_full, error).",
+		}, []string{"outcome"})}
 	m.exhausted.WithLabelValues("4")
 	m.exhausted.WithLabelValues("6")
+	for _, o := range profileOutcomes {
+		m.profiles.WithLabelValues(o)
+	}
 	return m
 }
 
@@ -65,7 +74,7 @@ func newFleetMetrics() *fleetMetrics {
 func (s *Service) WithFleet(f FleetSettings, reg prometheus.Registerer) *Service {
 	s.fleet = f
 	if reg != nil {
-		reg.MustRegister(s.fleetM.exhausted)
+		reg.MustRegister(s.fleetM.exhausted, s.fleetM.profiles)
 	}
 	return s
 }

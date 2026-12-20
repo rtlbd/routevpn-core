@@ -224,7 +224,7 @@ func TestAppInfoHTTPFlow(t *testing.T) {
 	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
 	s.expect(r, 200, "")
 	d = r.data()
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
 		t.Fatalf("app config keys: %v", got)
 	}
 	links, about, tagline = checkAppContent(t, d)
