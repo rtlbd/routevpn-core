@@ -149,11 +149,21 @@ below.
      handshakes on more than one node and raises a metric and an alert. It
      does not block automatically.
 
-8. **Node network baseline** (nftables, applied before forwarding is
-   enabled and before the engine starts; the engine unit requires it):
-   - **Forward:** default drop. Allow the engine interface → uplink, and
-     only `ct state established,related` back. Drop anything that arrives
-     on the uplink for the fleet ranges.
+8. **Node network baseline** (a separate nftables table
+   `inet routevpn_awg`; **no engine interface exists unless the table is
+   loaded**: the engine unit requires the baseline unit and checks the
+   table before it starts):
+   - **Scoped verdicts:** the table judges only traffic that touches an
+     engine interface (`rvawg*`) or a fleet range. Everything else, such
+     as an operator's own WireGuard or Docker, is left untouched, because
+     a drop in any nftables base chain is final.
+   - **Forward:** engine interface → uplink is allowed; towards an engine
+     interface only `ct state established,related`; nothing else involving
+     an engine interface or a fleet range is forwarded.
+   - **Uplink:** packets that arrive on any non-engine interface for a
+     fleet address are dropped at `prerouting` priority `raw`, before
+     conntrack reverses NAT (in the forward chain this would drop every
+     reply).
    - **Customer isolation:** traffic from an engine interface to an engine
      interface is dropped (IPv4 and IPv6). Customers cannot reach each
      other.
@@ -169,7 +179,11 @@ below.
        `ff00::/8`, `::ffff:0:0/96`, `64:ff9b::/96`, `64:ff9b:1::/48`,
        `100::/64`, `2002::/16`);
      - TCP port 25 on any address (decision 18).
-   - **Uplink:** `accept_ra=2` on the uplink when IPv6 forwarding is on.
+   - **IPv6 router advertisements:** `accept_ra=2` on the uplink is set
+     before forwarding is enabled.
+   - **Never touched:** `/etc/nftables.conf`, other tables, `wg*`/`awg*`
+     interfaces. The table is reloaded when `nftables.service` restarts
+     or reloads.
    - **Host overlap:** the Agent reports the engine not ready if the
      host's own addresses or routes overlap a fleet range.
 
@@ -177,19 +191,32 @@ below.
    - **The engine process:** `amneziawg-go` runs as a dedicated non-root
      user with `CAP_NET_ADMIN` only and a hardened unit (`NoNewPrivileges`,
      `ProtectSystem=strict`, `PrivateTmp`, `DeviceAllow=/dev/net/tun`,
-     restricted address families and system calls). Phase 1 also tries
-     running it with no capabilities on a persistent TUN created by a
-     privileged `ExecStartPre`, and prefers that if it works.
-   - **The UAPI socket** is `root:routevpn-uapi 0660` in a `0750`
-     directory, set again after every engine start. Only the Agent is in
-     the group, and the Agent checks the engine's uid (`SO_PEERCRED`).
+     restricted address families and system calls). Running it with no
+     capabilities is not possible on the pinned build: it always sets the
+     TUN's MTU (`SIOCSIFMTU`), which needs `CAP_NET_ADMIN`.
+   - **The UAPI socket** is owned by the engine user, group
+     `routevpn-uapi`, mode 0660, in `/run/amneziawg` (mode 2750, owner
+     the engine user, group `routevpn-uapi`; the setgid bit gives the
+     socket its group). The engine would create it with umask 077, and it
+     exits when anything changes the socket's mode or owner after it
+     starts (it watches the socket for attribute changes). So the unit's
+     launcher, already running as the engine user, binds the socket with
+     mode 0660 and passes it to the engine (`WG_UAPI_FD`); nothing changes
+     it afterwards. No root step changes ownership inside that directory,
+     which would allow a symlink attack. Only the Agent is in the group, and the Agent checks
+     the directory and socket modes and the engine's uid (`SO_PEERCRED`,
+     never uid 0) before it sends anything.
    - **Keys and logging:**
      - The UAPI client drops `private_key` and `preshared_key` while
        parsing and never logs raw UAPI text.
      - The engine receives its key only over UAPI; no config file holds
        it.
    - **Validation:** the Agent accepts a peer only with exactly one /32
-     and one /128 inside the fleet ranges, unique across peers.
+     inside the fleet range (plus exactly one /128 when the engine has an
+     IPv6 range), unique across peers. The engine would otherwise move a
+     duplicate address to the newest peer silently.
+   - **Peer limit:** the pinned engine refuses more than 65,536 peers per
+     interface (`MaxPeers`); the Agent refuses them first.
    - **Node clock:** nodes run NTP.
 
 ### Owner decisions (2026-12-20)
@@ -216,13 +243,18 @@ Numbered as in plan §18.
 | 16 | Node lease (enforcement while a node is cut off from the Core) | **Decided:** the Agent removes all peers at once when the gateway refuses its certificate, and stops the engine after **24 h** without any successful contact with the Core. Expiry (`not_after`) is already enforced locally. A Core outage longer than the lease would stop service on every node. |
 | 17 | One device key used on several nodes at once (device-limit bypass) | **Decided:** detect it (the same device with recent handshakes on more than one node), and add a metric and an alert. Enforcement can follow later. |
 | 18 | Outbound TCP port 25 (mail) from customers | **Decided:** block it in the node baseline, to protect the reputation of the nodes' addresses. |
+| 19 | Peers per engine interface (Phase 1 design review) | **65,536**, the pinned engine's limit; plan test 8 runs at 65,536. The fleet's 65,532 addresses fit on one interface. |
+| 20 | Key of a new awg engine | The Agent generates a server key once, at generation 0, so that the engine can be reported; the Core then adopts the engine under [ADR-0035](0035-core-managed-engine-settings.md) and may replace the key. An exception to ADR-0035's "no local generation" (see its amendment). |
+| 21 | Installing Phase 1 awg nodes | By hand from the Agent's GitHub release (Debian 13). The Core's one-command node setup keeps serving the 3x-ui files until Phase 5. |
+| 22 | Generation fencing of an older `RevokePeer` | On awg engines in Phase 1; on 3x-ui with the Phase 2 capability gate. |
+| 23 | Host firewalls | The awg installer refuses a node with Docker, ufw, firewalld or a drop policy on the host `FORWARD` chain unless the operator passes an explicit flag; it never edits their rules. |
 
 ### Phases and gates
 
 | Phase | Name | Gate to pass before the next phase depends on it |
 |---|---|---|
 | 0 | Architecture and ADR | This ADR; the Agent's `CLAUDE.md`; baseline metrics `routevpn_vpn_peer_ready_seconds` and `routevpn_vpn_first_handshake_seconds` in Prometheus |
-| 1 | Direct AWG engine | **Hard gate:** plan §15.2 tests 1–10. They include no session reset for other peers, the network baseline (isolation, input, special ranges, boot order), UAPI atomicity, 100,000 peers and counter calibration. Tests 7 and 8 must pass on the Debian 13 test nodes (decision 2) |
+| 1 | Direct AWG engine | **Hard gate:** plan §15.2 tests 1–10. They include no session reset for other peers, the network baseline (isolation, input, special ranges, boot order), UAPI atomicity, 65,536 peers (the engine's limit) and counter calibration. Tests 7 and 8 must pass on the Debian 13 test nodes (decision 2) |
 | 2 | Revision sync | Plan §15.3, including the two-node e2e, the 15 s revocation objective and the burst test, a restored Agent store, and the reconciler race |
 | 3 | Fleet-wide peers | Entry: fleet pool B (decided). Exit: plan §15.4 and the load test (65,000 devices) |
 | 4 | Android | Plan §15.5; a measured real-device switch |

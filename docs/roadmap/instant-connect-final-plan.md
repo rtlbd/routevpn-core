@@ -680,8 +680,9 @@ pending* per node and per device (§12).
 Fleet installations make the number of peers on a node equal to the
 number of eligible devices, not the number of connected devices.
 
-- **Expand migration:** raise `vpn_nodes_max_peers_range` back to
-  1..100000 for nodes on the new path.
+- **Expand migration:** raise `vpn_nodes_max_peers_range` to 1..65536
+  for nodes on the new path (the pinned engine's per-interface limit,
+  ADR-0048 decision 19).
 - **Reason:** snapshots are chunked (§8.5), so the 4 MiB single-message
   limit that motivated 20000 no longer applies there.
 - **3x-ui nodes keep 20000.** This is enforced in the service layer by
@@ -1206,7 +1207,7 @@ packages; upstream files stay untouched (repository `CLAUDE.md`).
 | Key material | Device private keys are never sent to nodes or apps. Server keys stay sealed (ADR-0035). The change log stores identities only. Logs and metrics never contain keys, configs or AWG `H*`/`I*` values. |
 | Authorisation | `GET /devices/{id}/network` is checked in the route table and in the service (owner only). No admin permission is needed for customers. Admin sync views use the existing `PermNodesRead`/`PermPeersRead`. |
 | Privilege on node | **Verified today:** the Agent has no capabilities. **Proposed:** `amneziawg-go` runs as its own systemd unit with `CAP_NET_ADMIN` only. The Agent stays unprivileged and reaches the UAPI socket through a dedicated group. `RestrictAddressFamilies` is unchanged, because AF_UNIX is already allowed. `install.sh` sets this up. |
-| Egress and isolation | No Xray rules to rebuild (ADR-0048 decision 3). The node network baseline of ADR-0048 (Architecture item 8) applies: forward default drop, customer-to-customer drop, input from the engine dropped, RFC 6890 special ranges and private ranges dropped, nftables loaded before forwarding and the engine, host overlap check. |
+| Egress and isolation | No Xray rules to rebuild (ADR-0048 decision 3). The node network baseline of ADR-0048 (Architecture item 8) applies: verdicts scoped to engine interfaces and fleet ranges (an operator's WireGuard or Docker is untouched), customer-to-customer drop, input from the engine dropped, RFC 6890 special ranges, private ranges and TCP port 25 dropped, uplink traffic to fleet addresses dropped at raw prerouting, no engine interface without the table, host overlap check. |
 | DNS | The client gets `VPN_CLIENT_DNS` (default 1.1.1.1 and 1.0.0.1). No resolver on the node. Phase 1 tests resolution through the tunnel on IPv4 and IPv6. |
 | MTU | Client `VPN_CLIENT_MTU` is 1280 (existing). The node interface MTU is set by the unit (proposed 1420), and Phase 1 tests it with path MTU on IPv4 and IPv6. |
 | Billing | Usage comes from per-peer UAPI rx/tx (wire bytes), not Xray payload counters. §18 decision 5. |
@@ -1321,7 +1322,7 @@ Rules:
 | Change commit → durable receipt (`SyncAck`) | p95 ≤ 500 ms | Online node, priority 1 |
 | Change commit → engine applied (`PeerApplyStatus`) | p95 ≤ 1 s | Online node, priority 1 |
 | Existing session impact | 0 resets, 0 lost packets attributable to changes | 10 and 1000 peer changes |
-| Scale | 100 000 peers on one node | Record memory, CPU, apply time, handshake latency |
+| Scale | 65 536 peers on one node (the engine's limit) | Record memory, CPU, apply time, handshake latency |
 
 ---
 
@@ -1504,7 +1505,8 @@ Standard checks:
    - the engine runs with the hardened unit, the UAPI socket has mode
      0660 in the `routevpn-uapi` group, and no raw UAPI text or key
      appears in the logs.
-8. Scale: 100 000 configured peers. Record memory, CPU, apply time and the
+8. Scale: 65 536 configured peers, the pinned engine's `MaxPeers`
+   (ADR-0048 decision 19). Record memory, CPU, apply time and the
    handshake latency of an existing peer during a 1000-peer change.
 9. **UAPI atomicity and partial application** (measured, not assumed):
    - send a 1000-peer `set` that contains one invalid entry part way
@@ -1691,6 +1693,7 @@ decisions 16–18 come from the security review (§20).
 | 16 | Node lease: what a node does when it cannot reach the Core (§20) | Wipe all peers when the Core refuses the certificate; stop the engine after 24 h without Core contact. **Decided as recommended.** |
 | 17 | One device key active on several nodes at once (§20) | Detect from handshakes and alert; no automatic block. **Decided as recommended.** |
 | 18 | Outbound TCP port 25 from customers | Block in the node baseline. **Decided as recommended.** |
+| 19–23 | Phase 1 design review (§21) | Decided; see ADR-0048 decisions 19–23. |
 
 ---
 
@@ -1760,10 +1763,31 @@ wins. In short:
 | Local expiry | `Peer.not_after` (new proto field in Phase 2); the Agent removes the peer itself at `ends_at`. | §6.2, §7, §9.3 |
 | Node lease | Owner decision 16: wipe on certificate refusal, engine stops after 24 h without Core contact. | §11.2 |
 | Decommission | Priority "remove all" before certificates are revoked; destroy the node. | §9.3 |
-| Network baseline | Forward default drop, customer isolation, input drop, RFC 6890 list, uplink inbound drop, boot order, host overlap check. | §11.1, §12.3, §15.2 |
-| Engine privilege | Hardened non-root engine with CAP_NET_ADMIN (or none on a persistent TUN), socket 0660, `SO_PEERCRED`, no key or raw UAPI in logs, Agent validates allowed IPs. | §11.1, task 1.3 |
+| Network baseline | Scoped forward rules (see §21), customer isolation, input drop, RFC 6890 list, uplink inbound drop, boot order, host overlap check. | §11.1, §12.3, §15.2 |
+| Engine privilege | Hardened non-root engine with CAP_NET_ADMIN (none is not possible, see §21), socket 0660, `SO_PEERCRED`, no key or raw UAPI in logs, Agent validates allowed IPs. | §11.1, task 1.3 |
 | Addresses | 65,532 usable IPv4 fleet addresses cap fleet devices; an address is released only when none of its installations is `revoking`; overlap checks at start-up and on pool changes. | §5.4, §15.4 |
 | Profile | Only allowed regions; 404 for an ineligible device; legacy `Connect` fleet branch re-checks under locks. | §10.1, task 3.6 |
 | Multi-node key sharing | Owner decision 17: detect and alert. | §9.4 |
 | Outbound port 25 | Owner decision 18: blocked in the node baseline. | §11.1 |
 | Threat model | Updated when Phases 1 and 2 land (node data plane, revision sync, A7, A10/A11, T14/T36, T29, T47, Assets). | §14 |
+
+## 21. Phase 1 design review (2026-12-20)
+
+Before Phase 1 code started, the architecture and security roles read the
+pinned `amneziawg-go` source (v3.1.20261116, commit `08fe3d3`) and the
+Agent. Their findings changed ADR-0048 items 8 and 9 and added owner
+decisions 19–23:
+
+| Finding | Change |
+|---|---|
+| The engine refuses more than 65,536 peers per interface (`MaxPeers = 1<<16`). | Test 8 runs at 65,536; the new-path `max_peers` range is 1..65536 (decision 19). |
+| A "default drop" forward chain in our table would also drop an operator's WireGuard and Docker forwarding, because a drop in any nftables base chain is final. | Verdicts are scoped to engine interfaces and fleet ranges. |
+| Conntrack reverses NAT in prerouting, so an uplink drop for fleet addresses in the forward chain would drop every reply. | The uplink drop moves to `prerouting` priority `raw`. |
+| A host that already forwards (WireGuard, Docker) cannot keep "baseline before forwarding". | The invariant becomes "no engine interface without the table". |
+| The engine creates its socket with umask 077; a root step that changes ownership inside a directory the engine user can write is a symlink attack. | Setgid directory owned by the engine user, group `routevpn-uapi`; the launcher, as the engine user, binds the socket 0660 and passes it in with `WG_UAPI_FD`. A later chmod would stop the engine (it watches the socket for attribute changes). |
+| The pinned build always sets the TUN's MTU (`SIOCSIFMTU`). | Running the engine without `CAP_NET_ADMIN` is dropped. |
+| The engine silently moves an allowed IP that another peer holds. | The Agent refuses duplicate addresses before any write. |
+| A `set` is applied line by line with no rollback, and after an error the engine logs the next payload line. | Per-peer results only from read-back; secrets are sent alone in a device-only `set`, `private_key` first. |
+| A fresh awg engine has no server key, and the Core adopts only reported engines. | The Agent generates one key at generation 0; the Core adopts and may replace it (decision 20, ADR-0035 amendment). |
+| The refusal wipe lived only in memory, so a reboot would restore peers on a refused node. | The refusal is persisted and checked before any local restore. |
+

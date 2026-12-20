@@ -211,3 +211,19 @@ Rules for the Agent (implemented in `routevpn-agent`):
 - **Run 3x-ui next to the Core as the source of truth.** It has no
   multi-node sync and no knowledge of users or subscriptions, and a second
   database would drift. Rejected.
+
+## Amendment: awg engines (2026-12-20)
+
+[ADR-0048](0048-instant-connect-fleet-wide-peers.md) (decision 20) adds
+the Agent's direct AmneziaWG engine. A new awg engine starts with no
+server key, and the Core adopts only engines that report one. For an awg
+engine with no stored settings, the Agent therefore generates one server
+key once, seals it to itself at generation 0 and applies it, so that the
+engine can be reported. This is the only exception to "No local
+generation": the Agent still never generates obfuscation values, and it
+never generates a key for an engine that already has a stored key. The
+Core then adopts the engine as above (`internal/engines/sync.go`): when
+settings are saved, the engine has never had a peer, so the Core generates
+its own key pair and pushes it; without saved settings, the Core adopts
+the Agent's key, as it does for a 3x-ui engine today.
+
