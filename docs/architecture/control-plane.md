@@ -10,22 +10,38 @@ The Core is a **desired-state** system:
 - **Desired state.** PostgreSQL records which peers *should* exist on which
   node: `vpn_peers`, with allocated addresses and public keys. Domain logic
   decides this (subscriptions, devices, scheduler).
-- **Actual state.** Nodes hold it in AmneziaWG, managed by 3x-ui.
+- **Actual state.** Nodes hold it in AmneziaWG, managed by 3x-ui or, on
+  `awg` nodes (ADR-0048), by the Agent directly.
 - **Convergence.** The worker brings actual state to desired state:
   - through idempotent Agent commands (`EnsurePeer`, `RevokePeer`);
   - through `Reconcile` jobs, which send a node's full desired set and
     repair drift in both directions. They run when an Agent connects, on
     engine-restart and drift events, every 15 minutes, and on request.
+- **Revision sync (ADR-0048 Phase 2B).** A node whose Agent reports
+  `peersync.v1` with the `awg` backend converges differently: every
+  change of its desired state is a row in the node change log, sealed
+  into gap-free node revisions, and the node gateway streams them as
+  `PeerSync` deltas (or a staged snapshot) from the cursor the Agent
+  stores durably. The Agent acknowledges receipt (`SyncAck`) separately
+  from the engine result (`PeerApplyStatus`); only the result makes a
+  peer `active` or `revoked`. The desired-set digest the Agent reports
+  replaces the periodic reconciliation. The decision to sync is per
+  node and is taken by the gateway on the node's first `sync_status`;
+  3x-ui nodes and older Agents keep the commands above unchanged. Jobs
+  for peers of sync nodes still run: they write the change row their
+  (peer, generation) needs if it is missing, so a change that committed
+  while the node switched over is not lost.
+  [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#revision-sync-adr-0048-phase-2b)
 
 ```mermaid
 stateDiagram-v2
   [*] --> provisioning: connect (peer created, ProvisionPeer queued)
-  provisioning --> active: Agent confirms EnsurePeer (or Reconcile applies it)
+  provisioning --> active: Agent confirms EnsurePeer (or Reconcile applies it; on sync nodes an OK upsert result)
   provisioning --> provisioning: transient failure (retry with backoff)
   provisioning --> failed: Agent rejects it, or attempts exhausted
   provisioning --> revoking: move / entitlement revoked
   active --> revoking: move / entitlement revoked / admin / idle (ADR-0028)
-  revoking --> revoked: Agent confirms RevokePeer (or Reconcile omits it)
+  revoking --> revoked: Agent confirms RevokePeer (or Reconcile omits it; on sync nodes an OK remove result)
   revoking --> revoking: retry until confirmed
   revoked --> [*]
   failed --> [*]
@@ -36,7 +52,10 @@ stateDiagram-v2
   telemetry and is recorded in `vpn_sessions`
   ([modules/sessions.md](../modules/sessions.md)).
 - **A peer missing on its node** is repaired by reconciliation without a
-  status change: the Agent re-adds the `active` peer.
+  status change: the Agent re-adds the `active` peer. On a sync node the
+  Agent restores its engine from its own durable store; a store that
+  differs from the Core's is found by the digest and replaced by a
+  snapshot.
 - **`idle` needs a node that reports.** Whether a peer is used is known
   from the handshakes its node reports, so a node that cannot report must
   not make its peers look unused. A peer is revoked as `idle` only after a
@@ -63,7 +82,7 @@ The Core never speaks 3x-ui. The layers are:
 | Layer | Interface | Implementation |
 |---|---|---|
 | Core domain | `provisioning.Executor` (send one command, wait for its result) | `provisioning.Mailbox` ([ADR-0019](architecture-decisions/0019-agent-command-mailbox.md)) |
-| Core → node transport | gRPC `AgentService.Connect` with `EnsurePeer`, `RevokePeer` and `Reconcile` ([grpc/agent-protocol.md](../grpc/agent-protocol.md)) | the node gateway |
+| Core → node transport | gRPC `AgentService.Connect` with `EnsurePeer`, `RevokePeer` and `Reconcile`, or `PeerSync` on sync nodes ([grpc/agent-protocol.md](../grpc/agent-protocol.md)) | the node gateway |
 | Agent → engine | `VPNEngine` interface inside the Agent | 3x-ui adapter (first implementation, `routevpn-agent`) |
 
 Swapping 3x-ui for direct `awg` management, or another engine, changes only

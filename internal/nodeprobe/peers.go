@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/ecdh"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,8 +33,28 @@ type PeerStore interface {
 	MarkInstalled(ctx context.Context, id uuid.UUID) error
 }
 
-// DBPeers is the PostgreSQL PeerStore.
+// SyncPeers is implemented by a PeerStore that knows which nodes sync by
+// revision (ADR-0048). On such a node the probe peer reaches the node
+// through the change log, not the mailbox: the prober waits until the
+// engine's result marks it installed, and leaves a replaced peer's removal
+// to the log. A PeerStore without it (tests) always uses the mailbox.
+type SyncPeers interface {
+	NodeSyncs(ctx context.Context, nodeID uuid.UUID) (bool, error)
+	Installed(ctx context.Context, id uuid.UUID) (bool, error)
+}
+
+// DBPeers is the PostgreSQL PeerStore; it implements SyncPeers.
 type DBPeers struct{ Pool *pgxpool.Pool }
+
+// NodeSyncs implements SyncPeers.
+func (d DBPeers) NodeSyncs(ctx context.Context, nodeID uuid.UUID) (bool, error) {
+	return provisioning.NodeSyncs(ctx, d.Pool, nodeID)
+}
+
+// Installed implements SyncPeers.
+func (d DBPeers) Installed(ctx context.Context, id uuid.UUID) (bool, error) {
+	return provisioning.ProbePeerInstalled(ctx, d.Pool, id)
+}
 
 // Get implements PeerStore.
 func (d DBPeers) Get(ctx context.Context, nodeID uuid.UUID, engineID string) (*provisioning.ProbePeer, error) {
@@ -95,9 +117,58 @@ func (p *Prober) peerFor(ctx context.Context, t *nodes.ProbeTarget) (Peer, error
 		return Peer{}, fmt.Errorf("store the probe peer: %w", err)
 	}
 	if old != nil {
-		p.removePeer(context.WithoutCancel(ctx), t.NodeID, old.ID)
+		// On a sync node ReplaceProbePeer logged the removal.
+		if synced, err := p.nodeSyncs(ctx, t.NodeID); err != nil || !synced {
+			p.removePeer(context.WithoutCancel(ctx), t.NodeID, old.ID)
+		}
 	}
 	return Peer{ID: id, Key: key}, nil
+}
+
+// nodeSyncs reports whether the node syncs by revision (false when the
+// store cannot tell).
+func (p *Prober) nodeSyncs(ctx context.Context, nodeID uuid.UUID) (bool, error) {
+	sp, ok := p.Peers.(SyncPeers)
+	if !ok {
+		return false, nil
+	}
+	synced, err := sp.NodeSyncs(ctx, nodeID)
+	if err != nil {
+		return false, fmt.Errorf("read the node's sync state: %w", err)
+	}
+	return synced, nil
+}
+
+// installPollInterval is how often the prober checks whether a sync node
+// reported the probe peer installed.
+const installPollInterval = 250 * time.Millisecond
+
+// waitInstalled waits until the node's engine reported the probe peer
+// installed (an apply result through revision sync), at most
+// provisioning.CommandTimeout, as long as a mailbox command may take.
+func (p *Prober) waitInstalled(ctx context.Context, id uuid.UUID) error {
+	sp, ok := p.Peers.(SyncPeers)
+	if !ok {
+		return errors.New("the probe peer store cannot tell whether the peer is installed")
+	}
+	ctx, cancel := context.WithTimeout(ctx, provisioning.CommandTimeout)
+	defer cancel()
+	tick := time.NewTicker(installPollInterval)
+	defer tick.Stop()
+	for {
+		ok, err := sp.Installed(ctx, id)
+		if err != nil {
+			return fmt.Errorf("read the probe peer: %w", err)
+		}
+		if ok {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the node did not report the probe peer installed within %s", provisioning.CommandTimeout)
+		case <-tick.C:
+		}
+	}
 }
 
 func samePrefix(a, b *netip.Prefix) bool {

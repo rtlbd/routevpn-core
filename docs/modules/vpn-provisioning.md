@@ -327,6 +327,11 @@ line ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-ke
 | `vpn.revoke_peers` | 50 | 100 | The fan-out above. |
 | `vpn.reconcile_node` | 20 | 50 | Sends the node's full desired set (`provisioning` + `active` peers, of every engine) as `Reconcile`; see below. |
 
+On a node that syncs by revision the provision and revoke jobs take the
+[job fallback](#revision-sync-adr-0048-phase-2b) instead of the mailbox,
+and a reconciliation sends nothing (`admin` and `node_re_enrolled` request
+a snapshot).
+
 When the node has no Agent stream (`ErrNodeOffline`):
 - **provision and revoke** jobs retry after 30 s;
 - **reconcile** jobs finish, because the Agent's next stream queues one.
@@ -371,7 +376,8 @@ permanently (`ErrMessageTooLarge`).
 
 | Task | Interval | What it does |
 |---|---|---|
-| `vpn_reconcile_schedule` | 1 min | Queues `periodic` reconciliations, one per node per 15-min bucket. |
+| `vpn_reconcile_schedule` | 1 min | Queues `periodic` reconciliations, one per node per 15-min bucket (not for sync nodes). |
+| `node_sync_seal` | 30 s | Seals the pending changes older than 10 s of every sync node and sets the `routevpn_vpn_node_sync_*` gauges ([Revision sync](#revision-sync-adr-0048-phase-2b)). |
 | `agent_command_prune` | 1 h | Deletes `agent_commands` rows older than 24 h. |
 | `vpn_idle_peer_sweep` | 5 min | Revokes peers unused for `VPN_PEER_IDLE_TTL`, on nodes that are reporting (see [Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). |
 | `vpn_session_sweep` | 1 min | [sessions.md](sessions.md) |
@@ -381,11 +387,11 @@ permanently (`ErrMessageTooLarge`).
 Storage and writer for node revision sync
 ([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
 decisions 25 and 27; tables in [schema-reference](../database/schema-reference.md#00048_node_sync)).
-A node syncs by revision exactly when it has a `vpn_node_sync` row.
-**Inactive until Phase 2B:** no node has a sync row yet (the gateway will
-create one when a node reports `peersync.v1`), so the writer inserts
-nothing and every node stays on the mailbox path above. Code:
-`internal/provisioning/changes.go`.
+A node syncs by revision exactly when it has a `vpn_node_sync` row. The
+gateway creates the row when the node's Agent reports `peersync.v1` with
+the `awg` engine backend ([Revision sync](#revision-sync-adr-0048-phase-2b));
+every other node, and every 3x-ui node, has none and stays on the mailbox
+path above, unchanged. Code: `internal/provisioning/changes.go`.
 
 **Writer.** Every change of a peer's desired state inserts one pending
 row (revision NULL) into `vpn_node_changes`, in the transaction (and
@@ -396,6 +402,8 @@ savepoint) that makes the change, if the peer's node has a sync row:
 | `CreatePeer` (Connect's placement, inside its savepoint) | `upsert` | 1 | 0 |
 | `RequestRevoke` (Connect's replace and move, admin revoke, the `vpn.revoke_peers` outbox, the idle sweep) | `remove` | the new generation | by reason, below |
 | `RetireNodePeers` (decommission; one set-based insert) | `remove`, for each peer that was provisioning or active | the new generation | 1 |
+| `ReplaceProbePeer` (ADR-0039 probe peer) | `upsert` for the new probe peer, `remove` for the old one | 1, and 2 for the remove | 0 |
+| The job fallback (`vpn.provision_peer`, `vpn.revoke_peer` on a sync node) | the job's `upsert` or `remove` | the job's | as above |
 
 Priority 1 (enforcement, delivered first): `device_revoked`,
 `key_rotated`, `subscription_suspended`, `subscription_ended`,
@@ -405,9 +413,8 @@ Priority 1 (enforcement, delivered first): `device_revoked`,
 
 No row for bookkeeping that does not change what the node should have:
 activation, the confirmed revocation, a recorded command error, a failed
-peer, the idle clocks (`TouchPeer`, `RestartIdleClocks`), a revocation of a
-peer that is already revoking (it reports false and changes nothing), and
-probe peers (`vpn_probe_peers`).
+peer, the idle clocks (`TouchPeer`, `RestartIdleClocks`), and a revocation
+of a peer that is already revoking (it reports false and changes nothing).
 
 The writer reads `vpn_node_sync` with a plain `EXISTS` and never locks it:
 a transaction that touches several nodes (a connect that moves a device,
@@ -416,7 +423,10 @@ cannot deadlock on them. Its only lock is the foreign key's `KEY SHARE`
 on the `vpn_nodes` row, which a peer insert takes anyway.
 
 **Sealer.** `SealChanges(ctx, tx, nodeID) (from, to, err)` runs in its own
-short transaction (the gateway's, in Phase 2B; only tests call it now). It
+short transaction: the gateway's sync runner seals its node before every
+read (`SealPending`), and the worker's `node_sync_seal` task seals every
+sync node, connected or not, whose oldest pending row is older than 10 s
+(`SealDue`, every 30 s). It
 locks the node's `vpn_node_sync` row (`FOR UPDATE`), locks and numbers up
 to `MaxSealBatch` (10 000) pending rows `desired_revision + 1 …` in id
 order, sets `sealed_at`, moves `desired_revision` on by the count and
@@ -442,20 +452,250 @@ four windows is pruned whatever its node, so a node that heartbeats but
 never stores gets a `cursor_pruned` snapshot instead of an unbounded log
 ([schema-reference](../database/schema-reference.md#00048_node_sync)).
 
-**Left for Phase 2B.**
-- Creating a sync row must not miss a writer that read "no sync row" just
-  before and commits after the node's first snapshot was read; the
-  snapshot must be taken once such writers have committed (for example
-  under the node lock connects take, `scheduler.Lock`, plus the peer lock
-  a revocation takes).
-- Pending rows of a sync node are kept until sealed (they have no
-  retention cap): Phase 2B adds a worker sealer that seals every sync node
-  periodically (not only while it is connected) and an alert on the age
-  of the oldest pending row, and deletes the sync row when a node is
-  decommissioned, or a node that never returns keeps its pending rows.
-- The gateway records the Agent's `store_id` and serves
-  `full_requested_at` / `full_requested_reason` (columns present, unused
-  until then).
+### Revision sync (ADR-0048 Phase 2B)
+
+The gateway delivers a sync node's revisions on its Connect stream as
+`PeerSync` messages (protocol: [agent-protocol.md](../grpc/agent-protocol.md#revision-sync-peersyncv1)).
+Code: `internal/provisioning/sync.go` (membership, cursor, delta,
+snapshot, digest, sealing), `internal/provisioning/applystatus.go`
+(engine results), `internal/app/nodegw/sync.go` (the per-stream runner).
+
+**Rollout switch (`NODE_SYNC_ENABLED`, default off).** A gateway with the
+switch off joins no node, whatever its Agent reports, and moves a node
+that has a sync row back to the mailbox (`LeaveSync`, below) as soon as
+its next stream opens. Turning it off is therefore the rollback: every
+node is reconciled in full by the mailbox on its next stream. Set the
+same value on every gateway replica; the upgrade order is in
+[deployment.md](../operations/deployment.md#revision-sync-rollout).
+
+**Membership.**
+- **Join.** The Agent sends `Event.sync_status` first on every stream.
+  The gateway first reads the node's eligibility (`SyncEligible`: the
+  switch on, `peersync.v1` and `awg`) and only then holds back mailbox
+  peer commands and calls `JoinSync`, which needs the stream marker
+  (`stream_gateway` = this gateway), `peersync.v1` in the node's
+  capabilities and `engine_backend = 'awg'`, and a node that is not
+  decommissioned (it takes the node row `FOR SHARE`, the order
+  Decommission uses). In one transaction it inserts the sync row and
+  expires the node's pending `ensure_peer`, `revoke_peer` and `reconcile`
+  commands. A new row starts at revision 1, the empty initial state
+  without a change row, so a snapshot's target is never 0 (an Agent's
+  cursor 0 means "no sync state"). The gateway retries every second for
+  up to 30 s while the first heartbeat with the capability is on its way;
+  after that the node stays on the mailbox
+  (`routevpn_nodegw_sync_membership_total{event="refused"}`).
+- **Mailbox commands.** From just before the join, the dispatcher expires
+  instead of sending any `EnsurePeer`, `RevokePeer` or `Reconcile` claimed
+  for that stream (`routevpn_nodegw_sync_legacy_commands_dropped_total`);
+  their jobs then take the job fallback below. A worker waiting for such
+  a command sees it expired at once (`ErrCommandExpired`, counted as
+  `routevpn_vpn_agent_commands_total{outcome="expired"}`) and the job
+  retries immediately. Other commands (`EnsureEngine`, `ExportEngineKey`,
+  `Probe`) still use the mailbox.
+- **Leave.** A node with a sync row whose Agent sends no `sync_status`
+  within 5 s of opening the stream (a downgrade, a reinstall with 3x-ui)
+  leaves: `LeaveSync` deletes the sync row and the node's change rows and
+  queues an `agent_connected` reconciliation, which sends the full desired
+  set by the mailbox, so no revocation is lost. The reconciliation is
+  debounced (`ReconcileDebounce`, 10 s, shared with the reconciliation of
+  the stream's open): a node that leaves and joins again repeatedly gets
+  at most one per window, and one that synced again by the time it runs
+  skips it. A leave does not reset the snapshot build limit (below).
+- **Membership failures.** If the node's membership cannot be read when
+  the stream opens, or a leave fails (the database), the gateway ends the
+  stream `UNAVAILABLE` (`routevpn_nodegw_sync_state_failures_total`):
+  nothing would retry it on that stream, and the next stream reads and
+  leaves again, so a node never stays half-joined or synced when it
+  should have left.
+- **Decommission** deletes the sync row in its own transaction
+  (`DropNodeSync`); the removals it logged are never sent (the Agent
+  removes every peer when its certificate is refused, ADR-0048 item 7)
+  and retention prunes them.
+
+**Job fallback (decision 28).** Provisioning jobs are still queued for
+peers of sync nodes. On a sync node, `vpn.provision_peer` and
+`vpn.revoke_peer` do not use the mailbox: after their usual status and
+generation check they insert the change row for their (peer, generation)
+if there is none (one statement, `syncFallback`, index
+`vpn_node_changes_peer_generation_idx`) and finish. A writer that read "no
+sync row" just before the join, and committed after the node's first
+snapshot was read, is therefore never lost: its job writes the missing
+row, which goes out in the next delta. The decision is per (peer,
+generation), never per node. `routevpn_vpn_node_sync_jobs_total{kind,
+outcome}` counts `present` (the row was there) and `written` (the job
+wrote it, logged at info).
+
+**Resume.** On join, and whenever the Agent's cursor (from
+`sync_status`, or from a `SyncAck` that disagrees) differs from what the
+Core expects, `ResumeSync` locks the sync row, decides (`DecideSync`,
+pure) and records the result:
+
+| Condition, in order | Decision |
+|---|---|
+| a cursor above 2^63−1 | `node_mismatch` snapshot |
+| a new sync row, or cursor 0 | `cursor_unknown` snapshot |
+| (`sync_status` only) another `store_id` than the recorded one | `cursor_regressed` snapshot |
+| a cursor below `durable_revision` | `cursor_regressed` snapshot |
+| a cursor above `desired_revision` (the Core was restored) | `node_mismatch` snapshot |
+| a revision in (cursor, desired] missing from the log | `cursor_pruned` snapshot |
+| a requested full sync (`full_requested_at`) | its reason |
+| otherwise | delta from the cursor; a cursor above `durable_revision` (a lost ack) is adopted |
+
+The `store_id` is recorded; a snapshot decision sets `full_requested_at`
+and `_reason` unless a request is already pending. The update carries the
+stream owner guard. A `sync_status` that names another `node_id` (or
+none) is not a resume reason but a contract violation: nothing is
+recorded, it is counted (`routevpn_nodegw_sync_violations_total`) and the
+runner backs off a minute. A resume that decides a delta with nothing to
+send sends one empty `DELTA` at the cursor (`from_revision` =
+`to_revision`): the Agent's ack is its first sync contact (a restarted
+engine waits for it before restoring peers) and moves nothing.
+
+**Deltas.** One `PeerSync` in flight per node (window 1, 20 s ack
+timeout, then sent again from the recorded cursor). `BuildDelta` reads,
+in one `REPEATABLE READ READ ONLY` transaction, up to 4 096 revisions after
+the cursor and groups them by peer: a peer that is live now is an upsert
+of its current state, any other peer a remove at its current generation;
+a current probe peer is an upsert. Priority is the highest of the peer's
+rows. An OK `SyncAck` moves `durable_revision` only from the delta's
+start (`RecordDeltaAck`); every write of the gateway is guarded by
+`stream_gateway` = this gateway, so a gateway that lost the stream writes
+nothing. Answers that claim no disagreement or no progress are contract
+violations (`acks{outcome="invalid"}`, one minute's backoff):
+`FAILED_PRECONDITION` for a delta whose `SyncAck` reports exactly the
+delta's `from_revision`, `OK` for a delta whose `SyncAck` reports a
+cursor below its `to_revision`, and `FAILED_PRECONDITION` for
+`REMOVE_ONLY` (accepted at any cursor). Every resume that follows an
+answer without progress (another cursor in `FAILED_PRECONDITION`, an
+`OK` with a cursor above `to_revision` or one the Core had not recorded)
+uses the resume backoff: 1 s, doubling to 30 s, reset only by a recorded
+delta ack or a committed snapshot, so an Agent cannot make the gateway
+seal, read, start snapshots and send at round-trip speed. Snapshot
+answers are checked the same way: an `OK` to `SNAPSHOT_CHUNK` *i* must
+count chunk *i* stored (`chunks_stored` > *i*), and an `OK` to
+`SNAPSHOT_END` must report the target (a committed snapshot always does);
+both are invalid otherwise. Fewer chunks than before is accepted (the
+Agent dropped its staging, for example after leaving sync) but is no
+progress. `FAILED_PRECONDITION` to a snapshot message and transient
+failures double the separate retry backoff, which also resets when more
+chunks of the snapshot are stored than ever before on the stream (the
+runner keeps that high-water mark per snapshot ID across transfers); a
+new transfer, a contact `DELTA`, a `REMOVE_ONLY` and a `SNAPSHOT_BEGIN`
+that reports no more chunks reset nothing. A backoff never shortens one
+already running. While the runner
+backs off, enforcement removes not yet sent still go out as one
+`REMOVE_ONLY` at most every 10 s (`syncBackoffRemoveEvery`).
+
+**Snapshots.** `BuildSnapshot` reads the desired set (live peers and the
+node's desired probe peers as upserts, revoking peers as removes at their
+generation) in one `REPEATABLE READ READ ONLY` transaction at
+`desired_revision`, after sealing; pending rows make it seal and read
+again (at most 5 times). It is cut into chunks of 16 384 entries
+(`SNAPSHOT_BEGIN`, `SNAPSHOT_CHUNK` …, `SNAPSHOT_END`). The snapshot ID is
+a UUIDv8 of the time and a fingerprint of the content: a retry of the
+same content at the same target keeps the ID, so the Agent (or another
+gateway after a takeover) resumes after the chunks it stored; different
+content always gets a new ID. While a snapshot is on the way,
+enforcement removes (priority 1) sealed above its target go out first as
+`REMOVE_ONLY`. `RecordSnapshotStart` records the ID, the target and
+`last_full_reason`/`last_full_at` (the start), and the start again in
+`vpn_node_status.sync_snapshot_started_at`, which outlives the sync row; `RecordSnapshotDone` sets
+`durable_revision` and `snapshot_revision`, and clears the request only if
+it is not newer than the content. A `SNAPSHOT_END` answered `UNAVAILABLE`
+(the Agent is running its local engine reconcile) is transient: after a
+backoff (1 s doubling to 30 s) the transfer continues with `SNAPSHOT_BEGIN`
+of the same ID, which reports every chunk stored, then `SNAPSHOT_END`.
+
+**Snapshot build limit.** Reading a snapshot reads the node's whole
+desired state, and the Agent controls most reasons for one (its cursor,
+its `store_id`, its requests). So at most one snapshot is read per node
+and minute (`SnapshotStartInterval`), whatever the reason, checked in the
+database against the later of `last_full_at` and
+`vpn_node_status.sync_snapshot_started_at` (`SnapshotWait`, database
+clock; it holds across streams, gateways and leaves). Only the very first
+snapshot of a node (both NULL) is never held back; a node that leaves and
+joins again gets a new sync row but not a free snapshot. While a snapshot
+waits, deltas continue if the Agent's cursor passed every check (the
+pending request was made for a valid cursor: `digest_mismatch`,
+`agent_request`, `admin`); otherwise only enforcement removes (priority
+1) go out, as `REMOVE_ONLY`, from the lower of the Agent's reported
+cursor and `durable_revision` (`BuildPriorityRemoves`), so the limit never
+holds back a revocation that is still in the change log. A runner sends the snapshot it read last again,
+without a new read, while the desired revision is still its target
+(not for `digest_mismatch` or `admin`, which ask for a fresh read).
+`routevpn_nodegw_sync_snapshot_builds_total{result}` counts `built`,
+`reused` and `rate_limited`.
+
+**Requests and anti-entropy.** A `SyncRequest` asks for an
+`agent_request` snapshot, at most one started per minute per node. The
+digest covers the Agent's **store**, not its engine: the Agent reconciles
+its engine against its complete store itself (every 15 minutes and on
+local drift), so `PeerDrift` and `EngineRestarted` from a sync node queue
+nothing. When the
+Agent is at `desired_revision` with nothing in flight, the digest of its
+`sync_status` (SHA-256 over the sorted lines `"<peer_id> <generation>\n"`
+of its stored desired set) is compared with the Core's; a mismatch asks
+for a `digest_mismatch` snapshot, at most one per 15 minutes. The
+periodic reconciliation is not scheduled for sync nodes;
+`vpn.reconcile_node` jobs for them change nothing, except `admin` and
+`node_re_enrolled`, which request an `admin` snapshot.
+
+**Engine results (`PeerApplyStatus`).** `ApplyResults` applies up to
+1 000 results per message, for the gateway that holds the stream and
+only while the node has a sync row (otherwise every result is dropped as
+`not_sync_node`), with every update filtered by the node, in one
+transaction that locks the node's peers in ID order:
+- an OK `UPSERT` at the peer's generation activates a `provisioning`
+  peer (event `activated`, detail `peersync`) or records
+  `applied_generation` of an active one; an OK `UPSERT` of the node's
+  probe peer marks it installed;
+- an OK `REMOVE` confirms only a `revoking` peer at that generation
+  (`revoked`, its open session closed); for any other peer it is a no-op;
+- a failure records `last_apply_error` (the reason, printable characters
+  only, cut to 64 bytes) and `apply_failed_at` on a live peer; a
+  `command_failed` event is written only on the transition into failure
+  (`apply_failed_at` was NULL) and at most once per peer and generation,
+  so a node alternating results cannot grow the history; the same reason
+  again within `FailureRefreshInterval` (1 minute) writes nothing
+  (`repeated`), so resent failures do not rewrite the row; the peer stays
+  live;
+- results for an older generation are `stale`, for a newer one
+  `future_generation`, for another node's or an unknown peer
+  `foreign_peer`; a message for another `node_id` or with more than
+  1 000 results is refused whole. Results are resent on every new stream
+  (and unconfirmed ones every 60 s for about 10 minutes); they are
+  idempotent, and a repeat writes no row (only the peers' row locks).
+
+If recording the results fails (the database), the gateway ends the
+stream with `UNAVAILABLE` (`routevpn_nodegw_sync_apply_failures_total`):
+the Agent reconnects and sends its unconfirmed results again. The worker
+gauge `routevpn_vpn_node_sync_revoke_pending_seconds` (alert
+`RouteVPNNodeSyncRevokePending`, critical, above 5 minutes for 2) is the
+age of the oldest `revoking` peer of any sync node, read from `vpn_peers`
+only: it covers an offline node, stuck delivery, a failing engine and
+lost results alike, and retention pruning the change row does not clear
+it. `routevpn_vpn_node_sync_revoke_unconfirmed_seconds` narrows it to
+removals a connected node has stored but not confirmed.
+`routevpn_vpn_mailbox_revoke_pending_seconds` (alert
+`RouteVPNMailboxRevokePending`, critical, above 15 minutes for 5) is the
+same age for nodes without a sync row, including the window after a
+leave. A failed `REMOVE` at the generation of a peer that is already
+`revoked` or `failed` is dropped as `remove_failed` (not `stale`) and
+warns (`RouteVPNNodeSyncRemoveFailed`).
+
+**Event limits.** Token buckets bound the revision sync events of each
+node on each gateway, kept across the node's streams (reconnecting does
+not refill them): `peer_apply` counted in results, not messages (each
+message costs its result count): 80 000, then 2 000 per second;
+`sync_status` 10 then one per 5 s; `sync_request` 5 then one per 10 s.
+Events over the limit are dropped whole and counted
+(`routevpn_nodegw_sync_events_dropped_total{event}`). The `peer_apply`
+budget is sized for the Agent's pacing (80 messages, then 16 per second,
+of up to 1 000 results each): the full result set of a node at the
+65 536-peer address limit fits in the burst, which refills in about 33 s,
+so a full resend after every reconnect, or every minute, passes. A
+dropped `peer_apply` is recovered only when the Agent sends the results
+again.
 
 ## Invariants and security rules
 
@@ -543,8 +783,10 @@ never stores gets a `cursor_pruned` snapshot instead of an unbounded log
 | Metric | Labels | Meaning |
 |---|---|---|
 | `routevpn_vpn_peer_transitions_total` | `status` | Status changes made by provisioning jobs |
-| `routevpn_vpn_agent_commands_total` | `kind`, `outcome` (`ok`, `rejected`, `failed`, `offline`, `timeout`, `error`) | Agent commands |
+| `routevpn_vpn_agent_commands_total` | `kind`, `outcome` (`ok`, `rejected`, `failed`, `offline`, `timeout`, `expired` (the gateway expired it unsent because the node joined revision sync; retried at once), `error`) | Agent commands |
 | `routevpn_vpn_peer_ready_seconds` (histogram) | `path` (`provision`, `reconcile`) | Seconds from a peer's `created_at` to its `activated_at` (database time), observed once per peer after the activating transaction commits ([connect latency baseline](../operations/monitoring.md#connect-latency-baseline)) |
+| `routevpn_vpn_node_sync_nodes`, `routevpn_vpn_node_sync_oldest_pending_seconds`, `routevpn_vpn_node_sync_lag_seconds`, `routevpn_vpn_node_sync_revoke_unconfirmed_seconds` (gauges, worker) | none | Sync nodes; age of the oldest unsealed change; the largest age of a sealed change a connected sync node has not stored; the age of the oldest removal a connected sync node stored without confirming it ([monitoring.md](../operations/monitoring.md#revision-sync)) |
+| `routevpn_vpn_node_sync_jobs_total` | `kind`, `outcome` (`present`, `written`) | Provisioning jobs of sync nodes that used the change log instead of the mailbox |
 | `routevpn_node_events_total` | `event` = `idle_clocks_restarted` | Heartbeats that restarted the idle clocks of a node's peers (exported by the gateway with the other node events, [nodes.md](nodes.md)) |
 
 Alerts: [monitoring.md](../operations/monitoring.md).
@@ -604,6 +846,55 @@ Alerts: [monitoring.md](../operations/monitoring.md).
   a sync row); two sealers and many writers at once; a writer committing
   while a sealer holds the sync row; and two transactions writing to two
   sync nodes in opposite order (no deadlock).
+- `internal/provisioning/sync_test.go` covers revision sync against the
+  database: the resume decision table, snapshot IDs, the digest (golden
+  vector), join and leave (eligibility, ownership, decommissioned nodes,
+  expired mailbox commands, revision 1), deltas (grouping, gaps, writers
+  committing during the read), delta acks, snapshots (removes, probe
+  peers, chunking, pending rows), resume, snapshot requests and their
+  rate limits (including the build limit kept across a leave and a new
+  join, and the debounced reconciliation of a leave), enforcement removes, the job fallback during a join (a
+  writer that commits after the first snapshot), reconciliations of sync
+  nodes, probe peers in the log, and the sealer task and its gauges.
+  `applystatus_test.go` covers engine results: activation, revocation
+  with its session closed, failures (one event per peer and generation,
+  under 100 alternating results; a repeated identical failure leaves the
+  row's `xmin` unchanged), stale, future and foreign results, another
+  node's results, another gateway's stream, a node without a sync row,
+  the unconfirmed- and pending-removal gauges (the latter offline and
+  after the change row is pruned), the mailbox pending-removal gauge (a
+  node without a sync row, and a node after its leave), and a failed
+  remove of a revoked peer (`remove_failed`).
+- `internal/app/nodegw/sync_test.go` runs the gateway over real gRPC with
+  mutual TLS against an in-process fake Agent that follows the contract:
+  join, snapshot, deltas, results, digest match, a delta answered
+  `INTERNAL` and resent, mailbox commands expired; `REMOVE_ONLY` during a
+  snapshot; a takeover by a second gateway that resumes the same snapshot
+  ID without resending stored chunks; digest mismatch, Agent requests and
+  their rate limit, a new `store_id`, a cursor above the desired revision
+  and a foreign `node_id` (a violation, no snapshot); an ineligible node
+  staying on the mailbox (its `RevokePeer` commands are not held back) and
+  a silent Agent leaving revision sync; `NODE_SYNC_ENABLED` off (no join,
+  a sync node leaves, results dropped); the snapshot build limit against
+  an Agent that keeps changing its `store_id`; the empty contact `DELTA`;
+  `SNAPSHOT_END` answered `UNAVAILABLE`; results that fail to record
+  ending the stream and arriving again; the per-node event limits (a full
+  65 536-peer resend passes, a flood is cut, a reconnect does not refill);
+  an Agent that answers every delta at the Core's cursor
+  (`FAILED_PRECONDITION` or `OK` without progress: at most two `PeerSync`
+  in 3 s, against hundreds before); membership reads and leaves that
+  fail ending the stream `UNAVAILABLE`; alternating streams with and
+  without `sync_status` (one snapshot build in two leave/join cycles,
+  debounced reconciliations); and `REMOVE_ONLY` while a snapshot waits
+  for its build limit; lying snapshot chunk answers (`OK` without the chunk
+  counted: at most a handful of `PeerSync` in 3 s against over a thousand
+  before; `FAILED_PRECONDITION` to every chunk: a doubling backoff); and
+  an enforcement removal sent during a contract violation's minute of
+  backoff without ending it; an `OK` to every `SNAPSHOT_END` at another
+  cursor (one transfer in 15 s, against a new one about every second
+  before); a dropped staging (fewer chunks after `FAILED_PRECONDITION`,
+  not a violation); and the sync counters starting every fixed label at 0.
+  The real Agent is exercised only by the `agent-e2e` workflow.
 - `internal/provisioning/commands_test.go` covers the mailbox.
 - `internal/app/nodegw/stream_test.go` covers commands and events over a
   real gRPC stream.

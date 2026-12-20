@@ -311,6 +311,8 @@ services:
       NODEGW_ISSUING_CA_KEY_FILE: /run/secrets/node_issuing_ca_key
       NODEGW_NODE_CERT_TTL: ${NODEGW_NODE_CERT_TTL:-720h}
       NODEGW_MIN_AGENT_VERSION: ${NODEGW_MIN_AGENT_VERSION:-0.1.0}
+      # Revision sync rollout switch (ADR-0048); off by default.
+      NODE_SYNC_ENABLED: ${NODE_SYNC_ENABLED:-false}
     secrets: [nodegw_tls_cert, nodegw_tls_key, node_ca_bundle, node_issuing_ca_cert, node_issuing_ca_key]
     # "agents" carries Agent traffic only; "backend" reaches PostgreSQL and Valkey.
     networks: [backend, agents]

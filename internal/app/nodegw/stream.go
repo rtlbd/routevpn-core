@@ -20,6 +20,7 @@ import (
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/usage"
@@ -54,9 +55,27 @@ type streamSession struct {
 	send   chan *agentv1.ConnectResponse
 	ctx    context.Context
 	cancel context.CancelCauseFunc
+	// link connects the stream to its revision sync runner (sync.go).
+	link *syncLink
+	// syncing (guarded by hub.mu): the node syncs by revision on this
+	// stream; mailbox peer commands are not sent to it.
+	syncing bool
+	// limits bound the revision sync events the node sends (the node's
+	// buckets on this gateway, shared with its other streams).
+	limits *eventLimits
 }
 
-var errReplaced = errors.New("replaced by a newer stream from the same node")
+var (
+	errReplaced = errors.New("replaced by a newer stream from the same node")
+	// errApplyFailed ends a stream whose engine apply results could not be
+	// recorded: the Agent reconnects and sends its unconfirmed results
+	// again (they are idempotent).
+	errApplyFailed = errors.New("engine apply results not recorded; reconnect and send them again")
+	// errSyncState ends a stream whose node sync membership could not be
+	// read or ended (the database): the next stream tries again, so a node
+	// never stays half-joined or keeps syncing after it should have left.
+	errSyncState = errors.New("node sync state not read or not changed; reconnect")
+)
 
 // hub tracks this gateway's open streams and moves commands and results
 // between them and the database.
@@ -70,14 +89,31 @@ type hub struct {
 	metrics  *metrics
 	// refreshEvery defaults to refreshInterval (tests shorten it).
 	refreshEvery time.Duration
+	// syncEnabled: revision sync is on (NODE_SYNC_ENABLED).
+	syncEnabled bool
+	// snapshotEvery is the per-node snapshot build limit
+	// (provisioning.SnapshotStartInterval; tests shorten it).
+	snapshotEvery time.Duration
+	// applyResults records engine apply results (provisioning.ApplyResults;
+	// tests inject failures).
+	applyResults func(ctx context.Context, pool *pgxpool.Pool, gateway string, nodeID uuid.UUID,
+		st *agentv1.PeerApplyStatus) (provisioning.ApplyOutcome, error)
+	// nodeSyncs and leaveSync read and end a node's revision sync
+	// (provisioning.NodeSyncs, provisioning.LeaveSync; tests inject
+	// failures).
+	nodeSyncs func(ctx context.Context, db database.DBTX, nodeID uuid.UUID) (bool, error)
+	leaveSync func(ctx context.Context, pool *pgxpool.Pool, gateway string, nodeID uuid.UUID) (bool, error)
 
 	mu      sync.Mutex
 	streams map[uuid.UUID]*streamSession
+	limits  map[uuid.UUID]*eventLimits // per node, across its streams
 }
 
 func newHub(id string, pool *pgxpool.Pool, n NodeService, rec HandshakeRecorder, u UsageRecorder, log *slog.Logger, m *metrics) *hub {
 	return &hub{id: id, pool: pool, nodes: n, sessions: rec, usage: u, log: log, metrics: m, refreshEvery: refreshInterval,
-		streams: map[uuid.UUID]*streamSession{}}
+		snapshotEvery: provisioning.SnapshotStartInterval, applyResults: provisioning.ApplyResults,
+		nodeSyncs: provisioning.NodeSyncs, leaveSync: provisioning.LeaveSync,
+		streams: map[uuid.UUID]*streamSession{}, limits: map[uuid.UUID]*eventLimits{}}
 }
 
 func (h *hub) connected() []uuid.UUID {
@@ -98,8 +134,16 @@ func (h *hub) open(ctx context.Context, nodeID uuid.UUID, leaf *x509.Certificate
 		return nil, err
 	}
 	sctx, cancel := context.WithCancelCause(ctx)
-	s := &streamSession{nodeID: nodeID, leaf: leaf, send: make(chan *agentv1.ConnectResponse, sendQueue), ctx: sctx, cancel: cancel}
+	s := &streamSession{nodeID: nodeID, leaf: leaf, send: make(chan *agentv1.ConnectResponse, sendQueue), ctx: sctx, cancel: cancel,
+		link: newSyncLink()}
 	h.mu.Lock()
+	s.limits = h.limits[nodeID]
+	if s.limits == nil {
+		// Kept for the gateway's lifetime (a few hundred bytes per node
+		// that ever connected), so a reconnect does not refill them.
+		s.limits = newEventLimits(time.Now())
+		h.limits[nodeID] = s.limits
+	}
 	old := h.streams[nodeID]
 	h.streams[nodeID] = s
 	h.metrics.streams.Set(float64(len(h.streams)))
@@ -145,7 +189,8 @@ func (h *hub) closeAll() {
 
 var errShuttingDown = errors.New("gateway shutting down")
 
-// run claims commands and refreshes streams until ctx ends.
+// run claims commands, wakes the sync runners and refreshes streams until
+// ctx ends.
 func (h *hub) run(ctx context.Context) {
 	dispatch := time.NewTicker(dispatchInterval)
 	defer dispatch.Stop()
@@ -157,6 +202,7 @@ func (h *hub) run(ctx context.Context) {
 			return
 		case <-dispatch.C:
 			h.dispatch(ctx)
+			h.syncTick(ctx)
 		case <-refresh.C:
 			h.refresh(ctx)
 		}
@@ -175,6 +221,10 @@ func (h *hub) dispatch(ctx context.Context) {
 		}
 		return
 	}
+	// Peer commands claimed for a node that syncs by revision are expired
+	// instead of sent: their jobs retry and take the job fallback
+	// (decision 28).
+	dropped := map[uuid.UUID][]uuid.UUID{}
 	for _, c := range claimed {
 		var msg agentv1.ConnectResponse
 		if err := proto.Unmarshal(c.Message, &msg); err != nil {
@@ -183,9 +233,14 @@ func (h *hub) dispatch(ctx context.Context) {
 		}
 		h.mu.Lock()
 		s := h.streams[c.NodeID]
+		syncing := s != nil && s.syncing
 		h.mu.Unlock()
 		if s == nil {
 			continue // disconnected meanwhile; the command expires and the job retries
+		}
+		if syncing && isLegacyPeerCommand(&msg) {
+			dropped[c.NodeID] = append(dropped[c.NodeID], c.ID)
+			continue
 		}
 		// Never block: one stalled Agent must not delay the others.
 		select {
@@ -195,6 +250,17 @@ func (h *hub) dispatch(ctx context.Context) {
 			h.log.Warn("agent stream send queue full; command will expire", slog.String("node_id", c.NodeID.String()),
 				slog.String("command_id", c.ID.String()))
 		}
+	}
+	for nodeID, ids := range dropped {
+		n, err := provisioning.ExpireCommands(ctx, h.pool, nodeID, ids)
+		if err != nil {
+			if ctx.Err() == nil {
+				h.log.Error("expiring mailbox peer commands of a sync node failed", slog.String("node_id", nodeID.String()),
+					slog.String("error", err.Error()))
+			}
+			continue
+		}
+		h.metrics.sync.legacyDropped.Add(float64(n))
 	}
 }
 
@@ -272,6 +338,12 @@ func (s *server) Connect(stream grpc.BidiStreamingServer[agentv1.ConnectRequest,
 		return s.internal(ctx, err)
 	}
 
+	// The sync runner is owned by this call: it stops with the stream and
+	// is awaited before the stream marker is cleared.
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); s.runSync(sess) }()
+	defer func() { sess.cancel(nil); <-syncDone }()
+
 	recvErr := make(chan error, 1)
 	go func() { recvErr <- s.receive(sess, stream) }()
 
@@ -295,6 +367,10 @@ func (s *server) Connect(stream grpc.BidiStreamingServer[agentv1.ConnectRequest,
 				return status.Error(codes.Aborted, errReplaced.Error())
 			case errors.Is(cause, errShuttingDown):
 				return status.Error(codes.Unavailable, errShuttingDown.Error())
+			case errors.Is(cause, errApplyFailed):
+				return status.Error(codes.Unavailable, errApplyFailed.Error())
+			case errors.Is(cause, errSyncState):
+				return status.Error(codes.Unavailable, errSyncState.Error())
 			case cause != nil && !errors.Is(cause, context.Canceled):
 				return status.Error(codes.Unauthenticated, cause.Error())
 			}
@@ -310,13 +386,14 @@ func (s *server) receive(sess *streamSession, stream grpc.BidiStreamingServer[ag
 		if err != nil {
 			return err
 		}
-		if err := s.handleMessage(sess.ctx, sess.nodeID, msg); err != nil {
+		if err := s.handleMessage(sess.ctx, sess, msg); err != nil {
 			s.log.WarnContext(sess.ctx, "agent message rejected", slog.String("node_id", sess.nodeID.String()), slog.String("error", err.Error()))
 		}
 	}
 }
 
-func (s *server) handleMessage(ctx context.Context, nodeID uuid.UUID, msg *agentv1.ConnectRequest) (err error) {
+func (s *server) handleMessage(ctx context.Context, sess *streamSession, msg *agentv1.ConnectRequest) (err error) {
+	nodeID := sess.nodeID
 	defer func() {
 		if p := recover(); p != nil {
 			s.log.ErrorContext(ctx, "panic handling an agent message", slog.Any("panic", p), slog.String("stack", string(debug.Stack())))
@@ -326,6 +403,16 @@ func (s *server) handleMessage(ctx context.Context, nodeID uuid.UUID, msg *agent
 	switch b := msg.GetBody().(type) {
 	case *agentv1.ConnectRequest_Result:
 		s.metrics.streamMessages.WithLabelValues("result").Inc()
+		// An answer to a PeerSync goes to the sync runner; a late one is
+		// dropped. Everything else completes a mailbox command.
+		if current, known := sess.link.owns(b.Result.GetCommandId()); known {
+			if current {
+				sess.link.deliver(ctx, syncInput{result: b.Result})
+			} else {
+				s.metrics.sync.acks.WithLabelValues("late").Inc()
+			}
+			return nil
+		}
 		return provisioning.CompleteCommand(ctx, s.hub.pool, nodeID, b.Result)
 	case *agentv1.ConnectRequest_Event:
 		switch e := b.Event.GetEvent().(type) {
@@ -374,10 +461,37 @@ func (s *server) handleMessage(ctx context.Context, nodeID uuid.UUID, msg *agent
 			return err
 		case *agentv1.Event_EngineRestarted:
 			s.metrics.streamMessages.WithLabelValues("engine_restarted").Inc()
+			if s.hub.isSyncing(sess) {
+				return nil // the Agent restores its engine from its store
+			}
 			return s.reconcile(ctx, nodeID, provisioning.ReconcileNodeEngineRestarted)
 		case *agentv1.Event_PeerDrift:
 			s.metrics.streamMessages.WithLabelValues("peer_drift").Inc()
+			if s.hub.isSyncing(sess) {
+				return nil // the Agent reconciles its engine against its store itself
+			}
 			return s.reconcile(ctx, nodeID, provisioning.ReconcileNodePeerDrift)
+		case *agentv1.Event_SyncStatus:
+			s.metrics.streamMessages.WithLabelValues("sync_status").Inc()
+			if !s.allowEvent(sess, eventSyncStatus, 1) {
+				return nil
+			}
+			sess.link.deliver(ctx, syncInput{status: e.SyncStatus})
+			return nil
+		case *agentv1.Event_PeerApply:
+			s.metrics.streamMessages.WithLabelValues("peer_apply").Inc()
+			if !s.allowEvent(sess, eventPeerApply, min(len(e.PeerApply.GetResults()), provisioning.MaxApplyResults)) {
+				return nil
+			}
+			return s.applyResults(ctx, sess, e.PeerApply)
+		case *agentv1.Event_SyncRequest:
+			s.metrics.streamMessages.WithLabelValues("sync_request").Inc()
+			if !s.allowEvent(sess, eventSyncRequest, 1) {
+				return nil
+			}
+			// Served by the sync runner, after the cursor report before it.
+			sess.link.deliver(ctx, syncInput{request: e.SyncRequest})
+			return nil
 		}
 	}
 	s.metrics.streamMessages.WithLabelValues("unknown").Inc()
@@ -440,4 +554,49 @@ func (s *server) probePeers(ctx context.Context, nodeID uuid.UUID, samples int) 
 		return nil, nil
 	}
 	return provisioning.ProbePeerIDs(ctx, s.hub.pool, nodeID)
+}
+
+// applyResults applies the node's engine apply results
+// (provisioning.ApplyResults) and records the metrics after the commit. A
+// message that breaks the contract (another node's, too many results) is
+// dropped and counted. Any other failure (the database) ends the stream:
+// the Agent counts results as delivered once sent, so they would be lost;
+// on its next stream it sends its unconfirmed results again.
+func (s *server) applyResults(ctx context.Context, sess *streamSession, st *agentv1.PeerApplyStatus) error {
+	m := s.metrics.sync
+	nodeID := sess.nodeID
+	out, err := s.hub.applyResults(ctx, s.hub.pool, s.hub.id, nodeID, st)
+	switch {
+	case errors.Is(err, provisioning.ErrApplyForeignNode):
+		m.dropped.WithLabelValues("foreign_node").Add(float64(len(st.GetResults())))
+	case errors.Is(err, provisioning.ErrApplyBatchTooLarge):
+		m.dropped.WithLabelValues("too_many").Add(float64(len(st.GetResults())))
+	case err != nil && ctx.Err() == nil:
+		m.applyFailures.Inc()
+		s.log.WarnContext(ctx, "recording engine apply results failed; ending the stream so the Agent sends them again",
+			slog.String("node_id", nodeID.String()), slog.String("error", err.Error()))
+		sess.cancel(errApplyFailed)
+	}
+	for reason, n := range out.Dropped {
+		m.dropped.WithLabelValues(reason).Add(float64(n))
+	}
+	if err != nil {
+		return err
+	}
+	for outcome, n := range map[string]int{"activated": out.Activated, "revoked": out.Revoked, "applied": out.Applied,
+		"failed": out.Failed, "probe_installed": out.Probes} {
+		if n > 0 {
+			m.results.WithLabelValues(outcome).Add(float64(n))
+		}
+	}
+	for _, v := range out.ReadySeconds {
+		m.ready.WithLabelValues("sync").Observe(v)
+	}
+	for _, v := range out.RevokeSeconds {
+		m.revoke.WithLabelValues("sync").Observe(v)
+	}
+	if out.Failed > 0 {
+		s.log.DebugContext(ctx, "engine apply failures reported", slog.String("node_id", nodeID.String()), slog.Int("failed", out.Failed))
+	}
+	return nil
 }

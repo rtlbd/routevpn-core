@@ -108,9 +108,20 @@ type harness struct {
 	reg     *prometheus.Registry
 	gw      *Gateway
 	stop    context.CancelFunc
+	// mod adjusts every gateway of the test before it serves (second too).
+	mod func(*Gateway)
 }
 
+// startGateway starts a gateway with revision sync enabled
+// (NODE_SYNC_ENABLED) and the production limits.
 func startGateway(t *testing.T) *harness {
+	t.Helper()
+	return startGatewayWith(t, nil)
+}
+
+// startGatewayWith starts a gateway; mod (if not nil) adjusts it before it
+// serves, for example to turn revision sync off or to shorten a limit.
+func startGatewayWith(t *testing.T, mod func(*Gateway)) *harness {
 	t.Helper()
 	pool, _ := dbtest.NewMigratedPool(t)
 	p := newPKI(t)
@@ -133,11 +144,15 @@ func startGateway(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	g, _, err := New(Options{Addr: "127.0.0.1:0", CertFile: p.certFile, KeyFile: p.keyFile, ClientCAs: roots,
-		Nodes: svc, Limiter: lim, Log: logger.Discard(), Registerer: reg, Pool: pool, Sessions: sess, Usage: use, ID: "gw-test"})
+		Nodes: svc, Limiter: lim, Log: logger.Discard(), Registerer: reg, Pool: pool, Sessions: sess, Usage: use, ID: "gw-test",
+		SyncEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	g.hub.refreshEvery = 200 * time.Millisecond
+	if mod != nil {
+		mod(g)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- g.Serve(ctx, 5*time.Second) }()
@@ -156,7 +171,7 @@ func startGateway(t *testing.T) *harness {
 	}
 	perms, _ := admin.Repository{}.UserPermissions(context.Background(), pool, u.ID)
 	return &harness{t: t, ctx: context.Background(), pool: pool, pki: p, svc: svc, limiter: lim, addr: g.Addr().String(),
-		boss: &authctx.Principal{UserID: u.ID, Permissions: perms}, reg: reg, gw: g, stop: cancel}
+		boss: &authctx.Principal{UserID: u.ID, Permissions: perms}, reg: reg, gw: g, stop: cancel, mod: mod}
 }
 
 // client dials the gateway, presenting cert (if not nil) as the client

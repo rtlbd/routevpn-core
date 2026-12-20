@@ -32,6 +32,11 @@ type NodeGatewayConfig struct {
 	// ProxyProtocolFrom lists the layer-4 load balancers (CIDRs) that send
 	// a PROXY protocol header; empty means none (NODEGW_PROXY_PROTOCOL_FROM).
 	ProxyProtocolFrom []netip.Prefix
+	// SyncEnabled is the rollout switch of revision sync (ADR-0048,
+	// NODE_SYNC_ENABLED, default off). Off, the gateway joins no node to
+	// revision sync and moves a node that has a sync row back to the
+	// mailbox path on its next stream, so turning it off is the rollback.
+	SyncEnabled bool
 }
 
 func loadNodeGateway(l *loader, c *Config) {
@@ -45,6 +50,7 @@ func loadNodeGateway(l *loader, c *Config) {
 		DrainDelay:      l.duration("NODEGW_DRAIN_DELAY", 0, 0, 5*time.Minute),
 
 		ProxyProtocolFrom: l.prefixes("NODEGW_PROXY_PROTOCOL_FROM"),
+		SyncEnabled:       l.boolean("NODE_SYNC_ENABLED", false),
 	}
 	g := &c.NodeGateway
 	validateListenAddr(l, "NODEGW_GRPC_ADDR", g.Addr)

@@ -87,7 +87,11 @@ func GetProbePeer(ctx context.Context, db database.DBTX, nodeID uuid.UUID, engin
 
 // ReplaceProbePeer stores p as the node's probe peer for its engine and
 // returns the one it replaced (nil if none), which the caller removes from
-// the node. Both happen in one transaction.
+// the node. Both happen in one transaction. On a node that syncs by
+// revision the same transaction records an upsert of the new peer and a
+// remove of the replaced one (generation ProbePeerGeneration+1) in the
+// change log (ADR-0048 decision 26 as amended), so the node's snapshots and
+// deltas carry its probe peers; the caller then uses no mailbox command.
 func ReplaceProbePeer(ctx context.Context, db *pgxpool.Pool, p *ProbePeer) (old *ProbePeer, err error) {
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		old, err = scanProbePeer(tx.QueryRow(ctx, `DELETE FROM vpn_probe_peers pp WHERE pp.node_id = $1 AND pp.engine_id = $2
@@ -95,11 +99,30 @@ func ReplaceProbePeer(ctx context.Context, db *pgxpool.Pool, p *ProbePeer) (old 
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `INSERT INTO vpn_probe_peers (id, node_id, engine_id, public_key, private_key_sealed, address, address_v6)
+		if err := tx.QueryRow(ctx, `INSERT INTO vpn_probe_peers (id, node_id, engine_id, public_key, private_key_sealed, address, address_v6)
 			VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING created_at`,
-			p.ID, p.NodeID, p.EngineID, p.PublicKey, p.PrivateKeySealed, p.Address, p.AddressV6).Scan(&p.CreatedAt)
+			p.ID, p.NodeID, p.EngineID, p.PublicKey, p.PrivateKeySealed, p.Address, p.AddressV6).Scan(&p.CreatedAt); err != nil {
+			return err
+		}
+		if old != nil {
+			if err := writeChange(ctx, tx, p.NodeID, old.ID, ProbePeerGeneration+1, ChangeRemove, PriorityNormal); err != nil {
+				return err
+			}
+		}
+		return writeChange(ctx, tx, p.NodeID, p.ID, ProbePeerGeneration, ChangeUpsert, PriorityNormal)
 	})
 	return old, err
+}
+
+// ProbePeerInstalled reports whether the probe peer was confirmed on its
+// node (installed_at set); false for an unknown peer.
+func ProbePeerInstalled(ctx context.Context, db database.DBTX, id uuid.UUID) (bool, error) {
+	var ok bool
+	err := db.QueryRow(ctx, `SELECT installed_at IS NOT NULL FROM vpn_probe_peers WHERE id = $1`, id).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return ok, err
 }
 
 // MarkProbePeerInstalled records that the Agent confirmed the peer.

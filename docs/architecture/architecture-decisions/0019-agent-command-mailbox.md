@@ -84,3 +84,35 @@
 - **Run provisioning inside the gateway:** mixes long-running jobs into the
   process that terminates node TLS, and ties job capacity to stream
   placement. Rejected.
+
+## Amendment: nodes that sync by revision (ADR-0048 Phase 2B, 2026-12-20)
+
+Peer changes for a node whose Agent reports `peersync.v1` with the `awg`
+engine backend no longer go through the mailbox
+([ADR-0048](0048-instant-connect-fleet-wide-peers.md) decisions 24–28).
+
+- **Who sends.** The gateway that holds the node's stream sends `PeerSync`
+  messages itself, from the node's change log (`vpn_node_changes`,
+  sealed into node revisions) and its cursor (`vpn_node_sync`). They are
+  not `agent_commands` rows: the database holds the desired revisions and
+  the node's durable cursor, so a message lost with a stream or a gateway
+  is sent again from the cursor on the next stream, by whichever gateway
+  holds it. One message per node is in flight; every gateway write is
+  guarded by the node's stream marker, so a gateway that lost the stream
+  writes nothing.
+- **Mailbox commands for sync nodes.** Jobs are still queued, but on a
+  sync node `vpn.provision_peer` and `vpn.revoke_peer` write the change
+  row their (peer, generation) needs, if missing, instead of sending a
+  command; `vpn.reconcile_node` sends nothing (an `admin` or
+  `node_re_enrolled` one requests a snapshot). `EnsurePeer`, `RevokePeer`
+  and `Reconcile` that are still claimed for a sync node's stream (queued
+  before it joined) are expired instead of sent; joining also expires the
+  node's pending ones. `EnsureEngine`, `ExportEngineKey` and `Probe` keep
+  using the mailbox on every node.
+- **Results.** A sync node's peers become `active` or `revoked` from the
+  Agent's `PeerApplyStatus` events, applied by the gateway, not from
+  command results.
+- **Unchanged.** Nodes without a `vpn_node_sync` row (3x-ui nodes, Agents
+  without `peersync.v1`) use the mailbox exactly as above. A sync node
+  whose Agent stops sending `sync_status` goes back to it: its sync row
+  and change log are deleted and a reconciliation is queued.

@@ -28,11 +28,12 @@ import (
 //     its next call on (open streams are closed within 20 s);
 //   - clears the node's stream marker and expires its undelivered commands,
 //     so no worker waits on, or gateway sends to, the node;
+//   - deletes the node's revision sync row (ADR-0048), if it has one;
 //   - records the audit entry admin.node_decommissioned.
 //
 // Lock order: the node's live peers in ID order, the node row, its token
-// and certificate rows, peers created meanwhile, its status row, the audit
-// log.
+// and certificate rows, peers created meanwhile, its sync row, its status
+// row, the audit log.
 //
 // Only a node that is not enabled (disabled, maintenance or draining) can be
 // decommissioned: an operator takes it out of service first. The reason is
@@ -105,6 +106,13 @@ func (s *Service) Decommission(ctx context.Context, actor *authctx.Principal, id
 		}
 		commands, err := provisioning.ExpireNodeCommands(ctx, tx, id)
 		if err != nil {
+			return err
+		}
+		// A node that synced by revision stops: its pending removals were
+		// just logged and will never be sent (the Agent removes every peer
+		// once the gateway refuses its certificate, ADR-0048 item 7), so
+		// they must not keep the change log from being pruned.
+		if err := provisioning.DropNodeSync(ctx, tx, id); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE vpn_node_status SET stream_gateway = NULL, stream_seen_at = NULL,

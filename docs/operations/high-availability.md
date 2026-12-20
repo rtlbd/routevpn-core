@@ -174,7 +174,14 @@ business state).
   another replica. The stream marker (`vpn_node_status.stream_gateway`)
   moves with it (ADR-0019). The gateways require a PROXY header from
   `nodegw-lb`'s fixed address and refuse one from anywhere else, so the
-  logged Agent address cannot be spoofed.
+  logged Agent address cannot be spoofed. Revision sync (ADR-0048) moves
+  with the stream too: every gateway write for a sync node is guarded by
+  the marker, and the next replica resumes from the Agent's cursor. Keep
+  `NODE_SYNC_ENABLED` the same on every replica (the overlay passes one
+  value to all); upgrade every `nodegw` replica and worker before you
+  enable it, and only then roll out Agents with `peersync.v1`. Disabling
+  it is safe at any time
+  ([deployment.md](deployment.md#revision-sync-rollout)).
 
 ## Backups and point-in-time recovery
 

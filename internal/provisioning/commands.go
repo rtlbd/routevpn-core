@@ -46,8 +46,12 @@ const (
 
 // Errors.
 var (
-	ErrNodeOffline     = errors.New("provisioning: the node's Agent is not connected")
-	ErrCommandTimeout  = errors.New("provisioning: the Agent did not answer in time")
+	ErrNodeOffline    = errors.New("provisioning: the node's Agent is not connected")
+	ErrCommandTimeout = errors.New("provisioning: the Agent did not answer in time")
+	// ErrCommandExpired: the command was expired before the Agent answered
+	// it (by the gateway, which does not send mailbox peer commands to a
+	// node that syncs by revision); the job retries at once.
+	ErrCommandExpired  = errors.New("provisioning: the command expired before the Agent answered")
 	ErrMessageTooLarge = errors.New("provisioning: command exceeds the message size limit")
 )
 
@@ -124,7 +128,8 @@ func (m *Mailbox) Execute(ctx context.Context, nodeID uuid.UUID, kind string, ms
 		}
 	}
 	if !m.expire(ctx, id) {
-		// Completed between the last poll and the expiry.
+		// Completed (or expired by the gateway) between the last poll and
+		// the expiry.
 		res, done, err := m.result(ctx, id)
 		if err != nil || done {
 			return res, err
@@ -139,7 +144,11 @@ func (m *Mailbox) result(ctx context.Context, id uuid.UUID) (*agentv1.CommandRes
 	if err := m.pool.QueryRow(ctx, `SELECT status, result FROM agent_commands WHERE id = $1`, id).Scan(&status, &raw); err != nil {
 		return nil, false, err
 	}
-	if status != "completed" {
+	switch status {
+	case "completed":
+	case "expired":
+		return nil, true, ErrCommandExpired
+	default:
 		return nil, false, nil
 	}
 	var res agentv1.CommandResult
@@ -273,4 +282,20 @@ func PruneCommands(ctx context.Context, db database.DBTX, retention time.Duratio
 			return total, nil
 		}
 	}
+}
+
+// ExpireCommands marks the given undelivered commands of the node expired
+// (the gateway drops legacy peer commands for a node that syncs by
+// revision; their jobs then retry and take the job fallback). It returns
+// the number expired.
+func ExpireCommands(ctx context.Context, db database.DBTX, nodeID uuid.UUID, ids []uuid.UUID) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	tag, err := db.Exec(ctx, `UPDATE agent_commands SET status = 'expired' WHERE node_id = $1 AND id = ANY($2) AND status IN ('pending', 'sent')`,
+		nodeID, ids)
+	if err != nil {
+		return 0, fmt.Errorf("provisioning: expire commands: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }

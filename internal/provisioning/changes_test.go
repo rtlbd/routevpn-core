@@ -2,7 +2,6 @@ package provisioning
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -17,7 +16,6 @@ import (
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
-	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 )
 
 // Integration tests of the node change log (changes.go); they skip without
@@ -317,17 +315,6 @@ func TestChangeLogSavepointRollback(t *testing.T) {
 	}
 }
 
-// provisionJob is the first attempt of the peer's vpn.provision_peer job
-// at generation 1.
-func provisionJob(t *testing.T, peerID uuid.UUID) *queue.Job {
-	t.Helper()
-	raw, err := json.Marshal(peerJob{peerID, 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &queue.Job{ID: uuid.New(), Kind: KindProvisionPeer, Payload: raw, Attempt: 1, MaxAttempts: 30}
-}
-
 // applyingAgent applies EnsurePeer (like readyAgent) and RevokePeer.
 type applyingAgent struct{ readyAgent }
 
@@ -339,17 +326,11 @@ func (a *applyingAgent) Execute(ctx context.Context, nodeID uuid.UUID, kind stri
 	return a.readyAgent.Execute(ctx, nodeID, kind, msg)
 }
 
-// failingAgent answers every command with status.
-type failingAgent struct{ status agentv1.CommandStatus }
-
-func (a failingAgent) Execute(context.Context, uuid.UUID, string, *agentv1.ConnectResponse) (*agentv1.CommandResult, error) {
-	return &agentv1.CommandResult{Status: a.status, Message: "no"}, nil
-}
-
 // TestChangeLogBookkeepingWritesNothing: status bookkeeping that does not
 // change what the node should have writes no row: activation, the
 // confirmed revocation, a recorded error, a failed peer and the idle
-// clocks.
+// clocks. On a sync node (Phase 2B) activation, revocation and errors come
+// from the engine's apply results; the jobs only find their rows present.
 func TestChangeLogBookkeepingWritesNothing(t *testing.T) {
 	pool, _ := dbtest.NewMigratedPool(t)
 	ctx := context.Background()
@@ -371,6 +352,8 @@ func TestChangeLogBookkeepingWritesNothing(t *testing.T) {
 	}
 	expect("create", 1)
 	runJob(t, ctx, prov, KindProvisionPeer, peerJob{peer.ID, 1})
+	expect("provision job", 1)
+	apply(t, pool, testGW, synced, result(peer.ID, 1, false, true, ""))
 	if peerStatus(t, pool, peer.ID) != PeerActive {
 		t.Fatal("not activated")
 	}
@@ -396,35 +379,29 @@ func TestChangeLogBookkeepingWritesNothing(t *testing.T) {
 	})
 	expect("revoke", 2)
 	runJob(t, ctx, prov, KindRevokePeer, peerJob{peer.ID, 2})
+	expect("revoke job", 2)
+	apply(t, pool, testGW, synced, result(peer.ID, 2, true, true, ""))
 	if peerStatus(t, pool, peer.ID) != PeerRevoked {
 		t.Fatal("not revoked")
 	}
 	expect("confirmed revocation", 2)
 
-	// A command that fails is recorded on the peer (noteError); one the
-	// Agent rejects fails the peer (markFailed). Neither is a change.
+	// A failure the engine reports is recorded on the peer; a peer that
+	// fails (markFailed) does not change the log either.
 	var failed *Peer
 	inTx(t, pool, func(tx pgx.Tx) (err error) {
 		failed, err = CreatePeer(ctx, tx, newPeerInput(t, pool, synced, 3))
 		return err
 	})
 	expect("second create", 3)
-	retry, err := NewProvisioner(pool, failingAgent{agentv1.CommandStatus_COMMAND_STATUS_UNAVAILABLE}, logger.Discard(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := retry.Handle(ctx, provisionJob(t, failed.ID)); err == nil {
-		t.Fatal("a failed command succeeded")
-	}
-	if p, err := GetPeer(ctx, pool, failed.ID, false); err != nil || p.LastError == nil {
-		t.Fatalf("error not recorded: %+v %v", p, err)
+	apply(t, pool, testGW, synced, result(failed.ID, 1, false, false, "engine_unavailable"))
+	if st := applyState(t, pool, failed.ID); st.ApplyError == nil {
+		t.Fatalf("error not recorded: %+v", st)
 	}
 	expect("recorded error", 3)
-	reject, err := NewProvisioner(pool, failingAgent{agentv1.CommandStatus_COMMAND_STATUS_INVALID_ARGUMENT}, logger.Discard(), nil)
-	if err != nil {
+	if err := prov.markFailed(ctx, failed, "rejected"); err != nil {
 		t.Fatal(err)
 	}
-	_ = reject.Handle(ctx, provisionJob(t, failed.ID)) // permanent failure, asserted below
 	if peerStatus(t, pool, failed.ID) != PeerFailed {
 		t.Fatal("not failed")
 	}
