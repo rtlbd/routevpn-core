@@ -15,6 +15,11 @@
     `HeartbeatRequest.sealing_public_key = 8`, the commands
     `ensure_engine = 13` and `export_engine_key = 14` and their results,
     with the capability `engine_settings.v1`. Additive.
+  - Revision sync messages
+    ([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md),
+    capability `peersync.v1`): **contract only**; the gateway does not
+    send or accept them yet. See [Revision sync](#revision-sync-peersyncv1).
+    Additive.
 - **Contract (canonical):** [`api/proto/routevpn/agent/v1/agent.proto`](../../api/proto/routevpn/agent/v1/agent.proto),
   linted with `buf` (`STANDARD` rules). Generated Go code is committed under
   `api/gen/go/routevpn/agent/v1` (package `agentv1`) and checked for drift in
@@ -234,6 +239,9 @@ its administrative state, so a node in `maintenance` or `draining` knows it
   above). The Core sends `EnsureEngine` and `ExportEngineKey` only to
   Agents that advertise it; other engines are `unmanaged` and keep the
   values they report.
+- **Revision sync needs `peersync.v1`** (ADR-0048, below). Only Agents
+  with `engine_backend` `awg` advertise it; 3x-ui nodes stay on the
+  mailbox commands.
 
 ## Observability
 
@@ -310,3 +318,79 @@ ADR-0006), so there is no separate VPN interface to count.
 No capability gates them, as with latency: an Agent that never sets them
 keeps working and its host details show as not reported. Agent side:
 `routevpn-agent` 0.1.3 and later send them.
+
+## Revision sync (`peersync.v1`)
+
+- **Status:** contract only (ADR-0048 Phase 2, task 2.3). The messages
+  below exist in `agent.proto`; gateway support comes in a later change,
+  and until then the gateway neither sends nor accepts them. Design:
+  [ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+  and the [plan](../roadmap/instant-connect-final-plan.md) (§6–§8).
+- **Capability.** An Agent advertises `peersync.v1` only with
+  `ENGINE_BACKEND=awg` (ADR-0048 decision 24), and the gateway also
+  requires `host_info.engine_backend` `awg`. Without both nothing
+  changes: the node keeps `EnsurePeer`, `RevokePeer` and `Reconcile`.
+  The capability string versions the protocol; there is no version field.
+
+| Field or message | Number | Direction | Meaning |
+|---|---|---|---|
+| `Event.sync_status` (`SyncStatus`) | 7 | Agent → Core | The cursor. Sent first after the stream opens, after each snapshot commit, and every 60 s. The gateway acts only on this. |
+| `HeartbeatRequest.sync` (`SyncStatus`) | 11 | Agent → Core | The same message, for display and metrics only. |
+| `SyncStatus` | 1–8 | | `durable_revision` 1, `snapshot_revision` 2, `failed_peers` 3, `pending_peers` 4, `node_id` 5, `store_id` 6 (UUID text), `desired_digest` 7 (32 bytes), `desired_count` 8 |
+| `Peer.not_after` | 6 | Core → Agent | Local expiry in the Core's clock; only in `PeerSync`. The Core leaves it unset until Phase 3 (renewal upserts); the Agent enforces it only when set. |
+| `ConnectResponse.peer_sync` (`PeerSync`) | 15 | Core → Agent | `node_id` 1, `mode` 2, `from_revision` 3, `to_revision` 4, `snapshot_id` 5, `chunk_index` 6, `chunk_count` 7, `upsert` 8 (`Peer`), `remove` 9 (`PeerRemove{peer_id 1, generation 2}`), `priority` 10 (0, or 1 for enforcement) |
+| `CommandResult.sync_ack` (`SyncAck`) | 15 | Agent → Core | Durable receipt: `node_id` 1, `durable_revision` 2, `snapshot_id` 3, `chunks_stored` 4 |
+| `Event.peer_apply` (`PeerApplyStatus`) | 5 | Agent → Core | Engine outcomes: `node_id` 1, `results` 2 (`PeerApplyResult{peer_id 1, generation 2, op 3, ok 4, retryable 5, reason 6}`, `reason` a free code of at most 64 characters), at most 1000 per message |
+| `Event.sync_request` (`SyncRequest`) | 6 | Agent → Core | Asks for a snapshot: `reason` 1 (`SyncRequestReason`: `SNAPSHOT_INVALID` 1, `STORE_CORRUPT` 2). Rate-limited per node. |
+
+`PeerSyncMode`: `DELTA` 1 (changes in `(from_revision, to_revision]`),
+`SNAPSHOT_BEGIN` 2, `SNAPSHOT_CHUNK` 3, `SNAPSHOT_END` 4, and
+`REMOVE_ONLY` 5 (removes sent while a snapshot is in transfer; they move
+neither the cursor nor the stored desired set, only the engine and the
+tombstones). `PeerApplyOp`: `UPSERT` 1, `REMOVE` 2.
+
+**Rules the contract fixes:**
+- **Receipt and apply are separate.** `SyncAck` is sent after the fsync
+  and before any engine change; only `PeerApplyStatus` results make an
+  installation active or revoked.
+- **Cursor.** A delta is applied only when `from_revision` equals the
+  Agent's `durable_revision`. A delta at or below the cursor is
+  acknowledged without change. Any other delta is answered with a
+  non-`OK` `FAILED_PRECONDITION` result whose `SyncAck` carries the
+  actual cursor, and the gateway resumes from it; a gap is not a
+  `SyncRequest`.
+- **No deadline.** The `ConnectResponse` of a `PeerSync` carries no
+  `deadline`: cursor contiguity makes a late message harmless.
+- **Revisions** are `uint64` on the wire; the Core rejects any value
+  above 2⁶³−1 (they are `bigint` in the database).
+- **Generations.** An upsert not above the peer's desired generation or
+  tombstone is ignored; a `PeerRemove` below the desired generation is
+  ignored. Removes are applied before upserts.
+- **Snapshots.** Chunks are numbered from 0 and carry peers ordered by
+  `peer_id`: upserts for the desired peers and removes, at their
+  generation, for peers being revoked. A retry keeps the `snapshot_id`
+  and resumes after `chunks_stored`; a new ID discards staged chunks. At
+  `SNAPSHOT_END` the Agent validates all chunks, then in one transaction
+  replaces its desired set, records the removes' tombstones and sets the
+  cursor.
+- **Node binding.** Every `node_id` must equal the authenticated node. A
+  `PeerSync` for another node is answered `INVALID_ARGUMENT`; the Core
+  binds `SyncAck`, `PeerApplyStatus`, `SyncRequest` and `SyncStatus` to
+  the authenticated node and ignores peers that are not the node's.
+- **Cursor safety.** On every stream open the Core resumes from the
+  cursor in `Event.sync_status`. A cursor below the Core's, a changed
+  `store_id`, a foreign `node_id` or a digest mismatch forces a snapshot.
+- **Decommission.** A decommissioned node gets no "remove all" message;
+  the Agent's wipe when the gateway refuses its certificate covers it.
+
+### Desired-set digest
+
+`SyncStatus.desired_digest` is SHA-256 over the Agent's desired set at
+`durable_revision`: one line `<peer_id> <generation>\n` per desired peer
+(generation in decimal), sorted by `peer_id` in byte order of the
+canonical lower-case UUID text. Probe peers are included; tombstoned and
+removed peers are not. `desired_count` is the number of lines; an empty
+set hashes the empty string. The Core can only check the digest when the
+Agent's `durable_revision` equals the node's current `desired_revision`,
+read in the same transaction as the peers, because it keeps no older
+desired states.
