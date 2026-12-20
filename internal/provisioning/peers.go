@@ -146,13 +146,79 @@ func GetPeer(ctx context.Context, db database.DBTX, id uuid.UUID, forUpdate bool
 	return scanPeer(db.QueryRow(ctx, q, id))
 }
 
-// LivePeerForDevice returns the device's provisioning or active peer.
-func LivePeerForDevice(ctx context.Context, db database.DBTX, deviceID uuid.UUID, forUpdate bool) (*Peer, error) {
-	q := `SELECT ` + peerColumns + peerFrom + ` WHERE p.device_id = $1 AND p.status IN ('provisioning', 'active')`
+// LiveSessionPeerForDevice returns the device's provisioning or active
+// session peer (ErrPeerNotFound if it has none); forUpdate locks its row.
+// It never returns a fleet installation: a device has at most one live
+// session peer (vpn_peers_one_live_session_per_device_uq) but may have a
+// live fleet installation on every fleet node at the same time, so a
+// lookup without the scope would return an arbitrary one of them (ADR-0048
+// Phase 3, plan gap 3). Use LiveFleetPeer, FleetPeersForDevice and
+// RecentFleetPeerForDevice for fleet installations.
+func LiveSessionPeerForDevice(ctx context.Context, db database.DBTX, deviceID uuid.UUID, forUpdate bool) (*Peer, error) {
+	q := `SELECT ` + peerColumns + peerFrom + ` WHERE p.device_id = $1 AND p.scope = 'session' AND p.status IN ('provisioning', 'active')`
 	if forUpdate {
 		q += ` FOR UPDATE OF p`
 	}
 	return scanPeer(db.QueryRow(ctx, q, deviceID))
+}
+
+// LiveFleetPeer returns the device's provisioning or active fleet
+// installation on one engine of one node (at most one:
+// vpn_peers_one_live_per_device_node_engine_uq), or ErrPeerNotFound;
+// forUpdate locks its row.
+func LiveFleetPeer(ctx context.Context, db database.DBTX, deviceID, nodeID uuid.UUID, engineID string, forUpdate bool) (*Peer, error) {
+	q := `SELECT ` + peerColumns + peerFrom + ` WHERE p.device_id = $1 AND p.node_id = $2 AND p.engine_id = $3
+		AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active')`
+	if forUpdate {
+		q += ` FOR UPDATE OF p`
+	}
+	return scanPeer(db.QueryRow(ctx, q, deviceID, nodeID, engineID))
+}
+
+// FleetPeersForDevice returns the device's provisioning and active fleet
+// installations, one per node and engine, ordered by node and engine (at
+// most one per eligible fleet node).
+func FleetPeersForDevice(ctx context.Context, db database.DBTX, deviceID uuid.UUID) ([]*Peer, error) {
+	rows, err := db.Query(ctx, `SELECT `+peerColumns+peerFrom+`
+		WHERE p.device_id = $1 AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active')
+		ORDER BY p.node_id, p.engine_id`, deviceID)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: read fleet installations: %w", err)
+	}
+	defer rows.Close()
+	out := []*Peer{}
+	for rows.Next() {
+		p, err := scanPeer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("provisioning: read fleet installations: %w", err)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// recentFleetOrder is the ORDER BY list that sorts the fleet installations
+// p of one device by use, most recent first: the newest handshake any of
+// its sessions reported (vpn_sessions_peer_handshake_idx), then its idle
+// clock (a connect that returned it), then its creation; the ID breaks
+// ties, so the choice is stable (ADR-0048 decision 36). recentFleetOrderF
+// is the same for alias f.
+const (
+	recentFleetOrder = `(SELECT max(s.last_handshake_at) FROM vpn_sessions s WHERE s.peer_id = p.id) DESC NULLS LAST,
+		p.last_used_at DESC, p.created_at DESC, p.id DESC`
+	recentFleetOrderF = `(SELECT max(s.last_handshake_at) FROM vpn_sessions s WHERE s.peer_id = f.id) DESC NULLS LAST,
+		f.last_used_at DESC, f.created_at DESC, f.id DESC`
+)
+
+// RecentFleetPeerForDevice returns the device's most recently used fleet
+// installation among those that are provisioning or active (activeOnly:
+// active only), or ErrPeerNotFound (ADR-0048 decision 36: connections and
+// the device configuration show it next to the session peer).
+func RecentFleetPeerForDevice(ctx context.Context, db database.DBTX, deviceID uuid.UUID, activeOnly bool) (*Peer, error) {
+	return scanPeer(db.QueryRow(ctx, `SELECT `+peerColumns+peerFrom+`
+		WHERE p.device_id = $1 AND p.scope = 'fleet'
+		  AND p.status IN ('active', CASE WHEN $2 THEN 'active' ELSE 'provisioning' END)
+		ORDER BY `+recentFleetOrder+` LIMIT 1`, deviceID, activeOnly))
 }
 
 // PeerFilter narrows ListPeers. Zero values match everything.
@@ -187,6 +253,39 @@ func ListPeers(ctx context.Context, db database.DBTX, f PeerFilter) ([]*Peer, er
 		p, err := scanPeer(rows)
 		if err != nil {
 			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ListConnections returns a user's peers as the customer sees them,
+// newest first, at most limit (MaxPeersListed): every session peer, and
+// for each device only its most recently used fleet installation
+// (RecentFleetPeerForDevice's order), not one row per fleet node (ADR-0048
+// decision 36). liveOnly keeps provisioning, active and revoking peers
+// (and chooses the fleet installation among the device's live ones).
+func ListConnections(ctx context.Context, db database.DBTX, userID uuid.UUID, liveOnly bool, limit int) ([]*Peer, error) {
+	if limit <= 0 || limit > MaxPeersListed {
+		limit = MaxPeersListed
+	}
+	rows, err := db.Query(ctx, `SELECT `+peerColumns+peerFrom+`
+		WHERE p.user_id = $1 AND (NOT $2 OR p.status IN ('provisioning', 'active', 'revoking'))
+		  AND (p.scope = 'session' OR p.id = (
+		        SELECT f.id FROM vpn_peers f
+		        WHERE f.device_id = p.device_id AND f.scope = 'fleet'
+		          AND (NOT $2 OR f.status IN ('provisioning', 'active', 'revoking'))
+		        ORDER BY `+recentFleetOrderF+` LIMIT 1))
+		ORDER BY p.created_at DESC, p.id DESC LIMIT $3`, userID, liveOnly, limit)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: list connections: %w", err)
+	}
+	defer rows.Close()
+	out := []*Peer{}
+	for rows.Next() {
+		p, err := scanPeer(rows)
+		if err != nil {
+			return nil, fmt.Errorf("provisioning: list connections: %w", err)
 		}
 		out = append(out, p)
 	}
@@ -289,11 +388,12 @@ func (p *Peer) AllowedIPs() []string {
 	return out
 }
 
-// CreatePeer inserts a peer in state provisioning and queues its
-// provisioning, in tx. On a node that syncs by revision it also records the
-// upsert in the change log (changes.go). The caller has locked the node
-// (scheduler.Lock) and allocated the address (ipam.Allocate) in the same
-// transaction.
+// CreatePeer inserts a session peer (scope session) in state provisioning
+// and queues its provisioning, in tx. On a node that syncs by revision it
+// also records the upsert in the change log (changes.go). The caller has
+// locked the node (scheduler.Lock) and allocated the address
+// (ipam.Allocate) in the same transaction. Fleet installations are not
+// made here (ADR-0048 Phase 3D): they get no provisioning job.
 func CreatePeer(ctx context.Context, tx pgx.Tx, n NewPeer) (*Peer, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -327,15 +427,26 @@ func CreatePeer(ctx context.Context, tx pgx.Tx, n NewPeer) (*Peer, error) {
 // revision it also records the removal in the change log, with the
 // priority of the reason (RevokePriority). It reports false, and changes
 // nothing, if the peer was not live (already revoking, revoked or failed).
+//
+// A fleet installation gets no vpn.revoke_peer job (ADR-0048 Phase 3,
+// plan section 3 item 1): fleet rows live only on sync nodes, where the
+// change row written here is the delivery, and a job per installation
+// would put up to 65,000 jobs per node in the provisioning queue next to
+// the revocation outbox. A fleet row of a node without a sync row (one
+// that left revision sync: LeaveSync revokes them all itself) gets no
+// change row either; the node's mailbox reconciliation, which runs at
+// least every ReconcileInterval for a connected node, leaves it out of the
+// desired set and confirms it.
 func RequestRevoke(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, reason string) (bool, error) {
 	var from PeerStatus
 	var gen int64
 	var nodeID uuid.UUID
+	var scope string
 	err := tx.QueryRow(ctx, `
 		UPDATE vpn_peers p SET status = 'revoking', generation = p.generation + 1, revoke_requested_at = now(), revoke_reason = $2
 		FROM (SELECT id, status FROM vpn_peers WHERE id = $1 FOR UPDATE) old
 		WHERE p.id = old.id AND old.status IN ('provisioning', 'active')
-		RETURNING old.status, p.generation, p.node_id`, peerID, reason).Scan(&from, &gen, &nodeID)
+		RETURNING old.status, p.generation, p.node_id, p.scope`, peerID, reason).Scan(&from, &gen, &nodeID, &scope)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -347,6 +458,9 @@ func RequestRevoke(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, reason stri
 	}
 	if err := writeChange(ctx, tx, nodeID, peerID, gen, ChangeRemove, RevokePriority(reason)); err != nil {
 		return false, err
+	}
+	if scope == ScopeFleet {
+		return true, nil
 	}
 	return true, EnqueueRevokePeer(ctx, tx, peerID, gen)
 }

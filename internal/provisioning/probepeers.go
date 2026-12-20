@@ -149,19 +149,48 @@ func ProbePeerIDs(ctx context.Context, db database.DBTX, nodeID uuid.UUID) (map[
 	return out, nil
 }
 
+// ProbeRanges is a subquery, for LEFT JOIN LATERAL ProbeRanges r ON true
+// after a FROM item pr(node_id, engine_id) naming the engine, that yields
+// the address ranges whose probe addresses (ipam.ProbeAddress) the
+// engine's probe peer uses: r.r4 and r.r6 (cidr; NULL when there is none),
+// and r.fleet.
+//
+// An engine's ranges are its pools (ip_pools), as before ADR-0048 Phase 3.
+// A fleet engine has no pool (owner decision D1): when the engine's
+// reported IPv4 subnet is the IPv4 fleet range and no pool equals it (a
+// converted node may keep an older pool with history, which cannot be
+// deleted), its ranges are the fleet ranges instead, r.fleet is true, and
+// the probe peer gets the fleet probe address 10.200.255.254 (which fleet
+// IPAM never hands out) and, if the engine's IPv6 subnet is the IPv6 fleet
+// range, that range's probe address. The choice follows the engine's
+// subnet, not the fleet_address.v1 capability, so a flapping capability
+// never replaces the probe peer (a peer change on the engine). An engine
+// whose pool equals its subnet keeps the pool path exactly, whatever the
+// range.
+const ProbeRanges = `(SELECT CASE WHEN x.fleet THEN x.f4 ELSE x.p4 END AS r4, CASE WHEN x.fleet THEN x.f6 ELSE x.p6 END AS r6, x.fleet
+	FROM (SELECT p4.cidr AS p4, p6.cidr AS p6, f4.cidr AS f4, f6.cidr AS f6,
+	             COALESCE(e.ipv4_subnet = f4.cidr AND p4.cidr IS DISTINCT FROM e.ipv4_subnet, false) AS fleet
+	      FROM (SELECT 1) one
+	      LEFT JOIN vpn_node_engines e ON e.node_id = pr.node_id AND e.engine_id = pr.engine_id
+	      LEFT JOIN ip_pools p4 ON p4.node_id = pr.node_id AND p4.engine_id = pr.engine_id AND p4.family = 4
+	      LEFT JOIN ip_pools p6 ON p6.node_id = pr.node_id AND p6.engine_id = pr.engine_id AND p6.family = 6
+	      LEFT JOIN vpn_fleet_pools f4 ON f4.family = 4
+	      LEFT JOIN vpn_fleet_pools f6 ON f6.family = 6 AND f6.cidr = e.ipv6_subnet) x)`
+
 // desiredProbePeers returns the node's probe peers that belong on it: those
-// whose addresses are still their pools' probe addresses (a peer made for
-// an earlier pool is left out, so the Agent removes it). The address
-// expressions mirror ipam.ProbeAddress.
+// whose addresses are still the probe addresses of their engine's ranges
+// (ProbeRanges: its pools, or the fleet ranges on a fleet engine); a
+// peer made for an earlier pool is left out, so the Agent removes it. The
+// address expressions mirror ipam.ProbeAddress.
 func desiredProbePeers(ctx context.Context, db database.DBTX, nodeID uuid.UUID) ([]*ProbePeer, error) {
 	rows, err := db.Query(ctx, `
 		SELECT `+probePeerColumns+`
 		FROM vpn_probe_peers pp
-		JOIN ip_pools p4 ON p4.node_id = pp.node_id AND p4.engine_id = pp.engine_id AND p4.family = 4
-		LEFT JOIN ip_pools p6 ON p6.node_id = pp.node_id AND p6.engine_id = pp.engine_id AND p6.family = 6
-		WHERE pp.node_id = $1
-		  AND pp.address = set_masklen(broadcast(p4.cidr) - 1, 32)
-		  AND pp.address_v6 IS NOT DISTINCT FROM CASE WHEN p6.cidr IS NULL THEN NULL ELSE set_masklen(broadcast(p6.cidr), 128) END
+		CROSS JOIN LATERAL (SELECT pp.node_id, pp.engine_id) pr
+		LEFT JOIN LATERAL `+ProbeRanges+` r ON true
+		WHERE pp.node_id = $1 AND r.r4 IS NOT NULL
+		  AND pp.address = set_masklen(broadcast(r.r4) - 1, 32)
+		  AND pp.address_v6 IS NOT DISTINCT FROM CASE WHEN r.r6 IS NULL THEN NULL ELSE set_masklen(broadcast(r.r6), 128) END
 		ORDER BY pp.id`, nodeID)
 	if err != nil {
 		return nil, err

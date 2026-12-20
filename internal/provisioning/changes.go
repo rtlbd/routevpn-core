@@ -123,6 +123,11 @@ const MaxSealBatch = 10_000
 // from > to (from = to+1 = desired_revision+1) when nothing was pending.
 // A node without a sync row returns ErrNodeNotSynced.
 //
+// The sync row is locked FOR NO KEY UPDATE (the sealer changes no key):
+// it serialises sealers and conflicts with LeaveSync's delete, but not
+// with the FOR KEY SHARE of LockNodeSyncShared, so writers of fleet
+// installations never wait for a seal.
+//
 // Two sealers of one node wait for each other on the sync row; the second
 // one reads the first one's revision and rows once it has the lock (READ
 // COMMITTED), so it never assigns a revision twice. The pending rows are
@@ -130,7 +135,7 @@ const MaxSealBatch = 10_000
 // is skipped without leaving a gap.
 func SealChanges(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (from, to int64, err error) {
 	var base int64
-	err = tx.QueryRow(ctx, `SELECT desired_revision FROM vpn_node_sync WHERE node_id = $1 FOR UPDATE`, nodeID).Scan(&base)
+	err = tx.QueryRow(ctx, `SELECT desired_revision FROM vpn_node_sync WHERE node_id = $1 FOR NO KEY UPDATE`, nodeID).Scan(&base)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, ErrNodeNotSynced
 	}
@@ -157,4 +162,31 @@ func SealChanges(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (from, to int
 		return 0, 0, fmt.Errorf("provisioning: advance desired revision: %w", err)
 	}
 	return base + 1, base + n, nil
+}
+
+// LockNodeSyncShared locks the node's vpn_node_sync row FOR KEY SHARE, in
+// tx, and reports whether the node syncs by revision. A transaction that
+// creates fleet installations (ADR-0048 Phase 3D) calls it before it
+// inserts them and creates nothing when it reports false: fleet rows live
+// only on sync nodes, and the lock holds LeaveSync (whose delete of the row
+// conflicts with it) until the transaction ends, so LeaveSync's set-based
+// revocation sees every fleet row of the node and none is left live on a
+// node that has left revision sync (plan section 3 item 1). It does not
+// conflict with the sealer (FOR NO KEY UPDATE) or with other writers.
+//
+// Lock order: the sync row before any peer row of the node, as LeaveSync
+// takes them (the sync row, then the node's fleet rows). Decommission takes
+// the node's peers first and deletes the sync row last, so a writer must
+// not wait for an existing peer row of the node while it holds this lock;
+// it checks the node (not decommissioned) first.
+func LockNodeSyncShared(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (bool, error) {
+	var ok bool
+	err := tx.QueryRow(ctx, `SELECT true FROM vpn_node_sync WHERE node_id = $1 FOR KEY SHARE`, nodeID).Scan(&ok)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("provisioning: lock node sync row: %w", err)
+	}
+	return true, nil
 }

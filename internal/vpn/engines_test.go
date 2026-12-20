@@ -272,7 +272,7 @@ func TestIPv6AllocationIsUniqueUnderConcurrencyAndQuarantined(t *testing.T) {
 	}
 	var owner int
 	for i := range custs {
-		if p, err := provisioning.LivePeerForDevice(f.ctx, f.pool, devs[i], false); err == nil && p.ID == first.ID {
+		if p, err := provisioning.LiveSessionPeerForDevice(f.ctx, f.pool, devs[i], false); err == nil && p.ID == first.ID {
 			owner = i
 		}
 	}

@@ -16,9 +16,9 @@ Tooling: goose v3 Provider API, with SQL files embedded in every binary
    leaves an `INVALID` index of the same name behind and goose does not
    record the version, so start the Up with
    `DROP INDEX CONCURRENTLY IF EXISTS <name>;` before the `CREATE`: a
-   re-run then removes the leftover and builds it again (00052–00055). A
-   Down that builds a unique index again refuses first, in a `DO` block,
-   while rows exist that would break it (00055).
+   re-run then removes the leftover and builds it again (00052–00055,
+   00058). A Down that builds a unique index again refuses first, in a
+   `DO` block, while rows exist that would break it (00055).
 4. Name every constraint, and comment important tables and columns.
 5. Add a section to [schema-reference.md](schema-reference.md), and update
    [er-diagram.md](er-diagram.md) if relationships change.
@@ -117,3 +117,5 @@ before it:
 | 00054 | peers_session_live_index | ADR-0048 Phase 3 | `vpn_peers_session_live_idx` for session-only capacity counts (`CONCURRENTLY`, NO TRANSACTION) |
 | 00055 | drop_peers_one_live_per_device | ADR-0048 Phase 3 | drops `vpn_peers_one_live_per_device_uq` (`CONCURRENTLY`), replaced for session rows by 00052; rolling back refuses while fleet rows exist |
 | 00056 | validate_fleet_peer_constraints | ADR-0048 Phase 3 | `VALIDATE CONSTRAINT` for the seven constraints of 00051; rolling back does nothing |
+| 00057 | node_fleet_capability | ADR-0048 Phase 3 (step 3C) | `vpn_node_status.fleet_capable_since` and `fleet_capable_lost_at` (nullable, no default; CHECK `vpn_node_status_fleet_capability_valid`, validated at once: one row per node): the `fleet_address.v1` period the heartbeat records for the 10-minute capability hysteresis; no new grant; the previous release runs against it unchanged; rolling back drops them |
+| 00058 | peers_fleet_address_index | ADR-0048 Phase 3 (step 3C) | `vpn_peers_fleet_live_address_uq` UNIQUE `(node_id, engine_id, address)` over provisioning and active fleet rows (`DROP … IF EXISTS` then `CREATE … CONCURRENTLY`, NO TRANSACTION); empty until Phase 3D; rolling back drops it |

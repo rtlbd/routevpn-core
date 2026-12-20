@@ -32,6 +32,18 @@ The Core is a **desired-state** system:
   (peer, generation) needs if it is missing, so a change that committed
   while the node switched over is not lost.
   [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#revision-sync-adr-0048-phase-2b)
+- **Fleet installations (ADR-0048 Phase 3).** A peer has a scope:
+  `session` (one per device, placed by Connect, the rules above) or
+  `fleet` (the device's installation on every fleet node, at its one fleet
+  address, created by the fleet reconciler of Phase 3D). Fleet rows travel
+  only by revision sync: they get no per-peer jobs, are never in a mailbox
+  `Reconcile`, never count against `max_peers` and are never revoked as
+  `idle`; deltas and snapshots carry their `not_after`. A node that
+  leaves revision sync has its fleet rows revoked (`node_drained`) in one
+  statement, and the mailbox reconciliation that follows removes and
+  confirms them. Fleet nodes (`fleet_address.v1`, held with a 10-minute
+  hysteresis) never receive session peers.
+  [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#fleet-installations-in-existing-paths-adr-0048-phase-3c)
 
 ```mermaid
 stateDiagram-v2
@@ -56,7 +68,8 @@ stateDiagram-v2
   Agent restores its engine from its own durable store; a store that
   differs from the Core's is found by the digest and replaced by a
   snapshot.
-- **`idle` needs a node that reports.** Whether a peer is used is known
+- **`idle` needs a node that reports** (and applies to session peers
+  only). Whether a peer is used is known
   from the handshakes its node reports, so a node that cannot report must
   not make its peers look unused. A peer is revoked as `idle` only after a
   full `VPN_PEER_IDLE_TTL` in which its node could have reported a

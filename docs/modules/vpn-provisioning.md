@@ -157,7 +157,10 @@ would cost everyone on the inbound two outages per app toggle. The next
 connect returns the same peer (`200`) and starts its idle clock again
 (`last_used_at`).
 Disconnecting checks that the device is the caller's and changes nothing
-else; the response is `204` whether or not the device has a peer.
+else; the response is `204` whether or not the device has a peer. A
+device counts as connected when it has a live session peer or a live
+fleet installation ([Fleet installations](#fleet-installations-in-existing-paths-adr-0048-phase-3c));
+neither is changed.
 
 Peers that are not used are removed by the idle sweep (below), with reason
 `idle`. Revoking the device, and every loss of entitlement, still removes
@@ -165,14 +168,18 @@ its peer at once.
 
 ### Idle sweep (`vpn_idle_peer_sweep`)
 
-Every 5 minutes the worker revokes, with reason `idle`, the `active` peers
-nobody used for `VPN_PEER_IDLE_TTL` (default 24 h, 1 h to 90 days): the
+Every 5 minutes the worker revokes, with reason `idle`, the `active`
+session peers nobody used for `VPN_PEER_IDLE_TTL` (default 24 h, 1 h to 90 days): the
 peer's idle clock (`last_used_at`) started that long ago, and its node has
 reported no handshake since (`vpn_sessions.last_handshake_at`). Each
 transaction takes at most 500 peers, locked with `SKIP LOCKED`: a connect
 that holds a peer keeps it, and a connect that comes after the sweep's lock
 finds the peer `revoking` and places a new one. The removals are queued
-together, so the Agent applies them in one 3x-ui change.
+together, so the Agent applies them in one 3x-ui change. Fleet
+installations (scope `fleet`) are never swept, however long unused: they
+are the device's standing entitlement on every fleet node and leave only
+with it (ADR-0048 Phase 3); their idle clocks are neither locked nor
+restarted (`LockIdleClocks` and the sweep filter on `scope = 'session'`).
 
 **"The node reported no handshake" is not "the customer did not use the
 VPN"** ([ADR-0028, amendment of 2026-12-13](../architecture/architecture-decisions/0028-peers-outlive-disconnect.md#amendment-nodes-that-could-not-report-2026-12-13)).
@@ -307,7 +314,9 @@ its own key, which the Core never sees ([ADR-0007](../architecture/architecture-
 For a Core-held key, `GET /api/v1/devices/{deviceID}/config`
 (`vpn.Service.DeviceConfig`) returns the same text with the `PrivateKey`
 line ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-keys.md),
-[devices.md](devices.md#core-held-keys)).
+[devices.md](devices.md#core-held-keys)). Its connection is the device's
+session peer when that is `active`, else the device's most recently used
+`active` fleet installation (ADR-0048 decision 36, below).
 
 ### Admin operations
 
@@ -334,7 +343,11 @@ line ([ADR-0034](../architecture/architecture-decisions/0034-core-held-device-ke
 On a node that syncs by revision the provision and revoke jobs take the
 [job fallback](#revision-sync-adr-0048-phase-2b) instead of the mailbox,
 and a reconciliation sends nothing (`admin` and `node_re_enrolled` request
-a snapshot).
+a snapshot). Fleet installations get no per-peer jobs (`RequestRevoke`
+queues none for them); a provision or revoke job of one (queued by an
+older release) takes the job fallback on a sync node and otherwise ends
+without a mailbox command (`outcome="fleet_refused"`, logged as a
+warning): fleet rows are never sent by the mailbox.
 
 When the node has no Agent stream (`ErrNodeOffline`):
 - **provision and revoke** jobs retry after 30 s;
@@ -363,6 +376,14 @@ of every multi-peer transaction):
 - Applied `provisioning` peers become `active`.
 - The snapshot's `revoking` peers, which were left out of the desired set,
   become `revoked`.
+
+The desired set holds session peers only. A node without a sync row may
+still have fleet rows from before it left revision sync: they are never
+desired, so the full `Reconcile` removes them from the engine, and the
+result confirms the snapshot's `revoking` fleet rows set-based (one
+statement: `revoked`, their open sessions ended, a `revoked` event each),
+after locking them in ID order before the session peers. A live fleet row
+on such a node (which `LeaveSync` revokes) is only logged as a warning.
 
 **Superseded snapshots.** The snapshot is read before the command is sent.
 If, by the time the result arrives, a desired peer changed status or
@@ -431,7 +452,9 @@ short transaction: the gateway's sync runner seals its node before every
 read (`SealPending`), and the worker's `node_sync_seal` task seals every
 sync node, connected or not, whose oldest pending row is older than 10 s
 (`SealDue`, every 30 s). It
-locks the node's `vpn_node_sync` row (`FOR UPDATE`), locks and numbers up
+locks the node's `vpn_node_sync` row (`FOR NO KEY UPDATE`, which does not
+conflict with the `FOR KEY SHARE` of `LockNodeSyncShared`, below), locks
+and numbers up
 to `MaxSealBatch` (10 000) pending rows `desired_revision + 1 …` in id
 order, sets `sealed_at`, moves `desired_revision` on by the count and
 returns the range (`from > to` when nothing was pending;
@@ -446,6 +469,15 @@ committed to lock the peer). The database seals a row once: the trigger
 `vpn_node_changes_seal_once` allows only revision NULL to a value with
 `sealed_at`, nothing else changed, so a revision a node may hold is never
 un-sealed or re-numbered.
+
+**Fleet writers (Phase 3D).** `LockNodeSyncShared(ctx, tx, nodeID)` takes
+the node's sync row `FOR KEY SHARE` and reports whether it exists. A
+transaction that creates fleet installations on a node takes it before
+locking or inserting any of the node's fleet rows (lock order: sync row,
+then fleet peers in ID order). It never waits for the sealer, but it holds
+`LeaveSync` (which deletes the row) until it commits, so a leave cannot
+miss a fleet row created at the same time: `LeaveSync` revokes every
+live fleet row of the node after the delete.
 
 **Retention.** `data_retention` prunes the log after
 `RETENTION_NODE_CHANGES_DAYS` (default 7, 1–3650, never forever), keeping
@@ -498,9 +530,14 @@ same value on every gateway replica; the upgrade order is in
   `Probe`) still use the mailbox.
 - **Leave.** A node with a sync row whose Agent sends no `sync_status`
   within 5 s of opening the stream (a downgrade, a reinstall with 3x-ui)
-  leaves: `LeaveSync` deletes the sync row and the node's change rows and
-  queues an `agent_connected` reconciliation, which sends the full desired
-  set by the mailbox, so no revocation is lost. The reconciliation is
+  leaves: `LeaveSync` deletes the sync row and the node's change rows,
+  moves every `provisioning` or `active` fleet installation of the node
+  to `revoking` with reason `node_drained` (one set-based statement: a new
+  generation, `revoke_requested_at`, one `revoke_requested` event each, in
+  ID order; no change rows, no jobs), and queues an `agent_connected`
+  reconciliation, which sends the full desired set (session peers) by the
+  mailbox, so no revocation is lost and the fleet rows are removed and
+  then confirmed by its result. The reconciliation is
   debounced (`ReconcileDebounce`, 10 s, shared with the reconciliation of
   the stream's open): a node that leaves and joins again repeatedly gets
   at most one per window, and one that synced again by the time it runs
@@ -589,6 +626,28 @@ that reports no more chunks reset nothing. A backoff never shortens one
 already running. While the runner
 backs off, enforcement removes not yet sent still go out as one
 `REMOVE_ONLY` at most every 10 s (`syncBackoffRemoveEvery`).
+
+**Removes ahead of a backlog.** A node more than one delta behind (its
+desired revision more than 4 096 above its cursor, as after the first
+installation of tens of thousands of fleet peers) gets the enforcement
+removes (priority 1) sealed beyond the next delta's range first, as one
+`REMOVE_ONLY` (`sendRemovesAhead`), and only then that delta: a
+revocation never waits for the deltas sealed before it. Removes already
+sent are not sent again (`heldRemovesUpTo`, raised by the ack); at most
+`heldRemoveReads` ranges are read per step. A node within one delta of its
+desired revision gets the removes in the delta, as before.
+
+**`not_after`.** Upserts of fleet installations in deltas and snapshots
+carry the peer's `not_after` (`Peer.not_after`, ADR-0048 decision 37);
+session peers carry none. The snapshot fingerprint covers it (` na=<unix
+nanoseconds>` appended to the peer's line only when set, so a node with
+session peers only keeps its fingerprints), so a renewal that moves only
+`not_after` gets a new snapshot ID. The desired-set digest is unchanged
+(`<peer_id> <generation>` lines, a protocol contract): a renewal bumps the
+peer's generation. `EnsurePeer` and `Reconcile` never carry `not_after`.
+A full chunk of 16 384 fleet upserts at their largest (dual stack,
+`not_after`, a 32-character engine ID) is about 3.1 MiB, under the 4 MiB
+message limit.
 
 **Snapshots.** `BuildSnapshot` reads the desired set (live peers and the
 node's desired probe peers as upserts, revoking peers as removes at their
@@ -701,6 +760,82 @@ so a full resend after every reconnect, or every minute, passes. A
 dropped `peer_apply` is recovered only when the Agent sends the results
 again.
 
+## Fleet installations in existing paths (ADR-0048 Phase 3C)
+
+Phase 3D creates fleet installations (`vpn_peers.scope = 'fleet'`); step
+3C made the existing paths correct while they exist, with session peers
+handled exactly as before. Code: `internal/provisioning/peers.go`,
+`fleetnodes.go`.
+
+**Lookups.** `LiveSessionPeerForDevice` (Connect, Disconnect, DeviceConfig)
+reads the device's live session peer only; before 3C the device lookup
+would have returned any live row. `LiveFleetPeer` reads the device's
+installation on one node and engine, `FleetPeersForDevice` all its
+`provisioning` or `active` installations by node, and
+`RecentFleetPeerForDevice` its most recently used one (decision 36: the
+newest handshake of its sessions, then `last_used_at`, `created_at` and
+the ID, newest first; `activeOnly` limits it to `active`).
+
+**Connections.** `GET /api/v1/vpn/connections` (`ListConnections`) shows
+the user's session peers and, per device, only the most recently used
+fleet installation, not one row per fleet node; the admin peer list shows
+every row. Connect never returns or replaces an installation: it places a
+session peer, never on a fleet node.
+
+**Capacity.** The scheduler counts session peers only
+(`vpn_peers_session_live_idx`: the counts' predicate matches the partial
+index), so installations never make a node look full (decision 31), and a
+node that reports `fleet_address.v1` never receives a session peer
+(`Candidate.FleetNode`, decision 39).
+
+**Revocation.** `RequestRevoke` writes the change row of a fleet
+installation as for a session peer (priority by reason; `node_drained`
+and `fleet_disabled` are priority 0) and queues no job. The idle sweep
+skips installations. Decommission retires them with every other peer.
+
+### Fleet nodes
+
+`FleetNodeStates` / `FleetEligibleNodes` decide whether a node can hold
+fleet installations; `FleetNodeState.Ineligible` returns the first reason
+it cannot, in this order:
+
+| Reason | Condition |
+|---|---|
+| `not_enrolled` | not enrolled |
+| `decommissioned` | decommissioned |
+| `admin_state` | `draining` or `disabled` (`enabled` and `maintenance` keep it; health does not matter) |
+| `not_synced` | no `vpn_node_sync` row |
+| `no_capability` | `fleet_address.v1` not held (below) |
+| `not_awg` | the latest heartbeat's `engine_backend` is not `awg` |
+| `engine_count` | not exactly one reported engine |
+| `engine_subnet` | the engine's IPv4 subnet is not the IPv4 fleet range `10.200.0.0/16` |
+| `engine_ipv6` | the engine has an IPv6 subnet and IPv6 fleet mode is off, or the subnet is not the IPv6 fleet range |
+| `session_peers` | the node has a live session peer (provisioning, active or revoking) |
+
+**Capability hysteresis.** The heartbeat records the node's
+`fleet_address.v1` period in `vpn_node_status.fleet_capable_since` and
+`fleet_capable_lost_at` (migration 00057). The capability is held while it
+is reported and for `FleetCapabilityHysteresis` (10 minutes) after the
+first heartbeat without it; a return within that time keeps the period, a
+later one starts a new one. An Agent restart or a quick rollback
+therefore does not remove the node's installations.
+
+**Probe peer.** A fleet engine has no pool. `ProbeRanges` gives an
+engine whose IPv4 subnet is the fleet range, and which has no pool equal
+to its subnet, the fleet ranges: its probe peer gets `10.200.255.254`
+(the IPv4 fleet range's probe address, which fleet IPAM never hands out)
+and, if its IPv6 subnet is the IPv6 fleet range, that range's probe
+address. Node probes (`nodes.ProbeTargets`, `ProbeTarget.Fleet`), the
+desired probe peers of snapshots and reconciliations, and the node view's
+"probe peer installed" all read it. The choice follows the engine's
+subnet, not the capability, so a flapping capability never replaces the
+probe peer. A fleet engine with an IPv6 subnet other than the IPv6 fleet
+range is not probed (`nodeprobe`: no `/128` per peer).
+
+**Addresses.** `vpn_peers_fleet_live_address_uq` (migration 00058) refuses
+two `provisioning` or `active` fleet rows with one address on one engine
+of one node.
+
 ## Invariants and security rules
 
 - **A successful provisioning response does not mean connected.**
@@ -790,7 +925,7 @@ again.
 | `routevpn_vpn_agent_commands_total` | `kind`, `outcome` (`ok`, `rejected`, `failed`, `offline`, `timeout`, `expired` (the gateway expired it unsent because the node joined revision sync; retried at once), `error`) | Agent commands |
 | `routevpn_vpn_peer_ready_seconds` (histogram) | `path` (`provision`, `reconcile`) | Seconds from a peer's `created_at` to its `activated_at` (database time), observed once per peer after the activating transaction commits ([connect latency baseline](../operations/monitoring.md#connect-latency-baseline)) |
 | `routevpn_vpn_node_sync_nodes`, `routevpn_vpn_node_sync_oldest_pending_seconds`, `routevpn_vpn_node_sync_lag_seconds`, `routevpn_vpn_node_sync_revoke_unconfirmed_seconds` (gauges, worker) | none | Sync nodes; age of the oldest unsealed change; the largest age of a sealed change a connected sync node has not stored; the age of the oldest removal a connected sync node stored without confirming it ([monitoring.md](../operations/monitoring.md#revision-sync)) |
-| `routevpn_vpn_node_sync_jobs_total` | `kind`, `outcome` (`present`, `written`) | Provisioning jobs of sync nodes that used the change log instead of the mailbox |
+| `routevpn_vpn_node_sync_jobs_total` | `kind`, `outcome` (`present`, `written`, `fleet_refused`) | Provisioning jobs of sync nodes that used the change log instead of the mailbox; `fleet_refused`: a fleet installation's job on a node without a sync row, ended without a mailbox command |
 | `routevpn_node_events_total` | `event` = `idle_clocks_restarted` | Heartbeats that restarted the idle clocks of a node's peers (exported by the gateway with the other node events, [nodes.md](nodes.md)) |
 
 Alerts: [monitoring.md](../operations/monitoring.md).
@@ -917,3 +1052,28 @@ Alerts: [monitoring.md](../operations/monitoring.md).
   with a test Agent. `TestDualStackEnginesThroughAgent` reports a
   dual-stack engine `eu2` with `engines.v1` through the real gateway,
   places a tier-`gold` customer on it, then withdraws it.
+- Fleet installations in existing paths (ADR-0048 Phase 3C):
+  - `internal/provisioning/fleet_scope_test.go`: the scope-aware lookups
+    and the connection list (one installation per device, the most
+    recently used by handshake, then idle clock); the idle sweep and
+    `LockIdleClocks` skipping installations; revocation writing the change
+    row and no job (also through the outbox fan-out); per-peer jobs of
+    installations (job fallback on a sync node, `fleet_refused` and no
+    mailbox command elsewhere); `LeaveSync` revoking a node's
+    installations set-based and the mailbox reconciliation confirming
+    them; `LockNodeSyncShared` against the sealer and `LeaveSync`;
+    `not_after` in deltas and snapshots, the fingerprint and the unchanged
+    digest; the size of a full fleet snapshot chunk; `node_drained` and
+    `fleet_disabled` at priority 0; every fleet node eligibility rule and
+    the hysteresis; the probe peer of a fleet node.
+  - `internal/scheduler/fleet_test.go`: session-only capacity counts,
+    fleet nodes not eligible, and the plan of the counts
+    (`vpn_peers_session_live_idx`).
+  - `internal/vpn/fleet_test.go`: Connect, Disconnect, DeviceConfig and
+    the connection list with installations.
+  - `internal/nodes/fleet_test.go`: the heartbeat's capability period and
+    the probe target of a fleet node; `internal/nodeprobe/fleet_test.go`:
+    the fleet probe address and the IPv6 check.
+  - `internal/app/nodegw/sync_ahead_test.go`: `REMOVE_ONLY` ahead of a
+    backlog of more than one delta.
+  - `migrations/fleet_scope_test.go`: 00057 and 00058, up and down.

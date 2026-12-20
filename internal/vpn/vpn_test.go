@@ -371,7 +371,7 @@ func (f *fixture) revokeLive(dev uuid.UUID) bool {
 	f.t.Helper()
 	var ok bool
 	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
-		cur, err := provisioning.LivePeerForDevice(f.ctx, tx, dev, true)
+		cur, err := provisioning.LiveSessionPeerForDevice(f.ctx, tx, dev, true)
 		if errors.Is(err, provisioning.ErrPeerNotFound) {
 			return nil
 		}
@@ -654,12 +654,12 @@ func TestConcurrentConnectsRespectCapacity(t *testing.T) {
 	// On the full node, a device that holds a slot gets its connection back.
 	var holder acct
 	for _, a := range accts {
-		if _, err := provisioning.LivePeerForDevice(f.ctx, f.pool, a.dev, false); err == nil {
+		if _, err := provisioning.LiveSessionPeerForDevice(f.ctx, f.pool, a.dev, false); err == nil {
 			holder = a
 			break
 		}
 	}
-	before, _ := provisioning.LivePeerForDevice(f.ctx, f.pool, holder.dev, false)
+	before, _ := provisioning.LiveSessionPeerForDevice(f.ctx, f.pool, holder.dev, false)
 	again, created, err := f.svc.Connect(f.ctx, holder.p, holder.dev, "")
 	if err != nil || created || again.ID != before.ID {
 		t.Fatalf("reconnect on a full node: %v created=%v", err, created)

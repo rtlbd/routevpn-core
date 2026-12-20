@@ -3230,3 +3230,52 @@ File: `migrations/00056_validate_fleet_peer_constraints.sql`.
 nothing (a validated constraint enforces what the `NOT VALID` one did for
 new writes; 00051's Down drops them). Tests:
 `TestFleetSchemaConstraints`, `TestFleetMigrationDown` (`migrations/`).
+
+## 00057_node_fleet_capability
+
+File: `migrations/00057_node_fleet_capability.sql`. Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+Phase 3 (step 3C, capability flapping); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-nodes).
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `fleet_capable_since` | timestamptz | yes | | the heartbeat (database clock) that started the node's current `fleet_address.v1` period; kept while the capability is reported and when it comes back within the hysteresis; NULL: never reported |
+| `fleet_capable_lost_at` | timestamptz | yes | | the first heartbeat without `fleet_address.v1` since it was last reported; NULL while it is reported |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_status_fleet_capability_valid` | `fleet_capable_lost_at IS NULL OR fleet_capable_since IS NOT NULL` (a loss needs a period); validated at once (one row per node) |
+
+Written only by the heartbeat (`nodes.Service.Heartbeat`). A node holds the
+capability while `fleet_capable_since` is set and `fleet_capable_lost_at`
+is NULL or less than `provisioning.FleetCapabilityHysteresis` (10 minutes)
+ago (`provisioning.FleetNodeStates`): an Agent restart or a quick rollback
+does not remove up to 65,532 installations. Nullable columns without a
+default rewrite no row; no new grant (`routevpn_app` already updates the
+table). The previous release neither reads nor writes them and runs
+against the schema unchanged (its heartbeats leave them as they are).
+**Down** drops the constraint and the columns. Tests:
+`TestFleetScopeSchema`, `TestFleetScopeMigrationDown` (`migrations/`),
+`TestHeartbeatTracksFleetCapability` (`internal/nodes`),
+`TestFleetNodeEligibility` (`internal/provisioning`).
+
+## 00058_peers_fleet_address_index
+
+File: `migrations/00058_peers_fleet_address_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_fleet_live_address_uq` | UNIQUE `(node_id, engine_id, address) WHERE scope = 'fleet' AND status IN ('provisioning', 'active')` | one live fleet installation per address on a node's engine: the per-pool guard `vpn_peers_live_address_uq` (00013) does not see fleet rows (`pool_id` is NULL), and an engine would silently move a duplicate address to the newest peer (ADR-0048 decision 9) |
+
+Revoking rows are not covered, as in 00053: a device whose key is rotated
+gets its new installation, with the same fleet address, while the old one
+is being removed. Addresses of different devices cannot meet while fleet
+IPAM holds (an address is released only when no installation of its
+device is live, revoking included, and then quarantined). Built
+`CONCURRENTLY` after `DROP INDEX CONCURRENTLY IF EXISTS`, so a re-run after
+a failed build starts again; empty until Phase 3D creates fleet rows.
+**Down** drops it (`CONCURRENTLY`). Tests: `TestFleetScopeSchema`,
+`TestFleetScopeMigrationDown` (`migrations/`).

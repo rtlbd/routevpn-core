@@ -27,7 +27,9 @@ import (
 // decides from the reported cursor how to resume (provisioning.ResumeSync)
 // and then sends the node's revisions as PeerSync messages: deltas, or a
 // staged snapshot during which (and while it waits for its build limit)
-// enforcement removes still go out as REMOVE_ONLY. One PeerSync is in flight per node (window 1); its SyncAck
+// enforcement removes still go out as REMOVE_ONLY; a node more than one
+// delta behind also gets them as REMOVE_ONLY ahead of its next delta. One
+// PeerSync is in flight per node (window 1); its SyncAck
 // moves the node's durable cursor. A node that has a sync row but whose
 // Agent sends no sync_status within syncLeaveAfter (a downgrade, or a
 // reinstall with the 3x-ui backend) leaves revision sync and is reconciled
@@ -395,9 +397,10 @@ type syncRunner struct {
 	// heldRemovesUpTo: outside a snapshot transfer, enforcement removes up
 	// to this revision went out as REMOVE_ONLY (the Agent accepts them at
 	// any cursor): while a snapshot waits for its rate limit and the
-	// Agent's cursor is unusable for deltas, and while the runner backs
-	// off. Set by a snapshot resume to the lower of the Agent's reported
-	// cursor and the recorded durable one.
+	// Agent's cursor is unusable for deltas, while the runner backs off,
+	// and ahead of the deltas of a node more than one delta behind
+	// (sendRemovesAhead). Set by a snapshot resume to the lower of the
+	// Agent's reported cursor and the recorded durable one.
 	heldRemovesUpTo int64
 	// backoffRemovesAt: during a backoff, the next REMOVE_ONLY check is
 	// not before this time (syncBackoffRemoveEvery).
@@ -806,7 +809,12 @@ func (r *syncRunner) step(ctx context.Context) {
 		// REMOVE_ONLY, so a revocation is never held back by the limit.
 		r.sendHeldRemoves(ctx, row)
 	case row.DesiredRevision > r.cursor:
-		// Deltas continue from a valid cursor while a snapshot waits.
+		// Deltas continue from a valid cursor while a snapshot waits. A
+		// node more than one delta behind gets the enforcement removes
+		// beyond the next delta first.
+		if r.sendRemovesAhead(ctx, row) {
+			return
+		}
 		r.sendDelta(ctx)
 	case r.contact:
 		r.sendContact(ctx)
@@ -1029,6 +1037,38 @@ func (r *syncRunner) sendHeldRemoves(ctx context.Context, row *provisioning.Sync
 		r.heldRemovesUpTo = max(r.heldRemovesUpTo, upTo)
 	}
 	r.retryAt = time.Now() // a long log: continue on the next tick
+}
+
+// sendRemovesAhead sends, when the node is more than one delta behind (a
+// backlog such as the first installation of 65,000 fleet peers: 16 deltas
+// of MaxDeltaRevisions, ADR-0048 Phase 3 plan section 3 item 2), the
+// enforcement removes sealed beyond the next delta's range as one
+// REMOVE_ONLY before that delta, so a revocation never waits for the
+// deltas sealed before it. Removes up to heldRemovesUpTo went out already
+// (its ack raises it); a range without enforcement removes raises it too.
+// It reads at most heldRemoveReads ranges per step and reports whether it
+// sent a message (or failed and backed off). A node within one delta of
+// its desired revision is unaffected: the delta carries the removes.
+func (r *syncRunner) sendRemovesAhead(ctx context.Context, row *provisioning.SyncRow) bool {
+	above := max(r.heldRemovesUpTo, r.cursor+provisioning.MaxDeltaRevisions)
+	for range heldRemoveReads {
+		if row.DesiredRevision <= above {
+			return false
+		}
+		removes, upTo, err := provisioning.BuildPriorityRemoves(ctx, r.h.pool, r.node, above)
+		if err != nil {
+			r.failed(ctx, "reading enforcement removes", err)
+			return true
+		}
+		if len(removes) > 0 {
+			r.send(ctx, &syncCmd{mode: agentv1.PeerSyncMode_PEER_SYNC_MODE_REMOVE_ONLY, to: upTo},
+				&agentv1.PeerSync{Remove: removes, Priority: 1})
+			return true
+		}
+		r.heldRemovesUpTo = max(r.heldRemovesUpTo, upTo)
+		above = upTo
+	}
+	return false // a long log: the delta goes now, the next step reads on
 }
 
 // removesDuringBackoff sends, while the runner backs off, the enforcement

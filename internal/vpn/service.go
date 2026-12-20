@@ -6,8 +6,8 @@
 // docs/modules/vpn-provisioning.md.
 //
 // Locking order in Connect: user row (FOR SHARE), subscription row (FOR
-// UPDATE), device row (FOR UPDATE), the device's live peer row (FOR UPDATE,
-// provisioning.LivePeerForDevice), node row (FOR NO KEY UPDATE,
+// UPDATE), device row (FOR UPDATE), the device's live session peer row (FOR
+// UPDATE, provisioning.LiveSessionPeerForDevice), node row (FOR NO KEY UPDATE,
 // scheduler.Lock), pool row (FOR UPDATE, ipam.Allocate), then the new peer
 // row. Anything that locks both a node and its peers takes the peers first
 // (provisioning.LockNodePeers) so it cannot deadlock against Connect.
@@ -229,7 +229,10 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier, Client: client}
 		newPeer := provisioning.NewPeer{UserID: p.UserID, DeviceID: deviceID, DeviceKeyID: *keyID}
 
-		cur, err := provisioning.LivePeerForDevice(ctx, tx, deviceID, true)
+		// The session peer only: fleet installations (ADR-0048 Phase 3)
+		// are not placed by the scheduler and are never moved or revoked
+		// by a connect.
+		cur, err := provisioning.LiveSessionPeerForDevice(ctx, tx, deviceID, true)
 		switch {
 		case errors.Is(err, provisioning.ErrPeerNotFound):
 		case err != nil:
@@ -273,7 +276,8 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 			}
 		}
 		if req.PreviousNode == uuid.Nil {
-			if err := tx.QueryRow(ctx, `SELECT node_id, engine_id FROM vpn_peers WHERE device_id = $1 ORDER BY created_at DESC LIMIT 1`,
+			if err := tx.QueryRow(ctx, `SELECT node_id, engine_id FROM vpn_peers WHERE device_id = $1 AND scope = 'session'
+				ORDER BY created_at DESC LIMIT 1`,
 				deviceID).Scan(&req.PreviousNode, &req.PreviousEngine); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -442,8 +446,9 @@ func (s *Service) enforceConnectLimits(ctx context.Context, userID, deviceID uui
 // of all its clients, so the peer stays for the next connect, and the idle
 // peer sweep removes it once it has been unused for VPN_PEER_IDLE_TTL.
 // Revoking the device (or any loss of entitlement) still removes it at
-// once. It reports whether the device has a live peer; disconnecting twice
-// is not an error.
+// once. It reports whether the device has a live session peer or a live
+// fleet installation (ADR-0048 Phase 3; a disconnect leaves those in place
+// too); disconnecting twice is not an error.
 func (s *Service) Disconnect(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID) (bool, error) {
 	var live bool
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
@@ -458,7 +463,15 @@ func (s *Service) Disconnect(ctx context.Context, p *authctx.Principal, deviceID
 		if err != nil {
 			return err
 		}
-		_, err = provisioning.LivePeerForDevice(ctx, tx, deviceID, false)
+		_, err = provisioning.LiveSessionPeerForDevice(ctx, tx, deviceID, false)
+		if err == nil {
+			live = true
+			return nil
+		}
+		if !errors.Is(err, provisioning.ErrPeerNotFound) {
+			return err
+		}
+		_, err = provisioning.RecentFleetPeerForDevice(ctx, tx, deviceID, false)
 		if errors.Is(err, provisioning.ErrPeerNotFound) {
 			return nil
 		}
@@ -534,8 +547,10 @@ type DeviceConfig struct {
 
 // DeviceConfig returns the complete configuration of one of the caller's
 // devices: its active connection's configuration with the private key the
-// Core holds for the device's key. Another user's device is reported as
-// not found. Each disclosure is audited.
+// Core holds for the device's key. The connection is the device's session
+// peer when it is active, else its most recently used active fleet
+// installation (ADR-0048 decision 36). Another user's device is reported
+// as not found. Each disclosure is audited.
 func (s *Service) DeviceConfig(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID) (*DeviceConfig, error) {
 	var owner uuid.UUID
 	err := s.pool.QueryRow(ctx, `SELECT user_id FROM devices WHERE id = $1`, deviceID).Scan(&owner)
@@ -545,8 +560,8 @@ func (s *Service) DeviceConfig(ctx context.Context, p *authctx.Principal, device
 	if err != nil {
 		return nil, err
 	}
-	peer, err := provisioning.LivePeerForDevice(ctx, s.pool, deviceID, false)
-	if errors.Is(err, provisioning.ErrPeerNotFound) || (err == nil && peer.Status != provisioning.PeerActive) {
+	peer, err := activeConnectionOf(ctx, s.pool, deviceID)
+	if errors.Is(err, provisioning.ErrPeerNotFound) {
 		return nil, ErrNotConnected
 	}
 	if err != nil {
@@ -578,9 +593,25 @@ func (s *Service) DeviceConfig(ctx context.Context, p *authctx.Principal, device
 	return &DeviceConfig{Connection: c, Text: WithPrivateKey(c.Config.Text, private)}, nil
 }
 
-// ListConnections returns the caller's peers (live ones unless all).
+// activeConnectionOf returns the device's active session peer, else its
+// most recently used active fleet installation (ErrPeerNotFound if it has
+// neither).
+func activeConnectionOf(ctx context.Context, db database.DBTX, deviceID uuid.UUID) (*provisioning.Peer, error) {
+	peer, err := provisioning.LiveSessionPeerForDevice(ctx, db, deviceID, false)
+	if err == nil && peer.Status == provisioning.PeerActive {
+		return peer, nil
+	}
+	if err != nil && !errors.Is(err, provisioning.ErrPeerNotFound) {
+		return nil, err
+	}
+	return provisioning.RecentFleetPeerForDevice(ctx, db, deviceID, true)
+}
+
+// ListConnections returns the caller's peers (live ones unless all): its
+// session peers, and for each device only its most recently used fleet
+// installation, not one per fleet node (ADR-0048 decision 36).
 func (s *Service) ListConnections(ctx context.Context, p *authctx.Principal, all bool) ([]*provisioning.Peer, error) {
-	return provisioning.ListPeers(ctx, s.pool, provisioning.PeerFilter{UserID: p.UserID, LiveOnly: !all, Limit: 100})
+	return provisioning.ListConnections(ctx, s.pool, p.UserID, !all, 100)
 }
 
 // Server is a region offered to clients.

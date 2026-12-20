@@ -39,6 +39,13 @@ const MaxReportingGap = sessions.Timeout / 2
 // their removals reach the Agent together and it applies them in one
 // change. It returns how many peers it revoked.
 //
+// Only session peers are swept. A fleet installation (ADR-0048 Phase 3) is
+// one of a device's installations on every fleet node and is used on one
+// node at a time, so a sweep by handshake would revoke almost all of them
+// every day (plan gap 6); fleet installations are removed only when the
+// device loses its entitlement or its fleet address is reclaimed, or the
+// node leaves the fleet.
+//
 // "The node did not report a handshake" must not be read as "the customer
 // did not use the VPN" (ADR-0028, amendment of 2026-12-13). Two rules keep
 // them apart:
@@ -81,7 +88,7 @@ func sweepIdleBatch(ctx context.Context, pool *pgxpool.Pool, ttl time.Duration) 
 		rows, err := tx.Query(ctx, `
 			SELECT p.id FROM vpn_peers p
 			JOIN vpn_node_status ns ON ns.node_id = p.node_id
-			WHERE p.status = 'active' AND p.last_used_at < now() - make_interval(secs => $1)
+			WHERE p.status = 'active' AND p.scope = 'session' AND p.last_used_at < now() - make_interval(secs => $1)
 			  AND ns.health = 'healthy'
 			  AND ns.last_heartbeat_at > now() - make_interval(secs => $3)
 			  AND ns.stream_seen_at > now() - make_interval(secs => $3)
@@ -122,9 +129,12 @@ func TouchPeer(ctx context.Context, tx pgx.Tx, peerID uuid.UUID) error {
 }
 
 // LockIdleClocks locks, in ID order, the peers of the node that have an
-// idle clock (provisioning and active ones: a provisioning peer keeps its
-// clock when it becomes active) and returns their IDs for
-// RestartIdleClocks.
+// idle clock (provisioning and active session peers: a provisioning peer
+// keeps its clock when it becomes active) and returns their IDs for
+// RestartIdleClocks. Fleet installations are not swept for idleness
+// (SweepIdlePeers), so their clocks are neither locked nor restarted: a
+// fleet node's heartbeat after a gap would otherwise lock and update up to
+// 65,000 rows.
 //
 // A caller that also locks the node's status row takes these locks first.
 // The only transactions that hold peer rows and a status row are
@@ -135,7 +145,7 @@ func TouchPeer(ctx context.Context, tx pgx.Tx, peerID uuid.UUID) error {
 // does not block the foreign-key checks of sessions, events and usage
 // rows.
 func LockIdleClocks(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) ([]uuid.UUID, error) {
-	rows, err := tx.Query(ctx, `SELECT id FROM vpn_peers WHERE node_id = $1 AND status IN ('provisioning', 'active')
+	rows, err := tx.Query(ctx, `SELECT id FROM vpn_peers WHERE node_id = $1 AND scope = 'session' AND status IN ('provisioning', 'active')
 		ORDER BY id FOR NO KEY UPDATE`, nodeID)
 	if err != nil {
 		return nil, err
