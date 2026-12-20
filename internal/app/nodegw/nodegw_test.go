@@ -336,23 +336,28 @@ func TestEnrolHeartbeatRenewRevoke(t *testing.T) {
 	detailed.Metrics.Host = &agentv1.HostMetrics{Load_1M: 0.5, Load_5M: 0.25, Load_15M: 0.125, SwapTotalBytes: 2048,
 		SwapUsedBytes: 1024, DiskUsedBytes: 300, DiskTotalBytes: 1000}
 	detailed.HostInfo = &agentv1.HostInfo{OsName: "Debian GNU/Linux 13 (trixie)", KernelRelease: "6.12.0", Architecture: "aarch64",
-		CpuCores: 1 << 20}
+		CpuCores: 1 << 20, EngineBackend: "awg", AwgVersion: "3.1.20261116"}
 	_, err = agent.Heartbeat(ctx, detailed)
 	wantCode(t, err, codes.InvalidArgument) // more cores than the bound
 	detailed.HostInfo.CpuCores = 2
+	detailed.HostInfo.AwgVersion = "3.1\n20261116"
+	_, err = agent.Heartbeat(ctx, detailed)
+	wantCode(t, err, codes.InvalidArgument) // a control character in the AmneziaWG version
+	detailed.HostInfo.AwgVersion = "3.1.20261116"
 	if _, err := agent.Heartbeat(ctx, detailed); err != nil {
 		t.Fatal(err)
 	}
 	var load15 float32
 	var disk int64
-	var osName, arch string
+	var osName, arch, backend, awgVersion string
 	var cores int
 	if err := h.pool.QueryRow(ctx, `
-		SELECT h.load_15m, h.disk_used_bytes, s.os_name, s.architecture, s.cpu_cores
+		SELECT h.load_15m, h.disk_used_bytes, s.os_name, s.architecture, s.cpu_cores, s.engine_backend, s.awg_version
 		FROM vpn_node_heartbeats h JOIN vpn_node_status s ON s.node_id = h.node_id
-		WHERE h.node_id = $1 ORDER BY h.id DESC LIMIT 1`, nodeID).Scan(&load15, &disk, &osName, &arch, &cores); err != nil ||
-		load15 != 0.125 || disk != 300 || osName != "Debian GNU/Linux 13 (trixie)" || arch != "aarch64" || cores != 2 {
-		t.Fatalf("stored host details: %v %d %q %q %d %v", load15, disk, osName, arch, cores, err)
+		WHERE h.node_id = $1 ORDER BY h.id DESC LIMIT 1`, nodeID).Scan(&load15, &disk, &osName, &arch, &cores, &backend, &awgVersion); err != nil ||
+		load15 != 0.125 || disk != 300 || osName != "Debian GNU/Linux 13 (trixie)" || arch != "aarch64" || cores != 2 ||
+		backend != "awg" || awgVersion != "3.1.20261116" {
+		t.Fatalf("stored host details: %v %d %q %q %d %q %q %v", load15, disk, osName, arch, cores, backend, awgVersion, err)
 	}
 	down := beat()
 	down.EngineStatus = agentv1.EngineStatus_ENGINE_STATUS_DOWN

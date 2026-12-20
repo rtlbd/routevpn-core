@@ -456,8 +456,10 @@ Changing a node's state by hand clears `auto_enable`.
 Each heartbeat carries the node's CPU, memory, network rates, active peers,
 uptime and latency, and from Agent 0.1.3 its load averages, swap and root
 filesystem (`latest_heartbeat.host`) and facts about the host: operating
-system, kernel, architecture, CPU model and cores, and the 3x-ui and Xray
-versions (`system` on the node, overwritten by every heartbeat;
+system, kernel, architecture, CPU model and cores, the 3x-ui and Xray
+versions, and the engine backend (`xui` or `awg`, ADR-0048) with the
+amneziawg-go version (`system` on the node, overwritten by every heartbeat;
+`null` from Agents that do not report them;
 [agent-protocol.md](../grpc/agent-protocol.md#host-details)). Network rates
 count all interfaces but loopback: the AmneziaWG engine runs in userspace
 inside 3x-ui, so VPN traffic has no interface of its own.

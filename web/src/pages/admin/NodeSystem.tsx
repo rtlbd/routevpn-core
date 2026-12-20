@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { Schemas } from "@/api/client";
 import { bytes, dateTime, decimal2, num, relative } from "@/lib/format";
-import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
+import { diskPercent, engineBackend, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
 import { cx, DefList, Panel } from "@/ui";
 import { currentBeat } from "./Nodes";
 
@@ -33,7 +33,8 @@ export function NodeSystem({ node: n, className }: { node: Schemas["Node"]; clas
   const host = hb?.host ?? null;
   const live = currentBeat(n) != null;
   const dash = <span className="text-muted">—</span>;
-  const or = (v: string | null | undefined, mono = false): ReactNode => (v ? <span className={cx(mono && "font-mono text-[12.5px]")}>{v}</span> : dash);
+  const monoText = "font-mono text-[12.5px]";
+  const or = (v: string | null | undefined, mono = false): ReactNode => (v ? <span className={cx(mono && monoText)}>{v}</span> : dash);
   const cores = sys?.cpu_cores ?? null;
   const memPct = hb && hb.memory_total_bytes ? (hb.memory_used_bytes / hb.memory_total_bytes) * 100 : null;
   const disk = diskPercent(host?.disk_used_bytes, host?.disk_total_bytes);
@@ -42,6 +43,7 @@ export function NodeSystem({ node: n, className }: { node: Schemas["Node"]; clas
   const started = hb ? new Date(Date.parse(hb.received_at) - hb.uptime_seconds * 1000).toISOString() : null;
   const cpu = [sys?.cpu_model, cores ? t("nodes.cores", { count: cores, n: num(cores) }) : null].filter(Boolean).join(" · ");
   const versions = [sys?.panel_version, sys?.xray_version].map((v) => v ?? "—").join(" · ");
+  const engine = engineBackend(sys?.engine_backend, sys?.awg_version);
   return (
     <Panel title={t("nodes.system.title")} className={className} actions={hb && <span className="text-[12.5px] text-muted">{t("nodes.system.reported", { when: relative(hb.received_at) })}</span>}>
       {!sys && !host && <p className="mb-3 text-sm text-muted">{t("nodes.system.none")}</p>}
@@ -97,6 +99,26 @@ export function NodeSystem({ node: n, className }: { node: Schemas["Node"]; clas
           ],
           [t("nodes.system.network"), hb ? <span className="num">{t("nodes.system.networkValue", { rx: bytes(hb.rx_bytes_per_second), tx: bytes(hb.tx_bytes_per_second) })}</span> : dash],
           [t("nodes.agent"), or(n.agent_version, true)],
+          [
+            t("nodes.system.engine"),
+            !engine ? (
+              dash
+            ) : engine.kind === "xui" ? (
+              t("nodes.system.engineXui")
+            ) : engine.kind === "awg" ? (
+              <span>
+                {t("nodes.system.engineAwg")}
+                {engine.version && (
+                  <>
+                    {" "}
+                    <span className={monoText}>{engine.version}</span>
+                  </>
+                )}
+              </span>
+            ) : (
+              <span className={monoText}>{engine.value}</span>
+            ),
+          ],
           [t("nodes.system.panel"), sys?.panel_version || sys?.xray_version ? or(versions, true) : dash],
           [t("nodes.system.started"), hb && started ? <span className="num">{t("nodes.system.startedValue", { when: dateTime(started), up: uptime(hb.uptime_seconds) })}</span> : dash],
         ]}

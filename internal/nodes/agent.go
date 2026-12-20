@@ -609,7 +609,7 @@ type heartbeatRow struct {
 	host                              *HostMetrics
 	// system holds the status row's host facts; nil entries are stored as
 	// NULL.
-	system [6]*string // os, kernel, architecture, cpu model, panel, xray
+	system [8]*string // os, kernel, architecture, cpu model, panel, xray, engine backend, awg
 	cores  *int32
 }
 
@@ -709,6 +709,7 @@ func (in *HeartbeatInput) validate() (heartbeatRow, error) {
 		}{
 			{"os_name", &sys.OSName}, {"kernel_release", &sys.KernelRelease}, {"architecture", &sys.Architecture},
 			{"cpu_model", &sys.CPUModel}, {"panel_version", &sys.PanelVersion}, {"xray_version", &sys.XrayVersion},
+			{"engine_backend", &sys.EngineBackend}, {"awg_version", &sys.AWGVersion},
 		} {
 			*f.v = strings.TrimSpace(*f.v)
 			if !utf8.ValidString(*f.v) || utf8.RuneCountInString(*f.v) > MaxHostTextRune || hasControl(*f.v) {
@@ -912,11 +913,13 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			       sealing_public_key = $9,
 			       os_name = $10, kernel_release = $11, architecture = $12, cpu_model = $13, panel_version = $14,
 			       xray_version = $15, cpu_cores = $16,
-			       cpu_ewma = $17, memory_ratio = $18, uplink_ratio_ewma = $19, load_updated_at = $20, booted_at = $21
+			       cpu_ewma = $17, memory_ratio = $18, uplink_ratio_ewma = $19, load_updated_at = $20, booted_at = $21,
+			       engine_backend = $22, awg_version = $23
 			WHERE node_id = $1`,
 			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed, sealingKey,
 			row.system[0], row.system[1], row.system[2], row.system[3], row.system[4], row.system[5], row.cores,
-			float32(load.CPU), memRatio, float32(load.UplinkRatio), load.UpdatedAt, load.BootedAt); err != nil {
+			float32(load.CPU), memRatio, float32(load.UplinkRatio), load.UpdatedAt, load.BootedAt,
+			row.system[6], row.system[7]); err != nil {
 			return err
 		}
 		if reported {

@@ -8173,7 +8173,7 @@ components:
       type: object
       additionalProperties: false
       description: What the node's Agent reports about its host. Unknown values are `null`.
-      required: [os_name, kernel_release, architecture, cpu_model, cpu_cores, panel_version, xray_version]
+      required: [os_name, kernel_release, architecture, cpu_model, cpu_cores, panel_version, xray_version, engine_backend, awg_version]
       properties:
         os_name: { type: [string, "null"], maxLength: 200, examples: ["Ubuntu 24.04.3 LTS"] }
         kernel_release: { type: [string, "null"], maxLength: 200, examples: ["6.8.0-79-generic"] }
@@ -8182,6 +8182,18 @@ components:
         cpu_cores: { type: [integer, "null"], minimum: 1, maximum: 4096, description: Logical CPUs online. }
         panel_version: { type: [string, "null"], maxLength: 200, description: The 3x-ui panel version., examples: ["3.12.0"] }
         xray_version: { type: [string, "null"], maxLength: 200, examples: ["25.9.11"] }
+        engine_backend:
+          type: [string, "null"]
+          maxLength: 200
+          description: >-
+            The engine backend the Agent drives: `xui` (3x-ui) or `awg` (direct AmneziaWG engines,
+            ADR-0048). Other values may appear from newer Agents; `null` from Agents that do not report it.
+          examples: ["awg"]
+        awg_version:
+          type: [string, "null"]
+          maxLength: 200
+          description: With `engine_backend` `awg`, the pinned amneziawg-go release the node runs.
+          examples: ["3.1.20261116"]
     SystemOverview:
       type: object
       additionalProperties: false

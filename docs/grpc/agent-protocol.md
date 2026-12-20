@@ -284,17 +284,23 @@ used/total as df shows it (total = used + what unprivileged users may
 still use). The Agent sends it only when it read all of them.
 `HeartbeatRequest.host_info` (field 10, `HostInfo`) describes the host:
 os-release `PRETTY_NAME`, kernel release, architecture (as `uname -m`),
-CPU model and cores, and the 3x-ui and Xray versions the panel reports.
-Both go with every heartbeat.
+CPU model and cores, the 3x-ui and Xray versions the panel reports, the
+engine backend the Agent drives (`engine_backend`, field 8: `xui` for
+3x-ui or `awg` for the direct AmneziaWG engines of ADR-0048) and, with
+`awg`, the pinned amneziawg-go release (`awg_version`, field 9, e.g.
+`3.1.20261116`). Both go with every heartbeat. Agents from before fields
+8 and 9 leave them empty, and the Core shows them as unknown; it does not
+reject an `engine_backend` it does not know (a newer Agent may report
+another backend) but validates it like the other texts.
 
 The Core rejects a heartbeat (`InvalidArgument`) whose load is negative,
 NaN or above 10000, whose swap or disk used exceeds its total, whose disk
 total is 0, whose core count is above 4096, or whose texts are longer
 than 200 characters, not UTF-8 or contain control characters. Empty texts
 and 0 cores mean unknown. It stores the metrics with the heartbeat
-(`vpn_node_heartbeats`) and the facts on `vpn_node_status`, which every
-heartbeat overwrites. The admin API returns them as `latest_heartbeat.host`
-and `system` on a node, and in the heartbeat history and
+(`vpn_node_heartbeats`) and the facts on `vpn_node_status` (migrations
+00040 and 00047), which every heartbeat overwrites. The admin API returns
+them as `latest_heartbeat.host` and `system` on a node, and in the heartbeat history and
 `GET /api/v1/admin/nodes/{nodeID}/metrics`.
 
 `rx_bytes_per_sec`/`tx_bytes_per_sec` count every interface but loopback:

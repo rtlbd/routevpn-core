@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chartRows, diskPercent, isDiskHigh, isLoadHigh, summarize } from "./nodemetrics";
+import { chartRows, diskPercent, engineBackend, isDiskHigh, isLoadHigh, summarize } from "./nodemetrics";
 import type { Schemas } from "@/api/client";
 
 const point = (at: string, cpu: number, extra: Partial<Schemas["NodeMetricsPoint"]> = {}): Schemas["NodeMetricsPoint"] => ({
@@ -55,5 +55,23 @@ describe("thresholds", () => {
     expect(isLoadHigh(4, 4)).toBe(false);
     expect(isLoadHigh(9, null)).toBe(false);
     expect(isLoadHigh(null, 4)).toBe(false);
+  });
+});
+
+describe("engineBackend", () => {
+  it("names the known backends", () => {
+    expect(engineBackend("xui", null)).toEqual({ kind: "xui" });
+    expect(engineBackend("xui", "3.1.20261116")).toEqual({ kind: "xui" });
+    expect(engineBackend("awg", "3.1.20261116")).toEqual({ kind: "awg", version: "3.1.20261116" });
+    expect(engineBackend("awg", null)).toEqual({ kind: "awg", version: null });
+    expect(engineBackend("awg", " ")).toEqual({ kind: "awg", version: null });
+  });
+  it("passes a newer Agent's value through", () => {
+    expect(engineBackend("sing-box", null)).toEqual({ kind: "other", value: "sing-box" });
+  });
+  it("is null when not reported", () => {
+    expect(engineBackend(null, "3.1.20261116")).toBeNull();
+    expect(engineBackend(undefined, undefined)).toBeNull();
+    expect(engineBackend("", null)).toBeNull();
   });
 });
