@@ -7,6 +7,7 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, decimal2, num, regionName, relative } from "@/lib/format";
 import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
+import { syncApplies, syncAttention, syncRank } from "@/lib/nodesync";
 import { coordinate, coordinateText } from "@/lib/position";
 import { NODE_HEALTH, NODE_STATES, validateNodesSearch } from "@/lib/search";
 import { Badge, Button, cx, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, Stat, StatRow } from "@/ui";
@@ -14,6 +15,7 @@ import { Status } from "../status";
 import { Filters } from "./common";
 import { PositionFields } from "./NodePosition";
 import { SetupForm } from "./NodeSetup";
+import { SyncCell } from "./NodeSync";
 
 export const nodesQuery = (filter: { health?: string; admin_state?: string; include_decommissioned?: boolean } = {}) => ({
   queryKey: ["admin", "nodes", filter],
@@ -34,6 +36,13 @@ export const nodesQuery = (filter: { health?: string; admin_state?: string; incl
 
 /** Above this share of `max_peers` a node counts as highly loaded. */
 const HIGH_LOAD_PCT = 85;
+
+/**
+ * Table cells shown only on wide screens: at 1280 px the node table has no
+ * room for the Agent column (its version stays on the node page). Same
+ * breakpoint as the load bar in `NodeLoad`.
+ */
+export const WIDE_ONLY = "hidden min-[1440px]:table-cell";
 
 /** Above this round trip to the Core a node's latency is shown as high. */
 export const HIGH_LATENCY_MS = 500;
@@ -98,7 +107,12 @@ export function Latency({ ms }: { ms: number | null | undefined }) {
   );
 }
 
-export function NodeLoad({ n }: { n: Schemas["Node"] }) {
+/**
+ * Active peers of `max_peers`, with a bar. In the node table the bar shows only
+ * on wide screens: at 1280 px the table has no room for it (the figures say
+ * the same).
+ */
+export function NodeLoad({ n, inTable }: { n: Schemas["Node"]; inTable?: boolean }) {
   const { t } = useTranslation();
   const peers = n.latest_heartbeat?.active_peers ?? 0;
   const pct = n.max_peers ? Math.min(100, Math.round((peers / n.max_peers) * 100)) : 0;
@@ -115,7 +129,7 @@ export function NodeLoad({ n }: { n: Schemas["Node"] }) {
         {num(peers)}
         <span className="text-muted">/{num(n.max_peers)}</span>
       </span>
-      <span className="hidden h-1.5 w-14 overflow-hidden rounded-full bg-line sm:block" aria-hidden>
+      <span className={cx("hidden h-1.5 w-14 overflow-hidden rounded-full bg-line", inTable ? "min-[1440px]:block" : "sm:block")} aria-hidden>
         <span className={`block h-full ${high ? "bg-warn" : "bg-ink"}`} style={{ width: `${pct}%` }} />
       </span>
     </span>
@@ -162,6 +176,12 @@ function NodeCard({ n }: { n: Schemas["Node"] }) {
         )}
       </span>
       {currentBeat(n) && <HostFigures n={n} />}
+      {syncApplies(n) && n.sync && (n.sync.state !== "in_sync" || n.sync.failed_peers > 0) && (
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[12.5px] text-muted">{t("nodes.sync.column")}</span>
+          <SyncCell n={n} />
+        </span>
+      )}
       <span className="flex items-center justify-between gap-3 text-[13.5px]">
         <NodeLoad n={n} />
         {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
@@ -182,8 +202,9 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
   const enabled = enrolled.filter((n) => n.admin_state === "enabled").length;
   const pending = live.length - enrolled.length;
   const failing = enrolled.filter((n) => n.probe.failing).length;
-  // A node counts once, whether unhealthy, failing its connection tests or both.
-  const problems = enrolled.filter((n) => n.health === "unhealthy" || n.probe.failing).length;
+  const syncing = enrolled.filter((n) => syncAttention(n.sync)).length;
+  // A node counts once, whether unhealthy, failing its connection tests, behind on its peers or all of them.
+  const problems = enrolled.filter((n) => n.health === "unhealthy" || n.probe.failing || syncAttention(n.sync)).length;
   const silent = enrolled.filter((n) => n.health_reason === "heartbeat_missed").length;
   const reporting = enrolled.filter((n) => n.latest_heartbeat && n.health_reason !== "heartbeat_missed" && n.health !== "unknown");
   const sum = (f: (hb: Schemas["NodeHeartbeat"]) => number) => reporting.reduce((a, n) => a + (n.latest_heartbeat ? f(n.latest_heartbeat) : 0), 0);
@@ -201,7 +222,11 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
         value={num(problems)}
         tone={problems ? "danger" : undefined}
         sub={
-          [failing && t("nodes.overview.failing", { n: num(failing) }), silent && t("nodes.overview.silent", { n: num(silent) })].filter(Boolean).join(" · ") ||
+          [
+            failing && t("nodes.overview.failing", { n: num(failing) }),
+            silent && t("nodes.overview.silent", { n: num(silent) }),
+            syncing && t("nodes.overview.syncProblems", { count: syncing, n: num(syncing) }),
+          ].filter(Boolean).join(" · ") ||
           t("nodes.overview.allReporting")
         }
       />
@@ -319,11 +344,12 @@ export default function Nodes() {
               sort: (n) => (n.decommissioned_at ? "~decommissioned" : n.admin_state),
               cell: (n) => (n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />),
             },
-            { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} /> },
+            { key: "sync", header: t("nodes.sync.column"), desktopOnly: true, sort: (n) => syncRank(n), cell: (n) => <SyncCell n={n} /> },
+            { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} inTable /> },
             { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
             { key: "rtt", header: t("nodes.latency"), numeric: true, desktopOnly: true, sort: (n) => latencyOf(n), cell: (n) => <Latency ms={latencyOf(n)} /> },
             { key: "sys", header: t("nodes.tab.system"), desktopOnly: true, cell: (n) => <HostFigures n={n} /> },
-            { key: "v", header: t("nodes.agent"), desktopOnly: true, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
+            { key: "v", header: t("nodes.agent"), desktopOnly: true, className: WIDE_ONLY, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
           ]}
           empty={<Empty title={t("nodes.none")}>{can("nodes:write") && t("nodes.noneBody")}</Empty>}
         />

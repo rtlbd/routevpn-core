@@ -65,8 +65,11 @@ func (s *Service) Decommission(ctx context.Context, actor *authctx.Principal, id
 			return err
 		}
 		if done, err := decommissionable(cur); done || err != nil {
+			if err != nil {
+				return err
+			}
 			out = cur
-			return err
+			return attachSync(ctx, tx, out)
 		}
 		if err := provisioning.LockNodePeers(ctx, tx, id); err != nil {
 			return err
@@ -76,8 +79,11 @@ func (s *Service) Decommission(ctx context.Context, actor *authctx.Principal, id
 			return err
 		}
 		if done, err := decommissionable(cur); done || err != nil {
+			if err != nil {
+				return err
+			}
 			out = cur
-			return err
+			return attachSync(ctx, tx, out)
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE vpn_nodes SET decommissioned_at = now(), decommissioned_by = $2, decommission_reason = $3,
@@ -111,7 +117,7 @@ func (s *Service) Decommission(ctx context.Context, actor *authctx.Principal, id
 			probe_requested_at = NULL, probe_next_at = NULL WHERE node_id = $1`, id); err != nil {
 			return err
 		}
-		if out, err = get(ctx, tx, id, false); err != nil {
+		if out, err = getAdmin(ctx, tx, id); err != nil {
 			return err
 		}
 		changed = true

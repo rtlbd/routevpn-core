@@ -131,6 +131,17 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
         "engine_backend": "awg",
         "awg_version": "3.1.20261116"
       },
+      "sync": {
+        "state": "in_sync",
+        "desired_revision": 1042,
+        "durable_revision": 1040,
+        "behind": 2,
+        "last_ack_at": "2026-12-11T09:28:41Z",
+        "last_full_at": "2026-12-11T09:28:41Z",
+        "last_full_reason": "cursor_unknown",
+        "oldest_unstored_seconds": 1.5,
+        "failed_peers": 0
+      },
       "tiers": [
         "standard"
       ],
@@ -401,6 +412,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
     },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
+    },
     "tiers": [
       "standard"
     ],
@@ -636,6 +658,17 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
       "xray_version": "25.9.11",
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
+    },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
     },
     "tiers": [
       "standard"
@@ -902,6 +935,17 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
       "xray_version": "25.9.11",
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
+    },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
     },
     "tiers": [
       "standard"
@@ -1208,6 +1252,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
     },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
+    },
     "tiers": [
       "standard"
     ],
@@ -1456,6 +1511,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
     },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
+    },
     "tiers": [
       "standard"
     ],
@@ -1703,6 +1769,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
     },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
+    },
     "tiers": [
       "standard"
     ],
@@ -1949,6 +2026,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "xray_version": "25.9.11",
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
+    },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
     },
     "tiers": [
       "standard"
@@ -2218,6 +2306,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "xray_version": "25.9.11",
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
+    },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
     },
     "tiers": [
       "standard"
@@ -2559,6 +2658,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
         "engine_backend": "awg",
         "awg_version": "3.1.20261116"
       },
+      "sync": {
+        "state": "in_sync",
+        "desired_revision": 1042,
+        "durable_revision": 1040,
+        "behind": 2,
+        "last_ack_at": "2026-12-11T09:28:41Z",
+        "last_full_at": "2026-12-11T09:28:41Z",
+        "last_full_reason": "cursor_unknown",
+        "oldest_unstored_seconds": 1.5,
+        "failed_peers": 0
+      },
       "tiers": [
         "standard"
       ],
@@ -2806,6 +2916,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
         "engine_backend": "awg",
         "awg_version": "3.1.20261116"
       },
+      "sync": {
+        "state": "in_sync",
+        "desired_revision": 1042,
+        "durable_revision": 1040,
+        "behind": 2,
+        "last_ack_at": "2026-12-11T09:28:41Z",
+        "last_full_at": "2026-12-11T09:28:41Z",
+        "last_full_reason": "cursor_unknown",
+        "oldest_unstored_seconds": 1.5,
+        "failed_peers": 0
+      },
       "tiers": [
         "standard"
       ],
@@ -3052,6 +3173,17 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
       "xray_version": "25.9.11",
       "engine_backend": "awg",
       "awg_version": "3.1.20261116"
+    },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
     },
     "tiers": [
       "standard"

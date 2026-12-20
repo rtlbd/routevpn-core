@@ -44,6 +44,10 @@ const tones: Record<string, Tone> = {
   adopting: "info",
   key_mismatch: "danger",
   unmanaged: "neutral",
+  // node peer sync (ADR-0048); in_sync above
+  catching_up: "info",
+  snapshot: "info",
+  lagging: "danger",
   // cards
   redeemed: "ok",
   available: "info",

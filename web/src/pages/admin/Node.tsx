@@ -14,6 +14,7 @@ import { ActionButton } from "./common";
 import { NodeCharts } from "./NodeCharts";
 import { Latency, latencyOf, NodeForm } from "./Nodes";
 import { ProbeDetails, SetupPanel } from "./NodeSetup";
+import { NodeSyncPanel, SyncAlerts } from "./NodeSync";
 import { NodeSystem, uptime } from "./NodeSystem";
 import { PeerTable } from "./Peers";
 
@@ -99,6 +100,7 @@ export default function Node() {
           <div className="mb-4 flex flex-wrap items-center gap-2">
             {n.enrolment_status === "pending" ? <Badge tone="info">{t("nodes.notEnrolled")}</Badge> : <Status value={n.health} />}
             {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
+            <SyncAlerts n={n} />
             {n.health_reason && <span className="text-sm text-muted">{t(`admin.healthReason.${n.health_reason}`)}</span>}
             {n.decommissioned_at ? (
               <span className="text-sm text-muted">
@@ -184,13 +186,16 @@ export default function Node() {
               {n.enrolment_status === "enrolled" && <ProbeDetails node={n} />}
               {!gone && can("nodes:write") && n.enrolment_status === "enrolled" && (
                 <div className="mt-4 flex flex-wrap gap-2">
-                  <ActionButton size="sm" label={t("nodes.reconcile")} title={t("nodes.reconcile")} body={t("nodes.reconcileBody")}
-                    action={() => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/reconcile", path))} invalidate={[]} done={t("nodes.reconcileQueued")} />
+                  <ActionButton size="sm" label={t("nodes.reconcile")} title={t("nodes.reconcile")} body={n.sync ? t("nodes.reconcileBodySync") : t("nodes.reconcileBody")}
+                    action={() => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/reconcile", path))} invalidate={[]} done={n.sync ? t("nodes.reconcileQueuedSync") : t("nodes.reconcileQueued")} />
                   {can("nodes:enrol") && <Enrol node={n} again />}
                 </div>
               )}
             </Panel>
-            <Pools node={n} readOnly={gone} />
+            <div className="flex flex-col gap-5">
+              <NodeSyncPanel node={n} readAt={q.dataUpdatedAt} />
+              <Pools node={n} readOnly={gone} />
+            </div>
           </div>
           {(decommission || remove) && (
             <Panel title={t("nodes.danger")} className={cx("mt-5 md:hidden", tab !== "summary" && "hidden")}>

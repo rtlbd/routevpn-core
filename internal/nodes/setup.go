@@ -108,7 +108,7 @@ func (s *Service) Setup(ctx context.Context, actor *authctx.Principal, f Fields,
 		if out.Token, err = issueToken(ctx, tx, actor, n); err != nil {
 			return err
 		}
-		out.Node, err = get(ctx, tx, id, false)
+		out.Node, err = getAdmin(ctx, tx, id)
 		return err
 	})
 	if err != nil {
@@ -211,7 +211,7 @@ func (s *Service) RequestProbe(ctx context.Context, actor *authctx.Principal, no
 			nodeID); err != nil {
 			return err
 		}
-		if out, err = get(ctx, tx, nodeID, false); err != nil {
+		if out, err = getAdmin(ctx, tx, nodeID); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_probe_requested").Target("vpn_node", nodeID.String()))
