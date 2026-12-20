@@ -579,7 +579,14 @@ func (r *syncRunner) leave(ctx context.Context, why string) {
 		r.stateFailed(ctx, "leaving revision sync", err)
 	case left:
 		r.m.membership.WithLabelValues("left").Inc()
-		r.log.InfoContext(ctx, "node left revision sync; reconciling by the mailbox", slog.String("why", why))
+		class, err := provisioning.NodeSyncClass(ctx, r.h.pool, r.node)
+		if err != nil {
+			// Counted as standard: the leave itself is done.
+			r.log.WarnContext(ctx, "reading the node class failed", slog.String("error", err.Error()))
+		}
+		r.m.cycles.WithLabelValues(class).Inc()
+		r.log.InfoContext(ctx, "node left revision sync; reconciling by the mailbox", slog.String("why", why),
+			slog.String("class", class))
 	}
 }
 

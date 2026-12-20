@@ -83,6 +83,10 @@ type syncMetrics struct {
 	acks *prometheus.CounterVec
 	// membership: joins, resumptions, leaves and refusals.
 	membership *prometheus.CounterVec
+	// cycles: leaves of revision sync by node class (fleet: opted into the
+	// fleet; standard: not). Each leave revokes the node's fleet
+	// installations and restarts its FleetSyncHold.
+	cycles *prometheus.CounterVec
 	// resume: the resume decision on a stream open or a cursor report.
 	resume *prometheus.CounterVec
 	// snapshots: snapshot transfers started, by reason.
@@ -126,6 +130,9 @@ func newSyncMetrics() *syncMetrics {
 			"invalid, timeout, late).", "outcome"),
 		membership: counter("sync_membership_total", "Revision sync membership events: joined (new sync row), resumed, left "+
 			"(back to the mailbox), refused (no peersync.v1 with the awg backend).", "event"),
+		cycles: counter("sync_cycles_total", "Revision sync leave/join cycles: nodes that left revision sync (back to the mailbox), "+
+			"by node class (fleet: opted into the fleet, its fleet installations revoked; standard). Each restarts the node's "+
+			"10-minute hold before fleet installations are created on it again.", "class"),
 		resume: counter("sync_resume_total", "Resume decisions from the Agent's reported cursor: delta, or the snapshot reason "+
 			"(cursor_unknown, cursor_pruned, cursor_regressed, node_mismatch, digest_mismatch, agent_request, admin).", "decision"),
 		snapshots: counter("sync_snapshots_total", "Snapshot transfers started (a retry counts again), by reason.", "reason"),
@@ -163,6 +170,7 @@ func newSyncMetrics() *syncMetrics {
 		m.sent:          {"delta", "snapshot_begin", "snapshot_chunk", "snapshot_end", "remove_only"},
 		m.acks:          {"ok", "failed_precondition", "unavailable", "invalid_argument", "invalid", "timeout", "late"},
 		m.membership:    {"joined", "resumed", "left", "refused"},
+		m.cycles:        {provisioning.NodeClassFleet, provisioning.NodeClassStandard},
 		m.requests:      {"accepted", "rate_limited", "ignored"},
 		m.results:       {"activated", "revoked", "applied", "failed", "probe_installed"},
 		m.dropped:       append(provisioning.ApplyDropReasons(), "foreign_node", "too_many"),
@@ -183,7 +191,7 @@ func newSyncMetrics() *syncMetrics {
 }
 
 func (m *syncMetrics) collectors() []prometheus.Collector {
-	return []prometheus.Collector{m.sent, m.acks, m.membership, m.resume, m.snapshots, m.requests, m.results, m.dropped, m.digests,
+	return []prometheus.Collector{m.sent, m.acks, m.membership, m.cycles, m.resume, m.snapshots, m.requests, m.results, m.dropped, m.digests,
 		m.legacyDropped, m.builds, m.violations, m.eventsDropped, m.applyFailures, m.stateFailures, m.ready, m.revoke}
 }
 

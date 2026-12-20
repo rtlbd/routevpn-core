@@ -383,7 +383,7 @@ var updateOnly = map[string]bool{"app_info": true, "backup_settings": true}
 // rows are the record of every backup and restore started from the
 // dashboard, and the devices' fleet addresses (00050), kept for the
 // device's lifetime and re-used.
-var noDelete = map[string]bool{"backup_operations": true, "device_addresses": true}
+var noDelete = map[string]bool{"backup_operations": true, "device_addresses": true, "vpn_fleet_health": true}
 
 // sealedColumns lists the tables the application may read, insert into and
 // delete from, and update only in the named columns (no table-level

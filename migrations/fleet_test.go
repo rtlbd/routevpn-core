@@ -124,9 +124,13 @@ func TestFleetSchemaConstraints(t *testing.T) {
 			}
 			return "'" + s + "'"
 		}
+		notAfter := "NULL"
+		if scope == "fleet" {
+			notAfter = "now() + interval '30 days'"
+		}
 		return `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, pool_id, fleet_pool_id, fleet_pool_v6_id, address, address_v6,
-			status, activated_at) VALUES ('` + r.user + `', '` + dev + `', '` + key + `', '` + node + `', '` + scope + `', ` + null(poolID) + `, ` +
-			null(fleetID) + `, ` + null(fleet6ID) + `, '10.200.0.2/32', ` + null(addr6) + `, '` + status + `', now())`
+			status, activated_at, not_after) VALUES ('` + r.user + `', '` + dev + `', '` + key + `', '` + node + `', '` + scope + `', ` + null(poolID) + `, ` +
+			null(fleetID) + `, ` + null(fleet6ID) + `, '10.200.0.2/32', ` + null(addr6) + `, '` + status + `', now(), ` + notAfter + `)`
 	}
 	pools2 := []string{"vpn_peers_scope_pools_valid"}
 	refused("session without pool", pools2, peer("session", r.dev1, r.key1, r.node1, "", "", "", "", "active"))
@@ -138,6 +142,9 @@ func TestFleetSchemaConstraints(t *testing.T) {
 		peer("cluster", r.dev1, r.key1, r.node1, r.pool1, "", "", "", "active"))
 	refused("live fleet v6 address without pool", one("vpn_peers_live_v6_has_any_pool"),
 		peer("fleet", r.dev1, r.key1, r.node1, "", r.fleet4, "", "fd12:3456:789a::2/128", "active"))
+	// Every fleet row has a not_after (00063/00064, security review L3).
+	refused("fleet without not_after", one("vpn_peers_fleet_not_after_set"),
+		strings.Replace(peer("fleet", r.dev1, r.key1, r.node1, "", r.fleet4, "", "", "active"), "now() + interval '30 days'", "NULL", 1))
 	refused("unknown fleet pool", one("vpn_peers_fleet_pool_id_fkey"), peer("fleet", r.dev1, r.key1, r.node1, "", r.dev1, "", "", "active"))
 	refused("unknown fleet v6 pool", one("vpn_peers_fleet_pool_v6_id_fkey"),
 		peer("fleet", r.dev1, r.key1, r.node1, "", r.fleet4, r.dev1, "fd12:3456:789a::2/128", "active"))
@@ -217,12 +224,24 @@ func TestFleetMigrationDown(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO device_addresses (device_id, family, pool_id, address) VALUES ($1, 4, $2, '10.200.0.2/32')`, r.dev1, r.fleet4)
-	exec(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address)
-		VALUES ($1, $2, $3, $4, 'fleet', $5, '10.200.0.2/32')`, r.user, r.dev1, r.key1, r.node1, r.fleet4)
+	exec(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address, not_after)
+		VALUES ($1, $2, $3, $4, 'fleet', $5, '10.200.0.2/32', now() + interval '30 days')`, r.user, r.dev1, r.key1, r.node1, r.fleet4)
 	exec(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address, status, revoke_requested_at, revoke_reason, revoked_at)
 		VALUES ($1, $2, $3, $4, $5, '10.64.0.2/32', 'revoked', now(), 'fleet_disabled', now())`, r.user, r.dev2, r.key2, r.node1, r.pool1)
 
-	// 00056 rolls back; 00055 refuses while a fleet row exists.
+	// 00065 to 00063 roll back; 00062 refuses while a node is opted in to
+	// the fleet, 00061 while an address is marked for reclaim.
+	exec(`UPDATE vpn_nodes SET fleet_enabled = true WHERE id = $1`, r.node1)
+	if _, err := m.DownTo(ctx, 49); err == nil || !strings.Contains(err.Error(), "migration 00062 down") {
+		t.Fatalf("down with an opted-in node: %v", err)
+	}
+	exec(`UPDATE vpn_nodes SET fleet_enabled = false`)
+	exec(`UPDATE device_addresses SET reclaim_requested_at = now()`)
+	if _, err := m.DownTo(ctx, 49); err == nil || !strings.Contains(err.Error(), "migration 00061 down") {
+		t.Fatalf("down with a reclaim mark: %v", err)
+	}
+	exec(`UPDATE device_addresses SET reclaim_requested_at = NULL`)
+	// 00061 to 00056 roll back; 00055 refuses while a fleet row exists.
 	if _, err := m.DownTo(ctx, 49); err == nil || !strings.Contains(err.Error(), "migration 00055 down") {
 		t.Fatalf("down with a fleet row: %v", err)
 	}
@@ -235,6 +254,11 @@ func TestFleetMigrationDown(t *testing.T) {
 		t.Fatalf("down with a fleet_disabled reason: %v", err)
 	}
 	exec(`UPDATE vpn_peers SET revoke_reason = 'admin' WHERE revoke_reason = 'fleet_disabled'`)
+	// 00050 refuses while a device holds a fleet address.
+	if _, err := m.DownTo(ctx, 49); err == nil || !strings.Contains(err.Error(), "migration 00050 down") {
+		t.Fatalf("down with a fleet address: %v", err)
+	}
+	exec(`DELETE FROM device_addresses`)
 	if _, err := m.DownTo(ctx, 49); err != nil {
 		t.Fatalf("down: %v", err)
 	}

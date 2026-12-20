@@ -551,15 +551,20 @@ may use the fleet: the deployment's `VPN_FLEET_MODE` includes the
 account (`all`, or `staff` for an account that holds a permission),
 the account, its subscription and the device are active, the
 plan's data allowance is not used up, and the device has a key.
-Anything else, including another account's device and a full fleet
-address pool, is `404 not_found` with the same body: the answer
-does not tell whether the device exists or why it has no profile.
-Staff cannot read customers' profiles. An app that gets `404` falls
-back to `POST /api/v1/vpn/connect`.
+Anything else, including another account's device and a device
+that holds no fleet address yet, is `404 not_found` with the same
+body: the answer does not tell whether the device exists or why it
+has no profile. Staff cannot read customers' profiles. An app that
+gets `404` falls back to `POST /api/v1/vpn/connect`.
 
-The first request allocates the device's fleet address and queues
-its installation on every fleet server; `servers` is empty until the
-servers have applied it (usually seconds). A server is listed when
+A profile request only reads. A device gets its fleet address from
+its first connect through the fleet (`POST /api/v1/vpn/connect`,
+scope absent or `fleet`), which also queues its installation on
+every fleet server; until then, and after an address unused for 30
+days was marked for reclaim, the profile is `404` and the next
+connect gives the address back. Right after that connect `servers`
+holds at most the connected server; the others follow once they
+have applied the installation (usually seconds). A server is listed when
 it is enabled (not in maintenance), healthy, serves the plan's tier
 and allowed regions, and has applied the device's installation.
 `servers` is sorted by region, country, city and endpoint.
@@ -577,10 +582,7 @@ it saves the transfer.
 
 **Rate limits:** 120 requests per hour per device and 600 per hour
 per account, counted before anything else (a `304` and a `404`
-count too). A request that allocates the device's fleet address
-(the first one, or the first after an unused address was marked
-for reclaim) also counts against 6 per hour per device and 100 per
-hour per account. `429` with `Retry-After` when exceeded, `503
+count too). `429` with `Retry-After` when exceeded, `503
 service_unavailable` when the limiter cannot decide.
 
 ### Parameters
@@ -651,7 +653,7 @@ curl -sS -X GET "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/networ
 | `304 ` | The profile has not changed since the tag in `If-None-Match`; no body. |
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
-| `404 Not Found` | `not_found`, the same body in every case: no such device, another account's device, or the device has no fleet profile now (fleet mode off or excluding the account, an inactive account, subscription, device or key, the data allowance used up, or no free fleet address). |
+| `404 Not Found` | `not_found`, the same body in every case: no such device, another account's device, or the device has no fleet profile now (fleet mode off or excluding the account, an inactive account, subscription, device or key, the data allowance used up, or no fleet address yet: connect first). |
 | `429 Too Many Requests` | Too many requests. |
 | `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 

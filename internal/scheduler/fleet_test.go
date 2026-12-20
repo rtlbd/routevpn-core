@@ -62,8 +62,8 @@ func fleetRows(t *testing.T, pool *pgxpool.Pool, node uuid.UUID, n int) {
 				return err
 			}
 			_, err = tx.Exec(ctx, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address,
-				status, generation, applied_generation, activated_at)
-				VALUES ($1, $2, $3, $4, 'fleet', $5, $6, 'active', 1, 1, now())`, user, device, key, node, addr.PoolID, addr.Address)
+				status, generation, applied_generation, activated_at, not_after)
+				VALUES ($1, $2, $3, $4, 'fleet', $5, $6, 'active', 1, 1, now(), now() + interval '30 days')`, user, device, key, node, addr.PoolID, addr.Address)
 			return err
 		}); err != nil {
 			t.Fatal(err)

@@ -18,7 +18,10 @@ Tooling: goose v3 Provider API, with SQL files embedded in every binary
    `DROP INDEX CONCURRENTLY IF EXISTS <name>;` before the `CREATE`: a
    re-run then removes the leftover and builds it again (00052–00055,
    00058–00060). A Down that builds a unique index again refuses first, in a
-   `DO` block, while rows exist that would break it (00055).
+   `DO` block, while rows exist that would break it (00055). A Down that
+   would drop data a later Up cannot restore (fleet addresses, reclaim
+   marks, an operator's opt-in) also refuses while such rows exist
+   (00050, 00061, 00062).
 4. Name every constraint, and comment important tables and columns.
 5. Add a section to [schema-reference.md](schema-reference.md), and update
    [er-diagram.md](er-diagram.md) if relationships change.
@@ -122,3 +125,7 @@ before it:
 | 00059 | peers_session_idle_index | ADR-0048 Phase 3 (step 3D) | `vpn_peers_session_active_last_used_idx` `(last_used_at)` over active session rows, for the idle sweep (`DROP … IF EXISTS` then `CREATE … CONCURRENTLY`, NO TRANSACTION); 00024's index stays for the previous release; rolling back drops it |
 | 00060 | peers_fleet_not_after_index | ADR-0048 Phase 3 (step 3D) | `vpn_peers_fleet_not_after_idx` `(not_after)` over live fleet rows, for the late-renewal gauge (`CONCURRENTLY`, NO TRANSACTION); rolling back drops it |
 | 00061 | fleet_reclaim_key_share | ADR-0048 Phase 3 (step 3D) | `device_addresses.reclaim_requested_at` (nullable, no default) with CHECK `device_addresses_reclaim_live` (`NOT VALID`, then validated); new table `vpn_key_share_suspects` (full CRUD for `routevpn_app` through the default privileges); the previous release runs against it unchanged; rolling back drops them |
+| 00062 | node_fleet_enabled | ADR-0048 Phase 3 (decision 51, security review S1) | `vpn_nodes.fleet_enabled` boolean NOT NULL DEFAULT false (constant default, no rewrite): the operator's opt-in, required for fleet eligibility; no new grant; the previous release runs against it unchanged; rolling back refuses while a node is opted in |
+| 00063 | peers_fleet_not_after_check | ADR-0048 Phase 3 (decision 37, security review L3) | CHECK `vpn_peers_fleet_not_after_set` (`scope <> 'fleet' OR not_after IS NOT NULL`) added `NOT VALID`; every release that writes fleet rows sets `not_after`; rolling back drops it |
+| 00064 | validate_peers_fleet_not_after | ADR-0048 Phase 3 (security review L3) | `VALIDATE CONSTRAINT vpn_peers_fleet_not_after_set` (SHARE UPDATE EXCLUSIVE); rolling back does nothing |
+| 00065 | fleet_health | ADR-0048 Phase 3 (decision 50, security review B2) | New table `vpn_fleet_health` (one row, the worker's last fleet health measurement; `routevpn_app` SELECT, INSERT, UPDATE, DELETE revoked); the previous release ignores it; rolling back drops it |

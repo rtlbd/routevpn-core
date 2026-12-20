@@ -164,26 +164,38 @@ the same on every fleet node, across key rotations and renewals
   delete one; its only column grant is `last_allocated_at`, which also lets
   the allocator lock the row.
 
-**Allocation** (`AllocateFleet`, called lazily on a device's first profile
-or connect, Phase 3D):
+**Allocation** (`AllocateFleetCapped` from a device's fleet connect, the
+only caller in production since the security review, ADR-0048 decision 53;
+`AllocateFleet` is the uncapped form):
 1. It locks the family's fleet pool row (`FOR UPDATE`): allocations are
    serialised per family. Lock order: the caller's rows (for example the
    device), the IPv4 fleet pool, the IPv6 fleet pool, the device's
    `device_addresses` rows.
-2. A device that holds a live address gets it back (idempotent).
-3. A device whose address was released gets the same address back if no
-   other device holds it or has it in quarantine.
-4. Otherwise the lowest offset from 2 upward that is neither live nor in
+2. A device that holds a live address gets it back (idempotent; a reclaim
+   mark on it ends).
+3. With a cap (`maxPerUser > 0`), an account that holds that many live
+   addresses of the family (on any of its devices, revoked ones until
+   released) gets `ErrFleetAddressLimit`. The count is taken under the
+   pool lock, so concurrent allocations of one account cannot pass it.
+4. A device whose address was released gets the same address back if no
+   other device holds it and no other account's device has it in
+   quarantine.
+5. Otherwise an address another device of the **same account** released
+   less than 24 h ago (the lowest first), if no device holds it and no
+   other account's device has it in quarantine: a user who replaces a
+   device reuses its address instead of taking a new one.
+6. Otherwise the lowest offset from 2 upward that is neither live nor in
    quarantine (`quarantine_until` in the future). Only offset 2 and the
    offsets just above taken ones are candidates, as for IPv6 pools.
-5. An exhausted pool returns a `*FleetExhaustedError` (matches
+7. An exhausted pool returns a `*FleetExhaustedError` (matches
    `ErrFleetExhausted`), a family without a pool `ErrNoFleetPool`, a
    revoked device `ErrDeviceInactive`.
 
 **Release and reclaim.** A released address goes into quarantine for
-**24 h** (`released_at`, `quarantine_until`), never to another device
-before then. The row is kept (the application cannot delete it) and
-re-used by the same device.
+**24 h** (`released_at`, `quarantine_until`), never to another account's
+device before then. The row is kept (the application cannot delete it) and
+re-used by the same device, or the address by another device of the same
+account.
 - `ReleaseFleetAddresses` releases the addresses of a **revoked** device
   (`ErrDeviceNotRevoked` otherwise) only while **none of its fleet
   installations is live**, in particular `revoking`

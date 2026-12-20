@@ -44,8 +44,8 @@ func TestImpactCountsFleetDevicesOnce(t *testing.T) {
 		f.exec(`INSERT INTO vpn_node_status (node_id, health, capabilities) VALUES ($1, 'healthy', '{peers.v1,engine_settings.v1}')`, node)
 		f.exec(`INSERT INTO vpn_node_engines (node_id, kind, server_public_key, listen_port, ipv4_subnet, params)
 			VALUES ($1, 'amneziawg', decode(repeat('ab', 32), 'hex'), 51820, '10.200.0.0/16', '{"Jc":"3"}')`, node)
-		f.exec(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address, status, activated_at)
-			VALUES ($1, $2, $3, $4, 'fleet', $5, $6, 'active', now())`, user, dev, key, node, addr.PoolID, addr.Address)
+		f.exec(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address, status, activated_at, not_after)
+			VALUES ($1, $2, $3, $4, 'fleet', $5, $6, 'active', now(), now() + interval '30 days')`, user, dev, key, node, addr.PoolID, addr.Address)
 	}
 	var imp *Impact
 	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) (err error) {

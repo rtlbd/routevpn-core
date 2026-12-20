@@ -286,9 +286,19 @@ an idle peer swept. What the two rules do not cover is listed under
 
 - **Producers.** Phase 3's outbox queues these jobs: device revoked, key
   rotated, subscription suspended or ended, account suspended or deleted.
-- **Handler.** It locks the target's live peers that were created at or
-  before `requested_at` and requests their revocation. Peers created later
-  belong to a newer entitlement and are left alone.
+- **Handler.** It locks the target's live **session** peers that were
+  created at or before `requested_at` and requests their revocation;
+  session peers created later belong to a newer entitlement and are left
+  alone. The target's live **fleet** installations are selected by current
+  eligibility instead (`fleetEntitledSQL`: device and account active, the
+  installation's key still active, an active subscription within its data
+  limit), whatever their creation time, so an installation a creator
+  committed after the change is revoked too (ADR-0048 decision 49,
+  security review B1). Then it queues a follow-up `vpn.fleet_reconcile_device`
+  (reason `revoked`) `FleetRevokeFollowUp` (10 s) later, for the user or
+  device (a key target: the key's device), which catches a creator still
+  open while the job ran and installations that no longer match tier,
+  regions or mode.
 - **Clock.** `requested_at` is taken from the database clock at enqueue
   time, because `created_at` is database time too.
 - **Old jobs.** Jobs queued before Phase 5 find no peers and complete at
@@ -407,6 +417,12 @@ permanently (`ErrMessageTooLarge`).
 | `agent_command_prune` | 1 h | Deletes `agent_commands` rows older than 24 h. |
 | `vpn_idle_peer_sweep` | 5 min | Revokes peers unused for `VPN_PEER_IDLE_TTL`, on nodes that are reporting (see [Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). |
 | `vpn_session_sweep` | 1 min | [sessions.md](sessions.md) |
+
+Every periodic task (also those of other modules) exports
+`routevpn_periodic_last_success_timestamp_seconds{task}` and
+`routevpn_periodic_overdue_after_seconds{task}` (twice interval plus
+timeout); `RouteVPNPeriodicTaskOverdue` fires when a task has not
+succeeded within that time.
 
 ## Node change log (ADR-0048 Phase 2)
 
@@ -806,6 +822,7 @@ it cannot, in this order:
 | `not_enrolled` | not enrolled |
 | `decommissioned` | decommissioned |
 | `admin_state` | `draining` or `disabled` (`enabled` and `maintenance` keep it; health does not matter) |
+| `not_enabled` | an operator has not opted the node in (`vpn_nodes.fleet_enabled`, below) |
 | `not_synced` | no `vpn_node_sync` row |
 | `no_capability` | `fleet_address.v1` not held (below) |
 | `not_awg` | the latest heartbeat's `engine_backend` is not `awg` |
@@ -814,6 +831,28 @@ it cannot, in this order:
 | `engine_subnet` | the engine's IPv4 subnet is not the IPv4 fleet range `10.200.0.0/16` |
 | `engine_ipv6` | the engine has an IPv6 subnet and IPv6 fleet mode is off, or the subnet is not the IPv6 fleet range |
 | `session_peers` | the node has a live session peer (provisioning, active or revoking) |
+
+**Operator opt-in** (ADR-0048 decision 51, security review S1). A node
+holds fleet installations only after an operator opted it in:
+`PUT /api/v1/admin/nodes/{nodeID}/fleet` with `{"enabled": true|false}`
+(`nodes:write`, MFA; `nodes.Service.SetFleetEnabled`; audited as
+`admin.node_fleet_changed` with `from` and `to`; a repeat changes and
+audits nothing; 409 for a decommissioned node). The node view has
+`fleet_enabled`. New nodes start opted out, so an Agent that reports
+`fleet_address.v1` cannot make its node a fleet node. Turning it off
+revokes the node's installations as draining does (`node_drained`, 4,096
+per node and run).
+
+**Sync hold** (decision 52, security review S2). The reconciler, the
+device job and a fleet connect create nothing on a node whose
+`vpn_node_sync` row is younger than `FleetSyncHold` (10 minutes, database
+clock; `FleetNodeState.SyncHeld`). The row is deleted on every leave, so a
+node that cycles in and out of sync never receives installations. The
+hold gates creation only (`routevpn_vpn_fleet_nodes{state="sync_hold"}`);
+the gateway counts leaves per node class in
+`routevpn_nodegw_sync_cycles_total{class="fleet"|"standard"}` (fleet: the
+node is opted in), and `RouteVPNNodeSyncCycling` fires at more than 3
+leaves of a class in an hour.
 
 **Capability hysteresis.** The heartbeat records the node's
 `fleet_address.v1` period in `vpn_node_status.fleet_capable_since` and
@@ -855,9 +894,9 @@ holds at least one permission, as the dashboard's staff check), the
 device and the account are active, the device has an active key, the
 subscription is active and before `ends_at`, the current term has data
 left, and the device holds a live IPv4 fleet address that is not being
-reclaimed. Addresses are allocated only by a profile request or a connect
-(decision 30): the reconciler never allocates one, so a device that never
-asked for the fleet gets nothing. Fleet installations do not count against
+reclaimed. Addresses are allocated only by a fleet connect (decision 53,
+amending decision 30): neither the reconciler nor the profile allocates
+one, so a device that never connected through the fleet gets nothing. Fleet installations do not count against
 `max_peers` (decision 31).
 
 **Where it runs.** All three are idempotent.
@@ -865,16 +904,29 @@ asked for the fleet gets nothing. Fleet installations do not count against
 | Path | When | Does |
 |---|---|---|
 | task `vpn_fleet_reconcile` | every minute | node by node: on a node that is not eligible (or with the mode `off`) revokes up to 4,096 live installations (`node_drained`; `fleet_disabled`); on an eligible node revokes the unwanted ones (up to 4,096) and creates the missing ones (up to the node's room) |
-| job `vpn.fleet_reconcile_device` (priority 30, queue `provisioning`) | Extend and Fulfil (`renewed`, every device of the user), a first profile request (`address`), a connect that created an installation (`connect`) | renews, removes and creates for those devices at once |
+| job `vpn.fleet_reconcile_device` (priority 30, queue `provisioning`) | Extend and Fulfil (`renewed`, every device of the user), a connect that created an installation (`connect`), 10 s after every `vpn.revoke_peers` (`revoked`) | renews, removes and creates for those devices at once (creating at most the room each node has left) |
+| task `vpn_fleet_health` | every minute (timeout 2 min) | [fleet health](#fleet-health): the fleet gauges and the stored snapshot |
 | task `vpn_fleet_renewal_sweep` | every 15 minutes | renews whatever the jobs missed |
 | task `vpn_fleet_address_reclaim` | hourly | [address reclaim](#fleet-address-reclaim) |
 | task `vpn_fleet_key_share` | every minute | [key sharing](#key-sharing-detection) |
 
-**Gates.** Nothing is created on a node until its Agent has stored a first
-snapshot (`vpn_node_sync.snapshot_revision > 0`; `waiting_snapshot`), and
-not while the node holds `FleetPendingLimit` (4,096, one delta) provisioning
+**Gates.** Nothing is created on a node in its sync hold (`sync_hold`,
+above), nor until its Agent has stored a first snapshot
+(`vpn_node_sync.snapshot_revision > 0`; `waiting_snapshot`), nor while the
+node holds `FleetPendingLimit` (4,096, one delta) provisioning
 installations (`throttled`): a backfill of 65,532 devices reaches a node as
-about 16 deltas and never holds up its enforcement removes for long.
+about 16 deltas and never holds up its enforcement removes for long. The
+limit holds under concurrency (decision 54, security review L4): every
+creator but Connect takes the node's creation lock
+(`pg_advisory_xact_lock(480043, hashtext(node_id))`) before it counts and
+keeps it until commit. A fleet connect creates one row without the lock and
+may pass the limit by the number of concurrent connects.
+
+**Bounded creators** (decision 49). Creator transactions set
+`statement_timeout` 5 s and `transaction_timeout` 8 s
+(`FleetCreatorStatementTimeout`, `FleetCreatorTxTimeout`), shorter than
+the revocation follow-up delay, so the follow-up job sees every
+installation a creator that read the old entitlement could still commit.
 
 **Removal reasons and priorities.** An entitlement (`device_revoked`,
 `key_rotated`, `account_suspended`, `account_deleted`,
@@ -902,13 +954,21 @@ hour while its subscription runs on.
 **Locks** (no deadlock with Decommission, Connect, LeaveSync or one
 another; `TestFleetDecommissionRace`):
 
+- the order, for every path: user → subscription → device → device key →
+  `vpn_node_sync` (KEY SHARE) → the node's creation lock (advisory) → fleet
+  pool → peer rows (decision 49);
 - creating on a node: the node's sync row `FOR KEY SHARE`
-  (`LockNodeSyncShared`), then the devices `FOR KEY SHARE SKIP LOCKED` in
-  ID order (a device a connect holds waits for the next run), then
+  (`LockNodeSyncShared`) and its creation lock, then the devices with
+  their account, subscription and key `FOR SHARE … SKIP LOCKED` (a device
+  a connect or an entitlement change holds waits for the next run), then
   `INSERT … ON CONFLICT DO NOTHING`; nothing waits for an existing peer
-  row;
-- the device job: the devices `FOR KEY SHARE`, then each node's sync row in
-  node ID order, then the inserts;
+  row. Holding the entitlement rows `FOR SHARE` makes a suspension, a
+  device revocation or a key rotation wait for an open creator, so the
+  revocation job it queues sees the creator's rows;
+- the device job: the users, their active subscriptions, the devices and
+  their active keys `FOR SHARE` (waiting, ID order within each table),
+  then each node's sync row and creation lock in node ID order, then the
+  inserts;
 - Connect: the device `FOR UPDATE`, its installation, the fleet pool row
   (`FOR NO KEY UPDATE`) and address row, then one node's sync row;
 - Decommission: the node's sync row `FOR UPDATE` **first** (it waits for
@@ -925,13 +985,25 @@ healthy, first snapshot stored, serving the plan's tier and allowed
 regions, and in the requested region if one is given. If there are any it
 answers with the device's installation there (active first, then the most
 recently used; its idle clock is touched), or, when it has none, allocates
-the device's fleet address if needed and creates one installation on the
-node ranked first by rendezvous hashing (SHA-256 of device and node ID:
+the device's fleet address if needed (within the account's cap, below) and
+creates one installation on the node ranked first by rendezvous hashing (SHA-256 of device and node ID:
 stable per device, spread over the nodes), then queues the device job that
 installs the rest. The device's session peer is left alone (the idle sweep
-removes it): no 3x-ui session reset. Without a usable fleet node, or with
-the fleet address pool exhausted (`routevpn_vpn_fleet_address_exhausted_total`),
-the connect takes the session path as before. The response has the same
+removes it): no 3x-ui session reset. Without a usable fleet node, with
+the fleet address pool exhausted (`routevpn_vpn_fleet_address_exhausted_total`)
+or with the account at its address cap
+(`routevpn_vpn_fleet_address_limited_total`), the connect takes the
+session path as before. A connect is the only place that allocates a
+fleet address or ends a reclaim mark (decision 53).
+
+**Address cap** (security review S3). An account holds at most
+`VPN_FLEET_ADDRESSES_PER_USER` live fleet addresses per family (0, the
+default: its plan's device limit), counted under the fleet pool lock
+(`ipam.AllocateFleetCapped`, `ErrFleetAddressLimit`), so concurrent
+connects cannot pass it together. Addresses of revoked devices count
+until released. A device that holds an address keeps it at the cap. An
+address in quarantine goes back to a device of the account that released
+it (the lowest such address first), never to another account's device. The response has the same
 shape: the installation's peer (`scope` is not shown).
 
 The optional request field `scope` (step 3E) selects the kind explicitly:
@@ -939,7 +1011,8 @@ absent is the behaviour above; `session` never uses the fleet (the session
 path as before Phase 3); `fleet` never takes the session path and answers
 `503 no_server_available` (`vpn.ErrNoServer`) when the fleet cannot serve
 the request: no usable fleet node (in the region), the address pool
-exhausted, the mode off or excluding the account (all alike, so the answer
+exhausted, the account at its address cap, the mode off or excluding the
+account (all alike, so the answer
 does not tell which). An unknown scope is `422`.
 
 ### Fleet profile
@@ -954,12 +1027,13 @@ region, country, city, endpoint (`public_host:vpn_port`), server public key
 (base64) and the engine's AWG parameters, sorted by region, country, city
 and endpoint. It carries no node ID and no private key. `ETag` is the
 quoted hex SHA-256 of the canonical JSON: equal content, equal tag. A
-request that changes nothing takes no lock and writes nothing; the first
-one (or one for a marked address) allocates the address in Connect's lock
-order and queues the device job (`address`). Another user's device:
+profile request only reads: it takes no lock, writes nothing and queues
+nothing (decision 53, security review S3). Another user's device:
 `ErrDeviceNotFound`; mode off or excluding the account, an inactive
-account, device or key, no active subscription, or the data limit
-reached: `ErrProfileUnavailable`; no free address: `ErrFleetFull`.
+account, device or key, no active subscription, the data limit reached,
+no live fleet address yet, or an address marked for reclaim:
+`ErrProfileUnavailable`. The app then calls `POST /vpn/connect`, which
+allocates the address (or ends the mark) and installs the device.
 `expires_at` is part of the tagged content, so a renewal changes the tag.
 
 **`GET /api/v1/devices/{deviceID}/network`** (step 3E) serves it through
@@ -967,17 +1041,15 @@ reached: `ErrProfileUnavailable`; no free address: `ErrFleetFull`.
 
 - **Owner only.** The device must belong to the caller, as for
   `GET /devices/{id}/config`; no permission lets staff read another
-  account's profile. `ErrDeviceNotFound`, `ErrProfileUnavailable` and
-  `ErrFleetFull` all answer `404 not_found` with the same body, so the
-  answer never tells whether the device exists, why it has no profile, or
-  anything about the pool; the app falls back to `POST /vpn/connect`.
+  account's profile. `ErrDeviceNotFound` and `ErrProfileUnavailable` both
+  answer `404 not_found` with the same body, so the answer never tells
+  whether the device exists, why it has no profile, or anything about the
+  pool; the app falls back to `POST /vpn/connect`.
 - **Rate limits** before anything else (also for `304` and `404`):
   `vpn.profile.device` 120 per hour per account and device, and
   `vpn.profile.user` 600 per hour per account (bounds made-up device IDs).
-  The writing path (allocating the address or ending a reclaim mark, with
-  its device job) also counts against `vpn.profile.allocate.device` (6 per
-  hour) and `vpn.profile.allocate.user` (100 per hour, the largest device
-  limit). All fail closed (`503 service_unavailable` when Valkey cannot
+  (The allocate limits of step 3E went with the allocation, decision 53.)
+  Both fail closed (`503 service_unavailable` when Valkey cannot
   decide). Nginx's per-IP `/api/` limit applies in front.
 - **ETag and caching.** The response carries `ETag`; `If-None-Match` is
   compared weakly (`httpx.ETagMatches`: a `W/` tag an intermediary added
@@ -1002,7 +1074,7 @@ reached: `ErrProfileUnavailable`; no free address: `ErrFleetFull`.
 - **Metric** `routevpn_vpn_fleet_profile_requests_total{outcome}`
   (pre-initialised; no device or user label): `ok`, `not_modified`,
   `not_found` (no such device of the caller), `unavailable` (no profile
-  now), `rate_limited`, `fleet_full`, `error`.
+  now, including no fleet address yet), `rate_limited`, `error`.
 
 `GET /vpn/connections` and `GET /devices/{id}/config` follow decision 36
 since step 3C/3D: session rows as before plus, per device, only its most
@@ -1031,14 +1103,33 @@ caller; a staff app learns it from a `200` profile.
 - `GET /admin/vpn/fleet` (`nodes:read`, like the VPN settings) returns the
   mode, each fleet pool (family, CIDR, capacity, live, quarantined; IPv6
   only when its range is stored), the eligible nodes, the installations by
-  status, `missing`, `coverage_gap`, `renewal_late` and
-  `key_shared_devices`: the queries behind the fleet gauges, run on
-  request. The coverage counts (`missing`, `coverage_gap`) come from
-  `provisioning.ReadFleetHealth`, which joins every eligible device with
-  every eligible node (tens of seconds at 65,000 devices × 20 nodes); they
-  are given `vpn.FleetCoverageTimeout` (5 s) and are `null` when that is
-  not enough, so the request stays well inside the API's timeout. The
-  gauges have them every minute.
+  status, `missing`, `coverage_gap`, `coverage_measured_at`,
+  `renewal_late` and `key_shared_devices`. The coverage counts are not
+  computed on request (decision 50, security review B2): they come from
+  the worker's last [fleet health](#fleet-health) snapshot
+  (`vpn_fleet_health`, one primary-key read) and are `null` before the
+  first run, when the snapshot was measured under another mode, or when
+  it is older than `vpn.FleetHealthStale` (10 minutes);
+  `coverage_measured_at` is the snapshot's time (null without one). With
+  the mode off they are 0.
+- `PUT /admin/nodes/{nodeID}/fleet` (`nodes:write`): the operator opt-in
+  ([Fleet nodes](#fleet-nodes)).
+
+### Fleet health
+
+The worker's `vpn_fleet_health` task (every minute, timeout 2 minutes;
+`provisioning.ReadFleetHealth`, then `StoreFleetHealth`) sets the fleet
+gauges (addresses, installations by status, `coverage_gap`, the `create`
+backlog, `renewal_late`) and stores the counts in `vpn_fleet_health`
+(migration 00065) for the API. It never runs inside the reconciler. The
+coverage statement is linear in devices, nodes and installations: the
+eligible devices are counted per (tier, allowed regions) class and only
+the classes are joined with the nodes; the installations are counted by
+one probe of `vpn_peers_device_key_idx` per eligible device's key
+(`LATERAL … OFFSET 0`, so the planner cannot turn it into a nested loop
+that rescans the devices per installation). `TestFleetCoverageIsLinear`
+checks the result against the pairwise count and that no plan node
+handles more rows than devices plus installations.
 
 ### Fleet address reclaim
 
@@ -1053,7 +1144,8 @@ hourly task, in steps, each its own short transaction per device:
 2. **release**, on a later run: a device used again (a handshake) is
    unmarked and installed again; otherwise, once none of its installations
    is live (revoking included), the address goes into the 24 h quarantine.
-   A profile request or a connect before that unmarks it too;
+   A fleet connect before that unmarks it too (a profile request no
+   longer does, decision 53);
 3. **revoked devices**: the address of a revoked device is released once
    its installations are gone.
 
@@ -1160,7 +1252,7 @@ about six minutes can still count. Rows not seen for a day are deleted.
 | `routevpn_vpn_node_sync_jobs_total` | `kind`, `outcome` (`present`, `written`, `fleet_refused`) | Provisioning jobs of sync nodes that used the change log instead of the mailbox; `fleet_refused`: a fleet installation's job on a node without a sync row, ended without a mailbox command |
 | `routevpn_vpn_fleet_addresses`, `routevpn_vpn_fleet_address_capacity` (gauges, worker) | `family`; `state` (`live`, `quarantined`) | Fleet address use and the usable addresses (65,532 for IPv4) |
 | `routevpn_vpn_fleet_installations` (gauge, worker) | `status` | Fleet installations by status |
-| `routevpn_vpn_fleet_nodes` (gauge, worker) | `state` (`eligible`, `waiting_snapshot`, `throttled`) | Fleet nodes by reconciler state |
+| `routevpn_vpn_fleet_nodes` (gauge, worker) | `state` (`eligible`, `sync_hold`, `waiting_snapshot`, `throttled`) | Fleet nodes by reconciler state |
 | `routevpn_vpn_fleet_coverage_gap` (gauge, worker) | none | Pairs of an eligible device and a healthy fleet node serving it without an active installation |
 | `routevpn_vpn_fleet_reconcile_backlog` (gauge, worker) | `kind` (`create`, `revoke`, `renew`) | Installations still to write |
 | `routevpn_vpn_fleet_reconcile_duration_seconds` (histogram, worker) | none | Duration of `vpn_fleet_reconcile` runs |
@@ -1169,8 +1261,11 @@ about six minutes can still count. Rows not seen for a day are deleted.
 | `routevpn_vpn_fleet_key_shared_devices` (gauge), `routevpn_vpn_fleet_key_shared_detections_total` (worker) | none | Devices counting as sharing their key; devices that started to |
 | `routevpn_vpn_fleet_address_reclaims_total` (worker) | `step` (`marked`, `released`, `cancelled`, `revoked_device`) | Reclaim steps |
 | `routevpn_vpn_fleet_mailbox_live_total` (worker) | none | Live installations a mailbox reconciliation found on a node without a sync row |
-| `routevpn_vpn_fleet_address_exhausted_total` (API) | `family` | Fleet address allocations refused (connect fell back to a session peer, or no profile) |
-| `routevpn_vpn_fleet_profile_requests_total` (API) | `outcome` | `GET /devices/{id}/network` requests: `ok`, `not_modified`, `not_found`, `unavailable`, `rate_limited`, `fleet_full`, `error` |
+| `routevpn_vpn_fleet_address_exhausted_total` (API) | `family` | Fleet address allocations refused because the pool is full (the connect fell back to a session peer, or answered 503 for `scope=fleet`) |
+| `routevpn_vpn_fleet_address_limited_total` (API) | none | Fleet address allocations refused because the account holds its cap (`VPN_FLEET_ADDRESSES_PER_USER` or the plan's device limit) |
+| `routevpn_vpn_fleet_profile_requests_total` (API) | `outcome` | `GET /devices/{id}/network` requests: `ok`, `not_modified`, `not_found`, `unavailable`, `rate_limited`, `error` |
+| `routevpn_nodegw_sync_cycles_total` (gateway) | `class` (`fleet`, `standard`) | Nodes that left revision sync, by whether they were opted into the fleet (no node ID) |
+| `routevpn_periodic_last_success_timestamp_seconds`, `routevpn_periodic_overdue_after_seconds` (gauges, worker) | `task` | Last success of every periodic task (process start until the first); the age after which it counts as overdue |
 | `routevpn_vpn_peer_ready_seconds{path="fleet"}` (gateway) | | Creation-to-activation of fleet installations, from the PeerApplyStatus results |
 | `routevpn_node_events_total` | `event` = `idle_clocks_restarted` | Heartbeats that restarted the idle clocks of a node's peers (exported by the gateway with the other node events, [nodes.md](nodes.md)) |
 
@@ -1340,3 +1435,29 @@ Alerts: [monitoring.md](../operations/monitoring.md).
     device's installations count once; `internal/subscriptions/fleet_renewal_test.go`:
     Extend and Fulfil queue the renewal; `migrations/fleet_reconcile_test.go`:
     00059–00061, up and down.
+- The fixes of the Phase 3 security review:
+  - `internal/provisioning/fleet_review_test.go`:
+    `TestFleetRevocationCatchesConcurrentCreators` (B1: a suspension while
+    a device job is open waits for it and its revocation removes the new
+    row; a data limit reached while a creator is open is caught by the
+    10 s follow-up; a row created after `RequestedAt` is revoked; a key
+    target queues the follow-up for its device), `TestBoundFleetTx` (the
+    creator timeouts, enforced by PostgreSQL),
+    `TestFleetPendingLimitUnderConcurrency` (L4: four concurrent device
+    jobs never pass the limit), `TestFleetSyncHold` (S2),
+    `TestFleetNodeOptOut` (S1: an opted-out node is revoked
+    `node_drained`, throttled) and `TestFleetCoverageIsLinear` (B2: the
+    linear coverage equals the pairwise count, and the plan handles no
+    more rows than devices plus installations).
+  - `internal/vpn/fleetapi_test.go`: `TestProfileNeverAllocates`,
+    `TestFleetConnectAddressCap` (S3), `TestAdminFleetSnapshot` (B2);
+    `internal/ipam/fleet_test.go`: `TestFleetAddressCap` (with concurrent
+    allocations), `TestFleetQuarantineSameAccount` (S3);
+    `internal/nodes/fleet_test.go`: `TestSetFleetEnabled`;
+    `internal/app/api/node_fleet_integration_test.go`:
+    `TestAdminNodeFleetHTTP` (401, 403 for a customer, support and an
+    admin without 2FA, 422, 404, 409, audit);
+    `internal/platform/periodic`: `TestLastSuccessGauges`;
+    `migrations/fleet_review_test.go`: 00062–00065, and
+    `TestFleetMigrationDown` for the refusing Downs of 00050, 00061 and
+    00062.

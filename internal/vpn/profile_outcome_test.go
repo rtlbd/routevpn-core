@@ -21,7 +21,6 @@ func TestProfileOutcome(t *testing.T) {
 		{false, ErrDeviceNotFound, ProfileNotFound},
 		{false, fmt.Errorf("x: %w", ErrProfileUnavailable), ProfileUnavailable},
 		{false, fmt.Errorf("vpn: profile limit per device: %w", &ratelimit.ExceededError{}), ProfileRateLimited},
-		{false, ErrFleetFull, ProfileFleetFull},
 		{false, fmt.Errorf("%w: down", ratelimit.ErrUnavailable), ProfileError},
 		{false, errors.New("boom"), ProfileError},
 	}
@@ -36,7 +35,7 @@ func TestProfileOutcome(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n := len(profileOutcomes); n != 7 {
+	if n := len(profileOutcomes); n != 6 {
 		t.Fatalf("%d outcomes", n)
 	}
 }

@@ -3126,9 +3126,12 @@ re-used when the device needs an address again.
 
 Nothing writes `device_addresses` before Phase 3D turns fleet mode on. The
 previous release neither reads nor writes either table and runs against
-the schema unchanged. **Down** drops both tables (after 00051's Down has
-refused while any fleet installation exists, no node holds a fleet
-address).
+the schema unchanged. **Down** refuses (`migration 00050 down: …`) while
+`device_addresses` has any row or the IPv6 fleet range is stored
+(security review L2: a device's fleet address is what every fleet node
+knows it by, and the ULA `/64` never changes, decision 33); remove them as
+the owner first. It then drops both tables. Test:
+`TestFleetMigrationDown`.
 
 ## 00051_fleet_peers
 
@@ -3320,7 +3323,7 @@ of ADR-0048; module:
 
 | Column | Type | Null | Default | Notes |
 |---|---|---|---|---|
-| `reclaim_requested_at` | timestamptz | yes | | set by the reclaim sweep when the live address went unused for 30 days (no handshake on any node, `ipam.FleetReclaimAfter`) and the device's fleet installations were revoked (`idle`); while set, the fleet reconciler creates no installation for the device. Cleared by a handshake (`ipam.CancelFleetReclaim`), a profile request or a connect (`ipam.AllocateFleet`) and by the release |
+| `reclaim_requested_at` | timestamptz | yes | | set by the reclaim sweep when the live address went unused for 30 days (no handshake on any node, `ipam.FleetReclaimAfter`) and the device's fleet installations were revoked (`idle`); while set, the fleet reconciler creates no installation for the device. Cleared by a handshake (`ipam.CancelFleetReclaim`), a fleet connect (`ipam.AllocateFleetCapped`; since the security review a profile request no longer does, ADR-0048 decision 53) and by the release |
 
 | Constraint | Rule |
 |---|---|
@@ -3354,8 +3357,92 @@ only, nothing is blocked. No key material, no address.
 
 `routevpn_app` gets SELECT, INSERT, UPDATE and DELETE through the default
 privileges (00020); rows not seen for 24 hours are deleted. The previous
-release neither reads nor writes the column or the table. **Down** drops
-the table, the constraint and the column. Tests: `TestFleetReconcileSchema`,
+release neither reads nor writes the column or the table. **Down**
+refuses (`migration 00061 down: …`) while an address is marked for
+reclaim or a key-sharing suspect exists (security review L2: an older
+reconciler would install a marked device again, and the suspects are the
+only record of a detected sharing); it then drops the table, the
+constraint and the column. Tests: `TestFleetReconcileSchema`,
 `TestFleetReconcileMigrationDown`, `TestAppRolePrivileges` (`migrations/`),
 `TestFleetReclaimMark` (`internal/ipam`), `TestFleetAddressReclaim`,
 `TestKeySharing` (`internal/provisioning`).
+
+## 00062_node_fleet_enabled
+
+File: `migrations/00062_node_fleet_enabled.sql`. Decision 51 of
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+(security review S1); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-nodes).
+
+### `vpn_nodes` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `fleet_enabled` | boolean | no | `false` | an operator opted the node into the fleet (`PUT /api/v1/admin/nodes/{nodeID}/fleet`, `nodes:write`, audited as `admin.node_fleet_changed`). Required for fleet eligibility (reason `not_enabled`); turning it off revokes the node's fleet installations (`node_drained`, throttled). An Agent cannot set it |
+
+A constant default adds the column without a table rewrite; every
+existing node starts opted out. No new grant: `routevpn_app` already
+updates `vpn_nodes`. The previous release neither reads nor writes the
+column. **Down** refuses (`migration 00062 down: …`) while any node is
+opted in, then drops the column. Tests: `TestFleetReviewSchema`,
+`TestFleetMigrationDown` (`migrations/`), `TestSetFleetEnabled`
+(`internal/nodes`), `TestFleetNodeOptOut` (`internal/provisioning`),
+`TestAdminNodeFleetHTTP` (`internal/app/api`).
+
+## 00063_peers_fleet_not_after_check
+
+File: `migrations/00063_peers_fleet_not_after_check.sql`. Decision 37 of
+ADR-0048 (security review L3).
+
+| Constraint | Rule |
+|---|---|
+| `vpn_peers_fleet_not_after_set` | `scope <> 'fleet' OR not_after IS NOT NULL`: a fleet installation always carries the time its node removes it on its own. Added `NOT VALID` (new writes are checked; no scan under the ACCESS EXCLUSIVE lock), validated by 00064 |
+
+Every writer of fleet rows sets `not_after` (`provisioning.insertFleetRows`,
+`CreateFleetPeer`), and renewals only move it. **Down** drops the
+constraint.
+
+## 00064_validate_peers_fleet_not_after
+
+File: `migrations/00064_validate_peers_fleet_not_after.sql`.
+`VALIDATE CONSTRAINT vpn_peers_fleet_not_after_set` under SHARE UPDATE
+EXCLUSIVE (reads and writes go on). It fails if a fleet row without
+`not_after` exists; set it to the subscription's `ends_at` (or revoke the
+installation) and run it again. **Down** does nothing (00063's Down drops
+the constraint). Tests: `TestFleetReviewSchema`, `TestFleetSchemaConstraints`
+(`migrations/`).
+
+## 00065_fleet_health
+
+File: `migrations/00065_fleet_health.sql`. Decision 50 of ADR-0048
+(security review B2); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-health).
+
+### `vpn_fleet_health`
+
+One row: the result of the worker's last `vpn_fleet_health` run
+(`provisioning.ReadFleetHealth`, every minute). `GET /api/v1/admin/vpn/fleet`
+reads it (`provisioning.ReadStoredFleetHealth`) instead of counting
+coverage on request. Safe to lose: the next run writes it again.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | smallint | no | `1` | PK; always 1 |
+| `mode` | text | no | | the `VPN_FLEET_MODE` the counts were measured under; the API shows them only for its own mode |
+| `missing` | bigint | no | | wanted (device, eligible node) pairs without a live installation |
+| `coverage_gap` | bigint | no | | wanted pairs on healthy eligible nodes without an active installation |
+| `renewal_late` | bigint | no | | live installations whose `not_after` is within the hour while their subscription runs longer |
+| `measured_at` | timestamptz | no | `now()` | the run's database time; the API hides counts older than 10 minutes (`vpn.FleetHealthStale`) |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_fleet_health_pkey` | `(id)` |
+| `vpn_fleet_health_one_row` | `id = 1` |
+| `vpn_fleet_health_mode_valid` | `mode IN ('off', 'staff', 'all')` |
+| `vpn_fleet_health_counts_valid` | `missing`, `coverage_gap`, `renewal_late` ≥ 0 |
+
+`routevpn_app` may SELECT, INSERT and UPDATE (default privileges, 00020);
+DELETE is revoked. The previous release neither reads nor writes the
+table. **Down** drops it. Tests: `TestFleetReviewSchema`,
+`TestAppRolePrivileges` (`migrations/`), `TestAdminFleetSnapshot`
+(`internal/vpn`), `TestFleetAdminHTTP` (`internal/app/api`).

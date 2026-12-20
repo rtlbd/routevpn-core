@@ -17,6 +17,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `POST` | `/api/v1/admin/nodes/{nodeID}/disable` | [Disable a node](#disable-a-node) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/maintenance` | [Put a node into maintenance](#put-a-node-into-maintenance) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/drain` | [Drain a node](#drain-a-node) |
+| `PUT` | `/api/v1/admin/nodes/{nodeID}/fleet` | [Opt a node into the fleet or out of it](#opt-a-node-into-the-fleet-or-out-of-it) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/decommission` | [Decommission a node](#decommission-a-node) |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/enrolment-token` | [Issue a node enrolment token](#issue-a-node-enrolment-token) |
 | `POST` | `/api/v1/admin/nodes/setup` | [Create a node for the one-command setup](#create-a-node-for-the-one-command-setup) |
@@ -267,6 +268,7 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
       "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
       "created_at": "2026-12-11T09:30:00Z",
       "updated_at": "2026-12-11T09:30:00Z",
+      "fleet_enabled": false,
       "fleet": {
         "eligible": false,
         "reason": "not_enrolled",
@@ -556,6 +558,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -811,6 +814,7 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -1096,6 +1100,7 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -1420,6 +1425,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -1687,6 +1693,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -1953,6 +1960,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -2219,6 +2227,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -2246,6 +2255,283 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Opt a node into the fleet or out of it
+
+`PUT /api/v1/admin/nodes/{nodeID}/fleet`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `nodes:write` |
+| Operation ID | `adminSetNodeFleet` |
+
+Permission: `nodes:write`. Sets the node's `fleet_enabled` (ADR-0048
+Phase 3). A node gets fleet installations only while an operator
+has opted it in and it is otherwise eligible (an enrolled, enabled
+or maintenance `awg` node in revision sync that reports
+`fleet_address.v1` on its single `default` engine, see
+`fleet.reason`); its Agent cannot opt it in. Turning it off makes
+the worker revoke the node's fleet installations (`node_drained`, at
+most 4,096 per minute), as disabling or draining the node does.
+Setting the current value again changes nothing. Audited as
+`admin.node_fleet_changed`. A decommissioned node is `409
+conflict`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `nodeID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes | `true` opts the node into the fleet, `false` out of it. |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/fleet" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "enabled": true
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The node.
+
+```json
+{
+  "data": {
+    "id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+    "name": "sg-1",
+    "country_code": "SG",
+    "city": "Singapore",
+    "region_code": "sg",
+    "public_host": "sg1.vpn.example.net",
+    "vpn_port": 51820,
+    "max_peers": 250,
+    "bandwidth_mbps": 1000,
+    "enrolment_status": "pending",
+    "enrolled_at": "2026-12-11T09:30:00Z",
+    "admin_state": "enabled",
+    "admin_state_reason": null,
+    "admin_state_changed_at": "2026-12-11T09:30:00Z",
+    "health": "unknown",
+    "health_reason": "heartbeat_missed",
+    "health_changed_at": "2026-12-11T09:30:00Z",
+    "consecutive_ok_heartbeats": 0,
+    "last_heartbeat_at": "2026-12-11T09:28:41Z",
+    "agent_version": "0.9.3",
+    "capabilities": [
+      "engines.v1"
+    ],
+    "latest_heartbeat": {
+      "received_at": "2026-12-11T09:30:00Z",
+      "engine_status": "ok",
+      "engine_message": null,
+      "cpu_percent": 0,
+      "memory_used_bytes": 10737418240,
+      "memory_total_bytes": 10737418240,
+      "rx_bytes_per_second": 0,
+      "tx_bytes_per_second": 0,
+      "active_peers": 0,
+      "uptime_seconds": 60,
+      "host": {
+        "load_1m": 0,
+        "load_5m": 0,
+        "load_15m": 0,
+        "swap_used_bytes": 10737418240,
+        "swap_total_bytes": 10737418240,
+        "disk_used_bytes": 10737418240,
+        "disk_total_bytes": 10737418240
+      },
+      "round_trip_ms": 0
+    },
+    "system": {
+      "os_name": "Ubuntu 24.04.3 LTS",
+      "kernel_release": "6.8.0-79-generic",
+      "architecture": "x86_64",
+      "cpu_model": "AMD EPYC 7543 32-Core Processor",
+      "cpu_cores": 1,
+      "panel_version": "3.12.0",
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
+    },
+    "sync": {
+      "state": "in_sync",
+      "desired_revision": 1042,
+      "durable_revision": 1040,
+      "behind": 2,
+      "last_ack_at": "2026-12-11T09:28:41Z",
+      "last_full_at": "2026-12-11T09:28:41Z",
+      "last_full_reason": "cursor_unknown",
+      "oldest_unstored_seconds": 1.5,
+      "failed_peers": 0
+    },
+    "tiers": [
+      "standard"
+    ],
+    "latitude": 1.3521,
+    "longitude": 103.8198,
+    "engine": {
+      "engine_id": "awg0",
+      "kind": "amneziawg",
+      "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+      "listen_port": 51820,
+      "ipv4_subnet": "10.64.0.0/24",
+      "ipv6_subnet": "fd00:64::/64",
+      "params": [
+        {
+          "key": "Jc",
+          "value": "4"
+        },
+        {
+          "key": "Jmin",
+          "value": "40"
+        },
+        {
+          "key": "Jmax",
+          "value": "70"
+        },
+        {
+          "key": "S1",
+          "value": "52"
+        },
+        {
+          "key": "S2",
+          "value": "88"
+        },
+        {
+          "key": "H1",
+          "value": "1418453081"
+        },
+        {
+          "key": "H2",
+          "value": "2063118270"
+        },
+        {
+          "key": "H3",
+          "value": "947662530"
+        },
+        {
+          "key": "H4",
+          "value": "1730015821"
+        }
+      ],
+      "reported_at": "2026-12-11T09:30:00Z",
+      "withdrawn_at": "2026-12-11T09:30:00Z"
+    },
+    "engines": [
+      {
+        "engine_id": "awg0",
+        "kind": "amneziawg",
+        "server_public_key": "cm91dGV2cG4tZXhhbXBsZQ==",
+        "listen_port": 51820,
+        "ipv4_subnet": "10.64.0.0/24",
+        "ipv6_subnet": "fd00:64::/64",
+        "params": [
+          {
+            "key": "Jc",
+            "value": "4"
+          },
+          {
+            "key": "Jmin",
+            "value": "40"
+          },
+          {
+            "key": "Jmax",
+            "value": "70"
+          },
+          {
+            "key": "S1",
+            "value": "52"
+          },
+          {
+            "key": "S2",
+            "value": "88"
+          },
+          {
+            "key": "H1",
+            "value": "1418453081"
+          },
+          {
+            "key": "H2",
+            "value": "2063118270"
+          },
+          {
+            "key": "H3",
+            "value": "947662530"
+          },
+          {
+            "key": "H4",
+            "value": "1730015821"
+          }
+        ],
+        "reported_at": "2026-12-11T09:30:00Z",
+        "withdrawn_at": "2026-12-11T09:30:00Z"
+      }
+    ],
+    "auto_enable": false,
+    "probe": {
+      "requested_at": "2026-12-11T09:30:00Z",
+      "next_at": "2027-01-10T09:30:00Z",
+      "consecutive_failures": 0,
+      "last": {
+        "at": "2026-12-11T09:30:00Z",
+        "ok": false,
+        "stage": "prepare",
+        "error": null,
+        "duration_ms": 0
+      },
+      "failing": false,
+      "peer_installed": false
+    },
+    "decommissioned_at": null,
+    "decommissioned_by": null,
+    "decommission_reason": null,
+    "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
+    "fleet": {
+      "eligible": false,
+      "reason": "not_enrolled",
+      "installations": 0,
+      "provisioning": 0,
+      "revoking": 0,
+      "failed": 0
+    }
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
@@ -2507,6 +2793,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -2866,6 +3153,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
       "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
       "created_at": "2026-12-11T09:30:00Z",
       "updated_at": "2026-12-11T09:30:00Z",
+      "fleet_enabled": false,
       "fleet": {
         "eligible": false,
         "reason": "not_enrolled",
@@ -3132,6 +3420,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
       "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
       "created_at": "2026-12-11T09:30:00Z",
       "updated_at": "2026-12-11T09:30:00Z",
+      "fleet_enabled": false,
       "fleet": {
         "eligible": false,
         "reason": "not_enrolled",
@@ -3398,6 +3687,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
     "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
     "created_at": "2026-12-11T09:30:00Z",
     "updated_at": "2026-12-11T09:30:00Z",
+    "fleet_enabled": false,
     "fleet": {
       "eligible": false,
       "reason": "not_enrolled",
@@ -4701,10 +4991,11 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 Permission: `nodes:read`. The fleet mode, the fleet address pools'
 usage (live, in quarantine, capacity), the eligible nodes, the
 installations by status, and the coverage, renewal and key-sharing
-counts (ADR-0048 Phase 3). Read only; computed on request. The
-coverage counts (`missing`, `coverage_gap`) join every eligible
-device with every eligible node and are given at most 5 seconds;
-`null` when they take longer.
+counts (ADR-0048 Phase 3). Read only. The coverage counts
+(`missing`, `coverage_gap`) are not computed on request: they are
+the worker's last measurement (every minute), with its time in
+`coverage_measured_at`, and `null` when it is missing or more than
+10 minutes old.
 
 ### Example request
 
@@ -4738,6 +5029,7 @@ curl -sS -X GET "$API/api/v1/admin/vpn/fleet" \
     },
     "missing": 0,
     "coverage_gap": 0,
+    "coverage_measured_at": "2026-12-11T09:30:00Z",
     "renewal_late": 0,
     "key_shared_devices": 0
   },

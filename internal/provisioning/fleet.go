@@ -32,11 +32,13 @@ import (
 //     the subscription is active, not past ends_at, and its current term
 //     has not reached its data limit (bandwidth_exceeded);
 //   - the device holds a live IPv4 fleet address that is not being
-//     reclaimed. Addresses are allocated lazily, only by a profile request
-//     or a connect (decision 30): the reconciler never allocates one, so a
-//     device that never asked for the fleet holds no address and gets no
-//     installation, and a device whose address was reclaimed after 30 days
-//     without a handshake gets none until it asks again.
+//     reclaimed. Addresses are allocated only by a connect on the fleet path
+//     (decision 30 as amended by decision 51: a profile request no longer
+//     allocates one, so an app that only polls profiles holds no address):
+//     the reconciler never allocates one, so a device that never connected
+//     through the fleet holds no address and gets no installation, and a
+//     device whose address was reclaimed after 30 days without a handshake
+//     gets none until it connects again.
 //
 // The reconciler converges towards that state from three places, all
 // idempotent:
@@ -47,9 +49,9 @@ import (
 //     provisioning installations per node, and nothing at all on a node
 //     whose first snapshot the Agent has not stored yet (plan section 3);
 //   - the job vpn.fleet_reconcile_device (one device or every device of a
-//     user; priority 30) after a renewal (Extend, Fulfil), a first profile
-//     request and a connect: it renews, removes and creates for those
-//     devices at once;
+//     user; priority 30) after a renewal (Extend, Fulfil), a connect, and
+//     FleetRevokeFollowUp after every revocation fan-out (handleRevokePeers):
+//     it renews, removes and creates for those devices at once;
 //   - the periodic task vpn_fleet_renewal_sweep (every 15 minutes) renews
 //     whatever the jobs missed.
 //
@@ -73,12 +75,29 @@ import (
 // other):
 //
 //   - creating on a node: the node's sync row FOR KEY SHARE
-//     (LockNodeSyncShared), then the devices FOR KEY SHARE SKIP LOCKED in
-//     ID order (a device a connect holds is skipped until the next run),
-//     then the new rows (INSERT ... ON CONFLICT DO NOTHING). Nothing waits
-//     for an existing peer row.
-//   - the device job's creation: the devices FOR KEY SHARE (waiting), then
-//     each node's sync row in node ID order, then the new rows.
+//     (LockNodeSyncShared), the node's creation lock (lockFleetCreation, a
+//     transaction-level advisory lock that serialises the pending-limit
+//     check and the inserts of the creators of one node, decision 43),
+//     then the candidates' entitlement rows (device, account, subscription
+//     and key) FOR SHARE SKIP LOCKED (a device a connect, a key rotation or
+//     a suspension holds is skipped until the next run), then the new rows
+//     (INSERT ... ON CONFLICT DO NOTHING). Nothing waits for a row lock.
+//   - the device job's creation: the accounts, then the active
+//     subscriptions, then the devices, then the keys FOR SHARE, each in ID
+//     order and waiting (Connect's order: account, subscription, device),
+//     then each node's sync row and creation lock in node ID order, then
+//     the new rows.
+//
+// Holding the entitlement rows FOR SHARE until commit closes the race of
+// security review B1 for suspensions, revocations and key rotations: such
+// a change (an UPDATE of the row) waits for a creator that already read
+// the device as eligible, so its revocation job, queued in the change's
+// transaction, runs after the creator committed and sees the new rows; a
+// creator that locks after the change rereads the row and skips the
+// device. The data limit (usage_terms) is not locked; the revocation's
+// follow-up device job (FleetRevokeFollowUp) covers it and anything else.
+// Every creator's transaction is bounded (boundFleetTx), so the follow-up
+// always runs after any creator that could have read the old state.
 //   - Connect: the device FOR UPDATE, its fleet address, then the node's
 //     sync row and the new row (vpn.Service.Connect).
 //   - Decommission: the node's sync row FOR UPDATE first (it waits for
@@ -101,6 +120,16 @@ const (
 type FleetSettings struct {
 	// Mode is VPN_FLEET_MODE; anything but staff or all means off.
 	Mode string
+	// PendingLimit overrides FleetPendingLimit when positive (tests).
+	PendingLimit int
+}
+
+// pendingLimit is the per-node limit of provisioning installations.
+func (s FleetSettings) pendingLimit() int {
+	if s.PendingLimit > 0 {
+		return s.PendingLimit
+	}
+	return FleetPendingLimit
 }
 
 // EffectiveMode is Mode, with any unknown value treated as off.
@@ -137,6 +166,18 @@ const (
 	// than this away while its subscription runs longer is late
 	// (routevpn_vpn_fleet_renewal_late).
 	FleetRenewalWarning = time.Hour
+	// FleetCreatorStatementTimeout and FleetCreatorTxTimeout bound every
+	// transaction that creates fleet installations (statement_timeout and
+	// transaction_timeout, SET LOCAL): a creator that read a device as
+	// eligible before a revocation committed is over before
+	// FleetRevokeFollowUp (security review B1).
+	FleetCreatorStatementTimeout = 5 * time.Second
+	FleetCreatorTxTimeout        = 8 * time.Second
+	// FleetRevokeFollowUp is the delay of the vpn.fleet_reconcile_device
+	// job a revocation fan-out queues for its target: it removes any fleet
+	// installation a creator committed after the fan-out read the target's
+	// rows. It must exceed FleetCreatorTxTimeout.
+	FleetRevokeFollowUp = 10 * time.Second
 	// fleetJobPriority is the priority of vpn.fleet_reconcile_device
 	// (below the revocation outbox's 50 and the provisioning jobs' 40).
 	fleetJobPriority = 30
@@ -145,8 +186,12 @@ const (
 // Reasons of a vpn.fleet_reconcile_device job.
 const (
 	FleetJobRenewed = "renewed"
+	// FleetJobAddress: queued by a profile request of a release before
+	// decision 51 (profile requests no longer allocate); still accepted.
 	FleetJobAddress = "address"
 	FleetJobConnect = "connect"
+	// FleetJobRevoked: the follow-up of a revocation fan-out.
+	FleetJobRevoked = "revoked"
 )
 
 // FleetReconcile is the payload of a vpn.fleet_reconcile_device job.
@@ -171,7 +216,7 @@ func (r FleetReconcile) validate() error {
 		return fmt.Errorf("%w: exactly one target is required", ErrInvalidRevocation)
 	}
 	switch r.Reason {
-	case FleetJobRenewed, FleetJobAddress, FleetJobConnect:
+	case FleetJobRenewed, FleetJobAddress, FleetJobConnect, FleetJobRevoked:
 		return nil
 	}
 	return fmt.Errorf("%w: unknown fleet reconcile reason %q", ErrInvalidRevocation, r.Reason)
@@ -185,12 +230,22 @@ func (r FleetReconcile) validate() error {
 // VPN_FLEET_MODE is: with the mode off the job only removes the target's
 // installations.
 func EnqueueFleetReconcile(ctx context.Context, db database.DBTX, r FleetReconcile) error {
+	return enqueueFleetReconcile(ctx, db, r, 0)
+}
+
+// enqueueFleetReconcile is EnqueueFleetReconcile with the job delayed by
+// delay from the database clock.
+func enqueueFleetReconcile(ctx context.Context, db database.DBTX, r FleetReconcile, delay time.Duration) error {
 	if err := r.validate(); err != nil {
 		return err
 	}
 	var now time.Time
 	if err := db.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
+	}
+	var runAt time.Time
+	if delay > 0 {
+		runAt = now.Add(delay)
 	}
 	target := "device:"
 	if r.UserID != nil {
@@ -200,7 +255,7 @@ func EnqueueFleetReconcile(ctx context.Context, db database.DBTX, r FleetReconci
 	}
 	_, err := queue.Enqueue(ctx, db, queue.EnqueueParams{
 		Kind: KindFleetReconcileDevice, Queue: Queue, Payload: r,
-		Priority: fleetJobPriority, MaxAttempts: 20, Timeout: 2 * time.Minute,
+		Priority: fleetJobPriority, MaxAttempts: 20, Timeout: 2 * time.Minute, RunAt: runAt,
 		IdempotencyKey: fmt.Sprintf("fleet:%s:%s:%d", target, r.Reason, now.UnixMicro()),
 	})
 	return err
@@ -216,6 +271,17 @@ const fleetStaffSQL = `EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions
 const fleetLimitSQL = `EXISTS (SELECT 1 FROM usage_terms t WHERE t.subscription_id = s.id AND s.bandwidth_limit_bytes IS NOT NULL
 	AND t.term = GREATEST(0, floor(extract(epoch FROM now() - s.starts_at) / (s.duration_days * 86400.0)))::int
 	AND t.bytes >= s.bandwidth_limit_bytes)`
+
+// fleetEntitledSQL is true when fleet installation p's device may hold
+// installations as far as entitlement goes (the conditions whose loss the
+// revocation outbox reports): the device is active, p's key is not
+// revoked, the account is active and has an active subscription whose
+// current term has data left. Mode, tier, regions, node and address are
+// the reconciler's matter.
+const fleetEntitledSQL = `EXISTS (SELECT 1 FROM devices d JOIN users u ON u.id = d.user_id
+	JOIN device_keys k ON k.id = p.device_key_id AND k.device_id = d.id
+	JOIN subscriptions s ON s.user_id = d.user_id AND s.status = 'active' AND s.ends_at > now()
+	WHERE d.id = p.device_id AND d.status = 'active' AND u.status = 'active' AND k.revoked_at IS NULL AND NOT ` + fleetLimitSQL + `)`
 
 // fleetModeSQL is true when the mode in parameter $<n> includes d's account.
 func fleetModeSQL(n int) string {
@@ -416,10 +482,18 @@ func insertFleetRows(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, cands []f
 }
 
 // fleetNodeGate reads, in tx, whether the node may receive new
-// installations now: it still is fleet-eligible, its Agent has stored a
-// first snapshot (snapshot_revision > 0), and how many more provisioning
-// installations it may take (FleetPendingLimit minus those it holds).
-func fleetNodeGate(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (ok bool, room int, why string, err error) {
+// installations now: it still is fleet-eligible, it has been in revision
+// sync for FleetSyncHold, its Agent has stored a first snapshot
+// (snapshot_revision > 0), and how many more provisioning installations it
+// may take (the pending limit minus those it holds). The caller holds the
+// node's sync row (LockNodeSyncShared); the gate takes the node's creation
+// lock first (lockFleetCreation), so the count holds until the caller's
+// inserts commit: concurrent creators of one node cannot pass the limit
+// together (security review L4).
+func fleetNodeGate(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, limit int) (ok bool, room int, why string, err error) {
+	if err := lockFleetCreation(ctx, tx, nodeID); err != nil {
+		return false, 0, "", err
+	}
 	states, err := FleetNodeStates(ctx, tx, nodeID)
 	if err != nil {
 		return false, 0, "", err
@@ -429,6 +503,9 @@ func fleetNodeGate(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (ok bool, r
 	}
 	if r := states[0].Ineligible(FleetOptions{}); r != "" {
 		return false, 0, r, nil
+	}
+	if !states[0].SyncHeld {
+		return false, 0, fleetGateSyncHold, nil
 	}
 	var snap bool
 	var pending int
@@ -440,10 +517,43 @@ func fleetNodeGate(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (ok bool, r
 	if !snap {
 		return false, 0, fleetGateSnapshot, nil
 	}
-	if pending >= FleetPendingLimit {
+	if pending >= limit {
 		return false, 0, fleetGateThrottled, nil
 	}
-	return true, FleetPendingLimit - pending, "", nil
+	return true, limit - pending, "", nil
+}
+
+// fleetCreationLockClass is the first key of the per-node creation lock
+// (pg_advisory_xact_lock(int, int)), a key space of its own: the
+// one-bigint locks of the periodic tasks and the app_info row do not meet
+// it.
+const fleetCreationLockClass = 480043
+
+// lockFleetCreation takes the node's fleet creation lock for the rest of
+// tx: a transaction-level advisory lock keyed by the node, held by the
+// reconciler and the device job from their pending-limit count to their
+// commit. It does not touch the sync row, so the sealer (FOR NO KEY
+// UPDATE) is never delayed by it; creators take it after the node's sync
+// row, and a creator of several nodes takes them in node ID order. Two
+// nodes whose keys collide (a 32-bit hash) only share the lock.
+func lockFleetCreation(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2::text))`, fleetCreationLockClass, nodeID); err != nil {
+		return fmt.Errorf("provisioning: take fleet creation lock: %w", err)
+	}
+	return nil
+}
+
+// boundFleetTx bounds the rest of a transaction that creates fleet
+// installations (SET LOCAL statement_timeout and transaction_timeout,
+// FleetCreator*Timeout). PostgreSQL 17 and later start the transaction
+// timer when it is set inside the transaction.
+func boundFleetTx(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout', $1, true), set_config('transaction_timeout', $2, true)`,
+		fmt.Sprintf("%dms", FleetCreatorStatementTimeout.Milliseconds()),
+		fmt.Sprintf("%dms", FleetCreatorTxTimeout.Milliseconds())); err != nil {
+		return fmt.Errorf("provisioning: bound fleet transaction: %w", err)
+	}
+	return nil
 }
 
 // Why a node took no new installation in a run (besides the Fleet*
@@ -452,17 +562,23 @@ const (
 	fleetGateSnapshot  = "waiting_snapshot"
 	fleetGateThrottled = "throttled"
 	fleetGateNoSync    = "not_synced"
+	// fleetGateSyncHold: in revision sync for less than FleetSyncHold.
+	fleetGateSyncHold = "sync_hold"
 )
 
 // createOnNode creates up to the node's room in missing installations of
 // fleet-eligible devices (at most limit; 0: the room), in one
 // transaction, and returns how many it created and, when it created none
 // because of a gate, why.
-func createOnNode(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, mode string, limit int) (int, string, error) {
+func createOnNode(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, s FleetSettings, limit int) (int, string, error) {
 	created := 0
 	why := ""
+	mode := s.EffectiveMode()
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		created, why = 0, ""
+		if err := boundFleetTx(ctx, tx); err != nil {
+			return err
+		}
 		ok, err := LockNodeSyncShared(ctx, tx, nodeID)
 		if err != nil {
 			return err
@@ -471,7 +587,7 @@ func createOnNode(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, mod
 			why = fleetGateNoSync
 			return nil
 		}
-		ok, room, reason, err := fleetNodeGate(ctx, tx, nodeID)
+		ok, room, reason, err := fleetNodeGate(ctx, tx, nodeID, s.pendingLimit())
 		if err != nil || !ok {
 			why = reason
 			return err
@@ -479,16 +595,18 @@ func createOnNode(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, mod
 		if limit > 0 && limit < room {
 			room = limit
 		}
-		// The devices are locked FOR KEY SHARE (what the new rows' foreign
-		// keys take anyway) with SKIP LOCKED: a device a connect or a key
-		// rotation holds FOR UPDATE is left for the next run instead of
-		// being waited for while the sync row is held.
+		// The entitlement rows are locked FOR SHARE until commit (see the
+		// lock notes above) with SKIP LOCKED: a device a connect holds, or
+		// one whose account, subscription or key is being changed, is left
+		// for the next run instead of being waited for while the sync row
+		// is held; a row changed and committed since the statement began is
+		// read again and the device dropped if it is no longer eligible.
 		rows, err := tx.Query(ctx, `SELECT d.user_id, d.id, k.id, a.pool_id, a.address, s.ends_at`+fleetDevicesFrom(2)+`
 			AND EXISTS (SELECT 1 FROM vpn_nodes n WHERE n.id = $1 AND `+fleetServesSQL+`)
 			AND NOT EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_id = d.id AND p.node_id = $1 AND p.engine_id = $3
 			                AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active'))
 			ORDER BY d.id LIMIT $4
-			FOR KEY SHARE OF d SKIP LOCKED`, nodeID, mode, DefaultEngineID, room)
+			FOR SHARE OF d, u, s, k SKIP LOCKED`, nodeID, mode, DefaultEngineID, room)
 		if err != nil {
 			return fmt.Errorf("provisioning: find missing fleet installations: %w", err)
 		}
@@ -621,7 +739,7 @@ func ReconcileFleet(ctx context.Context, pool *pgxpool.Pool, s FleetSettings, lo
 				}
 				run.Revoked += n
 			}
-			created, why, err := createOnNode(ctx, pool, st.NodeID, mode, 0)
+			created, why, err := createOnNode(ctx, pool, st.NodeID, s, 0)
 			if err != nil {
 				errs = append(errs, err)
 				continue
@@ -733,15 +851,15 @@ func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSetti
 	}
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		out.Created = 0
-		// The devices first (waiting: the transaction holds nothing yet),
-		// then each node's sync row in node ID order.
-		rows, err := tx.Query(ctx, `SELECT id FROM devices WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, devices)
-		if err != nil {
-			return fmt.Errorf("provisioning: lock devices: %w", err)
+		if err := boundFleetTx(ctx, tx); err != nil {
+			return err
 		}
-		locked, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		// The entitlement rows first (waiting: the transaction holds
+		// nothing yet), in Connect's order, then each node's sync row and
+		// creation lock in node ID order.
+		locked, err := lockFleetEntitlement(ctx, tx, devices)
 		if err != nil {
-			return fmt.Errorf("provisioning: lock devices: %w", err)
+			return err
 		}
 		for _, n := range nodes {
 			ok, err := LockNodeSyncShared(ctx, tx, n.NodeID)
@@ -751,10 +869,11 @@ func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSetti
 			if !ok {
 				continue
 			}
-			if ok, _, _, err := fleetNodeGate(ctx, tx, n.NodeID); err != nil || !ok {
-				if err != nil {
-					return err
-				}
+			ok, room, _, err := fleetNodeGate(ctx, tx, n.NodeID, s.pendingLimit())
+			if err != nil {
+				return err
+			}
+			if !ok {
 				continue
 			}
 			rows, err := tx.Query(ctx, `SELECT d.user_id, d.id, k.id, a.pool_id, a.address, s.ends_at`+fleetDevicesFrom(2)+`
@@ -762,7 +881,7 @@ func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSetti
 				AND EXISTS (SELECT 1 FROM vpn_nodes n WHERE n.id = $1 AND `+fleetServesSQL+`)
 				AND NOT EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_id = d.id AND p.node_id = $1 AND p.engine_id = $3
 				                AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active'))
-				ORDER BY d.id`, n.NodeID, mode, DefaultEngineID, locked)
+				ORDER BY d.id LIMIT $5`, n.NodeID, mode, DefaultEngineID, locked, room)
 			if err != nil {
 				return fmt.Errorf("provisioning: find missing fleet installations: %w", err)
 			}
@@ -783,6 +902,36 @@ func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSetti
 		return nil
 	})
 	return out, err
+}
+
+// lockFleetEntitlement locks, in tx and waiting, the entitlement rows of
+// the given devices FOR SHARE: their accounts, the accounts' active
+// subscriptions, the devices and their active keys, each in ID order
+// (Connect's order: account, subscription, device). It returns the
+// devices it locked.
+func lockFleetEntitlement(ctx context.Context, tx pgx.Tx, devices []uuid.UUID) ([]uuid.UUID, error) {
+	for _, q := range []string{
+		`SELECT u.id FROM users u WHERE u.id IN (SELECT user_id FROM devices WHERE id = ANY($1)) ORDER BY u.id FOR SHARE`,
+		`SELECT s.id FROM subscriptions s WHERE s.status = 'active' AND s.user_id IN (SELECT user_id FROM devices WHERE id = ANY($1))
+			ORDER BY s.id FOR SHARE`,
+	} {
+		if _, err := tx.Exec(ctx, q, devices); err != nil {
+			return nil, fmt.Errorf("provisioning: lock fleet entitlement: %w", err)
+		}
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM devices WHERE id = ANY($1) ORDER BY id FOR SHARE`, devices)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: lock devices: %w", err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: lock devices: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `SELECT id FROM device_keys WHERE device_id = ANY($1) AND revoked_at IS NULL ORDER BY id FOR SHARE`,
+		locked); err != nil {
+		return nil, fmt.Errorf("provisioning: lock device keys: %w", err)
+	}
+	return locked, nil
 }
 
 // fleetJobDevices resolves a job's target to device IDs (a user's devices,
@@ -825,8 +974,9 @@ type FleetConnectNode struct {
 
 // FleetUsableNodes returns the fleet-eligible nodes (in ID order) a
 // client on the given tier and allowed regions may use now, optionally in
-// one region: admin state enabled (not maintenance), healthy, and holding
-// a first snapshot. Health gates this list only, never the installations.
+// one region: admin state enabled (not maintenance), healthy, in revision
+// sync for FleetSyncHold, and holding a first snapshot. Health gates this
+// list only, never the installations.
 func FleetUsableNodes(ctx context.Context, db database.DBTX, tier string, allowed []string, region string) ([]FleetConnectNode, error) {
 	all, err := FleetEligibleNodes(ctx, db, FleetOptions{})
 	if err != nil {
@@ -846,8 +996,9 @@ func FleetUsableNodes(ctx context.Context, db database.DBTX, tier string, allowe
 		JOIN vpn_node_status st ON st.node_id = n.id
 		JOIN vpn_node_sync y ON y.node_id = n.id
 		WHERE n.id = ANY($1) AND n.admin_state = 'enabled' AND st.health = 'healthy' AND y.snapshot_revision > 0
+		  AND y.created_at <= now() - make_interval(secs => $5)
 		  AND $2 = ANY(n.tiers) AND (cardinality($3::text[]) = 0 OR n.region_code = ANY($3)) AND ($4 = '' OR n.region_code = $4)
-		ORDER BY n.id`, ids, tier, allowed, region)
+		ORDER BY n.id`, ids, tier, allowed, region, FleetSyncHold.Seconds())
 	if err != nil {
 		return nil, fmt.Errorf("provisioning: read usable fleet nodes: %w", err)
 	}
@@ -883,11 +1034,19 @@ type NewFleetPeer struct {
 
 // CreateFleetPeer creates one provisioning fleet installation on the
 // node's "default" engine, in tx, if the node still syncs by revision (it
-// locks the sync row, LockNodeSyncShared) and has a first snapshot; it
-// returns ErrPeerNotFound when it may not, and the existing installation
-// when one was created concurrently. The caller holds the device row FOR
-// UPDATE and has checked the device's eligibility; no job is queued.
+// locks the sync row, LockNodeSyncShared), has done so for FleetSyncHold
+// and has a first snapshot; it returns ErrPeerNotFound when it may not,
+// and the existing installation when one was created concurrently. The
+// caller holds the account FOR SHARE, the subscription and the device row
+// FOR UPDATE and has checked the device's eligibility; no job is queued.
+// It bounds the rest of tx (boundFleetTx). A connect creates one row the
+// user waits for and is rate limited: it does not take the node's
+// creation lock and is not held back by the pending limit, but its rows
+// count against it.
 func CreateFleetPeer(ctx context.Context, tx pgx.Tx, n NewFleetPeer) (*Peer, error) {
+	if err := boundFleetTx(ctx, tx); err != nil {
+		return nil, err
+	}
 	ok, err := LockNodeSyncShared(ctx, tx, n.NodeID)
 	if err != nil {
 		return nil, err
@@ -896,7 +1055,8 @@ func CreateFleetPeer(ctx context.Context, tx pgx.Tx, n NewFleetPeer) (*Peer, err
 		return nil, ErrPeerNotFound
 	}
 	var snap bool
-	if err := tx.QueryRow(ctx, `SELECT snapshot_revision > 0 FROM vpn_node_sync WHERE node_id = $1`, n.NodeID).Scan(&snap); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT snapshot_revision > 0 AND created_at <= now() - make_interval(secs => $2)
+		FROM vpn_node_sync WHERE node_id = $1`, n.NodeID, FleetSyncHold.Seconds()).Scan(&snap); err != nil {
 		return nil, fmt.Errorf("provisioning: read node sync row: %w", err)
 	}
 	if !snap {

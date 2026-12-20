@@ -164,7 +164,10 @@ type Node struct {
 	// worker enables it once a connection probe succeeds (ADR-0030).
 	// Changing the node's administrative state by hand clears it.
 	AutoEnable bool
-	Status     Status
+	// FleetEnabled: an operator opted the node into the fleet (ADR-0048,
+	// migration 00062); fleet eligibility requires it.
+	FleetEnabled bool
+	Status       Status
 	// DecommissionedAt is set once the node was retired for good
 	// (Decommission); DecommissionedBy and DecommissionReason with it.
 	DecommissionedAt   *time.Time
@@ -615,7 +618,7 @@ const nodeColumns = `
 	n.tiers,
 	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
 	n.decommissioned_at, n.decommissioned_by, n.decommission_reason,
-	n.latitude, n.longitude`
+	n.latitude, n.longitude, n.fleet_enabled`
 
 const nodeFrom = `
 	FROM vpn_nodes n
@@ -660,7 +663,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
 		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason,
-		&n.Latitude, &n.Longitude)
+		&n.Latitude, &n.Longitude, &n.FleetEnabled)
 	if err != nil {
 		return nil, err
 	}
@@ -1036,6 +1039,43 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 			ev = ev.With("reason", *r)
 		}
 		return audit.Record(ctx, tx, ev)
+	})
+	return out, err
+}
+
+// SetFleetEnabled opts the node into the fleet or out of it (ADR-0048,
+// security review S1; vpn_nodes.fleet_enabled). Fleet eligibility requires
+// it: turning it on lets the worker's reconciler install fleet devices on
+// the node once the node is otherwise eligible; turning it off makes the
+// reconciler revoke the node's fleet installations (node_drained, at most
+// 4,096 per node and minute), as for a disabled or draining node. Setting
+// the current value again changes nothing and writes no audit record. A
+// decommissioned node is refused (ErrDecommissioned).
+func (s *Service) SetFleetEnabled(ctx context.Context, actor *authctx.Principal, id uuid.UUID, enabled bool) (*Node, error) {
+	if !actor.Has(PermWrite) {
+		return nil, ErrForbidden
+	}
+	var out *Node
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		cur, err := get(ctx, tx, id, true)
+		if err != nil {
+			return err
+		}
+		if cur.DecommissionedAt != nil {
+			return ErrDecommissioned
+		}
+		if cur.FleetEnabled == enabled {
+			out = cur
+			return attachSync(ctx, tx, out)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE vpn_nodes SET fleet_enabled = $2 WHERE id = $1`, id, enabled); err != nil {
+			return err
+		}
+		if out, err = getAdmin(ctx, tx, id); err != nil {
+			return err
+		}
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_fleet_changed").Target("vpn_node", id.String()).
+			With("from", cur.FleetEnabled).With("to", enabled))
 	})
 	return out, err
 }

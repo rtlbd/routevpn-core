@@ -61,9 +61,32 @@ func (f *fleetFixture) node(name, backend, caps string) uuid.UUID {
 
 func (f *fleetFixture) device() uuid.UUID {
 	f.t.Helper()
+	return f.deviceOf(f.userID)
+}
+
+// user creates another account.
+func (f *fleetFixture) user() uuid.UUID {
+	f.t.Helper()
 	var id uuid.UUID
-	f.row(`INSERT INTO devices (user_id, name, platform) VALUES ($1, 'd', 'android') RETURNING id`, &id, f.userID)
+	f.row(`INSERT INTO users (email, password_hash) VALUES ($1, '!') RETURNING id`, &id, uuid.NewString()+"@example.com")
 	return id
+}
+
+func (f *fleetFixture) deviceOf(userID uuid.UUID) uuid.UUID {
+	f.t.Helper()
+	var id uuid.UUID
+	f.row(`INSERT INTO devices (user_id, name, platform) VALUES ($1, 'd', 'android') RETURNING id`, &id, userID)
+	return id
+}
+
+func (f *fleetFixture) allocateCapped(deviceID uuid.UUID, maxPerUser int) (*ipam.DeviceAddress, error) {
+	var a *ipam.DeviceAddress
+	err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		var err error
+		a, err = ipam.AllocateFleetCapped(f.ctx, tx, deviceID, ipam.IPv4, maxPerUser)
+		return err
+	})
+	return a, err
 }
 
 func (f *fleetFixture) revokeDevice(id uuid.UUID) {
@@ -107,12 +130,12 @@ func (f *fleetFixture) installation(deviceID uuid.UUID, addr netip.Prefix, statu
 			RETURNING id)
 		SELECT id FROM k UNION ALL SELECT id FROM device_keys WHERE device_id = $1 AND revoked_at IS NULL`, &keyID, deviceID)
 	f.row(`INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address, status,
-			activated_at, revoke_requested_at, revoke_reason, revoked_at)
+			activated_at, revoke_requested_at, revoke_reason, revoked_at, not_after)
 		SELECT $1, $2, $3, $4, 'fleet', (SELECT id FROM vpn_fleet_pools WHERE family = 4), $5, $6,
 			CASE WHEN $6 = 'active' THEN now() END,
 			CASE WHEN $6 IN ('revoking', 'revoked') THEN now() END,
 			CASE WHEN $6 IN ('revoking', 'revoked') THEN 'device_revoked' END,
-			CASE WHEN $6 = 'revoked' THEN now() END
+			CASE WHEN $6 = 'revoked' THEN now() END, now() + interval '30 days'
 		RETURNING id`, &peerID, f.userID, deviceID, keyID, f.nodeID, addr, status)
 	return peerID
 }
@@ -228,8 +251,8 @@ func TestFleetReleaseGuardAndQuarantine(t *testing.T) {
 		t.Fatalf("released address still live: %v", err)
 	}
 
-	// In quarantine: another device skips it.
-	d3 := f.device()
+	// In quarantine: another account's device skips it.
+	d3 := f.deviceOf(f.user())
 	f.mustAllocate(d3, "10.200.0.4/32")
 	p, err := ipam.GetFleetPool(f.ctx, f.pool, ipam.IPv4, false)
 	if err != nil {
@@ -241,7 +264,7 @@ func TestFleetReleaseGuardAndQuarantine(t *testing.T) {
 	// After the quarantine it is the lowest free address again.
 	f.exec(`UPDATE device_addresses SET released_at = now() - interval '25 hours', quarantine_until = now() - interval '1 hour',
 		allocated_at = now() - interval '26 hours' WHERE device_id = $1`, d1)
-	d4 := f.device()
+	d4 := f.deviceOf(f.user())
 	f.mustAllocate(d4, "10.200.0.2/32")
 	if live, quarantined, err := ipam.FleetUsage(f.ctx, f.pool, p); err != nil || live != 3 || quarantined != 0 {
 		t.Fatalf("usage after reuse: %d live, %d quarantined, %v", live, quarantined, err)
@@ -280,11 +303,138 @@ func TestFleetReclaimIdleAndReuseOwnAddress(t *testing.T) {
 		t.Fatalf("idle devices after the reclaim: %v %v", ids, err)
 	}
 	// The device comes back within the quarantine: it gets its own address
-	// again (another device never could).
-	f.mustAllocate(f.device(), "10.200.0.5/32")
+	// again (another account's device never could).
+	f.mustAllocate(f.deviceOf(f.user()), "10.200.0.5/32")
 	back := f.mustAllocate(idle, "10.200.0.2/32")
 	if back.ReleasedAt != nil || !back.AllocatedAt.After(a.AllocatedAt) {
 		t.Fatalf("returning device: %+v", back)
+	}
+}
+
+// TestFleetQuarantineSameAccount (security review S3): an address in
+// quarantine goes back to a device of the account that released it (the
+// lowest first), never to another account's device; once reused it is
+// live again and no longer counted as quarantined.
+func TestFleetQuarantineSameAccount(t *testing.T) {
+	f := newFleetFixture(t)
+	old1, old2, keep := f.device(), f.device(), f.device()
+	f.mustAllocate(old1, "10.200.0.2/32")
+	f.mustAllocate(old2, "10.200.0.3/32")
+	f.mustAllocate(keep, "10.200.0.4/32")
+	for _, d := range []uuid.UUID{old2, old1} {
+		f.revokeDevice(d)
+		if n, err := f.release(d); err != nil || n != 1 {
+			t.Fatalf("release: %d %v", n, err)
+		}
+	}
+	f.mustAllocate(f.deviceOf(f.user()), "10.200.0.5/32")
+	f.mustAllocate(f.device(), "10.200.0.2/32")
+	f.mustAllocate(f.device(), "10.200.0.3/32")
+	f.mustAllocate(f.device(), "10.200.0.6/32")
+	p, err := ipam.GetFleetPool(f.ctx, f.pool, ipam.IPv4, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, quarantined, err := ipam.FleetUsage(f.ctx, f.pool, p); err != nil || live != 5 || quarantined != 0 {
+		t.Fatalf("usage: %d live, %d quarantined, %v", live, quarantined, err)
+	}
+	// A quarantine another account also holds on the address is not
+	// reused: the address went to it before (an older release).
+	other := f.user()
+	od := f.deviceOf(other)
+	f.mustAllocate(od, "10.200.0.7/32")
+	f.revokeDevice(od)
+	if _, err := f.release(od); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`INSERT INTO device_addresses (device_id, family, pool_id, address, allocated_at, released_at, quarantine_until)
+		VALUES ($1, 4, $2, '10.200.0.7/32', now() - interval '2 hours', now() - interval '1 hour', now() + interval '23 hours')`,
+		f.revokedDevice(), p.ID)
+	f.mustAllocate(f.device(), "10.200.0.8/32")
+}
+
+// revokedDevice is a revoked device of the fixture's account.
+func (f *fleetFixture) revokedDevice() uuid.UUID {
+	f.t.Helper()
+	d := f.device()
+	f.revokeDevice(d)
+	return d
+}
+
+// TestFleetAddressCap (security review S3): an account holds at most
+// maxPerUser live addresses; a device that holds one keeps it (and a
+// reclaim mark ends) at the cap; released addresses do not count; zero
+// means no cap; and concurrent allocations of one account cannot pass it
+// together (the count is taken under the pool lock).
+func TestFleetAddressCap(t *testing.T) {
+	f := newFleetFixture(t)
+	d1, d2, d3 := f.device(), f.device(), f.device()
+	for _, d := range []uuid.UUID{d1, d2} {
+		if _, err := f.allocateCapped(d, 2); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := f.allocateCapped(d3, 2); !errors.Is(err, ipam.ErrFleetAddressLimit) {
+		t.Fatalf("over the cap: %v", err)
+	}
+	if a, err := f.allocateCapped(d1, 2); err != nil || a.Address.String() != "10.200.0.2/32" {
+		t.Fatalf("a holder at the cap: %+v %v", a, err)
+	}
+	f.exec(`UPDATE device_addresses SET reclaim_requested_at = now() WHERE device_id = $1`, d2)
+	if a, err := f.allocateCapped(d2, 2); err != nil || a.ReclaimRequestedAt != nil {
+		t.Fatalf("reclaim mark at the cap: %+v %v", a, err)
+	}
+	// Another account is not affected.
+	if _, err := f.allocateCapped(f.deviceOf(f.user()), 2); err != nil {
+		t.Fatalf("another account: %v", err)
+	}
+	// A revoked device still holding its address counts; once released, not.
+	f.revokeDevice(d1)
+	if _, err := f.allocateCapped(d3, 2); !errors.Is(err, ipam.ErrFleetAddressLimit) {
+		t.Fatalf("unreleased address of a revoked device: %v", err)
+	}
+	if _, err := f.release(d1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.allocateCapped(d3, 2); err != nil {
+		t.Fatalf("after the release: %v", err)
+	}
+	if _, err := f.allocateCapped(f.device(), 0); err != nil {
+		t.Fatalf("no cap: %v", err)
+	}
+
+	// Concurrency: six devices of a fresh account, cap 3.
+	u := f.user()
+	devs := make([]uuid.UUID, 6)
+	for i := range devs {
+		devs[i] = f.deviceOf(u)
+	}
+	errs := make(chan error, len(devs))
+	start := make(chan struct{})
+	for _, d := range devs {
+		go func() {
+			<-start
+			_, err := f.allocateCapped(d, 3)
+			errs <- err
+		}()
+	}
+	close(start)
+	var ok, limited int
+	for range devs {
+		switch err := <-errs; {
+		case err == nil:
+			ok++
+		case errors.Is(err, ipam.ErrFleetAddressLimit):
+			limited++
+		default:
+			t.Fatal(err)
+		}
+	}
+	var live int
+	f.row(`SELECT count(*) FROM device_addresses a JOIN devices d ON d.id = a.device_id WHERE d.user_id = $1 AND a.released_at IS NULL`,
+		&live, u)
+	if ok != 3 || limited != 3 || live != 3 {
+		t.Fatalf("concurrent: %d allocated, %d limited, %d live", ok, limited, live)
 	}
 }
 

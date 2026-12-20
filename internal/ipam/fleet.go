@@ -18,8 +18,12 @@ package ipam
 // released into quarantine (Quarantine, 24 h) only when the device is
 // revoked, or has been idle for FleetReclaimAfter, and none of its fleet
 // installations is still live (in particular revoking: a node might still
-// accept the old address). During quarantine no other device gets it; the
-// same device gets it back.
+// accept the old address). During quarantine no other account's device
+// gets it; the same device gets it back, and another device of the same
+// account may take it (security review S3: an account that replaces its
+// devices reuses its own quarantined addresses instead of holding new
+// ones). AllocateFleetCapped also caps the live fleet addresses per
+// account.
 //
 // Locking order: the caller's own rows (for example the device), then the
 // IPv4 fleet pool row, then the IPv6 fleet pool row, then the device's
@@ -70,6 +74,9 @@ var (
 	ErrFleetExhausted = errors.New("ipam: the fleet address pool is exhausted")
 	// ErrNoDeviceAddress: the device holds no fleet address of the family.
 	ErrNoDeviceAddress = errors.New("ipam: the device has no fleet address")
+	// ErrFleetAddressLimit: the device's account already holds as many live
+	// fleet addresses of the family as it may (AllocateFleetCapped).
+	ErrFleetAddressLimit = errors.New("ipam: the account holds its maximum of fleet addresses")
 	// ErrDeviceInactive: fleet addresses are allocated to active devices
 	// only.
 	ErrDeviceInactive = errors.New("ipam: the device is revoked or unknown")
@@ -363,12 +370,23 @@ func DeviceFleetAddress(ctx context.Context, db database.DBTX, deviceID uuid.UUI
 // (ErrDeviceInactive). An exhausted pool returns a *FleetExhaustedError;
 // a family without a pool ErrNoFleetPool.
 func AllocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family int) (*DeviceAddress, error) {
-	return allocateFleet(ctx, tx, deviceID, family, 0)
+	return allocateFleet(ctx, tx, deviceID, family, 0, 0)
+}
+
+// AllocateFleetCapped is AllocateFleet with a cap: a device that holds no
+// live address of the family gets one only while its account holds fewer
+// than maxPerUser live addresses of the family (devices of any status;
+// ErrFleetAddressLimit otherwise). maxPerUser <= 0 means no cap. The count
+// is taken under the family's pool lock, so concurrent allocations of one
+// account cannot pass the cap together.
+func AllocateFleetCapped(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family, maxPerUser int) (*DeviceAddress, error) {
+	return allocateFleet(ctx, tx, deviceID, family, 0, maxPerUser)
 }
 
 // allocateFleet is AllocateFleet; a positive limit narrows the usable
-// offsets to 2..limit+1 (tests exhaust the pool cheaply with it).
-func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family int, limit int64) (*DeviceAddress, error) {
+// offsets to 2..limit+1 (tests exhaust the pool cheaply with it), a
+// positive maxPerUser caps the account's live addresses.
+func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family int, limit int64, maxPerUser int) (*DeviceAddress, error) {
 	if family != IPv4 && family != IPv6 {
 		return nil, fmt.Errorf("ipam: unknown address family %d", family)
 	}
@@ -376,12 +394,13 @@ func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family in
 	if err != nil {
 		return nil, err
 	}
-	var active bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1 AND status = 'active')`, deviceID).Scan(&active); err != nil {
-		return nil, fmt.Errorf("ipam: read device: %w", err)
-	}
-	if !active {
+	var userID uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT user_id FROM devices WHERE id = $1 AND status = 'active'`, deviceID).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrDeviceInactive
+	}
+	if err != nil {
+		return nil, fmt.Errorf("ipam: read device: %w", err)
 	}
 	cur, err := scanDeviceAddress(tx.QueryRow(ctx, `SELECT `+deviceAddressColumns+` FROM device_addresses
 		WHERE device_id = $1 AND family = $2 FOR UPDATE`, deviceID, family))
@@ -397,6 +416,16 @@ func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family in
 	case err != nil && !errors.Is(err, ErrNoDeviceAddress):
 		return nil, fmt.Errorf("ipam: read device address: %w", err)
 	}
+	if maxPerUser > 0 {
+		var held int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM device_addresses a JOIN devices d ON d.id = a.device_id
+			WHERE d.user_id = $1 AND a.family = $2 AND a.released_at IS NULL`, userID, family).Scan(&held); err != nil {
+			return nil, fmt.Errorf("ipam: count the account's fleet addresses: %w", err)
+		}
+		if held >= maxPerUser {
+			return nil, ErrFleetAddressLimit
+		}
+	}
 	maxOff := PoolSize(pool.Prefix) + 1
 	if limit > 0 && limit+1 < maxOff {
 		maxOff = limit + 1
@@ -405,18 +434,38 @@ func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family in
 	reuse := false
 	if cur != nil && cur.PoolID == pool.ID {
 		// The device's own released address, if it is still a usable
-		// address of the pool and nobody else holds it or has it in
-		// quarantine.
+		// address of the pool and nobody else holds it, and no other
+		// account's device has it in quarantine.
 		if err := tx.QueryRow(ctx, `SELECT CASE WHEN $1::inet << $3::cidr
 				THEN ($1::inet - network($3::cidr)) BETWEEN 2 AND $4 AND NOT EXISTS (
-					SELECT 1 FROM device_addresses d
+					SELECT 1 FROM device_addresses d JOIN devices o ON o.id = d.device_id
 					WHERE d.address = $1 AND d.device_id <> $2
-					  AND (d.released_at IS NULL OR d.quarantine_until > now()))
+					  AND (d.released_at IS NULL OR (d.quarantine_until > now() AND o.user_id <> $5)))
 				ELSE false END`,
-			cur.Address, deviceID, pool.Prefix, maxOff).Scan(&reuse); err != nil {
+			cur.Address, deviceID, pool.Prefix, maxOff, userID).Scan(&reuse); err != nil {
 			return nil, fmt.Errorf("ipam: check released address: %w", err)
 		}
 		addr = cur.Address
+	}
+	if !reuse {
+		// An address another device of the same account released less than
+		// Quarantine ago (lowest first), if no device holds it and no other
+		// account's device has it in quarantine.
+		err := tx.QueryRow(ctx, `
+			SELECT q.address FROM device_addresses q JOIN devices qd ON qd.id = q.device_id
+			WHERE q.pool_id = $1 AND qd.user_id = $2 AND q.device_id <> $3
+			  AND q.released_at IS NOT NULL AND q.quarantine_until > now()
+			  AND q.address << $4::cidr AND (q.address - network($4::cidr)) BETWEEN 2 AND $5
+			  AND NOT EXISTS (SELECT 1 FROM device_addresses o JOIN devices od ON od.id = o.device_id
+			                  WHERE o.address = q.address
+			                    AND (o.released_at IS NULL OR (o.quarantine_until > now() AND od.user_id <> $2)))
+			ORDER BY q.address LIMIT 1`, pool.ID, userID, deviceID, pool.Prefix, maxOff).Scan(&addr)
+		switch {
+		case err == nil:
+			reuse = true
+		case !errors.Is(err, pgx.ErrNoRows):
+			return nil, fmt.Errorf("ipam: reuse the account's quarantined address: %w", err)
+		}
 	}
 	if !reuse {
 		err := tx.QueryRow(ctx, `

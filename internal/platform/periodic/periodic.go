@@ -38,6 +38,10 @@ type Runner struct {
 	tasks []Task
 	log   *slog.Logger
 	runs  *prometheus.CounterVec
+	// lastSuccess and overdueAfter let an alert find a task whose last
+	// successful run is overdue (RouteVPNPeriodicTaskOverdue).
+	lastSuccess  *prometheus.GaugeVec
+	overdueAfter *prometheus.GaugeVec
 }
 
 // New validates tasks and returns a Runner. reg may be nil.
@@ -57,10 +61,40 @@ func New(pool *pgxpool.Pool, tasks []Task, log *slog.Logger, reg prometheus.Regi
 		Namespace: "routevpn", Subsystem: "periodic", Name: "runs_total",
 		Help: "Periodic task runs by task and result (succeeded, failed, skipped).",
 	}, []string{"task", "result"})
+	r.lastSuccess = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "routevpn", Subsystem: "periodic", Name: "last_success_timestamp_seconds",
+		Help: "Unix time of the task's last successful run in this process; the process start until the first one. " +
+			"With several workers the newest (max) counts: a run another worker made is skipped here.",
+	}, []string{"task"})
+	r.overdueAfter = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: "routevpn", Subsystem: "periodic", Name: "overdue_after_seconds",
+		Help: "Seconds after its last successful run at which the task counts as overdue: two runs at their longest " +
+			"(interval plus timeout each, OverdueAfter).",
+	}, []string{"task"})
+	now := float64(time.Now().Unix())
+	for _, t := range tasks {
+		r.lastSuccess.WithLabelValues(t.Name).Set(now)
+		r.overdueAfter.WithLabelValues(t.Name).Set(OverdueAfter(t).Seconds())
+		for _, res := range []string{"succeeded", "failed", "skipped"} {
+			r.runs.WithLabelValues(t.Name, res)
+		}
+	}
 	if reg != nil {
-		reg.MustRegister(r.runs)
+		reg.MustRegister(r.runs, r.lastSuccess, r.overdueAfter)
 	}
 	return r, nil
+}
+
+// OverdueAfter is how long after its last successful run a task counts as
+// overdue: two runs at their longest, each the pause (Interval) plus the
+// run's limit (Timeout, or Interval when zero). One failed or skipped run
+// is normal; missing two in a row is not.
+func OverdueAfter(t Task) time.Duration {
+	limit := t.Interval
+	if t.Timeout > 0 {
+		limit = t.Timeout
+	}
+	return 2 * (t.Interval + limit)
 }
 
 // LockKey derives the advisory lock key for a task name.
@@ -118,6 +152,7 @@ func (r *Runner) RunOnce(ctx context.Context, t Task) {
 		r.runs.WithLabelValues(t.Name, "skipped").Inc()
 	default:
 		r.runs.WithLabelValues(t.Name, "succeeded").Inc()
+		r.lastSuccess.WithLabelValues(t.Name).SetToCurrentTime()
 	}
 }
 

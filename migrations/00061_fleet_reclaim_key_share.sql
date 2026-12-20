@@ -59,6 +59,23 @@ COMMENT ON TABLE vpn_key_share_suspects IS 'Devices whose key had handshakes on 
 
 -- +goose Down
 
+-- Refuse rather than silently drop reclaim marks or key-sharing records
+-- (security review L2): without its mark an address being reclaimed would
+-- be installed again by an older reconciler, and the suspects are the only
+-- record of a detected key sharing. Clear them first: wait for the reclaim
+-- sweep to release the marked addresses (or clear the marks as the owner)
+-- and delete the suspects once they have been looked at.
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM device_addresses WHERE reclaim_requested_at IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM vpn_key_share_suspects) THEN
+        RAISE EXCEPTION 'migration 00061 down: fleet addresses marked for reclaim or key-sharing suspects exist; remove them first';
+    END IF;
+END
+$$;
+-- +goose StatementEnd
+
 DROP TABLE vpn_key_share_suspects;
 ALTER TABLE device_addresses DROP CONSTRAINT device_addresses_reclaim_live;
 ALTER TABLE device_addresses DROP COLUMN reclaim_requested_at;

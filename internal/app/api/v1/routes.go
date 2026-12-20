@@ -145,6 +145,8 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPost, "/nodes/{nodeID}/disable", admin.PermNodesWrite, h.adminNodeState(nodes.StateDisabled)},
 		{http.MethodPost, "/nodes/{nodeID}/maintenance", admin.PermNodesWrite, h.adminNodeState(nodes.StateMaintenance)},
 		{http.MethodPost, "/nodes/{nodeID}/drain", admin.PermNodesWrite, h.adminNodeState(nodes.StateDraining)},
+		// The operator's fleet opt-in (ADR-0048, security review S1).
+		{http.MethodPut, "/nodes/{nodeID}/fleet", admin.PermNodesWrite, h.adminSetNodeFleet},
 		// Also needs nodes:enrol (it revokes the node's credentials), checked
 		// by the service.
 		{http.MethodPost, "/nodes/{nodeID}/decommission", admin.PermNodesWrite, h.adminDecommissionNode},

@@ -8,10 +8,12 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/ipam"
+	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 )
@@ -38,7 +40,7 @@ type fleetMetrics struct {
 }
 
 // Fleet node states of routevpn_vpn_fleet_nodes.
-var fleetNodeStates = []string{"eligible", fleetGateSnapshot, fleetGateThrottled}
+var fleetNodeStates = []string{"eligible", fleetGateSyncHold, fleetGateSnapshot, fleetGateThrottled}
 
 func newFleetMetrics() *fleetMetrics {
 	gv := func(name, help string, labels ...string) *prometheus.GaugeVec {
@@ -49,14 +51,15 @@ func newFleetMetrics() *fleetMetrics {
 	}
 	m := &fleetMetrics{
 		addresses: gv("fleet_addresses", "Fleet addresses by family and state (live: held by a device; quarantined: released less "+
-			"than 24 h ago), as of the last vpn_fleet_reconcile run.", "family", "state"),
+			"than 24 h ago), as of the last vpn_fleet_health run.", "family", "state"),
 		capacity: gv("fleet_address_capacity", "Usable fleet addresses by family (65,532 for IPv4).", "family"),
 		installations: gv("fleet_installations", "Fleet installations (vpn_peers scope fleet) by status (provisioning, active, revoking), "+
-			"as of the last vpn_fleet_reconcile run.", "status"),
-		nodes: gv("fleet_nodes", "Fleet nodes by reconciler state (eligible: fleet-eligible; waiting_snapshot: eligible, no first "+
-			"snapshot stored yet; throttled: eligible, at the pending limit), as of the last vpn_fleet_reconcile run.", "state"),
+			"as of the last vpn_fleet_health run.", "status"),
+		nodes: gv("fleet_nodes", "Fleet nodes by reconciler state (eligible: fleet-eligible; sync_hold: eligible, in revision sync "+
+			"for less than 10 minutes; waiting_snapshot: eligible, no first snapshot stored yet; throttled: eligible, at the pending "+
+			"limit), as of the last vpn_fleet_reconcile run.", "state"),
 		gap: g("fleet_coverage_gap", "Pairs of a fleet-eligible device and a healthy fleet node that serves it without an active "+
-			"installation, as of the last vpn_fleet_reconcile run."),
+			"installation, as of the last vpn_fleet_health run."),
 		backlog: gv("fleet_reconcile_backlog", "Fleet installations the reconciler still has to write, by kind (create: missing on an "+
 			"eligible node; revoke: unwanted, beyond the run's batch; renew: not_after differs from ends_at, as of the last renewal sweep).",
 			"kind"),
@@ -70,7 +73,7 @@ func newFleetMetrics() *fleetMetrics {
 			"ends_at, as of the last vpn_fleet_renewal_sweep."),
 		renewalLate: g("fleet_renewal_late", "Live fleet installations whose not_after is within an hour (or past) while their "+
 			"subscription is active and ends later: the node will remove a paying device on its own unless a renewal reaches it, "+
-			"as of the last vpn_fleet_reconcile run."),
+			"as of the last vpn_fleet_health run."),
 		keyShared: g("fleet_key_shared_devices", "Devices whose key had handshakes on two or more nodes in two 3-minute windows in a row "+
 			"and still does (ADR-0048 decision 38; detection only), as of the last vpn_fleet_key_share run."),
 		keyDetections: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "fleet_key_shared_detections_total",
@@ -130,10 +133,16 @@ func (p *Provisioner) handleFleetReconcile(ctx context.Context, job *queue.Job) 
 	return err
 }
 
+// FleetHealthInterval is how often vpn_fleet_health runs.
+const FleetHealthInterval = time.Minute
+
 // fleetTasks are the fleet reconciler's periodic tasks.
 func (p *Provisioner) fleetTasks() []periodic.Task {
 	return []periodic.Task{
 		{Name: "vpn_fleet_reconcile", Interval: FleetReconcileInterval, Timeout: 5 * time.Minute, Run: p.reconcileFleet},
+		// The gauges' counts, apart from the reconciler (security review
+		// B2): a slow count never delays installations or removals.
+		{Name: "vpn_fleet_health", Interval: FleetHealthInterval, Timeout: 2 * time.Minute, Run: p.fleetHealth},
 		{Name: "vpn_fleet_renewal_sweep", Interval: FleetRenewalInterval, Timeout: 10 * time.Minute, Run: p.renewalSweep},
 		{Name: "vpn_fleet_address_reclaim", Interval: time.Hour, Timeout: 10 * time.Minute, Run: p.reclaimAddresses},
 		{Name: "vpn_fleet_key_share", Interval: time.Minute, Run: p.detectKeySharing},
@@ -152,14 +161,22 @@ func (p *Provisioner) reconcileFleet(ctx context.Context) error {
 			slog.Int64("revoke_backlog", run.RevokeBacklog))
 	}
 	p.fleet.nodes.WithLabelValues("eligible").Set(float64(run.Eligible))
-	p.fleet.nodes.WithLabelValues(fleetGateSnapshot).Set(float64(run.Gated[fleetGateSnapshot]))
-	p.fleet.nodes.WithLabelValues(fleetGateThrottled).Set(float64(run.Gated[fleetGateThrottled]))
-	p.fleet.backlog.WithLabelValues("revoke").Set(float64(run.RevokeBacklog))
-	h, herr := ReadFleetHealth(ctx, p.pool, p.Fleet)
-	if herr == nil {
-		p.setFleetHealth(h)
+	for _, st := range []string{fleetGateSyncHold, fleetGateSnapshot, fleetGateThrottled} {
+		p.fleet.nodes.WithLabelValues(st).Set(float64(run.Gated[st]))
 	}
-	return errors.Join(err, herr)
+	p.fleet.backlog.WithLabelValues("revoke").Set(float64(run.RevokeBacklog))
+	return err
+}
+
+// fleetHealth is one vpn_fleet_health run: the fleet gauges' counts, also
+// stored for GET /admin/vpn/fleet (StoreFleetHealth).
+func (p *Provisioner) fleetHealth(ctx context.Context) error {
+	h, err := ReadFleetHealth(ctx, p.pool, p.Fleet)
+	if err != nil {
+		return err
+	}
+	p.setFleetHealth(h)
+	return StoreFleetHealth(ctx, p.pool, p.Fleet, h)
 }
 
 func (p *Provisioner) setFleetHealth(h FleetHealth) {
@@ -211,7 +228,50 @@ type FleetHealth struct {
 	RenewalLate int64
 }
 
-// ReadFleetHealth reads the fleet gauges' values.
+// fleetCoverageSQL counts, in one statement, the wanted (device, node)
+// pairs without a live installation (missing) and those on healthy nodes
+// without an active one (coverage gap), over the eligible nodes $2 under
+// mode $1 (security review B2). It is linear in devices, nodes and
+// installations: the eligible devices are counted per class (tier,
+// allowed regions), a handful of rows, and only the classes are joined
+// with the nodes; the installations are counted by one index probe per
+// eligible device and key (LATERAL on vpn_peers_device_key_idx), which
+// reads that key's rows only. The probe holds only the device and key
+// conditions and OFFSET 0 keeps it from being flattened into a join:
+// otherwise the planner, misled by small or fresh tables, may pick a
+// partial index on scope and status (or on node and engine) and filter
+// every installation once per device, or a nested loop that rescans the
+// eligible devices once per installation. The result is materialised so
+// that the per-node join does not repeat it. It never builds a row per
+// (device, node) pair, which at 65,000 devices and 20 nodes is 1.3
+// million rows.
+const fleetCoverageSQL = `
+	WITH e AS MATERIALIZED (SELECT d.id AS device_id, k.id AS key_id, s.tier, s.allowed_regions` + "%s" + `),
+	cls AS (SELECT tier, allowed_regions, count(*) AS devices FROM e GROUP BY tier, allowed_regions),
+	want AS (SELECT n.id AS node_id, sum(c.devices) AS wanted
+	         FROM vpn_nodes n JOIN cls c ON c.tier = ANY(n.tiers)
+	              AND (cardinality(c.allowed_regions) = 0 OR n.region_code = ANY(c.allowed_regions))
+	         WHERE n.id = ANY($2::uuid[]) GROUP BY n.id),
+	have AS MATERIALIZED (SELECT p.node_id, count(*) AS live, count(*) FILTER (WHERE p.status = 'active') AS active
+	         FROM e CROSS JOIN LATERAL (
+	              SELECT p.node_id, p.engine_id, p.scope, p.status FROM vpn_peers p
+	              WHERE p.device_id = e.device_id AND p.device_key_id = e.key_id
+	              OFFSET 0) p
+	         JOIN vpn_nodes n ON n.id = p.node_id AND e.tier = ANY(n.tiers)
+	              AND (cardinality(e.allowed_regions) = 0 OR n.region_code = ANY(e.allowed_regions))
+	         WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active')
+	           AND p.node_id = ANY($2::uuid[]) AND p.engine_id = $3
+	         GROUP BY p.node_id)
+	SELECT COALESCE(sum(w.wanted - COALESCE(h.live, 0)), 0)::bigint,
+	       COALESCE(sum(w.wanted - COALESCE(h.active, 0)) FILTER (WHERE st.health = 'healthy'), 0)::bigint
+	FROM want w LEFT JOIN have h ON h.node_id = w.node_id JOIN vpn_node_status st ON st.node_id = w.node_id`
+
+// coverageSQL is fleetCoverageSQL with the eligible devices' FROM clause
+// (mode $1).
+func coverageSQL() string { return fmt.Sprintf(fleetCoverageSQL, fleetDevicesFrom(1)) }
+
+// ReadFleetHealth reads the fleet gauges' values. It runs in the worker's
+// vpn_fleet_health task, never in the reconciler or an API request.
 func ReadFleetHealth(ctx context.Context, pool *pgxpool.Pool, s FleetSettings) (FleetHealth, error) {
 	h := FleetHealth{Installations: map[PeerStatus]int64{}}
 	pools, err := ipam.FleetPools(ctx, pool)
@@ -225,31 +285,20 @@ func ReadFleetHealth(ctx context.Context, pool *pgxpool.Pool, s FleetSettings) (
 		}
 		h.Addresses = append(h.Addresses, FleetAddressUsage{Family: fp.Family, Live: live, Quarantined: q, Capacity: fp.Usable()})
 	}
-	rows, err := pool.Query(ctx, `SELECT status, count(*) FROM vpn_peers WHERE scope = 'fleet'
-		AND status IN ('provisioning', 'active', 'revoking') GROUP BY status`)
-	if err != nil {
+	// One statement: installations by status (vpn_peers_node_live_idx) and
+	// the late renewals (vpn_peers_fleet_not_after_idx, 00060).
+	var prov, act, rev int64
+	if err := pool.QueryRow(ctx, `SELECT
+			count(*) FILTER (WHERE status = 'provisioning'), count(*) FILTER (WHERE status = 'active'),
+			count(*) FILTER (WHERE status = 'revoking'),
+			(SELECT count(*) FROM vpn_peers p JOIN subscriptions s ON s.user_id = p.user_id AND s.status = 'active'
+			 WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active') AND p.not_after < now() + make_interval(secs => $1)
+			   AND s.ends_at > p.not_after)
+		FROM vpn_peers WHERE scope = 'fleet' AND status IN ('provisioning', 'active', 'revoking')`,
+		FleetRenewalWarning.Seconds()).Scan(&prov, &act, &rev, &h.RenewalLate); err != nil {
 		return h, fmt.Errorf("provisioning: count fleet installations: %w", err)
 	}
-	for rows.Next() {
-		var st PeerStatus
-		var n int64
-		if err := rows.Scan(&st, &n); err != nil {
-			rows.Close()
-			return h, fmt.Errorf("provisioning: count fleet installations: %w", err)
-		}
-		h.Installations[st] = n
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return h, fmt.Errorf("provisioning: count fleet installations: %w", err)
-	}
-	// vpn_peers_fleet_not_after_idx (00060).
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM vpn_peers p
-		JOIN subscriptions s ON s.user_id = p.user_id AND s.status = 'active'
-		WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active') AND p.not_after < now() + make_interval(secs => $1)
-		  AND s.ends_at > p.not_after`, FleetRenewalWarning.Seconds()).Scan(&h.RenewalLate); err != nil {
-		return h, fmt.Errorf("provisioning: count late renewals: %w", err)
-	}
+	h.Installations[PeerProvisioning], h.Installations[PeerActive], h.Installations[PeerRevoking] = prov, act, rev
 	if !s.On() {
 		return h, nil
 	}
@@ -261,18 +310,45 @@ func ReadFleetHealth(ctx context.Context, pool *pgxpool.Pool, s FleetSettings) (
 	for i, n := range nodes {
 		nodeIDs[i] = n.NodeID
 	}
-	if err := pool.QueryRow(ctx, `
-		SELECT count(*) FILTER (WHERE p.id IS NULL),
-		       count(*) FILTER (WHERE (p.id IS NULL OR p.status <> 'active') AND st.health = 'healthy')
-		FROM (SELECT d.id AS device_id, k.id AS key_id, s.tier, s.allowed_regions`+fleetDevicesFrom(1)+`) s
-		JOIN vpn_nodes n ON n.id = ANY($2::uuid[]) AND `+fleetServesSQL+`
-		JOIN vpn_node_status st ON st.node_id = n.id
-		LEFT JOIN vpn_peers p ON p.device_id = s.device_id AND p.node_id = n.id AND p.engine_id = $3 AND p.device_key_id = s.key_id
-		     AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active')`,
-		s.EffectiveMode(), nodeIDs, DefaultEngineID).Scan(&h.Missing, &h.CoverageGap); err != nil {
+	if err := pool.QueryRow(ctx, coverageSQL(), s.EffectiveMode(), nodeIDs, DefaultEngineID).Scan(&h.Missing, &h.CoverageGap); err != nil {
 		return h, fmt.Errorf("provisioning: count fleet coverage: %w", err)
 	}
 	return h, nil
+}
+
+// StoreFleetHealth writes h, measured under s's mode, as the fleet health
+// snapshot (vpn_fleet_health, migration 00065) on the database clock.
+func StoreFleetHealth(ctx context.Context, db database.DBTX, s FleetSettings, h FleetHealth) error {
+	if _, err := db.Exec(ctx, `INSERT INTO vpn_fleet_health (id, mode, missing, coverage_gap, renewal_late, measured_at)
+		VALUES (1, $1, $2, $3, $4, now())
+		ON CONFLICT (id) DO UPDATE SET mode = EXCLUDED.mode, missing = EXCLUDED.missing, coverage_gap = EXCLUDED.coverage_gap,
+			renewal_late = EXCLUDED.renewal_late, measured_at = EXCLUDED.measured_at`,
+		s.EffectiveMode(), h.Missing, h.CoverageGap, h.RenewalLate); err != nil {
+		return fmt.Errorf("provisioning: store fleet health: %w", err)
+	}
+	return nil
+}
+
+// StoredFleetHealth is the last stored fleet health snapshot.
+type StoredFleetHealth struct {
+	Mode                              string
+	Missing, CoverageGap, RenewalLate int64
+	MeasuredAt                        time.Time
+}
+
+// ReadStoredFleetHealth returns the last stored fleet health snapshot
+// (nil before the first vpn_fleet_health run).
+func ReadStoredFleetHealth(ctx context.Context, db database.DBTX) (*StoredFleetHealth, error) {
+	var out StoredFleetHealth
+	err := db.QueryRow(ctx, `SELECT mode, missing, coverage_gap, renewal_late, measured_at FROM vpn_fleet_health WHERE id = 1`).
+		Scan(&out.Mode, &out.Missing, &out.CoverageGap, &out.RenewalLate, &out.MeasuredAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil // no snapshot yet
+	}
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: read fleet health: %w", err)
+	}
+	return &out, nil
 }
 
 // FleetRenewalDue counts the live installations of eligible devices whose

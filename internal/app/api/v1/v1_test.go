@@ -100,7 +100,6 @@ func TestAPIErrorMapping(t *testing.T) {
 		{fmt.Errorf("vpn: profile limit per device: %w", &ratelimit.ExceededError{}), 429, httpx.CodeRateLimited},
 		// A device without a fleet profile answers like an unknown one.
 		{vpn.ErrProfileUnavailable, 404, httpx.CodeNotFound},
-		{vpn.ErrFleetFull, 404, httpx.CodeNotFound},
 		{vpn.ErrInvalidScope, 422, httpx.CodeValidationFailed},
 	}
 	for _, tc := range cases {

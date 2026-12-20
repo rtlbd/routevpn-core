@@ -181,6 +181,9 @@ type nodeView struct {
 	// connection probe (ADR-0030).
 	AutoEnable bool          `json:"auto_enable"`
 	Probe      nodeProbeView `json:"probe"`
+	// FleetEnabled: an operator opted the node into the fleet (ADR-0048,
+	// PUT /admin/nodes/{nodeID}/fleet); in every node answer.
+	FleetEnabled bool `json:"fleet_enabled"`
 	// DecommissionedAt is set once the node was retired for good, with the
 	// administrator and the reason.
 	DecommissionedAt   *time.Time `json:"decommissioned_at"`
@@ -269,7 +272,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
 		Latitude: n.Latitude, Longitude: n.Longitude,
-		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
+		AutoEnable: n.AutoEnable, FleetEnabled: n.FleetEnabled, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {
@@ -584,6 +587,33 @@ func (h *handlers) adminNodeState(state nodes.AdminState) func(http.ResponseWrit
 		}
 		return writeData(w, r, http.StatusOK, newNodeView(n))
 	}
+}
+
+// adminSetNodeFleet opts a node into the fleet or out of it
+// (nodes.Service.SetFleetEnabled; ADR-0048, security review S1).
+func (h *handlers) adminSetNodeFleet(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.Enabled == nil {
+		return httpx.ErrValidation(httpx.FieldError{Field: "enabled", Reason: "is required"})
+	}
+	n, err := h.Nodes.SetFleetEnabled(r.Context(), p, id, *req.Enabled)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newNodeView(n))
 }
 
 // adminDeleteNode removes a node no customer ever used (nodes.Service.Delete).

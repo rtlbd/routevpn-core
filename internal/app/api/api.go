@@ -267,7 +267,8 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	log.Info("scheduler auto placement", slog.String("mode", string(sched.Mode())))
 	vpnSvc := vpn.NewService(pool, sched, limiter, usersSvc, vpn.ClientSettings{
 		DNS: cfg.VPNClient.DNS, MTU: cfg.VPNClient.MTU, PersistentKeepalive: cfg.VPNClient.PersistentKeepalive,
-	}, devicesSvc).WithFleet(vpn.FleetSettings{FleetSettings: provisioning.FleetSettings{Mode: cfg.Fleet.Mode}}, reg)
+	}, devicesSvc).WithFleet(vpn.FleetSettings{FleetSettings: provisioning.FleetSettings{Mode: cfg.Fleet.Mode},
+		MaxAddressesPerUser: cfg.Fleet.MaxAddressesPerUser}, reg)
 	// Card numbers are hashed under a key derived from the TOTP
 	// encryption key (ADR-0031): a copy of the database alone cannot
 	// reveal unused cards.

@@ -19,7 +19,17 @@ type FleetConfig struct {
 	// changed there. IPv6 fleet addresses are allocated only while it is
 	// set, and installed only after the Debian 13 verification.
 	IPv6 netip.Prefix
+	// MaxAddressesPerUser caps the live IPv4 fleet addresses one account
+	// holds (VPN_FLEET_ADDRESSES_PER_USER, 0-1000; security review S3):
+	// 0 (default) means the active subscription's device limit, a positive
+	// value is used as is. A connect of a device beyond the cap takes the
+	// session path.
+	MaxAddressesPerUser int
 }
+
+// MaxFleetAddressesPerUser is the upper bound of
+// VPN_FLEET_ADDRESSES_PER_USER.
+const MaxFleetAddressesPerUser = 1000
 
 // Fleet modes (VPN_FLEET_MODE).
 const (
@@ -54,5 +64,6 @@ func loadFleet(l *loader, c *Config) {
 			f.IPv6 = p
 		}
 	}
+	f.MaxAddressesPerUser = l.intRange("VPN_FLEET_ADDRESSES_PER_USER", 0, 0, MaxFleetAddressesPerUser)
 	c.Fleet = f
 }

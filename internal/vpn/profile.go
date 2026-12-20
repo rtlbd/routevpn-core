@@ -23,22 +23,18 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
-	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/usage"
-	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // Fleet profile errors.
 var (
 	// ErrProfileUnavailable: the device has no fleet profile now (the mode
 	// is off or excludes the account, the account, subscription or device
-	// is not active, the data limit is reached, or the device has no key).
-	// The HTTP layer (step 3E) answers 404, so nothing about the fleet
-	// leaks to an account it excludes.
+	// is not active, the data limit is reached, the device has no key, or
+	// it holds no live fleet address that is not being reclaimed). The
+	// HTTP layer (step 3E) answers 404, so nothing about the fleet leaks to
+	// an account it excludes.
 	ErrProfileUnavailable = errors.New("vpn: the device has no fleet profile")
-	// ErrFleetFull: no fleet address is free (every usable address is
-	// live or in quarantine).
-	ErrFleetFull = errors.New("vpn: no fleet address is available")
 )
 
 // Profile is a device's fleet profile: everything a client needs, except
@@ -61,8 +57,9 @@ type Profile struct {
 	// (decisions 9 and 37). A renewal changes it, and so the ETag.
 	ExpiresAt time.Time `json:"expires_at"`
 	// Nodes are the usable fleet nodes the device is installed on now,
-	// sorted by region, country, city and endpoint. Empty right after the
-	// first request: the installations follow within seconds.
+	// sorted by region, country, city and endpoint. Right after the
+	// device's first fleet connect it holds that node at most: the other
+	// installations follow within seconds.
 	Nodes []ProfileNode `json:"nodes"`
 	// ETag is a strong entity tag of the content above (quoted hex):
 	// equal profiles have equal tags.
@@ -89,12 +86,13 @@ type fleetUser struct {
 
 // Profile returns the fleet profile of one of the caller's devices
 // (ErrDeviceNotFound for another user's device, ErrProfileUnavailable when
-// the device may not use the fleet now). A device without a fleet address
-// gets one (decision 30: addresses are allocated lazily, on the first
-// profile request or connect) and a vpn.fleet_reconcile_device job installs
-// it on the fleet nodes; a device whose address the reclaim sweep marked
-// keeps it and is installed again. Requests that change nothing take no
-// lock and write nothing.
+// the device may not use the fleet now). It only reads: a device without a
+// live fleet address, or whose address the reclaim sweep marked, has no
+// profile (ErrProfileUnavailable, the same 404 as every refusal) until it
+// connects through the fleet (POST /vpn/connect), which allocates the
+// address or ends the reclaim (decision 51, security review S3: polling
+// profiles neither takes nor keeps an address). The app falls back to a
+// connect on 404.
 func (s *Service) Profile(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID) (*Profile, error) {
 	u, err := s.fleetEligible(ctx, s.pool, p.UserID, deviceID)
 	if err != nil {
@@ -104,58 +102,11 @@ func (s *Service) Profile(ctx context.Context, p *authctx.Principal, deviceID uu
 	switch {
 	case err == nil && addr.ReclaimRequestedAt == nil:
 	case err == nil, errors.Is(err, ipam.ErrNoDeviceAddress):
-		// The writing path (address, job) has its own, tighter limit.
-		if err := s.enforceAllocateLimits(ctx, p.UserID, deviceID); err != nil {
-			return nil, err
-		}
-		if u, addr, err = s.allocateForProfile(ctx, p.UserID, deviceID); err != nil {
-			return nil, err
-		}
+		return nil, ErrProfileUnavailable
 	default:
 		return nil, err
 	}
 	return s.buildProfile(ctx, s.pool, deviceID, u, addr)
-}
-
-// allocateForProfile allocates (or keeps) the device's fleet address and
-// queues the device's installation, in Connect's lock order: user, then
-// subscription, then device, then the fleet pool and address rows. It
-// checks the eligibility again under those locks.
-func (s *Service) allocateForProfile(ctx context.Context, userID, deviceID uuid.UUID) (fleetUser, *ipam.DeviceAddress, error) {
-	var u fleetUser
-	var addr *ipam.DeviceAddress
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var status string
-		if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR SHARE`, userID).Scan(&status); err != nil {
-			return err
-		}
-		if status != string(users.StatusActive) {
-			return ErrProfileUnavailable
-		}
-		if _, err := subscriptions.ActiveForUpdate(ctx, tx, userID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id = $1 AND user_id = $2 FOR UPDATE`, deviceID, userID); err != nil {
-			return err
-		}
-		var err error
-		if u, err = s.fleetEligible(ctx, tx, userID, deviceID); err != nil {
-			return err
-		}
-		allocated := false
-		if addr, allocated, err = s.fleetAddress(ctx, tx, deviceID); err != nil {
-			if errors.Is(err, ipam.ErrFleetExhausted) {
-				return ErrFleetFull
-			}
-			return err
-		}
-		if !allocated {
-			return nil
-		}
-		return provisioning.EnqueueFleetReconcile(ctx, tx, provisioning.FleetReconcile{DeviceID: &deviceID,
-			Reason: provisioning.FleetJobAddress})
-	})
-	return u, addr, err
 }
 
 // fleetEligible checks, with plain reads, that the caller's device may use
@@ -294,30 +245,13 @@ func profileETag(p *Profile) (string, error) {
 // 120 an hour per device leaves room for flapping networks, and the
 // account ceiling bounds calls with made-up device IDs, which are looked
 // up only after the limits are checked. Both fail closed: the profile
-// discloses fleet endpoints and server keys (threat T68).
-//
-// A request that allocates the device's fleet address (or ends a pending
-// reclaim) writes (the address row, a device job), so it also counts
-// against vpn.profile.allocate.*: a device needs that once, and again only
-// after a reclaim; the account allowance covers the largest device limit.
+// discloses fleet endpoints and server keys (threat T68). A profile
+// request writes nothing (decision 51), so it has no allocation limit; a
+// connect, which allocates, has the connect limits.
 var (
-	ruleProfileDevice  = ratelimit.Rule{Name: "vpn.profile.device", Limit: 120, Window: time.Hour}
-	ruleProfileUser    = ratelimit.Rule{Name: "vpn.profile.user", Limit: 600, Window: time.Hour}
-	ruleAllocateDevice = ratelimit.Rule{Name: "vpn.profile.allocate.device", Limit: 6, Window: time.Hour}
-	ruleAllocateUser   = ratelimit.Rule{Name: "vpn.profile.allocate.user", Limit: 100, Window: time.Hour}
+	ruleProfileDevice = ratelimit.Rule{Name: "vpn.profile.device", Limit: 120, Window: time.Hour}
+	ruleProfileUser   = ratelimit.Rule{Name: "vpn.profile.user", Limit: 600, Window: time.Hour}
 )
-
-// enforceAllocateLimits checks the writing path's limits (device first,
-// so a device over its limit does not use the account's allowance).
-func (s *Service) enforceAllocateLimits(ctx context.Context, userID, deviceID uuid.UUID) error {
-	if err := ratelimit.Enforce(ctx, s.limiter, ruleAllocateDevice, userID.String()+":"+deviceID.String()); err != nil {
-		return fmt.Errorf("vpn: profile allocation limit per device: %w", err)
-	}
-	if err := ratelimit.Enforce(ctx, s.limiter, ruleAllocateUser, userID.String()); err != nil {
-		return fmt.Errorf("vpn: profile allocation limit per account: %w", err)
-	}
-	return nil
-}
 
 // Outcomes of routevpn_vpn_fleet_profile_requests_total.
 const (
@@ -326,12 +260,10 @@ const (
 	ProfileNotFound    = "not_found"
 	ProfileUnavailable = "unavailable"
 	ProfileRateLimited = "rate_limited"
-	ProfileFleetFull   = "fleet_full"
 	ProfileError       = "error"
 )
 
-var profileOutcomes = []string{ProfileOK, ProfileNotModified, ProfileNotFound, ProfileUnavailable, ProfileRateLimited,
-	ProfileFleetFull, ProfileError}
+var profileOutcomes = []string{ProfileOK, ProfileNotModified, ProfileNotFound, ProfileUnavailable, ProfileRateLimited, ProfileError}
 
 // RequestProfile serves one profile request of the caller for its device:
 // it checks the rate limits, builds the profile (Profile) and reports
@@ -368,8 +300,6 @@ func profileOutcome(notModified bool, err error) string {
 		return ProfileUnavailable
 	case errors.As(err, &rl):
 		return ProfileRateLimited
-	case errors.Is(err, ErrFleetFull):
-		return ProfileFleetFull
 	}
 	return ProfileError
 }

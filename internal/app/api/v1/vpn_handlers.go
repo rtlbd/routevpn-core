@@ -696,6 +696,7 @@ type fleetOverviewView struct {
 	Installations    fleetInstallationsView `json:"installations"`
 	Missing          *int64                 `json:"missing"`
 	CoverageGap      *int64                 `json:"coverage_gap"`
+	CoverageAt       *time.Time             `json:"coverage_measured_at"`
 	RenewalLate      int64                  `json:"renewal_late"`
 	KeySharedDevices int                    `json:"key_shared_devices"`
 }
@@ -712,7 +713,7 @@ func (h *handlers) adminGetVPNFleet(w http.ResponseWriter, r *http.Request) erro
 	v := fleetOverviewView{Mode: o.Mode, Pools: make([]fleetPoolView, len(o.Pools)), EligibleNodes: o.EligibleNodes,
 		Installations: fleetInstallationsView{Provisioning: o.Installations[provisioning.PeerProvisioning],
 			Active: o.Installations[provisioning.PeerActive], Revoking: o.Installations[provisioning.PeerRevoking]},
-		Missing: o.Missing, CoverageGap: o.CoverageGap, RenewalLate: o.RenewalLate, KeySharedDevices: o.KeySharedDevices}
+		Missing: o.Missing, CoverageGap: o.CoverageGap, CoverageAt: o.CoverageMeasuredAt, RenewalLate: o.RenewalLate, KeySharedDevices: o.KeySharedDevices}
 	for i, pl := range o.Pools {
 		v.Pools[i] = fleetPoolView{Family: pl.Family, CIDR: pl.Prefix.String(), Capacity: pl.Capacity, Live: pl.Live,
 			Quarantined: pl.Quarantined}

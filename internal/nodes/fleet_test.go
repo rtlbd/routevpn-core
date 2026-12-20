@@ -2,6 +2,7 @@ package nodes_test
 
 import (
 	"bytes"
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 )
 
@@ -141,5 +143,68 @@ func TestProbeTargetOnFleetNode(t *testing.T) {
 	f.online(r)
 	if tg := f.targets()[r.Node.ID]; tg == nil || tg.Fleet || tg.Pool4 != r.Pool.Prefix {
 		t.Fatalf("pool probe target: %+v", tg)
+	}
+}
+
+// TestSetFleetEnabled (security review S1): only nodes:write opts a node in
+// or out of the fleet; a change is audited with both values, a repeat
+// changes and audits nothing, unknown and decommissioned nodes are
+// refused, and the fleet eligibility reads the flag (the not_enabled
+// reason and its place in the order are in provisioning's
+// TestFleetNodeEligibility).
+func TestSetFleetEnabled(t *testing.T) {
+	f := newFixture(t)
+	n := f.node("fl-1")
+	if n.FleetEnabled {
+		t.Fatal("a new node is opted in")
+	}
+	readOnly := &authctx.Principal{UserID: f.boss.UserID, Permissions: []authctx.Permission{nodes.PermRead}}
+	for name, p := range map[string]*authctx.Principal{"support": f.support, "nodes:read only": readOnly, "nobody": {UserID: uuid.New()}} {
+		if _, err := f.svc.SetFleetEnabled(f.ctx, p, n.ID, true); !errors.Is(err, nodes.ErrForbidden) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if _, err := f.svc.SetFleetEnabled(f.ctx, f.boss, uuid.New(), true); !errors.Is(err, nodes.ErrNotFound) {
+		t.Fatalf("unknown node: %v", err)
+	}
+	audits := func() int {
+		return f.count(`SELECT count(*) FROM audit_logs WHERE action = 'admin.node_fleet_changed' AND target_id = $1`, n.ID.String())
+	}
+	if audits() != 0 {
+		t.Fatal("a refused change was audited")
+	}
+	got, err := f.svc.SetFleetEnabled(f.ctx, f.boss, n.ID, true)
+	if err != nil || !got.FleetEnabled || got.ID != n.ID {
+		t.Fatalf("enable: %+v %v", got, err)
+	}
+	if again, err := f.svc.SetFleetEnabled(f.ctx, f.boss, n.ID, true); err != nil || !again.FleetEnabled || audits() != 1 {
+		t.Fatalf("repeat: %+v %v, %d audit rows", again, err, audits())
+	}
+	var meta []byte
+	if err := f.pool.QueryRow(f.ctx, `SELECT metadata FROM audit_logs WHERE action = 'admin.node_fleet_changed' AND target_id = $1`,
+		n.ID.String()).Scan(&meta); err != nil || !bytes.Contains(meta, []byte(`"from": false`)) || !bytes.Contains(meta, []byte(`"to": true`)) {
+		t.Fatalf("audit metadata %s: %v", meta, err)
+	}
+	if states, err := provisioning.FleetNodeStates(f.ctx, f.pool, n.ID); err != nil || len(states) != 1 || !states[0].FleetEnabled {
+		t.Fatalf("opted in: %+v %v", states, err)
+	}
+	if got, err := f.svc.AdminGet(f.ctx, f.support, n.ID); err != nil || !got.FleetEnabled {
+		t.Fatalf("read back: %+v %v", got, err)
+	}
+	if got, err := f.svc.SetFleetEnabled(f.ctx, f.boss, n.ID, false); err != nil || got.FleetEnabled || audits() != 2 {
+		t.Fatalf("disable: %+v %v", got, err)
+	}
+	if states, err := provisioning.FleetNodeStates(f.ctx, f.pool, n.ID); err != nil || len(states) != 1 || states[0].FleetEnabled {
+		t.Fatalf("opted out: %+v %v", states, err)
+	}
+	// Decommissioned: refused.
+	if _, err := f.svc.Decommission(f.ctx, f.boss, n.ID, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.SetFleetEnabled(f.ctx, f.boss, n.ID, true); !errors.Is(err, nodes.ErrDecommissioned) {
+		t.Fatalf("decommissioned: %v", err)
+	}
+	if audits() != 2 {
+		t.Fatal("a refused change was audited")
 	}
 }

@@ -245,11 +245,11 @@ func apiError(err error) error {
 	case errors.Is(err, vpn.ErrKeyNotStored):
 		return httpx.NewError(http.StatusConflict, httpx.CodeConfigUnavailable,
 			"the device holds its own private key; create a new configuration for it")
-	// A device without a fleet profile now, also because the fleet
-	// address pool is full, answers like another account's device: the
-	// answer never tells why, nor anything about the pool (ADR-0048).
+	// A device without a fleet profile now, also because it holds no fleet
+	// address yet, answers like another account's device: the answer never
+	// tells why, nor anything about the pool (ADR-0048).
 	case errors.Is(err, vpn.ErrDeviceNotFound), errors.Is(err, vpn.ErrPeerNotFound), errors.Is(err, vpn.ErrNodeNotFound),
-		errors.Is(err, ipam.ErrNoPool), errors.Is(err, vpn.ErrProfileUnavailable), errors.Is(err, vpn.ErrFleetFull):
+		errors.Is(err, ipam.ErrNoPool), errors.Is(err, vpn.ErrProfileUnavailable):
 		return httpx.ErrNotFound()
 	case errors.Is(err, vpn.ErrInvalidScope):
 		return validation("scope", "must be session or fleet")

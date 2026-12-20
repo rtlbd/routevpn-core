@@ -1083,7 +1083,7 @@ devices. Another account's device returns 404 `not_found`.
 | `DELETE /api/v1/devices/{deviceID}` | 204 | — | — |
 | `POST /api/v1/devices/{deviceID}/keys` | 200 device | yes | 10/hour/account |
 | `GET /api/v1/devices/{deviceID}/config` | 200 complete configuration | — | — |
-| `GET /api/v1/devices/{deviceID}/network` | 200 fleet network profile with `ETag`; 304 | — | 120/hour/device, 600/hour/account; allocating requests also 6/hour/device, 100/hour/account |
+| `GET /api/v1/devices/{deviceID}/network` | 200 fleet network profile with `ETag`; 304 | — | 120/hour/device, 600/hour/account |
 
 **Device object**: `id`, `name`, `platform` (`android`, `ios`, `windows`,
 `macos`, `linux`), `app_version` (string or `null`), `status` (`active`,
@@ -1330,18 +1330,19 @@ region, country, city, endpoint, server public key, AmneziaWG parameters).
 No private key, no server ID. Only for the caller's own device while the
 deployment's `VPN_FLEET_MODE` includes the account and the account,
 subscription and device are active; anything else (another account's
-device, an excluded account, a revoked device, a full fleet address pool)
-is `404 not_found` with the same body. The first request allocates the
-fleet address; `servers` stays empty until the servers have applied the
-device's installation. On `404` the app uses `POST /api/v1/vpn/connect`.
+device, an excluded account, a revoked device, a device without a fleet
+address yet or with its address being reclaimed) is `404 not_found` with
+the same body. The profile never allocates anything: the device's first
+fleet connect (`POST /api/v1/vpn/connect`) allocates its fleet address,
+within the account's cap. `servers` stays empty until the servers have
+applied the device's installation. On `404` the app uses
+`POST /api/v1/vpn/connect`.
 
 Send the `ETag` back as `If-None-Match`: `304` with no body while nothing
 changed (weak comparison; `*` and lists accepted). 200 and 304 are
 `Cache-Control: private, no-store` with `Vary: Authorization`: the app
 keeps the profile itself. Rate limits: 120 per hour per device and 600 per
-hour per account, counted first (`304` and `404` included); a request that
-allocates the address also counts against 6 per hour per device and 100
-per hour per account. Errors: 400 (not a UUID), 401, 404, 429, 503
+hour per account, counted first (`304` and `404` included). Errors: 400 (not a UUID), 401, 404, 429, 503
 (`service_unavailable`: the limiter cannot decide).
 
 ```http
@@ -1660,6 +1661,7 @@ its first client certificate (`RegisterNode`); the node is then
 | `POST /api/v1/admin/nodes/{nodeID}/maintenance` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/drain` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/decommission` | `nodes:write` (and `nodes:enrol`, checked by the service) | 200 node | — (naturally idempotent) |
+| `PUT /api/v1/admin/nodes/{nodeID}/fleet` | `nodes:write` | 200 node | — (naturally idempotent) |
 | `DELETE /api/v1/admin/nodes/{nodeID}` | `nodes:write` (and `nodes:enrol`, checked by the service) | 204; `409` unless the node never enrolled or is decommissioned, and never had a peer, session or usage | — |
 | `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` | `nodes:enrol` | 201 enrolment token | **no** (response holds a secret) |
 | `GET /api/v1/admin/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list | — |
@@ -1924,6 +1926,42 @@ HTTP/1.1 409 Conflict
 Content-Type: application/json; charset=utf-8
 
 {"error":{"code":"conflict","message":"the node must complete enrolment before it can be enabled","request_id":"7d9f1b3c5e6a8c0e2f4a6c8e0b1d3f5a"}}
+```
+
+#### `PUT /api/v1/admin/nodes/{nodeID}/fleet` — opt a node in or out of the fleet
+
+Sets whether the node may hold fleet installations
+([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+decision 51). Body (required, JSON): `{"enabled": true}` or
+`{"enabled": false}`; `enabled` is required and unknown fields are refused.
+Needs `nodes:write` (and, as every admin route, enrolled 2FA). New nodes
+are opted out: an Agent that reports the fleet capability does not make
+its node a fleet node until an operator opts it in. Opting a node out
+makes it ineligible (`fleet.reason` `not_enabled`), and the worker revokes
+its fleet installations, at most 4,096 per minute. A change is audited
+(`admin.node_fleet_changed`, with `from` and `to`); setting the current
+value again changes nothing and is not audited.
+
+Success: 200 node (with `fleet_enabled`). Errors: 400 (not a UUID,
+malformed JSON), 401, 403 (no `nodes:write`, or 2FA not enrolled), 404,
+409 `conflict` (the node is decommissioned), 415, 422 (missing or
+non-boolean `enabled`, unknown fields).
+
+```http
+PUT /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/fleet HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"enabled":true}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"enabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:20:00.000000Z","health":"healthy","health_reason":null,"health_changed_at":"2026-12-20T07:58:05.118734Z","consecutive_ok_heartbeats":12,"last_heartbeat_at":"2026-12-20T08:00:20.903452Z","agent_version":"1.4.0","capabilities":["peers.v1","peersync.v1","fleet_address.v1"],"latest_heartbeat":null,"tiers":["standard"],"engine":null,"engines":[],"auto_enable":false,"fleet_enabled":true,"probe":{"requested_at":null,"next_at":null,"consecutive_failures":0,"last":null},"decommissioned_at":null,"decommissioned_by":null,"decommission_reason":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-12-20T08:00:21.000000Z"},"meta":{"request_id":"3d5f7a9c1e2b4d6f8a0c2e4b6d8f0a1c"}}
 ```
 
 #### `POST /api/v1/admin/nodes/{nodeID}/decommission` — decommission a node
@@ -2839,21 +2877,26 @@ managed when its Agent advertises `engine_settings.v1`.
 | `POST /api/v1/admin/vpn/settings/preview` | `nodes:read` | 200 impact | — (writes nothing) |
 | `PUT /api/v1/admin/vpn/settings` | `nodes:write` | 200 overview | — (naturally idempotent) |
 
-**Fleet overview** (`GET /admin/vpn/fleet`, read only, computed on
-request): `mode` (`off`, `staff`, `all`), `pools` (per family: `family`,
-`cidr`, `capacity`, `live`, `quarantined`; IPv6 only when configured),
-`eligible_nodes`, `installations` (`provisioning`, `active`, `revoking`),
-`missing` and `coverage_gap` (0 while the mode is off; `null` when the
-count takes more than 5 s), `renewal_late`,
-`key_shared_devices`. The node views (`GET /admin/nodes`,
-`GET /admin/nodes/{nodeID}`) add `fleet` {`eligible`, `reason`,
-`installations` (active), `provisioning`, `revoking`, `failed`} while the
-mode is on or the node holds live fleet installations.
+**Fleet overview** (`GET /admin/vpn/fleet`, read only): `mode` (`off`,
+`staff`, `all`), `pools` (per family: `family`, `cidr`, `capacity`,
+`live`, `quarantined`; IPv6 only when configured), `eligible_nodes`,
+`installations` (`provisioning`, `active`, `revoking`), `missing` and
+`coverage_gap`, `coverage_measured_at`, `renewal_late`,
+`key_shared_devices`. The coverage counts are not computed on request:
+they come from the worker's last fleet health measurement (every minute),
+taken at `coverage_measured_at` (`null` before the first). They are 0
+while the mode is off, and `null` before the first measurement, when it
+was taken under another mode, or when it is older than 10 minutes. The
+node views (`GET /admin/nodes`, `GET /admin/nodes/{nodeID}`) carry
+`fleet_enabled` (the operator's opt-in, always present) and add `fleet`
+{`eligible`, `reason`, `installations` (active), `provisioning`,
+`revoking`, `failed`} while the mode is on or the node holds live fleet
+installations.
 
 ```json
 {"data":{"mode":"all","pools":[{"family":4,"cidr":"10.200.0.0/16","capacity":65532,"live":1200,"quarantined":3}],
  "eligible_nodes":4,"installations":{"provisioning":12,"active":4788,"revoking":0},"missing":12,"coverage_gap":12,
- "renewal_late":0,"key_shared_devices":0},"meta":{"request_id":"01J..."}}
+ "coverage_measured_at":"2026-12-20T08:00:00Z","renewal_late":0,"key_shared_devices":0},"meta":{"request_id":"01J..."}}
 ```
 
 **Overview**:

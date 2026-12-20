@@ -100,7 +100,13 @@ and a usable fleet server exists, the connection is the device's
 fleet installation on a server in the requested region (an existing
 one is `200`, a new one `201`); the device's session connection, if
 any, is left in place and is not revoked. `scope` selects the kind
-explicitly. The response has the same shape either way.
+explicitly. The response has the same shape either way. The first
+fleet connect of a device allocates its fleet address (reusing one
+the account's own devices released less than 24 hours ago when
+possible); an account holds at most as many live fleet addresses as
+its plan's device limit (or the deployment's
+`VPN_FLEET_ADDRESSES_PER_USER`), and a device beyond that takes a
+session connection.
 
 Auto (`region_code` absent, empty or `auto`): depending on the
 deployment's placement mode (ADR-0040), the Core may use the
@@ -124,7 +130,7 @@ new connection, and the old one is revoked.
 |---|---|---|---|
 | `device_id` | string (uuid) | yes |  |
 | `region_code` | string | no | Optional region (lower-cased). Must be included in the plan when the plan restricts regions. Absent, empty or `auto` (any case) means auto: the Core chooses the server. |
-| `scope` | enum: `session`, `fleet` | no | Optional kind of connection (ADR-0048). Absent: the connection comes from the fleet when the deployment's `VPN_FLEET_MODE` includes the account and a usable fleet server exists (in the requested region, if any), else a session connection as before. `session`: always a session connection (the fleet is not used). `fleet`: only a fleet installation; `503 no_server_available` when the fleet cannot serve the request now (no usable fleet server, the address pool is exhausted, or the mode does not include the account). |
+| `scope` | enum: `session`, `fleet` | no | Optional kind of connection (ADR-0048). Absent: the connection comes from the fleet when the deployment's `VPN_FLEET_MODE` includes the account and a usable fleet server exists (in the requested region, if any), else a session connection as before. `session`: always a session connection (the fleet is not used). `fleet`: only a fleet installation; `503 no_server_available` when the fleet cannot serve the request now (no usable fleet server, the address pool is exhausted, the account holds its maximum of fleet addresses, or the mode does not include the account). |
 
 ### Example request
 

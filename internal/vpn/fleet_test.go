@@ -22,8 +22,8 @@ func (f *fixture) fleetNode(name string) uuid.UUID {
 	f.t.Helper()
 	var id uuid.UUID
 	if err := f.pool.QueryRow(f.ctx, `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers,
-		bandwidth_mbps, enrolment_status, enrolled_at, admin_state)
-		VALUES ($1, 'SG', 'Singapore', 'sg', $1 || '.example.net', 51820, 100, 1000, 'enrolled', now(), 'enabled') RETURNING id`,
+		bandwidth_mbps, enrolment_status, enrolled_at, admin_state, fleet_enabled)
+		VALUES ($1, 'SG', 'Singapore', 'sg', $1 || '.example.net', 51820, 100, 1000, 'enrolled', now(), 'enabled', true) RETURNING id`,
 		name).Scan(&id); err != nil {
 		f.t.Fatal(err)
 	}
@@ -51,6 +51,17 @@ func (f *fixture) storedKeyDevice(p *authctx.Principal) uuid.UUID {
 	return d.ID
 }
 
+// allocate gives the device a fleet address, as a fleet connect does.
+func (f *fixture) allocate(device uuid.UUID) {
+	f.t.Helper()
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		_, err := ipam.AllocateFleet(f.ctx, tx, device, ipam.IPv4)
+		return err
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 // install inserts an active fleet installation of the device on the node
 // with the device's fleet address (Phase 3D creates these).
 func (f *fixture) install(node, device uuid.UUID) *provisioning.Peer {
@@ -62,8 +73,8 @@ func (f *fixture) install(node, device uuid.UUID) *provisioning.Peer {
 			return err
 		}
 		return tx.QueryRow(f.ctx, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address,
-			status, generation, applied_generation, activated_at)
-			SELECT d.user_id, d.id, k.id, $2, 'fleet', $3, $4, 'active', 1, 1, now()
+			status, generation, applied_generation, activated_at, not_after)
+			SELECT d.user_id, d.id, k.id, $2, 'fleet', $3, $4, 'active', 1, 1, now(), now() + interval '30 days'
 			FROM devices d JOIN device_keys k ON k.device_id = d.id AND k.revoked_at IS NULL WHERE d.id = $1
 			RETURNING id`, device, node, addr.PoolID, addr.Address).Scan(&id)
 	}); err != nil {

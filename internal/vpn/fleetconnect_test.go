@@ -31,7 +31,7 @@ import (
 func (f *fixture) readyFleet(name string) uuid.UUID {
 	f.t.Helper()
 	id := f.fleetNode(name)
-	if _, err := f.pool.Exec(f.ctx, `INSERT INTO vpn_node_sync (node_id, desired_revision, snapshot_revision) VALUES ($1, 1, 1)`, id); err != nil {
+	if _, err := f.pool.Exec(f.ctx, `INSERT INTO vpn_node_sync (node_id, desired_revision, snapshot_revision, created_at) VALUES ($1, 1, 1, now() - interval '1 hour')`, id); err != nil {
 		f.t.Fatal(err)
 	}
 	return id
@@ -172,8 +172,9 @@ func TestConnectFleetBranch(t *testing.T) {
 	}
 }
 
-// TestFleetProfile: the profile allocates the address lazily and queues
-// the device job once, lists only usable nodes with an active
+// TestFleetProfile: the profile never allocates (security review S3): a
+// device without a fleet address gets ErrProfileUnavailable until a fleet
+// connect allocated one. It lists only usable nodes with an active
 // installation (sorted, no node IDs, no private keys), and its ETag is
 // stable while nothing changes and changes with the content; other users,
 // excluded accounts and inactive devices get nothing.
@@ -184,16 +185,28 @@ func TestFleetProfile(t *testing.T) {
 	cust, _ := f.customer(true)
 	dev := f.storedKeyDevice(cust)
 
+	if _, err := svc.Profile(f.ctx, cust, dev); !errors.Is(err, vpn.ErrProfileUnavailable) {
+		t.Fatalf("before connect: %v", err)
+	}
+	if _, err := ipam.DeviceFleetAddress(f.ctx, f.pool, dev, ipam.IPv4); !errors.Is(err, ipam.ErrNoDeviceAddress) {
+		t.Fatalf("the profile allocated an address: %v", err)
+	}
+	if f.fleetJobs(provisioning.FleetJobAddress) != 0 {
+		t.Fatal("the profile queued a device job")
+	}
+	if p, created, err := svc.ConnectScope(f.ctx, cust, dev, "", vpn.ConnectFleet); err != nil || !created || p.Scope != provisioning.ScopeFleet {
+		t.Fatalf("fleet connect: %+v %v %v", p, created, err)
+	}
 	p1, err := svc.Profile(f.ctx, cust, dev)
 	if err != nil || len(p1.Nodes) != 0 || !strings.HasPrefix(p1.Address, "10.200.") || !strings.HasSuffix(p1.Address, "/32") ||
 		p1.AddressV6 != "" || p1.MTU != 1280 || p1.PersistentKeepalive != 25 || len(p1.DNS) != 2 || len(p1.ETag) != 66 {
 		t.Fatalf("first profile: %+v %v", p1, err)
 	}
-	if f.fleetJobs(provisioning.FleetJobAddress) != 1 {
+	if f.fleetJobs(provisioning.FleetJobConnect) != 1 {
 		t.Fatal("no device job queued")
 	}
 	p2, err := svc.Profile(f.ctx, cust, dev)
-	if err != nil || p2.ETag != p1.ETag || f.fleetJobs(provisioning.FleetJobAddress) != 1 {
+	if err != nil || p2.ETag != p1.ETag || f.fleetJobs(provisioning.FleetJobConnect) != 1 {
 		t.Fatalf("second profile: %+v %v", p2, err)
 	}
 	if errs := f.run(); len(errs) != 0 {

@@ -205,6 +205,8 @@ services:
       # Set the same values on the worker.
       VPN_FLEET_MODE: ${VPN_FLEET_MODE:-off}
       VPN_FLEET_IPV6_CIDR: ${VPN_FLEET_IPV6_CIDR:-}
+      # Live fleet addresses per account (0: the plan's device limit).
+      VPN_FLEET_ADDRESSES_PER_USER: ${VPN_FLEET_ADDRESSES_PER_USER:-0}
       # Mobile app versions (GET /api/v1/app/config; 0 and empty: not set).
       APP_ANDROID_MIN_VERSION_CODE: ${APP_ANDROID_MIN_VERSION_CODE:-0}
       APP_ANDROID_LATEST_VERSION_CODE: ${APP_ANDROID_LATEST_VERSION_CODE:-0}

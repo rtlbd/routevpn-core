@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (209)
+## All endpoints (210)
 
 ### [Operations](operations.md)
 
@@ -262,6 +262,7 @@ item.
 | `POST` | `/api/v1/admin/nodes/{nodeID}/disable` | [Disable a node](admin-nodes.md#disable-a-node) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/maintenance` | [Put a node into maintenance](admin-nodes.md#put-a-node-into-maintenance) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/drain` | [Drain a node](admin-nodes.md#drain-a-node) | `nodes:write` |
+| `PUT` | `/api/v1/admin/nodes/{nodeID}/fleet` | [Opt a node into the fleet or out of it](admin-nodes.md#opt-a-node-into-the-fleet-or-out-of-it) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/decommission` | [Decommission a node](admin-nodes.md#decommission-a-node) | `nodes:write` |
 | `POST` | `/api/v1/admin/nodes/{nodeID}/enrolment-token` | [Issue a node enrolment token](admin-nodes.md#issue-a-node-enrolment-token) | `nodes:enrol` |
 | `POST` | `/api/v1/admin/nodes/setup` | [Create a node for the one-command setup](admin-nodes.md#create-a-node-for-the-one-command-setup) | `nodes:enrol` |

@@ -678,10 +678,10 @@ func TestFleetMetricsPreinitialised(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// addresses 2x2, capacity 2, installations 3, nodes 3, gap 1, backlog
+	// addresses 2x2, capacity 2, installations 3, nodes 4, gap 1, backlog
 	// 3, duration 1, changes 3, renewal due 1, late 1, shared 1, detections
 	// 1, reclaims 4, mailbox live 1.
-	if n != 29 {
+	if n != 30 {
 		t.Fatalf("%d series", n)
 	}
 	for _, name := range []string{"routevpn_vpn_fleet_renewal_late", "routevpn_vpn_fleet_coverage_gap", "routevpn_vpn_fleet_key_shared_devices"} {

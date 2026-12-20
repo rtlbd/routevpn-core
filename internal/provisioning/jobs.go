@@ -411,8 +411,25 @@ func (p *Provisioner) refuseFleetMailbox(ctx context.Context, peer *Peer, kind s
 }
 
 // handleRevokePeers fans a user-, device- or key-level revocation out to
-// that target's live peers created before the request. Targets without
-// peers (everything queued before Phase 5) are done at once.
+// that target's live peers. Targets without peers (everything queued
+// before Phase 5) are done at once.
+//
+// Session peers: those created before the request (created_at <=
+// RequestedAt): a session peer created later was placed by a connect that
+// saw the new state under Connect's locks.
+//
+// Fleet installations (security review B1): every live one of the target
+// whose device is not entitled now (fleetEntitledSQL: device, key, account,
+// subscription and data limit as they are when the job runs), whatever its
+// creation time, revoked with the job's reason in one statement. A fleet
+// creator (the reconciler, a device job, a connect) that read the device
+// as eligible before the change committed may commit its row after this
+// read; the creators hold the entitlement rows FOR SHARE, so a suspension,
+// a device revocation or a key rotation waits for them, and every creator
+// transaction is bounded (boundFleetTx). In the same transaction a
+// vpn.fleet_reconcile_device job is queued for the target to run
+// FleetRevokeFollowUp later: it removes whatever such a creator left
+// (the data limit, which no row lock covers, included).
 func (p *Provisioner) handleRevokePeers(ctx context.Context, job *queue.Job) error {
 	var r RevokePeers
 	if err := job.DecodePayload(&r); err != nil {
@@ -431,7 +448,7 @@ func (p *Provisioner) handleRevokePeers(ctx context.Context, job *queue.Job) err
 		col, target = "device_key_id", *r.DeviceKeyID
 	}
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT id FROM vpn_peers WHERE `+col+` = $1
+		rows, err := tx.Query(ctx, `SELECT id FROM vpn_peers WHERE `+col+` = $1 AND scope = 'session'
 			AND status IN ('provisioning', 'active') AND created_at <= $2 ORDER BY id FOR UPDATE`, target, r.RequestedAt)
 		if err != nil {
 			return err
@@ -445,7 +462,38 @@ func (p *Provisioner) handleRevokePeers(ctx context.Context, job *queue.Job) err
 				return err
 			}
 		}
-		return nil
+		rows, err = tx.Query(ctx, `SELECT p.id FROM vpn_peers p WHERE p.`+col+` = $1 AND p.scope = 'fleet'
+			AND p.status IN ('provisioning', 'active') AND NOT `+fleetEntitledSQL+` ORDER BY p.id`, target)
+		if err != nil {
+			return fmt.Errorf("provisioning: find unentitled fleet installations: %w", err)
+		}
+		fleet, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return fmt.Errorf("provisioning: find unentitled fleet installations: %w", err)
+		}
+		n, err := revokeFleetRows(ctx, tx, fleet, repeat(r.Reason, len(fleet)))
+		if err != nil {
+			return err
+		}
+		p.fleet.changes.WithLabelValues("revoked").Add(float64(n))
+		follow := FleetReconcile{Reason: FleetJobRevoked}
+		switch {
+		case r.UserID != nil:
+			follow.UserID = r.UserID
+		case r.DeviceID != nil:
+			follow.DeviceID = r.DeviceID
+		default:
+			var dev uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT device_id FROM device_keys WHERE id = $1`, *r.DeviceKeyID).Scan(&dev)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil // no such key: nothing can be installed with it
+			}
+			if err != nil {
+				return fmt.Errorf("provisioning: read device key: %w", err)
+			}
+			follow.DeviceID = &dev
+		}
+		return enqueueFleetReconcile(ctx, tx, follow, FleetRevokeFollowUp)
 	})
 }
 

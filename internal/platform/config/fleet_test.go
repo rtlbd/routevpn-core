@@ -11,7 +11,7 @@ func TestFleetSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Fleet.Mode != FleetModeOff || c.Fleet.Enabled() || c.Fleet.IPv6.IsValid() {
+		if c.Fleet.Mode != FleetModeOff || c.Fleet.Enabled() || c.Fleet.IPv6.IsValid() || c.Fleet.MaxAddressesPerUser != 0 {
 			t.Fatalf("component %d defaults: %+v", comp, c.Fleet)
 		}
 	}
@@ -19,11 +19,13 @@ func TestFleetSettings(t *testing.T) {
 		env := baseEnv()
 		env["VPN_FLEET_MODE"] = raw
 		env["VPN_FLEET_IPV6_CIDR"] = "fd12:3456:789a:1::/64"
+		env["VPN_FLEET_ADDRESSES_PER_USER"] = "7"
 		c, err := Load(testSource(t, env, nil), ComponentWorker)
 		if err != nil {
 			t.Fatalf("%s: %v", raw, err)
 		}
-		if c.Fleet.Mode != want || c.Fleet.Enabled() != (want != FleetModeOff) || c.Fleet.IPv6.String() != "fd12:3456:789a:1::/64" {
+		if c.Fleet.Mode != want || c.Fleet.Enabled() != (want != FleetModeOff) || c.Fleet.IPv6.String() != "fd12:3456:789a:1::/64" ||
+			c.Fleet.MaxAddressesPerUser != 7 {
 			t.Fatalf("%s: %+v", raw, c.Fleet)
 		}
 	}
@@ -39,6 +41,9 @@ func TestFleetSettings(t *testing.T) {
 		"global unicast":   {"VPN_FLEET_IPV6_CIDR", "2001:db8:1:2::/64"},
 		"fc00 (L bit off)": {"VPN_FLEET_IPV6_CIDR", "fc12:3456:789a::/64"},
 		"link local":       {"VPN_FLEET_IPV6_CIDR", "fe80::/64"},
+		"negative cap":     {"VPN_FLEET_ADDRESSES_PER_USER", "-1"},
+		"cap too large":    {"VPN_FLEET_ADDRESSES_PER_USER", "1001"},
+		"cap not a number": {"VPN_FLEET_ADDRESSES_PER_USER", "many"},
 	} {
 		for _, comp := range []Component{ComponentAPI, ComponentWorker} {
 			env := baseEnv()

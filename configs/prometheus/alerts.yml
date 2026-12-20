@@ -90,6 +90,21 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "Periodic task {{ $labels.task }} keeps failing"
+      - alert: RouteVPNPeriodicTaskOverdue
+        # No worker has finished the task successfully for two of its
+        # longest runs (interval plus timeout, twice): it fails, hangs until
+        # its timeout, or no worker runs it. Timestamps start at the
+        # worker's start, so a task that never succeeds is caught too. max:
+        # with several workers only one runs each task (the others skip);
+        # the newest success counts. Covers vpn_fleet_health, whose stored
+        # counts GET /admin/vpn/fleet shows (security review B2).
+        expr: >-
+          time() - max by (task) (routevpn_periodic_last_success_timestamp_seconds)
+            > max by (task) (routevpn_periodic_overdue_after_seconds)
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Periodic task {{ $labels.task }} has not completed successfully for too long (see the worker log)"
   - name: routevpn-nodes
     rules:
       - alert: RouteVPNNodeUnhealthy
@@ -247,6 +262,18 @@ groups:
         labels: { severity: warning }
         annotations:
           summary: "A sync node failed to remove the key of an already revoked peer (see the gateway log and the Agent's engine)"
+      - alert: RouteVPNNodeSyncCycling
+        # Nodes keep leaving revision sync (an Agent that alternates streams
+        # with and without Event.sync_status: crash-looping, downgraded and
+        # upgraded, or two Agents with one identity). Each leave of a fleet
+        # node revokes all its fleet installations, and the node gets none
+        # again until it has been in sync for 10 minutes (security review
+        # S2). More than three leaves an hour, per node class (no node
+        # label: see the gateway log, "node left revision sync").
+        expr: sum by (class) (increase(routevpn_nodegw_sync_cycles_total[1h])) > 3
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.class }} nodes left revision sync {{ $value }} times in the last hour (see the gateway log)"
       - alert: RouteVPNMailboxRevokePending
         # A peer of a node on the mailbox path (no sync row, including the
         # window after a node left revision sync) was revoked more than
@@ -277,12 +304,13 @@ groups:
         annotations:
           summary: "Over 90% of the IPv{{ $labels.family }} fleet addresses are in use or in quarantine"
       - alert: RouteVPNFleetAddressesExhausted
-        # The API refused a fleet address: the device took the session path
-        # (connect) or got no profile.
+        # The API refused a fleet address on a fleet connect (the only place
+        # that allocates one): the device took the session path, or got 503
+        # for scope fleet.
         expr: sum by (family) (increase(routevpn_vpn_fleet_address_exhausted_total[15m])) > 0
         labels: { severity: critical }
         annotations:
-          summary: "The IPv{{ $labels.family }} fleet address pool is exhausted; new devices get no fleet profile"
+          summary: "The IPv{{ $labels.family }} fleet address pool is exhausted; new devices get no fleet address (session path)"
       - alert: RouteVPNFleetRenewalLate
         # A live fleet installation's not_after is within the hour (or past)
         # while its subscription runs longer: the node will remove a paying
@@ -297,8 +325,8 @@ groups:
       - alert: RouteVPNFleetCoverageGap
         # Pairs of an eligible device and a healthy fleet node serving it
         # without an active installation, for an hour: the reconciler is
-        # stuck (see routevpn_vpn_fleet_nodes for waiting_snapshot and
-        # throttled nodes) or the Agent does not apply. A first backfill of
+        # stuck (see routevpn_vpn_fleet_nodes for sync_hold,
+        # waiting_snapshot and throttled nodes) or the Agent does not apply. A first backfill of
         # many devices can take a while; the hour covers 4,096 per node at a
         # time.
         expr: max(routevpn_vpn_fleet_coverage_gap) > 0

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
@@ -23,8 +24,8 @@ func (s *stack) fleetNode(name string) string {
 	ctx := context.Background()
 	var id string
 	if err := s.pool.QueryRow(ctx, `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers,
-		bandwidth_mbps, enrolment_status, enrolled_at, admin_state)
-		VALUES ($1, 'SG', 'Singapore', 'sg', $1 || '.example.net', 51820, 100, 1000, 'enrolled', now(), 'enabled') RETURNING id`,
+		bandwidth_mbps, enrolment_status, enrolled_at, admin_state, fleet_enabled)
+		VALUES ($1, 'SG', 'Singapore', 'sg', $1 || '.example.net', 51820, 100, 1000, 'enrolled', now(), 'enabled', true) RETURNING id`,
 		name).Scan(&id); err != nil {
 		s.t.Fatal(err)
 	}
@@ -34,13 +35,26 @@ func (s *stack) fleetNode(name string) string {
 			now(), 'awg', now())`,
 		`INSERT INTO vpn_node_engines (node_id, kind, server_public_key, listen_port, ipv4_subnet, params)
 			VALUES ($1, 'amneziawg', decode(repeat('ab', 32), 'hex'), 51820, '10.200.0.0/16', '{"Jc": "4"}')`,
-		`INSERT INTO vpn_node_sync (node_id, desired_revision, snapshot_revision) VALUES ($1, 1, 1)`,
+		`INSERT INTO vpn_node_sync (node_id, desired_revision, snapshot_revision, created_at) VALUES ($1, 1, 1, now() - interval '1 hour')`,
 	} {
 		if _, err := s.pool.Exec(ctx, q, id); err != nil {
 			s.t.Fatal(err)
 		}
 	}
 	return id
+}
+
+// allocateFleet gives the device its IPv4 fleet address, as its first
+// fleet connect does (the profile never allocates, security review S3).
+func (s *stack) allocateFleet(device string) {
+	s.t.Helper()
+	ctx := context.Background()
+	if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		_, err := ipam.AllocateFleet(ctx, tx, uuid.MustParse(device), ipam.IPv4)
+		return err
+	}); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 // installFleet inserts an active fleet installation of the device on the
@@ -51,8 +65,8 @@ func (s *stack) installFleet(node, device, lastUsed string) string {
 	s.t.Helper()
 	var id string
 	if err := s.pool.QueryRow(context.Background(), `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope,
-			fleet_pool_id, address, status, generation, applied_generation, activated_at, last_used_at)
-		SELECT d.user_id, d.id, k.id, $2, 'fleet', a.pool_id, a.address, 'active', 1, 1, now(), now() + $3::interval
+			fleet_pool_id, address, status, generation, applied_generation, activated_at, last_used_at, not_after)
+		SELECT d.user_id, d.id, k.id, $2, 'fleet', a.pool_id, a.address, 'active', 1, 1, now(), now() + $3::interval, now() + interval '30 days'
 		FROM devices d JOIN device_keys k ON k.device_id = d.id AND k.revoked_at IS NULL
 		JOIN device_addresses a ON a.device_id = d.id AND a.family = 4 AND a.released_at IS NULL
 		WHERE d.id = $1 RETURNING id`, device, node, lastUsed).Scan(&id); err != nil {
@@ -103,8 +117,13 @@ func TestFleetNetworkProfileHTTP(t *testing.T) {
 	// Staff cannot read a customer's profile either.
 	s.expect(s.do("GET", path, boss, nil), 404, "not_found")
 
-	// The first request allocates the address; no server has applied the
-	// installation yet.
+	// Without a fleet address the profile is a 404 like any other refusal
+	// (it never allocates); the first fleet connect allocates it.
+	if r := s.do("GET", path, cust, nil); r.code != 404 || sameError(t, r) != sameError(t, cross) {
+		t.Fatalf("before the address: %d %s", r.code, r.raw)
+	}
+	s.allocateFleet(dev)
+	// No server has applied an installation yet.
 	r := s.do("GET", path, cust, nil)
 	s.expect(r, 200, "")
 	d := r.data()
@@ -205,8 +224,11 @@ func TestFleetNetworkProfileHTTP(t *testing.T) {
 	if !limited || r.errCode() != "rate_limited" || r.header.Get("Retry-After") == "" {
 		t.Fatalf("no 429 after 130 requests: %d %v %s", r.code, r.header, r.raw)
 	}
-	// Another device of the same account is not limited by it.
+	// Another device of the same account is not limited by it: its fleet
+	// connect allocates its address, then its profile answers.
 	_, _, dev3 := s.fleetCustomerDevice(cust)
+	s.expect(s.do("GET", "/api/v1/devices/"+dev3+"/network", cust, nil), 404, "not_found")
+	s.expect(s.do("POST", "/api/v1/vpn/connect", cust, map[string]any{"device_id": dev3, "scope": "fleet"}), 201, "")
 	s.expect(s.do("GET", "/api/v1/devices/"+dev3+"/network", cust, nil), 200, "")
 }
 
@@ -261,6 +283,7 @@ func TestFleetStaffModeHTTP(t *testing.T) {
 	s.expect(s.do("POST", "/api/v1/admin/subscriptions", boss, map[string]string{"user_id": supportID, "plan_id": planID}), 201, "")
 	staffDev := s.do("POST", "/api/v1/devices", support, map[string]string{"name": "Phone", "platform": "android"})
 	s.expect(staffDev, 201, "")
+	s.expect(s.do("POST", "/api/v1/vpn/connect", support, map[string]any{"device_id": staffDev.data()["id"], "scope": "fleet"}), 201, "")
 	r = s.do("GET", "/api/v1/devices/"+staffDev.data()["id"].(string)+"/network", support, nil)
 	s.expect(r, 200, "")
 	if r.header.Get("ETag") == "" {
@@ -287,6 +310,7 @@ func TestFleetAdminHTTP(t *testing.T) {
 	node := s.fleetNode("fleet-a")
 	session := s.vpnNode("sg-session")
 
+	s.allocateFleet(dev)
 	s.expect(s.do("GET", "/api/v1/devices/"+dev+"/network", cust, nil), 200, "")
 	peer := s.installFleet(node, dev, "0 seconds")
 
@@ -307,9 +331,23 @@ func TestFleetAdminHTTP(t *testing.T) {
 		p["live"] != float64(1) || p["quarantined"] != float64(0) {
 		t.Fatalf("pool: %v", p)
 	}
+	// Coverage comes from the worker's vpn_fleet_health snapshot: unknown
+	// (null) before its first run, then the stored counts.
+	if d["missing"] != nil || d["coverage_gap"] != nil || d["coverage_measured_at"] != nil {
+		t.Fatalf("coverage before a snapshot: %s", r.raw)
+	}
+	if _, err := s.pool.Exec(context.Background(), `INSERT INTO vpn_fleet_health (mode, missing, coverage_gap, renewal_late)
+		VALUES ('all', 4, 2, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	r = s.do("GET", "/api/v1/admin/vpn/fleet", support, nil)
+	s.expect(r, 200, "")
+	if d := r.data(); d["missing"] != float64(4) || d["coverage_gap"] != float64(2) || d["coverage_measured_at"] == nil {
+		t.Fatalf("coverage from the snapshot: %s", r.raw)
+	}
 
 	// The node views: the fleet node is eligible with one installation;
-	// the session node is not (no revision sync).
+	// the session node is not (an operator has not opted it in).
 	s.expect(s.do("GET", "/api/v1/admin/nodes/"+node, cust, nil), 403, "")
 	r = s.do("GET", "/api/v1/admin/nodes/"+node, support, nil)
 	s.expect(r, 200, "")
@@ -331,7 +369,8 @@ func TestFleetAdminHTTP(t *testing.T) {
 			}
 		case session:
 			seen++
-			if f == nil || f["eligible"] != false || f["reason"] != "not_synced" || f["installations"] != float64(0) {
+			if f == nil || f["eligible"] != false || f["reason"] != "not_enabled" || f["installations"] != float64(0) ||
+				n["fleet_enabled"] != false {
 				t.Fatalf("list session node: %v", n)
 			}
 		}

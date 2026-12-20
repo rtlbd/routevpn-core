@@ -110,5 +110,21 @@ REVOKE DELETE ON device_addresses FROM routevpn_app;
 
 -- +goose Down
 
+-- Refuse rather than silently drop fleet addresses or the deployment's IPv6
+-- range (security review L2): a device's address is what every fleet node
+-- knows it by, and the IPv6 ULA /64 is generated once and must never
+-- change (decision 33). Fleet addresses must be gone first: turn
+-- VPN_FLEET_MODE off, let the revocations and the releases finish, then
+-- remove the rows as the owner (the application never deletes them).
+-- +goose StatementBegin
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM device_addresses) OR EXISTS (SELECT 1 FROM vpn_fleet_pools WHERE family = 6) THEN
+        RAISE EXCEPTION 'migration 00050 down: fleet addresses (device_addresses) or the IPv6 fleet range exist; remove them first';
+    END IF;
+END
+$$;
+-- +goose StatementEnd
+
 DROP TABLE device_addresses;
 DROP TABLE vpn_fleet_pools;

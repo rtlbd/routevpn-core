@@ -122,10 +122,14 @@ type FleetOverview struct {
 	Pools         []FleetPoolUsage
 	EligibleNodes int
 	Installations map[provisioning.PeerStatus]int64
-	// Missing and CoverageGap are as in provisioning.FleetHealth: 0 while
-	// the mode is off, nil when the count did not finish within
-	// FleetCoverageTimeout.
+	// Missing and CoverageGap are as in provisioning.FleetHealth, from the
+	// worker's last vpn_fleet_health run (CoverageMeasuredAt): 0 while the
+	// mode is off, nil when no run under the current mode is stored or the
+	// last one is older than FleetHealthStale.
 	Missing, CoverageGap *int64
+	// CoverageMeasuredAt is when the stored counts were measured (nil
+	// without a stored run).
+	CoverageMeasuredAt *time.Time
 	// RenewalLate: live installations whose not_after is within
 	// provisioning.FleetRenewalWarning while their active subscription
 	// ends later.
@@ -135,14 +139,16 @@ type FleetOverview struct {
 	KeySharedDevices int
 }
 
-// FleetCoverageTimeout bounds the coverage count of AdminFleet: it joins
-// every eligible device with every eligible node, which takes tens of
-// seconds at full scale (the worker's gauges have it every minute).
-const FleetCoverageTimeout = 5 * time.Second
+// FleetHealthStale: stored coverage counts older than this are not shown
+// (the worker's vpn_fleet_health task writes them every minute; the
+// routevpn_periodic_last_success_timestamp_seconds alert reports a task
+// that stops).
+const FleetHealthStale = 10 * time.Minute
 
-// AdminFleet reads the fleet's state (nodes:read) with the queries behind
-// the worker's fleet gauges; the coverage count is given at most
-// FleetCoverageTimeout.
+// AdminFleet reads the fleet's state (nodes:read). Pools, installations,
+// late renewals and key sharing are index-backed counts read on request;
+// the coverage counts are the worker's last vpn_fleet_health measurement
+// (security review B2), so a request never counts coverage itself.
 func (s *Service) AdminFleet(ctx context.Context, actor *authctx.Principal) (*FleetOverview, error) {
 	if !actor.Has(PermNodesRead) {
 		return nil, ErrForbidden
@@ -194,20 +200,27 @@ func (s *Service) AdminFleet(ctx context.Context, actor *authctx.Principal) (*Fl
 		return nil, err
 	}
 	var zero int64
+	stored, err := provisioning.ReadStoredFleetHealth(ctx, s.pool)
+	if err != nil {
+		return nil, err
+	}
+	if stored != nil {
+		at := stored.MeasuredAt.UTC()
+		out.CoverageMeasuredAt = &at
+	}
 	if !s.fleet.On() {
 		out.Missing, out.CoverageGap = &zero, &zero
 		return out, nil
 	}
-	cctx, cancel := context.WithTimeout(ctx, FleetCoverageTimeout)
-	defer cancel()
-	h, err := provisioning.ReadFleetHealth(cctx, s.pool, s.fleet.FleetSettings)
-	switch {
-	case err == nil:
-		out.Missing, out.CoverageGap = &h.Missing, &h.CoverageGap
-	case ctx.Err() == nil && cctx.Err() != nil:
-		// Too slow: left out (the gauges have it).
-	default:
-		return nil, err
+	var fresh bool
+	if stored != nil && stored.Mode == out.Mode {
+		if err := s.pool.QueryRow(ctx, `SELECT $1::timestamptz > now() - make_interval(secs => $2)`, stored.MeasuredAt,
+			FleetHealthStale.Seconds()).Scan(&fresh); err != nil {
+			return nil, fmt.Errorf("vpn: read the clock: %w", err)
+		}
+	}
+	if fresh {
+		out.Missing, out.CoverageGap = &stored.Missing, &stored.CoverageGap
 	}
 	return out, nil
 }

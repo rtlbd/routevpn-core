@@ -74,7 +74,7 @@ func installFleet(t *testing.T, pool *pgxpool.Pool, node uuid.UUID, d fleetDevic
 		}
 		return tx.QueryRow(ctx, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address, not_after,
 			status, generation, applied_generation, activated_at, revoke_reason, revoke_requested_at)
-			VALUES ($1, $2, $3, $4, 'fleet', $5, $6, $7, `+cols+`) RETURNING id`,
+			VALUES ($1, $2, $3, $4, 'fleet', $5, $6, COALESCE($7, now() + interval '30 days'), `+cols+`) RETURNING id`,
 			d.user, d.device, d.key, node, addr.PoolID, addr.Address, notAfter).Scan(&id)
 	})
 	p, err := GetPeer(ctx, pool, id, false)
@@ -293,7 +293,10 @@ func TestFleetRevocationQueuesNoJob(t *testing.T) {
 
 	// The outbox fan-out: a user's session peer gets a job, its fleet
 	// installations none.
-	p := &Provisioner{pool: pool, log: logger.Discard()}
+	p, err := NewProvisioner(pool, &readyAgent{}, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sess := createOn(t, pool, mailbox, 3)
 	user := sess.UserID
 	inst := installFleet(t, pool, synced, fleetDevice{user: user, device: sess.DeviceID, key: sess.DeviceKeyID}, PeerActive, nil)
@@ -530,8 +533,8 @@ func TestLockNodeSyncShared(t *testing.T) {
 		return a
 	}()
 	var inserted uuid.UUID
-	if err := writer.QueryRow(ctx, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address)
-		VALUES ($1, $2, $3, $4, 'fleet', $5, $6) RETURNING id`, d.user, d.device, d.key, node, addr.PoolID, addr.Address).Scan(&inserted); err != nil {
+	if err := writer.QueryRow(ctx, `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, scope, fleet_pool_id, address, not_after)
+		VALUES ($1, $2, $3, $4, 'fleet', $5, $6, now() + interval '30 days') RETURNING id`, d.user, d.device, d.key, node, addr.PoolID, addr.Address).Scan(&inserted); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -700,8 +703,12 @@ func fleetNode(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	t.Helper()
 	ctx := context.Background()
 	node := syncOn(t, pool, mailboxNode(t, pool, true))
-	if _, err := pool.Exec(ctx, `UPDATE vpn_nodes SET enrolment_status = 'enrolled', enrolled_at = now(), admin_state = 'enabled'
-		WHERE id = $1`, node); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE vpn_nodes SET enrolment_status = 'enrolled', enrolled_at = now(), admin_state = 'enabled',
+		fleet_enabled = true WHERE id = $1`, node); err != nil {
+		t.Fatal(err)
+	}
+	// In revision sync for longer than FleetSyncHold.
+	if _, err := pool.Exec(ctx, `UPDATE vpn_node_sync SET created_at = now() - interval '1 hour' WHERE node_id = $1`, node); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE vpn_node_status SET engine_backend = 'awg', capabilities = ARRAY['peers.v1', 'peersync.v1', $2],
@@ -759,6 +766,12 @@ func TestFleetNodeEligibility(t *testing.T) {
 	exec(`UPDATE vpn_nodes SET admin_state = 'disabled' WHERE id = $1`)
 	want("disabled", FleetAdminState, off)
 	exec(`UPDATE vpn_nodes SET admin_state = 'enabled' WHERE id = $1`)
+	// The operator's opt-in (security review S1): an Agent that reports
+	// the capability is not enough.
+	exec(`UPDATE vpn_nodes SET fleet_enabled = false WHERE id = $1`)
+	want("opted out", FleetNotEnabled, off)
+	exec(`UPDATE vpn_nodes SET fleet_enabled = true WHERE id = $1`)
+	want("opted in", "", off)
 	// Health does not matter.
 	exec(`UPDATE vpn_node_status SET health = 'unhealthy', health_reason = 'engine_down' WHERE node_id = $1`)
 	want("unhealthy", "", off)
@@ -802,6 +815,14 @@ func TestFleetNodeEligibility(t *testing.T) {
 	exec(`DELETE FROM vpn_node_sync WHERE node_id = $1`)
 	want("left sync", FleetNotSynced, off)
 	exec(`INSERT INTO vpn_node_sync (node_id) VALUES ($1)`)
+	// A fresh sync row: eligible, but in its hold (security review S2).
+	if st := state(); st.Ineligible(off) != "" || st.SyncHeld {
+		t.Fatalf("just joined: %+v", st)
+	}
+	exec(`UPDATE vpn_node_sync SET created_at = now() - interval '11 minutes' WHERE node_id = $1`)
+	if !state().SyncHeld {
+		t.Fatal("in sync for 11 minutes: not held")
+	}
 	s := peerOn(t, pool, node, PeerRevoking, 2, 0)
 	want("a revoking session peer", FleetHasSessionPeers, off)
 	exec(`UPDATE vpn_peers SET status = 'revoked', revoked_at = now() WHERE id = $2 AND node_id = $1`, s)

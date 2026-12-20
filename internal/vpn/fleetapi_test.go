@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
@@ -32,6 +33,7 @@ func TestRequestProfile(t *testing.T) {
 	f.prov.Fleet = provisioning.FleetSettings{Mode: provisioning.FleetModeAll}
 	cust, _ := f.customer(true)
 	dev := f.storedKeyDevice(cust)
+	f.allocate(dev)
 	count := func(outcome string) float64 { return profileRequests(t, reg, outcome) }
 
 	p, nm, err := svc.RequestProfile(f.ctx, cust, dev, nil)
@@ -90,39 +92,56 @@ func TestRequestProfile(t *testing.T) {
 	}
 }
 
-// TestProfileAllocationLimit: a request that allocates the fleet address
-// (or ends a reclaim mark) also counts against the writing path's limit:
-// 6 an hour per device; reading requests do not.
-func TestProfileAllocationLimit(t *testing.T) {
+// TestProfileNeverAllocates (security review S3): the profile reads only.
+// Without a fleet address, or with its address marked for reclaim, the
+// device gets ErrProfileUnavailable and nothing changes; only a fleet
+// connect allocates the address or ends the mark.
+func TestProfileNeverAllocates(t *testing.T) {
 	f := newFixture(t)
 	f.readyFleet("fleet-a")
-	svc := vpn.NewService(f.pool, scheduler.NewSeeded(7), &limiting{}, f.usersv, vpn.DefaultClientSettings(), f.devs).
-		WithFleet(vpn.FleetSettings{FleetSettings: provisioning.FleetSettings{Mode: provisioning.FleetModeAll}}, nil)
+	svc := f.fleetService(provisioning.FleetModeAll)
 	cust, _ := f.customer(true)
 	dev := f.storedKeyDevice(cust)
-	mark := func() {
+	addresses := func() (live, marked int) {
 		t.Helper()
-		if _, err := f.pool.Exec(f.ctx, `UPDATE device_addresses SET reclaim_requested_at = now()
-			WHERE device_id = $1 AND released_at IS NULL`, dev); err != nil {
+		if err := f.pool.QueryRow(f.ctx, `SELECT count(*), count(*) FILTER (WHERE reclaim_requested_at IS NOT NULL)
+			FROM device_addresses WHERE device_id = $1 AND released_at IS NULL`, dev).Scan(&live, &marked); err != nil {
 			t.Fatal(err)
 		}
+		return live, marked
 	}
-	// The first request allocates (1); reads do not count.
-	for range 10 {
-		if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); err != nil {
-			t.Fatal(err)
+	for range 3 {
+		if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); !errors.Is(err, vpn.ErrProfileUnavailable) {
+			t.Fatalf("without an address: %v", err)
 		}
 	}
-	for range 5 { // 2..6: each ends a reclaim mark
-		mark()
-		if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); err != nil {
-			t.Fatal(err)
-		}
+	if live, _ := addresses(); live != 0 {
+		t.Fatalf("the profile allocated %d addresses", live)
 	}
-	mark()
-	var rl *ratelimit.ExceededError
-	if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); !errors.As(err, &rl) {
-		t.Fatalf("seventh allocation: %v", err)
+	if _, _, err := svc.ConnectScope(f.ctx, cust, dev, "", vpn.ConnectFleet); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); err != nil {
+		t.Fatalf("after connect: %v", err)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE device_addresses SET reclaim_requested_at = now()
+		WHERE device_id = $1 AND released_at IS NULL`, dev); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); !errors.Is(err, vpn.ErrProfileUnavailable) {
+		t.Fatalf("marked for reclaim: %v", err)
+	}
+	if live, marked := addresses(); live != 1 || marked != 1 {
+		t.Fatalf("the profile changed the mark: live %d marked %d", live, marked)
+	}
+	if _, _, err := svc.ConnectScope(f.ctx, cust, dev, "", vpn.ConnectFleet); err != nil {
+		t.Fatal(err)
+	}
+	if live, marked := addresses(); live != 1 || marked != 0 {
+		t.Fatalf("connect kept the mark: live %d marked %d", live, marked)
+	}
+	if _, _, err := svc.RequestProfile(f.ctx, cust, dev, nil); err != nil {
+		t.Fatalf("after the second connect: %v", err)
 	}
 }
 
@@ -212,7 +231,7 @@ func TestAdminFleetViews(t *testing.T) {
 	}
 	got, err := svc.AdminNodeFleet(f.ctx, reader, []uuid.UUID{fl, plain})
 	if err != nil || len(got) != 2 || !got[fl].Eligible || got[fl].Active != 1 || got[fl].Failed != 1 ||
-		got[plain].Eligible || got[plain].Reason != provisioning.FleetNotSynced {
+		got[plain].Eligible || got[plain].Reason != provisioning.FleetNotEnabled {
 		t.Fatalf("node fleet: %+v %v", got, err)
 	}
 	off := f.fleetService(provisioning.FleetModeOff)
@@ -223,5 +242,117 @@ func TestAdminFleetViews(t *testing.T) {
 	if err != nil || o.Mode != provisioning.FleetModeAll || len(o.Pools) != 1 || o.Pools[0].Family != 4 || o.Pools[0].Live != 1 ||
 		o.Pools[0].Capacity != 65532 || o.EligibleNodes != 1 || o.Installations[provisioning.PeerActive] != 1 {
 		t.Fatalf("overview: %+v %v", o, err)
+	}
+}
+
+// TestAdminFleetSnapshot (security review B2): the overview's coverage
+// counts come from the worker's vpn_fleet_health snapshot, never from a
+// count on request. Before the first run, from another mode or older than
+// FleetHealthStale they are unknown (nil), with the measurement time when
+// there is one; with the mode off they are zero.
+func TestAdminFleetSnapshot(t *testing.T) {
+	f := newFixture(t)
+	f.readyFleet("fleet-1")
+	svc := f.fleetService(provisioning.FleetModeAll)
+	reader := &authctx.Principal{UserID: uuid.New(), Permissions: []authctx.Permission{vpn.PermNodesRead}}
+	overview := func(s *vpn.Service) *vpn.FleetOverview {
+		t.Helper()
+		o, err := s.AdminFleet(f.ctx, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	if o := overview(svc); o.Missing != nil || o.CoverageGap != nil || o.CoverageMeasuredAt != nil {
+		t.Fatalf("before a snapshot: %+v", o)
+	}
+	store := func(mode string, missing, gap int64) {
+		t.Helper()
+		if err := provisioning.StoreFleetHealth(f.ctx, f.pool, provisioning.FleetSettings{Mode: mode},
+			provisioning.FleetHealth{Missing: missing, CoverageGap: gap}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store(provisioning.FleetModeAll, 5, 3)
+	if o := overview(svc); o.Missing == nil || *o.Missing != 5 || o.CoverageGap == nil || *o.CoverageGap != 3 || o.CoverageMeasuredAt == nil {
+		t.Fatalf("fresh snapshot: %+v", o)
+	}
+	// Measured under another mode: not this mode's coverage.
+	store(provisioning.FleetModeStaff, 1, 1)
+	if o := overview(svc); o.Missing != nil || o.CoverageGap != nil || o.CoverageMeasuredAt == nil {
+		t.Fatalf("snapshot of another mode: %+v", o)
+	}
+	if o := overview(f.fleetService(provisioning.FleetModeStaff)); o.Missing == nil || *o.Missing != 1 {
+		t.Fatalf("snapshot of the staff mode: %+v", o)
+	}
+	// Stale.
+	store(provisioning.FleetModeAll, 5, 3)
+	if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_fleet_health SET measured_at = now() - make_interval(secs => $1)`,
+		vpn.FleetHealthStale.Seconds()+60); err != nil {
+		t.Fatal(err)
+	}
+	if o := overview(svc); o.Missing != nil || o.CoverageGap != nil || o.CoverageMeasuredAt == nil {
+		t.Fatalf("stale snapshot: %+v", o)
+	}
+	if o := overview(f.fleetService(provisioning.FleetModeOff)); o.Missing == nil || *o.Missing != 0 || *o.CoverageGap != 0 {
+		t.Fatalf("mode off: %+v", o)
+	}
+}
+
+// TestFleetConnectAddressCap (security review S3): a fleet connect
+// allocates the device's address only while the account holds fewer live
+// fleet addresses than its cap (the plan's device limit unless
+// VPN_FLEET_ADDRESSES_PER_USER sets one). Over it, an automatic connect
+// takes the session path and a fleet-scoped one finds no server; the
+// refusal is counted. A device that already holds an address keeps it.
+func TestFleetConnectAddressCap(t *testing.T) {
+	f := newFixture(t)
+	plain := f.node("sg-1", nodeOpts{})
+	f.readyFleet("fleet-1")
+	f.prov.Fleet = provisioning.FleetSettings{Mode: provisioning.FleetModeAll}
+	service := func(maxPerUser int, reg prometheus.Registerer) *vpn.Service {
+		return vpn.NewService(f.pool, scheduler.NewSeeded(7), allow{}, f.usersv, vpn.DefaultClientSettings(), f.devs).
+			WithFleet(vpn.FleetSettings{FleetSettings: provisioning.FleetSettings{Mode: provisioning.FleetModeAll},
+				MaxAddressesPerUser: maxPerUser}, reg)
+	}
+	reg := prometheus.NewRegistry()
+	svc := service(0, reg)
+	cust, dev1 := f.customer(true)
+	dev2 := f.device(cust)
+	if _, err := f.pool.Exec(f.ctx, `UPDATE subscriptions SET device_limit = 1 WHERE user_id = $1`, cust.UserID); err != nil {
+		t.Fatal(err)
+	}
+	if p, _, err := svc.ConnectScope(f.ctx, cust, dev1, "", vpn.ConnectFleet); err != nil || p.Scope != provisioning.ScopeFleet {
+		t.Fatalf("first device: %+v %v", p, err)
+	}
+	if p, _, err := svc.ConnectScope(f.ctx, cust, dev2, "", vpn.ConnectAuto); err != nil || p.Scope != provisioning.ScopeSession ||
+		p.NodeID != plain {
+		t.Fatalf("over the plan's cap, automatic: %+v %v", p, err)
+	}
+	if _, _, err := svc.ConnectScope(f.ctx, cust, dev2, "", vpn.ConnectFleet); !errors.Is(err, vpn.ErrNoServer) {
+		t.Fatalf("over the plan's cap, fleet scope: %v", err)
+	}
+	if _, err := ipam.DeviceFleetAddress(f.ctx, f.pool, dev2, ipam.IPv4); !errors.Is(err, ipam.ErrNoDeviceAddress) {
+		t.Fatalf("an address over the cap: %v", err)
+	}
+	if p, _, err := svc.ConnectScope(f.ctx, cust, dev1, "", vpn.ConnectFleet); err != nil || p.Scope != provisioning.ScopeFleet {
+		t.Fatalf("the holder at the cap: %+v %v", p, err)
+	}
+	families, err := reg.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limited float64
+	for _, mf := range families {
+		if mf.GetName() == "routevpn_vpn_fleet_address_limited_total" {
+			limited = mf.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	if limited != 2 {
+		t.Fatalf("limited counted %v, want 2", limited)
+	}
+	// The configured cap replaces the plan's.
+	if p, _, err := service(2, nil).ConnectScope(f.ctx, cust, dev2, "", vpn.ConnectFleet); err != nil || p.Scope != provisioning.ScopeFleet {
+		t.Fatalf("configured cap: %+v %v", p, err)
 	}
 }

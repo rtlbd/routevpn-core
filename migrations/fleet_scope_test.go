@@ -64,8 +64,8 @@ func TestFleetScopeSchema(t *testing.T) {
 	}
 	must(`INSERT INTO device_addresses (device_id, family, pool_id, address) VALUES ($1, 4, $2, '10.200.0.2/32')`, r.dev1, r.fleet4)
 	fleet := `INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, engine_id, scope, fleet_pool_id, address, status,
-		generation, applied_generation, revoke_reason, revoke_requested_at)
-		VALUES ($1, $2, $3, $4, $5, 'fleet', $6, $7, $8, $9, $10, $11, $12)`
+		generation, applied_generation, revoke_reason, revoke_requested_at, not_after)
+		VALUES ($1, $2, $3, $4, $5, 'fleet', $6, $7, $8, $9, $10, $11, $12, now() + interval '30 days')`
 	// The first installation on node1.
 	must(fleet, r.user, r.dev1, r.key1, r.node1, "default", r.fleet4, "10.200.0.2/32", "provisioning", 1, 0, nil, nil)
 	// A second device's row with the same address on the same engine:

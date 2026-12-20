@@ -143,3 +143,46 @@ func TestRunIsLimitedByItsTimeout(t *testing.T) {
 		})
 	}
 }
+
+// TestLastSuccessGauges: every task starts with its overdue limit and the
+// process start as its last success (so a task that never succeeds becomes
+// overdue) and zeroed run counters; a successful run moves the timestamp,
+// a failed one does not.
+func TestLastSuccessGauges(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	fail := false
+	task := Task{Name: "gauged", Interval: 90 * time.Second, Run: func(context.Context) error {
+		if fail {
+			return errors.New("boom")
+		}
+		return nil
+	}}
+	r, err := New(pool, []Task{task}, logger.Discard(), prometheus.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(r.overdueAfter.WithLabelValues("gauged")); v != 360 {
+		t.Fatalf("overdue after %v", v)
+	}
+	if d := OverdueAfter(Task{Interval: time.Minute, Timeout: 5 * time.Minute}); d != 12*time.Minute {
+		t.Fatalf("overdue after with a timeout: %v", d)
+	}
+	for _, res := range []string{"succeeded", "failed", "skipped"} {
+		if v := testutil.ToFloat64(r.runs.WithLabelValues("gauged", res)); v != 0 {
+			t.Fatalf("%s starts at %v", res, v)
+		}
+	}
+	// Back-date the start so a run's timestamp is visibly newer.
+	r.lastSuccess.WithLabelValues("gauged").Set(1000)
+	fail = true
+	r.RunOnce(context.Background(), task)
+	if v := testutil.ToFloat64(r.lastSuccess.WithLabelValues("gauged")); v != 1000 {
+		t.Fatalf("a failed run moved the last success to %v", v)
+	}
+	fail = false
+	before := float64(time.Now().Unix())
+	r.RunOnce(context.Background(), task)
+	if v := testutil.ToFloat64(r.lastSuccess.WithLabelValues("gauged")); v < before {
+		t.Fatalf("last success %v after a successful run (before %v)", v, before)
+	}
+}

@@ -891,9 +891,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **The app is not using it yet.** The Android app's local switching is
   Phase 4; `features.local_switching` in `GET /app/config` is `true` only
   with `VPN_FLEET_MODE=all`.
-- **Fleet overview coverage may be missing.** `GET /admin/vpn/fleet` gives
-  the coverage count 5 seconds and returns `missing` and `coverage_gap` as
-  `null` when it takes longer (large fleets); the gauges have them.
+- **Fleet overview coverage is up to a few minutes old, or missing.**
+  `GET /admin/vpn/fleet` shows the worker's last `vpn_fleet_health`
+  snapshot (every minute) with `coverage_measured_at`, and `null` for
+  `missing` and `coverage_gap` before the first run, after a mode change
+  until the next run, or when the snapshot is older than 10 minutes (the
+  task is failing; `RouteVPNPeriodicTaskOverdue`).
 - **IPv4 only.** No IPv6 fleet installation is made (decision 33), and a
   fleet node whose engine has an IPv6 subnet is not eligible.
 - **65,532 fleet devices per deployment.** The IPv4 fleet range is a fixed
@@ -907,10 +910,29 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   device works on every fleet node; the Core only raises an alert. A
   device switching nodes back and forth within about six minutes can be
   counted as sharing.
-- **The coverage gauges read every eligible pair.** `ReadFleetHealth`
-  joins eligible devices with eligible nodes every minute: about 1.8 s for
-  2,000 devices on 3 nodes on a test database; at 65,000 devices on 20
-  nodes expect tens of seconds (the task has a 5-minute timeout).
+- **Fleet health at full scale is not measured.** `vpn_fleet_health`
+  counts coverage in one statement linear in devices, nodes and
+  installations (one index probe per eligible device's key; a plan test
+  checks this on a test database), every minute with a 2-minute timeout.
+  Its run time at 65,000 devices on 20 nodes is not measured yet (the
+  Phase 3 load test); a run past the timeout leaves the gauges and the
+  overview at the last snapshot, and `RouteVPNPeriodicTaskOverdue` fires.
+- **A creator can commit after a revocation ran.** A fleet installation
+  committed by a creator that read the old entitlement (bounded to 8 s)
+  is removed by the follow-up device job 10 s after the revocation, not by
+  the revocation itself; the data limit is not locked, so this is the path
+  for `bandwidth_exceeded`. A queue backlog delays the follow-up like any
+  job.
+- **Connect may pass the pending limit.** A fleet connect creates one
+  installation without the node's creation lock, so concurrent connects
+  can put a node a little above its 4,096 provisioning rows.
+- **The address cap counts revoked devices until release.** An account
+  that revokes a device and registers a new one can be over its fleet
+  address cap until the old address is released (after its installations
+  are removed); its connects take the session path meanwhile.
+- **New and re-synced nodes wait 10 minutes.** A node gets no fleet
+  installation for 10 minutes after it joins revision sync, after every
+  leave, and only once an operator opted it in.
 - **Not run against a real Agent.** The Core side is tested with dbtest
   and in-process doubles; the Agent's fleet support (`fleet_address.v1`,
   `not_after`, renewals without a session reset) is verified only by the
