@@ -263,6 +263,66 @@ groups:
         labels: { severity: critical }
         annotations:
           summary: "A mailbox node has not removed a revoked peer for over 15 minutes; the revoked key may still work there (see the revocation jobs, the node and vpn_peers.last_error)"
+      - alert: RouteVPNFleetAddressesLow
+        # Fleet addresses (ADR-0048 Phase 3): live plus quarantined (24 h)
+        # over the usable ones (65,532 for IPv4). The 30-day reclaim frees
+        # unused ones; near the end new devices get no fleet address and use
+        # session peers. max: every worker replica reports the same values.
+        expr: >-
+          (max by (family) (routevpn_vpn_fleet_addresses{state="live"})
+            + max by (family) (routevpn_vpn_fleet_addresses{state="quarantined"}))
+          / max by (family) (routevpn_vpn_fleet_address_capacity) > 0.9
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: "Over 90% of the IPv{{ $labels.family }} fleet addresses are in use or in quarantine"
+      - alert: RouteVPNFleetAddressesExhausted
+        # The API refused a fleet address: the device took the session path
+        # (connect) or got no profile.
+        expr: sum by (family) (increase(routevpn_vpn_fleet_address_exhausted_total[15m])) > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "The IPv{{ $labels.family }} fleet address pool is exhausted; new devices get no fleet profile"
+      - alert: RouteVPNFleetRenewalLate
+        # A live fleet installation's not_after is within the hour (or past)
+        # while its subscription runs longer: the node will remove a paying
+        # device on its own (decision 37). Renewals come from Extend and
+        # Fulfil jobs and the 15-minute sweep; this means both fail, or the
+        # node does not store the renewed revision.
+        expr: max(routevpn_vpn_fleet_renewal_late) > 0
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} fleet installations expire on their node within an hour although their subscription continues (see the worker log, vpn_fleet_renewal_sweep)"
+      - alert: RouteVPNFleetCoverageGap
+        # Pairs of an eligible device and a healthy fleet node serving it
+        # without an active installation, for an hour: the reconciler is
+        # stuck (see routevpn_vpn_fleet_nodes for waiting_snapshot and
+        # throttled nodes) or the Agent does not apply. A first backfill of
+        # many devices can take a while; the hour covers 4,096 per node at a
+        # time.
+        expr: max(routevpn_vpn_fleet_coverage_gap) > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} fleet installations have been missing or inactive on healthy fleet nodes for an hour (see routevpn_vpn_fleet_nodes and the worker log)"
+      - alert: RouteVPNFleetReconcileBacklog
+        # Removals beyond one run's batch (4,096 per node), or renewals the
+        # 15-minute sweep has not written, for 45 minutes.
+        expr: max by (kind) (routevpn_vpn_fleet_reconcile_backlog{kind=~"revoke|renew"}) > 0
+        for: 45m
+        labels: { severity: warning }
+        annotations:
+          summary: "The fleet reconciler has a {{ $labels.kind }} backlog of {{ $value }} installations (see the worker log)"
+      - alert: RouteVPNFleetKeyShared
+        # A device key had handshakes on two or more nodes in two 3-minute
+        # windows in a row (decision 38): most likely copied to another
+        # device. Detection only; nothing is blocked.
+        expr: max(routevpn_vpn_fleet_key_shared_devices) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} device keys are used on several nodes at once (see vpn_key_share_suspects)"
 
   - name: routevpn-business
     rules:

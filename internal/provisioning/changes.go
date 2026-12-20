@@ -175,10 +175,10 @@ func SealChanges(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (from, to int
 // conflict with the sealer (FOR NO KEY UPDATE) or with other writers.
 //
 // Lock order: the sync row before any peer row of the node, as LeaveSync
-// takes them (the sync row, then the node's fleet rows). Decommission takes
-// the node's peers first and deletes the sync row last, so a writer must
-// not wait for an existing peer row of the node while it holds this lock;
-// it checks the node (not decommissioned) first.
+// (the sync row, then the node's fleet rows) and Decommission (LockNodeSync,
+// then the node's peers) take them. A creator that holds this lock
+// inserts new rows only and never waits for an existing peer row of the
+// node (the fleet reconciler, fleet.go).
 func LockNodeSyncShared(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (bool, error) {
 	var ok bool
 	err := tx.QueryRow(ctx, `SELECT true FROM vpn_node_sync WHERE node_id = $1 FOR KEY SHARE`, nodeID).Scan(&ok)
@@ -189,4 +189,16 @@ func LockNodeSyncShared(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (bool,
 		return false, fmt.Errorf("provisioning: lock node sync row: %w", err)
 	}
 	return true, nil
+}
+
+// LockNodeSync locks the node's vpn_node_sync row FOR UPDATE, in tx, if it
+// has one (Decommission, before the node's peers). It waits for every
+// writer that holds LockNodeSyncShared, and writers that come later wait
+// for this transaction; once it has deleted the row (DropNodeSync) they
+// find none and create nothing. A node without a sync row takes no lock.
+func LockNodeSync(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM vpn_node_sync WHERE node_id = $1 FOR UPDATE`, nodeID); err != nil {
+		return fmt.Errorf("provisioning: lock node sync row: %w", err)
+	}
+	return nil
 }

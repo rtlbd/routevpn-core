@@ -9,7 +9,10 @@
 // UPDATE), device row (FOR UPDATE), the device's live session peer row (FOR
 // UPDATE, provisioning.LiveSessionPeerForDevice), node row (FOR NO KEY UPDATE,
 // scheduler.Lock), pool row (FOR UPDATE, ipam.Allocate), then the new peer
-// row. Anything that locks both a node and its peers takes the peers first
+// row. The fleet branch (fleetconnect.go) takes, after the device row, the
+// chosen fleet installation (FOR UPDATE), the IPv4 fleet pool row (FOR NO
+// KEY UPDATE) and the device's address row (ipam.AllocateFleet), then one
+// node's sync row (FOR KEY SHARE, provisioning.CreateFleetPeer). Anything that locks both a node and its peers takes the peers first
 // (provisioning.LockNodePeers) so it cannot deadlock against Connect.
 // Connect holds at most one node lock at a time: a device that keeps its
 // node locks it with scheduler.Lock; one that moves releases it first (a
@@ -112,6 +115,9 @@ type Service struct {
 	// nodeAddrs are the nodes' public addresses: a client calling from one
 	// has an unknown location (ADR-0040 §2).
 	nodeAddrs *NodeAddresses
+	// fleet are the fleet settings (WithFleet; off by default).
+	fleet  FleetSettings
+	fleetM *fleetMetrics
 }
 
 // NewService returns a Service. keys may be nil: DeviceConfig then reports
@@ -119,7 +125,7 @@ type Service struct {
 // resolved with the system resolver (WithNodeAddresses replaces them).
 func NewService(pool *pgxpool.Pool, sched *scheduler.Scheduler, limiter ratelimit.Hitter, manager Manager, client ClientSettings, keys KeyStore) *Service {
 	return &Service{pool: pool, sched: sched, limiter: limiter, manager: manager, client: client, keys: keys,
-		nodeAddrs: NewNodeAddresses(NodeAddressOptions{Hosts: NodeHosts(pool)})}
+		nodeAddrs: NewNodeAddresses(NodeAddressOptions{Hosts: NodeHosts(pool)}), fleetM: newFleetMetrics()}
 }
 
 // WithNodeAddresses makes s use a instead of the default node address set
@@ -225,6 +231,18 @@ func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uu
 		}
 		if devStatus != "active" || keyID == nil {
 			return ErrDeviceRevoked
+		}
+		// The fleet first (ADR-0048 Phase 3): with the mode on and a
+		// usable fleet node, the device's fleet installation answers.
+		if s.fleet.On() {
+			peer, made, ok, err := s.connectFleet(ctx, tx, p.UserID, deviceID, *keyID, sub, region)
+			if err != nil {
+				return err
+			}
+			if ok {
+				out, created = peer, made
+				return nil
+			}
 		}
 		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier, Client: client}
 		newPeer := provisioning.NewPeer{UserID: p.UserID, DeviceID: deviceID, DeviceKeyID: *keyID}

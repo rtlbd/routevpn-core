@@ -149,7 +149,7 @@ func newSyncMetrics() *syncMetrics {
 			Help: "Agent streams ended UNAVAILABLE because the node's revision sync membership could not be read or ended (the next stream tries again)."}),
 		ready: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_ready_seconds",
 			Help: "Seconds from a VPN peer's creation to its activation (database clock), observed once per peer when it becomes active, " +
-				"by the path that activated it (the node gateway: sync).",
+				"by the path that activated it (the node gateway: sync for session peers, fleet for fleet installations).",
 			Buckets: sessions.ConnectLatencyBuckets()}, []string{"path"}),
 		revoke: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_revoke_seconds",
 			Help: "Seconds from a VPN peer's revocation request (revoke_requested_at) to the node's confirmed removal (database clock), " +
@@ -175,6 +175,10 @@ func newSyncMetrics() *syncMetrics {
 			vec.WithLabelValues(v)
 		}
 	}
+	// Histograms too, so the fleet path shows from the start.
+	m.ready.WithLabelValues("sync")
+	m.ready.WithLabelValues("fleet")
+	m.revoke.WithLabelValues("sync")
 	return m
 }
 

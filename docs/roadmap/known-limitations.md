@@ -874,6 +874,34 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **The connection response still has one endpoint**: a client cannot be
   offered several engines of the same node to choose from.
 
+## Fleet installations (ADR-0048 Phase 3D)
+
+- **No HTTP profile yet.** The profile service exists
+  (`vpn.Service.Profile`, with its ETag); the endpoint and the app's use of
+  it come with step 3E. Until then a client sees a fleet installation only
+  through `POST /vpn/connect` and the device configuration.
+- **IPv4 only.** No IPv6 fleet installation is made (decision 33), and a
+  fleet node whose engine has an IPv6 subnet is not eligible.
+- **65,532 fleet devices per deployment.** The IPv4 fleet range is a fixed
+  /16; beyond it new devices take session peers (alerts
+  `RouteVPNFleetAddressesLow`, `RouteVPNFleetAddressesExhausted`).
+- **Renewals touch every node of a device.** A renewal sends each fleet
+  node an upsert at a new generation. The Agent must update the expiry
+  without recreating the engine peer (Agent requirement A2); an Agent that
+  recreates it resets sessions there.
+- **Key sharing is detected, not prevented.** A key copied to another
+  device works on every fleet node; the Core only raises an alert. A
+  device switching nodes back and forth within about six minutes can be
+  counted as sharing.
+- **The coverage gauges read every eligible pair.** `ReadFleetHealth`
+  joins eligible devices with eligible nodes every minute: about 1.8 s for
+  2,000 devices on 3 nodes on a test database; at 65,000 devices on 20
+  nodes expect tens of seconds (the task has a 5-minute timeout).
+- **Not run against a real Agent.** The Core side is tested with dbtest
+  and in-process doubles; the Agent's fleet support (`fleet_address.v1`,
+  `not_after`, renewals without a session reset) is verified only by the
+  Agent's own end-to-end workflow.
+
 ## Auto placement (ADR-0040)
 
 - **Distance is an estimate.** The round trip is computed from great-circle

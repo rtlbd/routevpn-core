@@ -56,7 +56,11 @@ type Fulfilment struct {
 // the operation and records the audit event.
 //
 // Locks, in this order: the user row (FOR UPDATE, as Grant), the plan (FOR
-// SHARE), the current subscription (FOR UPDATE).
+// SHARE), the current subscription (FOR UPDATE). In the same transaction
+// it queues the fleet reconciliation of the user's devices
+// (vpn.fleet_reconcile_device, ADR-0048 Phase 3D): an extension renews
+// their installations' not_after, a new subscription reinstalls devices
+// that hold a fleet address.
 func (s *Service) Fulfil(ctx context.Context, tx pgx.Tx, r FulfilRequest) (*Fulfilment, error) {
 	switch r.Source {
 	case SourcePayment, SourceCard, SourceReseller:
@@ -116,6 +120,9 @@ func (s *Service) Fulfil(ctx context.Context, tx pgx.Tx, r FulfilRequest) (*Fulf
 		if err := scheduleExpiry(ctx, tx, out); err != nil {
 			return nil, err
 		}
+		if err := renewFleet(ctx, tx, out); err != nil {
+			return nil, err
+		}
 		s.observe("activated")
 		return &Fulfilment{Subscription: out, Created: true}, nil
 	case err != nil:
@@ -147,6 +154,9 @@ func (s *Service) Fulfil(ctx context.Context, tx pgx.Tx, r FulfilRequest) (*Fulf
 		return nil, err
 	}
 	if err := scheduleExpiry(ctx, tx, out); err != nil {
+		return nil, err
+	}
+	if err := renewFleet(ctx, tx, out); err != nil {
 		return nil, err
 	}
 	s.observe("extended")

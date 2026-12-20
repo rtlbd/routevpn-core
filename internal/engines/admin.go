@@ -201,10 +201,12 @@ func invalidParams(reason string) error {
 
 // affectedQuery lists the live connections on engines the Core manages
 // (the Agent advertises the capability) whose reported values differ
-// from $2. Peers on unmanaged engines keep working: those engines are not
-// sent the settings.
+// from $2: one row per session peer and one per fleet installation, with
+// the device (ADR-0048 Phase 3: a fleet installation is on every fleet
+// node, so impact counts a device's installations once). Peers on
+// unmanaged engines keep working: those engines are not sent the settings.
 const affectedQuery = `
-	SELECT e.node_id, e.engine_id, p.user_id
+	SELECT e.node_id, e.engine_id, p.user_id, p.device_id, p.scope
 	FROM vpn_node_engines e
 	JOIN vpn_nodes n ON n.id = e.node_id
 	JOIN vpn_node_status s ON s.node_id = n.id
@@ -212,6 +214,12 @@ const affectedQuery = `
 	WHERE e.withdrawn_at IS NULL AND n.decommissioned_at IS NULL AND n.enrolment_status = 'enrolled'
 	  AND $1 = ANY(s.capabilities) AND e.params <> $2::jsonb`
 
+// impact counts, in the database (a fleet engine holds up to 65,532
+// installations), the engines whose values would change, their live
+// connections (session peers, plus each device with fleet installations
+// once: its profile changes, decision 35) and the owners. Fleet
+// installations count: the settings change what their devices must use,
+// so their owners are notified too (notifyAffected).
 func impact(ctx context.Context, tx pgx.Tx, set *Settings, canon []nodes.EngineParam) (*Impact, error) {
 	out := &Impact{Params: canon, Unchanged: set != nil && equalParams(set.Params, canon)}
 	if out.Unchanged {
@@ -221,25 +229,13 @@ func impact(ctx context.Context, tx pgx.Tx, set *Settings, canon []nodes.EngineP
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, affectedQuery, CapabilitySettings, raw)
-	if err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(DISTINCT (a.node_id, a.engine_id)),
+			count(*) FILTER (WHERE a.scope = 'session') + count(DISTINCT a.device_id) FILTER (WHERE a.scope = 'fleet'),
+			count(DISTINCT a.user_id)
+		FROM (`+affectedQuery+`) a`, CapabilitySettings, raw).Scan(&out.Engines, &out.Peers, &out.Users); err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	engines := map[string]bool{}
-	people := map[uuid.UUID]bool{}
-	for rows.Next() {
-		var node, user uuid.UUID
-		var engine string
-		if err := rows.Scan(&node, &engine, &user); err != nil {
-			return nil, err
-		}
-		engines[node.String()+"/"+engine] = true
-		people[user] = true
-		out.Peers++
-	}
-	out.Engines, out.Users = len(engines), len(people)
-	return out, rows.Err()
+	return out, nil
 }
 
 // enqueueManaged queues a sync of every reported engine of a capable,

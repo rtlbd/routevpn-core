@@ -165,10 +165,14 @@ func FleetPools(ctx context.Context, db database.DBTX) ([]*FleetPool, error) {
 }
 
 // GetFleetPool returns the fleet pool of a family (forUpdate locks it).
+// The lock is FOR NO KEY UPDATE: it serialises allocations of the family
+// but does not block the foreign-key check (FOR KEY SHARE) of a fleet
+// installation being inserted with the pool's ID (ADR-0048 Phase 3D), so
+// the fleet reconciler's inserts never wait for an allocation.
 func GetFleetPool(ctx context.Context, db database.DBTX, family int, forUpdate bool) (*FleetPool, error) {
 	q := `SELECT ` + fleetPoolColumns + ` FROM vpn_fleet_pools WHERE family = $1`
 	if forUpdate {
-		q += ` FOR UPDATE`
+		q += ` FOR NO KEY UPDATE`
 	}
 	return scanFleetPool(db.QueryRow(ctx, q, family))
 }
@@ -273,21 +277,31 @@ func CheckFleetOverlap(ctx context.Context, db database.DBTX, supernet netip.Pre
 }
 
 // checkFleetPoolPrefix enforces D1 when a per-node pool is created or
-// changed: a fleet node gets no per-node pool at all, and a pool of any
-// other node except an awg one must not overlap a fleet range.
+// changed: a fleet node (one that reports fleet_address.v1, or still holds
+// a live fleet installation) gets no per-node pool at all, and a pool of
+// any other node except an awg one must not overlap a fleet range.
 func checkFleetPoolPrefix(ctx context.Context, db database.DBTX, nodeID uuid.UUID, prefix netip.Prefix) error {
-	var awg, fleetNode bool
+	var awg, fleetNode, fleetRows bool
 	var fleet *netip.Prefix
 	if err := db.QueryRow(ctx, `
 		SELECT COALESCE(s.engine_backend = $2, false),
 		       COALESCE(s.engine_backend = $2 AND $3 = ANY(s.capabilities), false),
+		       -- vpn_peers_node_live_idx: a node that holds a live fleet
+		       -- installation is a fleet node whatever its last heartbeat
+		       -- says (the capability can be gone for the hysteresis, or
+		       -- the installations are still being removed).
+		       EXISTS (SELECT 1 FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking')
+		               AND v.scope = 'fleet'),
 		       (SELECT f.cidr FROM vpn_fleet_pools f WHERE f.cidr && $4::cidr ORDER BY f.family LIMIT 1)
 		FROM (SELECT $1::uuid AS id) n LEFT JOIN vpn_node_status s ON s.node_id = n.id`,
-		nodeID, engineBackendAWG, CapabilityFleetAddress, prefix).Scan(&awg, &fleetNode, &fleet); err != nil {
+		nodeID, engineBackendAWG, CapabilityFleetAddress, prefix).Scan(&awg, &fleetNode, &fleetRows, &fleet); err != nil {
 		return fmt.Errorf("ipam: check fleet ranges: %w", err)
 	}
 	if fleetNode {
 		return &prefixError{kind: ErrFleetNodePool, msg: "the node is a fleet node (" + CapabilityFleetAddress + "); fleet nodes have no per-node pools"}
+	}
+	if fleetRows {
+		return &prefixError{kind: ErrFleetNodePool, msg: "the node holds fleet installations; fleet nodes have no per-node pools"}
 	}
 	if fleet != nil && !awg {
 		return &prefixError{kind: ErrFleetOverlap, msg: fmt.Sprintf("%s overlaps the fleet range %s, which only fleet nodes use", prefix, *fleet)}
@@ -305,17 +319,21 @@ type DeviceAddress struct {
 	// ReleasedAt and QuarantineUntil are set for a released address.
 	ReleasedAt      *time.Time
 	QuarantineUntil *time.Time
+	// ReclaimRequestedAt is set while the reclaim sweep removes the
+	// installations of a live address unused for FleetReclaimAfter
+	// (migration 00061); no installation is created meanwhile.
+	ReclaimRequestedAt *time.Time
 }
 
 // Live reports whether the device holds the address.
 func (a *DeviceAddress) Live() bool { return a.ReleasedAt == nil }
 
-const deviceAddressColumns = `device_id, family, pool_id, address, allocated_at, released_at, quarantine_until`
+const deviceAddressColumns = `device_id, family, pool_id, address, allocated_at, released_at, quarantine_until, reclaim_requested_at`
 
 func scanDeviceAddress(row pgx.Row) (*DeviceAddress, error) {
 	var a DeviceAddress
 	var fam int16
-	if err := row.Scan(&a.DeviceID, &fam, &a.PoolID, &a.Address, &a.AllocatedAt, &a.ReleasedAt, &a.QuarantineUntil); err != nil {
+	if err := row.Scan(&a.DeviceID, &fam, &a.PoolID, &a.Address, &a.AllocatedAt, &a.ReleasedAt, &a.QuarantineUntil, &a.ReclaimRequestedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNoDeviceAddress
 		}
@@ -368,6 +386,12 @@ func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family in
 	cur, err := scanDeviceAddress(tx.QueryRow(ctx, `SELECT `+deviceAddressColumns+` FROM device_addresses
 		WHERE device_id = $1 AND family = $2 FOR UPDATE`, deviceID, family))
 	switch {
+	case err == nil && cur.Live() && cur.ReclaimRequestedAt != nil:
+		// In use again (a profile request or a connect): the reclaim
+		// sweep stops, and the fleet reconciler installs the device
+		// again.
+		return scanDeviceAddress(tx.QueryRow(ctx, `UPDATE device_addresses SET reclaim_requested_at = NULL
+			WHERE device_id = $1 AND family = $2 RETURNING `+deviceAddressColumns, deviceID, family))
 	case err == nil && cur.Live():
 		return cur, nil
 	case err != nil && !errors.Is(err, ErrNoDeviceAddress):
@@ -420,7 +444,7 @@ func allocateFleet(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, family in
 		INSERT INTO device_addresses (device_id, family, pool_id, address) VALUES ($1, $2, $3, $4)
 		ON CONFLICT (device_id, family) DO UPDATE
 		   SET pool_id = EXCLUDED.pool_id, address = EXCLUDED.address, allocated_at = now(),
-		       released_at = NULL, quarantine_until = NULL
+		       released_at = NULL, quarantine_until = NULL, reclaim_requested_at = NULL
 		RETURNING `+deviceAddressColumns, deviceID, family, pool.ID, addr))
 	if err != nil {
 		return nil, fmt.Errorf("ipam: store fleet address: %w", err)
@@ -438,7 +462,8 @@ const liveFleetInstallation = `EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_
 
 // release moves the device's live fleet addresses into quarantine.
 func release(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID) (int, error) {
-	tag, err := tx.Exec(ctx, `UPDATE device_addresses SET released_at = now(), quarantine_until = now() + make_interval(secs => $2)
+	tag, err := tx.Exec(ctx, `UPDATE device_addresses SET released_at = now(), quarantine_until = now() + make_interval(secs => $2),
+		reclaim_requested_at = NULL
 		WHERE device_id = $1 AND released_at IS NULL`, deviceID, Quarantine.Seconds())
 	if err != nil {
 		return 0, fmt.Errorf("ipam: release fleet addresses: %w", err)
@@ -483,15 +508,17 @@ func idleDevice(param int) string {
 // IdleFleetAddresses lists devices (oldest allocation first, at most
 // limit) that hold a fleet address and have had no handshake on any node
 // for idle (FleetReclaimAfter), counting from the allocation for a device
-// that never had one. The reclaim sweep (Phase 3D) revokes their fleet
-// installations, then calls ReclaimFleetAddresses.
+// that never had one, and are not marked for reclaim yet. The reclaim
+// sweep (provisioning, Phase 3D) marks them (RequestFleetReclaim), revokes
+// their fleet installations, then calls ReclaimFleetAddresses.
 func IdleFleetAddresses(ctx context.Context, db database.DBTX, idle time.Duration, limit int) ([]uuid.UUID, error) {
 	if limit <= 0 {
 		limit = 1000
 	}
 	rows, err := db.Query(ctx, `
 		SELECT d.device_id FROM device_addresses d
-		WHERE d.released_at IS NULL AND d.allocated_at < now() - make_interval(secs => $1) AND `+idleDevice(1)+`
+		WHERE d.released_at IS NULL AND d.reclaim_requested_at IS NULL AND d.allocated_at < now() - make_interval(secs => $1)
+		  AND `+idleDevice(1)+`
 		GROUP BY d.device_id ORDER BY min(d.allocated_at), d.device_id LIMIT $2`, idle.Seconds(), limit)
 	if err != nil {
 		return nil, fmt.Errorf("ipam: list idle fleet addresses: %w", err)
@@ -526,6 +553,70 @@ func ReclaimFleetAddresses(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, i
 		return 0, ErrFleetAddressInUse
 	}
 	return release(ctx, tx, deviceID)
+}
+
+// RequestFleetReclaim marks the device's live fleet addresses as being
+// reclaimed (migration 00061), in tx, if the device is still idle for
+// idle, and reports whether it did. While marked, the fleet reconciler
+// installs nothing for the device, so its installations can be removed
+// and the address released (ReclaimFleetAddresses) without being created
+// again in between. It locks the device's address rows.
+func RequestFleetReclaim(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, idle time.Duration) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE device_addresses d SET reclaim_requested_at = now()
+		WHERE d.device_id = $1 AND d.released_at IS NULL AND d.reclaim_requested_at IS NULL AND `+idleDevice(2),
+		deviceID, idle.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("ipam: request fleet reclaim: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// CancelFleetReclaim clears the reclaim mark of a device that is no longer
+// idle (a handshake since), in tx, and reports whether it did.
+func CancelFleetReclaim(ctx context.Context, tx pgx.Tx, deviceID uuid.UUID, idle time.Duration) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE device_addresses d SET reclaim_requested_at = NULL
+		WHERE d.device_id = $1 AND d.released_at IS NULL AND d.reclaim_requested_at IS NOT NULL AND NOT (`+idleDevice(2)+`)`,
+		deviceID, idle.Seconds())
+	if err != nil {
+		return false, fmt.Errorf("ipam: cancel fleet reclaim: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// ReclaimingFleetAddresses lists devices (oldest mark first, at most
+// limit) whose live fleet address is marked for reclaim.
+func ReclaimingFleetAddresses(ctx context.Context, db database.DBTX, limit int) ([]uuid.UUID, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	rows, err := db.Query(ctx, `SELECT device_id FROM device_addresses WHERE released_at IS NULL AND reclaim_requested_at IS NOT NULL
+		GROUP BY device_id ORDER BY min(reclaim_requested_at), device_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("ipam: list reclaiming fleet addresses: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("ipam: list reclaiming fleet addresses: %w", err)
+	}
+	return ids, nil
+}
+
+// RevokedDeviceFleetAddresses lists revoked devices (at most limit) that
+// still hold a live fleet address, for ReleaseFleetAddresses.
+func RevokedDeviceFleetAddresses(ctx context.Context, db database.DBTX, limit int) ([]uuid.UUID, error) {
+	if limit <= 0 {
+		limit = 1000
+	}
+	rows, err := db.Query(ctx, `SELECT DISTINCT a.device_id FROM device_addresses a JOIN devices d ON d.id = a.device_id
+		WHERE a.released_at IS NULL AND d.status = 'revoked' ORDER BY a.device_id LIMIT $1`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("ipam: list revoked devices' fleet addresses: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("ipam: list revoked devices' fleet addresses: %w", err)
+	}
+	return ids, nil
 }
 
 // FleetUsage counts the pool's live addresses and those in quarantine.

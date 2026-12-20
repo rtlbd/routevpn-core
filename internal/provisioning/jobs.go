@@ -28,7 +28,11 @@ type Executor interface {
 type Provisioner struct {
 	// IdleTTL is the idle peer sweep's threshold (DefaultIdleTTL unless
 	// set before Tasks is called).
-	IdleTTL     time.Duration
+	IdleTTL time.Duration
+	// Fleet are the fleet settings (VPN_FLEET_MODE; mode off unless set
+	// before Register and Tasks are used).
+	Fleet       FleetSettings
+	fleet       *fleetMetrics
 	pool        *pgxpool.Pool
 	exec        Executor
 	log         *slog.Logger
@@ -60,7 +64,7 @@ const activateSQL = `UPDATE vpn_peers SET status = 'active', activated_at = now(
 
 // NewProvisioner returns a Provisioner; reg may be nil.
 func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg prometheus.Registerer) (*Provisioner, error) {
-	p := &Provisioner{IdleTTL: DefaultIdleTTL, pool: pool, exec: exec, log: log,
+	p := &Provisioner{IdleTTL: DefaultIdleTTL, pool: pool, exec: exec, log: log, fleet: newFleetMetrics(),
 		transitions: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_transitions_total",
 			Help: "VPN peer status changes made by provisioning jobs, by new status."}, []string{"status"}),
 		commands: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "agent_commands_total",
@@ -94,7 +98,8 @@ func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg pro
 				"job on a node without a sync row, ended without a mailbox command)."}, []string{"kind", "outcome"}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{p.transitions, p.commands, p.ready, p.syncNodes, p.syncPending, p.syncLag, p.syncRevoke, p.syncRevokeP, p.mailRevokeP, p.syncSkipped} {
+		for _, c := range append([]prometheus.Collector{p.transitions, p.commands, p.ready, p.syncNodes, p.syncPending, p.syncLag,
+			p.syncRevoke, p.syncRevokeP, p.mailRevokeP, p.syncSkipped}, p.fleet.collectors()...) {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -109,6 +114,8 @@ func (p *Provisioner) handlers() map[string]queue.HandlerFunc {
 		KindRevokePeer:    p.handleRevoke,
 		KindRevokePeers:   p.handleRevokePeers,
 		KindReconcileNode: p.handleReconcile,
+		// Fleet installations (ADR-0048 Phase 3D).
+		KindFleetReconcileDevice: p.handleFleetReconcile,
 	}
 }
 
@@ -511,6 +518,7 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 		return err
 	}
 	if fleetLive > 0 {
+		p.fleet.mailboxLive.Add(float64(fleetLive))
 		p.log.WarnContext(ctx, "live fleet installations on a node that does not sync by revision; left out of the reconciliation",
 			slog.String("node_id", r.NodeID.String()), slog.Int("installations", fleetLive))
 	}
@@ -789,9 +797,11 @@ func ScheduleReconciles(ctx context.Context, db *pgxpool.Pool, now time.Time) (i
 	return len(ids), nil
 }
 
-// Tasks are the periodic provisioning tasks for the worker.
+// Tasks are the periodic provisioning tasks for the worker, the fleet
+// reconciler's included (they run whatever the mode: with the mode off the
+// reconciler removes installations).
 func (p *Provisioner) Tasks() []periodic.Task {
-	return []periodic.Task{
+	return append([]periodic.Task{
 		{Name: "vpn_reconcile_schedule", Interval: time.Minute, Run: func(ctx context.Context) error {
 			_, err := ScheduleReconciles(ctx, p.pool, time.Now())
 			return err
@@ -808,7 +818,7 @@ func (p *Provisioner) Tasks() []periodic.Task {
 			}
 			return err
 		}},
-	}
+	}, p.fleetTasks()...)
 }
 
 // SealInterval is how often the worker seals the sync nodes' pending

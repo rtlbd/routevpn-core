@@ -377,6 +377,9 @@ func (s *Service) Extend(ctx context.Context, actor *authctx.Principal, id uuid.
 		if err := scheduleExpiry(ctx, tx, out); err != nil {
 			return err
 		}
+		if err := renewFleet(ctx, tx, out); err != nil {
+			return err
+		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.subscription_extended").Target("subscription", id.String()).
 			With("user_id", sub.UserID.String()).With("days", days).With("ends_at", out.EndsAt.UTC().Format(time.RFC3339)))
 	})
@@ -441,6 +444,15 @@ func (s *Service) SuspendTx(ctx context.Context, tx pgx.Tx, actor *authctx.Princ
 		return nil, err
 	}
 	return out, nil
+}
+
+// renewFleet queues the fleet reconciliation of the user's devices in tx
+// (outbox), after the subscription's ends_at moved: their fleet
+// installations get not_after = the new ends_at (ADR-0048 decision 37).
+// A 15-minute sweep in the worker catches anything this misses.
+func renewFleet(ctx context.Context, tx pgx.Tx, sub *Subscription) error {
+	uid := sub.UserID
+	return provisioning.EnqueueFleetReconcile(ctx, tx, provisioning.FleetReconcile{UserID: &uid, Reason: provisioning.FleetJobRenewed})
 }
 
 // end moves a current subscription to a terminal status inside tx and

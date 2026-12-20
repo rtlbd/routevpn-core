@@ -37,13 +37,28 @@ The Core is a **desired-state** system:
   `fleet` (the device's installation on every fleet node, at its one fleet
   address, created by the fleet reconciler of Phase 3D). Fleet rows travel
   only by revision sync: they get no per-peer jobs, are never in a mailbox
-  `Reconcile`, never count against `max_peers` and are never revoked as
-  `idle`; deltas and snapshots carry their `not_after`. A node that
-  leaves revision sync has its fleet rows revoked (`node_drained`) in one
-  statement, and the mailbox reconciliation that follows removes and
-  confirms them. Fleet nodes (`fleet_address.v1`, held with a 10-minute
-  hysteresis) never receive session peers.
+  `Reconcile`, never count against `max_peers` and are never taken by the
+  idle peer sweep (the address reclaim revokes them as `idle` after 30
+  days without a handshake on any node); deltas and snapshots carry their
+  `not_after`. A node that leaves revision sync has its fleet rows revoked
+  (`node_drained`) in one statement, and the mailbox reconciliation that
+  follows removes and confirms them. Fleet nodes (`fleet_address.v1`, held
+  with a 10-minute hysteresis, one engine named `default` on
+  `10.200.0.0/16`) never receive session peers.
   [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#fleet-installations-in-existing-paths-adr-0048-phase-3c)
+- **The fleet reconciler (Phase 3D)** converges the fleet rows towards
+  the desired state behind `VPN_FLEET_MODE` (`off`, `staff`, `all`): a
+  periodic run every minute, a per-device job after a renewal, a first
+  profile request or a connect, and a 15-minute renewal sweep, all
+  idempotent. It creates only on nodes whose Agent stored a first snapshot,
+  at most 4,096 pending rows per node; it removes set-based with a reason
+  (entitlements priority 1, `fleet_disabled`, `node_drained`, `idle`
+  priority 0) and renews by a new generation with the new `not_after`.
+  Decommission takes the node's sync row first, so no creator can leave a
+  live installation on a decommissioned node. With the mode on, Connect
+  answers from a usable fleet node when there is one and falls back to a
+  session peer otherwise.
+  [modules/vpn-provisioning.md](../modules/vpn-provisioning.md#fleet-reconciler-adr-0048-phase-3d)
 
 ```mermaid
 stateDiagram-v2

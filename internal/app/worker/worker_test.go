@@ -104,7 +104,7 @@ func TestRegisterHandlers(t *testing.T) {
 	got := strings.Join(reg.Kinds(), ",")
 	want := "auth.send_account_exists_notice,auth.send_login_code,auth.send_password_removed_notice,auth.send_password_reset," +
 		"auth.send_verification_email,notifications.send,payments.process," +
-		"subscriptions.expire,vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers,vpn.sync_engine"
+		"subscriptions.expire,vpn.fleet_reconcile_device,vpn.provision_peer,vpn.reconcile_node,vpn.revoke_peer,vpn.revoke_peers,vpn.sync_engine"
 	if got != want {
 		t.Fatalf("registered kinds = %s, want %s", got, want)
 	}
@@ -179,7 +179,8 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 	}
 	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep",
 		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "node_sync_seal", "subscription_reminders",
-		"payments_expire", "data_retention", "audit_chain_verify", "backup_status", "system_sample"} {
+		"payments_expire", "data_retention", "audit_chain_verify", "backup_status", "system_sample",
+		"vpn_fleet_reconcile", "vpn_fleet_renewal_sweep", "vpn_fleet_address_reclaim", "vpn_fleet_key_share"} {
 		if !names[want] {
 			t.Errorf("task %s missing", want)
 		}

@@ -20,7 +20,7 @@ import (
 // by revision (a vpn_node_sync row: fleet rows are delivered only through
 // the change log), its Agent reports fleet_address.v1 (with
 // FleetCapabilityHysteresis), it drives the awg backend with exactly one
-// reported engine whose IPv4 subnet is the IPv4 fleet range and which has
+// reported engine, named "default", whose IPv4 subnet is the IPv4 fleet range and which has
 // no IPv6 subnet (IPv6 installations stay off until the engine's IPv6 path
 // is verified, decision 33; the Agent requires a /128 for every peer of an
 // engine that has one), its admin state is enabled or maintenance
@@ -31,8 +31,8 @@ import (
 // installations. Tiers and regions are a device's matter (its
 // subscription), not the node's, and are decided per installation.
 //
-// Nothing creates fleet installations yet (Phase 3D's reconciler will use
-// FleetEligibleNodes).
+// The fleet reconciler (fleet.go, Phase 3D) installs on, and only on,
+// the eligible nodes.
 
 // FleetCapabilityHysteresis is how long a node stays fleet-capable after
 // the first heartbeat that no longer reports fleet_address.v1 (migration
@@ -43,16 +43,21 @@ const FleetCapabilityHysteresis = 10 * time.Minute
 // Reasons a node is not fleet-eligible (FleetNodeState.Ineligible), in
 // the order they are checked.
 const (
-	FleetNotEnrolled     = "not_enrolled"
-	FleetDecommissioned  = "decommissioned"
-	FleetAdminState      = "admin_state"
-	FleetNotSynced       = "not_synced"
-	FleetNoCapability    = "no_capability"
-	FleetNotAWG          = "not_awg"
-	FleetEngineCount     = "engine_count"
-	FleetEngineSubnet    = "engine_subnet"
-	FleetEngineIPv6      = "engine_ipv6"
-	FleetHasSessionPeers = "session_peers"
+	FleetNotEnrolled    = "not_enrolled"
+	FleetDecommissioned = "decommissioned"
+	FleetAdminState     = "admin_state"
+	FleetNotSynced      = "not_synced"
+	FleetNoCapability   = "no_capability"
+	FleetNotAWG         = "not_awg"
+	FleetEngineCount    = "engine_count"
+	// FleetEngineNotDefault: the one engine is not named "default". The
+	// Agent reports fleet_address.v1 only for a single awg engine called
+	// "default", and fleet installations and the probe peer are placed on
+	// that engine only.
+	FleetEngineNotDefault = "engine_not_default"
+	FleetEngineSubnet     = "engine_subnet"
+	FleetEngineIPv6       = "engine_ipv6"
+	FleetHasSessionPeers  = "session_peers"
 )
 
 // FleetNodeState is what decides a node's fleet eligibility.
@@ -117,6 +122,8 @@ func (s FleetNodeState) Ineligible(o FleetOptions) string {
 		return FleetNotAWG
 	case s.Engines != 1:
 		return FleetEngineCount
+	case s.EngineID != DefaultEngineID:
+		return FleetEngineNotDefault
 	case !s.SubnetIsFleet:
 		return FleetEngineSubnet
 	case s.IPv6Subnet.IsValid() && (!o.IPv6 || !s.IPv6IsFleet):

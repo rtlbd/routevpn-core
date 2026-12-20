@@ -17,7 +17,7 @@ Tooling: goose v3 Provider API, with SQL files embedded in every binary
    record the version, so start the Up with
    `DROP INDEX CONCURRENTLY IF EXISTS <name>;` before the `CREATE`: a
    re-run then removes the leftover and builds it again (00052–00055,
-   00058). A Down that builds a unique index again refuses first, in a
+   00058–00060). A Down that builds a unique index again refuses first, in a
    `DO` block, while rows exist that would break it (00055).
 4. Name every constraint, and comment important tables and columns.
 5. Add a section to [schema-reference.md](schema-reference.md), and update
@@ -119,3 +119,6 @@ before it:
 | 00056 | validate_fleet_peer_constraints | ADR-0048 Phase 3 | `VALIDATE CONSTRAINT` for the seven constraints of 00051; rolling back does nothing |
 | 00057 | node_fleet_capability | ADR-0048 Phase 3 (step 3C) | `vpn_node_status.fleet_capable_since` and `fleet_capable_lost_at` (nullable, no default; CHECK `vpn_node_status_fleet_capability_valid`, validated at once: one row per node): the `fleet_address.v1` period the heartbeat records for the 10-minute capability hysteresis; no new grant; the previous release runs against it unchanged; rolling back drops them |
 | 00058 | peers_fleet_address_index | ADR-0048 Phase 3 (step 3C) | `vpn_peers_fleet_live_address_uq` UNIQUE `(node_id, engine_id, address)` over provisioning and active fleet rows (`DROP … IF EXISTS` then `CREATE … CONCURRENTLY`, NO TRANSACTION); empty until Phase 3D; rolling back drops it |
+| 00059 | peers_session_idle_index | ADR-0048 Phase 3 (step 3D) | `vpn_peers_session_active_last_used_idx` `(last_used_at)` over active session rows, for the idle sweep (`DROP … IF EXISTS` then `CREATE … CONCURRENTLY`, NO TRANSACTION); 00024's index stays for the previous release; rolling back drops it |
+| 00060 | peers_fleet_not_after_index | ADR-0048 Phase 3 (step 3D) | `vpn_peers_fleet_not_after_idx` `(not_after)` over live fleet rows, for the late-renewal gauge (`CONCURRENTLY`, NO TRANSACTION); rolling back drops it |
+| 00061 | fleet_reclaim_key_share | ADR-0048 Phase 3 (step 3D) | `device_addresses.reclaim_requested_at` (nullable, no default) with CHECK `device_addresses_reclaim_live` (`NOT VALID`, then validated); new table `vpn_key_share_suspects` (full CRUD for `routevpn_app` through the default privileges); the previous release runs against it unchanged; rolling back drops them |

@@ -31,9 +31,15 @@ import (
 //   - deletes the node's revision sync row (ADR-0048), if it has one;
 //   - records the audit entry admin.node_decommissioned.
 //
-// Lock order: the node's live peers in ID order, the node row, its token
-// and certificate rows, peers created meanwhile, its sync row, its status
-// row, the audit log.
+// Lock order: the node's revision sync row (FOR UPDATE, if it has one),
+// the node's live peers in ID order, the node row, its token and
+// certificate rows, peers created meanwhile, its status row, the audit
+// log. The sync row comes first (ADR-0048 Phase 3D): creators of fleet
+// installations hold it FOR KEY SHARE while they insert
+// (provisioning.LockNodeSyncShared), so taking it first waits for them and
+// makes every later one find the node gone; the peers locked next then
+// include every installation they made. Nothing that holds a peer of the
+// node waits for its sync row: change-row writers read it without a lock.
 //
 // Only a node that is not enabled (disabled, maintenance or draining) can be
 // decommissioned: an operator takes it out of service first. The reason is
@@ -57,8 +63,9 @@ func (s *Service) Decommission(ctx context.Context, actor *authctx.Principal, id
 	var peers provisioning.RetiredPeers
 	changed := false
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		// Lock order: the node's live peers (ID order), then the node row.
-		// Connect locks a device's peer before the node row; the opposite
+		// Lock order: the sync row, the node's live peers (ID order), then
+		// the node row. Connect locks a device's peer before the node row;
+		// the opposite
 		// order here could deadlock with it. The unlocked read first answers
 		// the common refusals without taking any peer lock.
 		cur, err := get(ctx, tx, id, false)
@@ -71,6 +78,9 @@ func (s *Service) Decommission(ctx context.Context, actor *authctx.Principal, id
 			}
 			out = cur
 			return attachSync(ctx, tx, out)
+		}
+		if err := provisioning.LockNodeSync(ctx, tx, id); err != nil {
+			return err
 		}
 		if err := provisioning.LockNodePeers(ctx, tx, id); err != nil {
 			return err

@@ -3279,3 +3279,83 @@ device is live, revoking included, and then quarantined). Built
 a failed build starts again; empty until Phase 3D creates fleet rows.
 **Down** drops it (`CONCURRENTLY`). Tests: `TestFleetScopeSchema`,
 `TestFleetScopeMigrationDown` (`migrations/`).
+
+## 00059_peers_session_idle_index
+
+File: `migrations/00059_peers_session_idle_index.sql` (`NO TRANSACTION`).
+Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+Phase 3 (step 3D).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_session_active_last_used_idx` | `(last_used_at) WHERE status = 'active' AND scope = 'session'` | the idle peer sweep (`provisioning.SweepIdlePeers`, every 5 minutes), which only revokes session peers: with `vpn_peers_active_last_used_idx` (00024, every active row) it would walk up to 65,532 active fleet installations per fleet node in `last_used_at` order on every run |
+
+`vpn_peers_active_last_used_idx` stays (the previous release's sweep reads
+it); a later release may drop it. Built `CONCURRENTLY` after `DROP INDEX
+CONCURRENTLY IF EXISTS`. **Down** drops it. Tests:
+`TestIdleSweepUsesTheSessionIndex` (`internal/provisioning`, the sweep's
+plan with 2,000 active fleet rows), `TestFleetReconcileSchema`,
+`TestFleetReconcileMigrationDown` (`migrations/`).
+
+## 00060_peers_fleet_not_after_index
+
+File: `migrations/00060_peers_fleet_not_after_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_fleet_not_after_idx` | `(not_after) WHERE scope = 'fleet' AND status IN ('provisioning', 'active')` | the late-renewal gauge (`routevpn_vpn_fleet_renewal_late`, every minute): live installations whose `not_after` is less than an hour away while their subscription runs on |
+
+Built `CONCURRENTLY` after `DROP INDEX CONCURRENTLY IF EXISTS`; session
+rows (no `not_after`) are not covered. **Down** drops it. Tests:
+`TestFleetReconcileSchema`, `TestFleetReconcileMigrationDown`.
+
+## 00061_fleet_reclaim_key_share
+
+File: `migrations/00061_fleet_reclaim_key_share.sql`. Decisions 30 and 38
+of ADR-0048; module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-reconciler).
+
+### `device_addresses` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `reclaim_requested_at` | timestamptz | yes | | set by the reclaim sweep when the live address went unused for 30 days (no handshake on any node, `ipam.FleetReclaimAfter`) and the device's fleet installations were revoked (`idle`); while set, the fleet reconciler creates no installation for the device. Cleared by a handshake (`ipam.CancelFleetReclaim`), a profile request or a connect (`ipam.AllocateFleet`) and by the release |
+
+| Constraint | Rule |
+|---|---|
+| `device_addresses_reclaim_live` | `reclaim_requested_at IS NULL OR released_at IS NULL` (only a live address is being reclaimed); added `NOT VALID`, then validated (the column is new: every row passes) |
+
+### `vpn_key_share_suspects`
+
+One row per device whose key had handshakes on two or more nodes within
+one 3-minute window (decision 38). Written and pruned only by the worker's
+`vpn_fleet_key_share` task (`provisioning.DetectKeySharing`); detection
+only, nothing is blocked. No key material, no address.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `device_id` | uuid | no | | PK; FK `devices` ON DELETE CASCADE |
+| `user_id` | uuid | no | | FK `users` ON DELETE CASCADE (the owner, for the operator) |
+| `first_seen_at` | timestamptz | no | `now()` | start of the current streak |
+| `last_seen_at` | timestamptz | no | `now()` | the last counted window |
+| `streak` | integer | no | 1 | windows in a row; 2 or more counts as shared (`routevpn_vpn_fleet_key_shared_devices`) |
+| `nodes` | integer | no | | nodes with a handshake in the last counted window |
+| `confirmed_at` | timestamptz | yes | | when the streak first reached 2 |
+
+| Constraint / index | Rule |
+|---|---|
+| `vpn_key_share_suspects_pkey` | `(device_id)` |
+| `vpn_key_share_suspects_streak_positive` | `streak >= 1` |
+| `vpn_key_share_suspects_nodes_valid` | `nodes >= 2` |
+| `vpn_key_share_suspects_seen_order` | `last_seen_at >= first_seen_at` |
+| `vpn_key_share_suspects_user_idx` | `(user_id)` (FK) |
+| `vpn_key_share_suspects_last_seen_idx` | `(last_seen_at)` (the daily prune and the gauge) |
+
+`routevpn_app` gets SELECT, INSERT, UPDATE and DELETE through the default
+privileges (00020); rows not seen for 24 hours are deleted. The previous
+release neither reads nor writes the column or the table. **Down** drops
+the table, the constraint and the column. Tests: `TestFleetReconcileSchema`,
+`TestFleetReconcileMigrationDown`, `TestAppRolePrivileges` (`migrations/`),
+`TestFleetReclaimMark` (`internal/ipam`), `TestFleetAddressReclaim`,
+`TestKeySharing` (`internal/provisioning`).

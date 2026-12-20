@@ -73,6 +73,23 @@ func SweepIdlePeers(ctx context.Context, pool *pgxpool.Pool, ttl time.Duration) 
 	}
 }
 
+// idleSweepSQL selects a batch of idle active session peers ($1 the TTL
+// in seconds, $2 the batch, $3 StreamFreshness in seconds). Its predicate
+// matches vpn_peers_session_active_last_used_idx (migration 00059), so
+// fleet installations are never walked (TestIdleSweepUsesTheSessionIndex).
+const idleSweepSQL = `
+			SELECT p.id FROM vpn_peers p
+			JOIN vpn_node_status ns ON ns.node_id = p.node_id
+			WHERE p.status = 'active' AND p.scope = 'session' AND p.last_used_at < now() - make_interval(secs => $1)
+			  AND ns.health = 'healthy'
+			  AND ns.last_heartbeat_at > now() - make_interval(secs => $3)
+			  AND ns.stream_seen_at > now() - make_interval(secs => $3)
+			  AND NOT EXISTS (SELECT 1 FROM vpn_sessions s
+			                  WHERE s.peer_id = p.id AND s.last_handshake_at >= now() - make_interval(secs => $1))
+			ORDER BY p.last_used_at
+			LIMIT $2
+			FOR UPDATE OF p SKIP LOCKED`
+
 func sweepIdleBatch(ctx context.Context, pool *pgxpool.Pool, ttl time.Duration) (int, error) {
 	n := 0
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -85,18 +102,7 @@ func sweepIdleBatch(ctx context.Context, pool *pgxpool.Pool, ttl time.Duration) 
 		// the transaction that makes the node healthy and fresh again, so
 		// one snapshot never holds a reporting node with clocks from before
 		// its gap.
-		rows, err := tx.Query(ctx, `
-			SELECT p.id FROM vpn_peers p
-			JOIN vpn_node_status ns ON ns.node_id = p.node_id
-			WHERE p.status = 'active' AND p.scope = 'session' AND p.last_used_at < now() - make_interval(secs => $1)
-			  AND ns.health = 'healthy'
-			  AND ns.last_heartbeat_at > now() - make_interval(secs => $3)
-			  AND ns.stream_seen_at > now() - make_interval(secs => $3)
-			  AND NOT EXISTS (SELECT 1 FROM vpn_sessions s
-			                  WHERE s.peer_id = p.id AND s.last_handshake_at >= now() - make_interval(secs => $1))
-			ORDER BY p.last_used_at
-			LIMIT $2
-			FOR UPDATE OF p SKIP LOCKED`, ttl.Seconds(), idleSweepBatch, StreamFreshness.Seconds())
+		rows, err := tx.Query(ctx, idleSweepSQL, ttl.Seconds(), idleSweepBatch, StreamFreshness.Seconds())
 		if err != nil {
 			return err
 		}

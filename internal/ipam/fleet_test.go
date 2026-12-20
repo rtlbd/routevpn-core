@@ -497,3 +497,95 @@ func TestFleetOverlapChecks(t *testing.T) {
 		t.Fatalf("IPv6 pool outside the fleet range: %v", err)
 	}
 }
+
+// TestFleetRowsBlockNodePool: a node that still holds a live fleet
+// installation gets no per-node pool even after it stopped reporting
+// fleet_address.v1 (step 3C leftover); once the installation is gone it
+// can.
+func TestFleetRowsBlockNodePool(t *testing.T) {
+	f := newFleetFixture(t)
+	dev := f.device()
+	a := f.mustAllocate(dev, "10.200.0.2/32")
+	inst := f.installation(dev, a.Address, "active")
+	f.exec(`UPDATE vpn_node_status SET capabilities = '{peersync.v1}' WHERE node_id = $1`, f.nodeID)
+	set := func() error {
+		return pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+			_, _, err := ipam.Set(f.ctx, tx, f.nodeID, "default", netip.MustParsePrefix("10.65.0.0/16"), f.userID)
+			return err
+		})
+	}
+	if err := set(); !errors.Is(err, ipam.ErrFleetNodePool) || !strings.Contains(err.Error(), "holds fleet installations") {
+		t.Fatalf("with a live installation: %v", err)
+	}
+	f.exec(`UPDATE vpn_peers SET status = 'revoked', revoke_requested_at = now(), revoke_reason = 'node_drained', revoked_at = now()
+		WHERE id = $1`, inst)
+	if err := set(); err != nil {
+		t.Fatalf("after the removal: %v", err)
+	}
+}
+
+// TestFleetReclaimMark: the reclaim mark (migration 00061) is set only on
+// an idle live address, hides it from IdleFleetAddresses, is cleared by a
+// handshake (CancelFleetReclaim), by AllocateFleet and by a release, and
+// can never stay on a released address.
+func TestFleetReclaimMark(t *testing.T) {
+	f := newFleetFixture(t)
+	idle, fresh := f.device(), f.device()
+	f.mustAllocate(idle, "10.200.0.2/32")
+	f.mustAllocate(fresh, "10.200.0.3/32")
+	f.exec(`UPDATE device_addresses SET allocated_at = now() - interval '40 days' WHERE device_id = $1`, idle)
+	mark := func(dev uuid.UUID) (ok bool) {
+		f.t.Helper()
+		if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) (err error) {
+			ok, err = ipam.RequestFleetReclaim(f.ctx, tx, dev, ipam.FleetReclaimAfter)
+			return err
+		}); err != nil {
+			f.t.Fatal(err)
+		}
+		return ok
+	}
+	if mark(fresh) || !mark(idle) || mark(idle) {
+		t.Fatal("marks: want only the idle device, once")
+	}
+	if ids, err := ipam.IdleFleetAddresses(f.ctx, f.pool, ipam.FleetReclaimAfter, 10); err != nil || len(ids) != 0 {
+		t.Fatalf("a marked address is listed as idle: %v %v", ids, err)
+	}
+	if ids, err := ipam.ReclaimingFleetAddresses(f.ctx, f.pool, 10); err != nil || len(ids) != 1 || ids[0] != idle {
+		t.Fatalf("reclaiming: %v %v", ids, err)
+	}
+	// Allocation clears it and keeps the address.
+	if a, err := f.allocate(idle, ipam.IPv4); err != nil || a.ReclaimRequestedAt != nil || a.Address.String() != "10.200.0.2/32" {
+		t.Fatalf("allocate a marked address: %+v %v", a, err)
+	}
+	if !mark(idle) {
+		t.Fatal("mark again")
+	}
+	// A handshake clears it.
+	peer := f.installation(idle, netip.MustParsePrefix("10.200.0.2/32"), "active")
+	f.exec(`INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at)
+		VALUES ($1, $2, $3, $4, now(), now())`, peer, f.userID, idle, f.nodeID)
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		ok, err := ipam.CancelFleetReclaim(f.ctx, tx, idle, ipam.FleetReclaimAfter)
+		if err == nil && !ok {
+			err = errors.New("not cancelled")
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A release clears it; a released address cannot carry one.
+	f.exec(`UPDATE device_addresses SET reclaim_requested_at = now() WHERE device_id = $1`, fresh)
+	f.revokeDevice(fresh)
+	if n, err := f.release(fresh); err != nil || n != 1 {
+		t.Fatalf("release: %d %v", n, err)
+	}
+	var marked bool
+	f.row(`SELECT reclaim_requested_at IS NOT NULL FROM device_addresses WHERE device_id = $1`, &marked, fresh)
+	if marked {
+		t.Fatal("a released address kept its mark")
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE device_addresses SET reclaim_requested_at = now() WHERE device_id = $1`, fresh); err == nil ||
+		!strings.Contains(err.Error(), "device_addresses_reclaim_live") {
+		t.Fatalf("mark on a released address: %v", err)
+	}
+}
