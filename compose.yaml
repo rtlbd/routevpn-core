@@ -199,6 +199,12 @@ services:
       VPN_CLIENT_DNS: ${VPN_CLIENT_DNS:-1.1.1.1,1.0.0.1}
       VPN_CLIENT_MTU: ${VPN_CLIENT_MTU:-1280}
       VPN_CLIENT_KEEPALIVE: ${VPN_CLIENT_KEEPALIVE:-25}
+      # Fleet-wide installations (ADR-0048 Phase 3): rollout switch off,
+      # staff or all (off by default), and the IPv6 fleet range, a ULA /64
+      # from `admin fleet-ula`, stored once (docs/operations/configuration.md).
+      # Set the same values on the worker.
+      VPN_FLEET_MODE: ${VPN_FLEET_MODE:-off}
+      VPN_FLEET_IPV6_CIDR: ${VPN_FLEET_IPV6_CIDR:-}
       # Mobile app versions (GET /api/v1/app/config; 0 and empty: not set).
       APP_ANDROID_MIN_VERSION_CODE: ${APP_ANDROID_MIN_VERSION_CODE:-0}
       APP_ANDROID_LATEST_VERSION_CODE: ${APP_ANDROID_LATEST_VERSION_CODE:-0}
@@ -260,6 +266,9 @@ services:
       # is removed; a configuration the customer saved then stops working
       # (ADR-0028, ADR-0034; docs/operations/configuration.md#worker-cmdworker).
       VPN_PEER_IDLE_TTL: ${VPN_PEER_IDLE_TTL:-24h}
+      # Fleet-wide installations (ADR-0048 Phase 3); the same values as the API.
+      VPN_FLEET_MODE: ${VPN_FLEET_MODE:-off}
+      VPN_FLEET_IPV6_CIDR: ${VPN_FLEET_IPV6_CIDR:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       AUTH_EMAIL_LINK_BASE_URL: ${AUTH_EMAIL_LINK_BASE_URL:-http://localhost:3000}
       # The connection probe (ADR-0030) fetches NODE_PROBE_URL (default

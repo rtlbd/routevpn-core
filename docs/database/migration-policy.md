@@ -12,7 +12,13 @@ Tooling: goose v3 Provider API, with SQL files embedded in every binary
    `-- +goose StatementBegin` / `-- +goose StatementEnd`.
 3. Each migration runs in a transaction (goose default). For
    `CREATE INDEX CONCURRENTLY`, use `-- +goose NO TRANSACTION` in a
-   migration that contains only that statement.
+   migration that contains only that index. A failed concurrent build
+   leaves an `INVALID` index of the same name behind and goose does not
+   record the version, so start the Up with
+   `DROP INDEX CONCURRENTLY IF EXISTS <name>;` before the `CREATE`: a
+   re-run then removes the leftover and builds it again (00052–00055). A
+   Down that builds a unique index again refuses first, in a `DO` block,
+   while rows exist that would break it (00055).
 4. Name every constraint, and comment important tables and columns.
 5. Add a section to [schema-reference.md](schema-reference.md), and update
    [er-diagram.md](er-diagram.md) if relationships change.
@@ -104,3 +110,10 @@ before it:
 | 00047 | node_engine_backend | ADR-0048, agent-protocol.md | `vpn_node_status.engine_backend` and `awg_version` (nullable text, the heartbeat's `HostInfo.engine_backend` / `awg_version`; CHECK `vpn_node_status_engine_text_length`, ≤ 200 characters, validated at once: one row per node); the previous release runs against it unchanged; rolling back drops them |
 | 00048 | node_sync | ADR-0048 (decisions 25, 27, 28) | New tables `vpn_node_sync` (one row per node that syncs by revision; none until Phase 2B) and `vpn_node_changes` (the node change log: pending rows written in the peer's transaction, revisions assigned by a sealer; `routevpn_app` may UPDATE only `revision` and `sealed_at`, and the trigger `vpn_node_changes_seal_once` lets them go only from NULL to a value, once; index `vpn_node_changes_peer_generation_idx`; pruned by `data_retention` after `RETENTION_NODE_CHANGES_DAYS`, 1–3650, with a 4× cap for sealed rows); `vpn_node_sync` also records `store_id` and a requested full sync (`full_requested_at`/`_reason`, CHECKed like `last_full_reason`); `vpn_peers.last_apply_error` and `apply_failed_at` (nullable, CHECKs added `NOT VALID`); the previous release runs against it unchanged; rolling back drops them (sync nodes start again from a full snapshot) |
 | 00049 | node_snapshot_started | ADR-0048 | `vpn_node_status.sync_snapshot_started_at` (nullable timestamptz, no default, no constraint): the last revision sync snapshot start of the node, kept across a leave so the per-node snapshot build limit holds for a node that leaves and joins again; no new grant; the previous release runs against it unchanged; rolling back drops it (the limit falls back to `vpn_node_sync.last_full_at`) |
+| 00050 | fleet_addresses | ADR-0048 Phase 3 | New tables `vpn_fleet_pools` (one row per family; IPv4 seeded and fixed at `10.200.0.0/16`, IPv6 a ULA `/64` the API inserts once; `routevpn_app` may SELECT and INSERT, and UPDATE only `last_allocated_at`, which lets the allocator lock the row) and `device_addresses` (a device's fleet address per family, unique while live, `released_at` / `quarantine_until` for the 24 h quarantine; no DELETE); the previous release runs against it unchanged; rolling back drops them |
+| 00051 | fleet_peers | ADR-0048 Phase 3 | `vpn_peers.scope` (`session` default / `fleet`), `fleet_pool_id`, `fleet_pool_v6_id` (FKs), `not_after`; `pool_id` nullable; CHECKs `vpn_peers_scope_valid`, `vpn_peers_scope_pools_valid`, `vpn_peers_live_v6_has_any_pool` (replaces `vpn_peers_live_v6_has_pool`); revoke reasons `node_drained`, `fleet_disabled`; peer event `renewed`; every constraint added `NOT VALID`; the previous release runs against it unchanged while no fleet row exists; rolling back refuses while fleet rows, the new reasons or `renewed` events exist |
+| 00052 | peers_live_session_index | ADR-0048 Phase 3 | `vpn_peers_one_live_session_per_device_uq` (`CONCURRENTLY`, NO TRANSACTION) |
+| 00053 | peers_live_fleet_index | ADR-0048 Phase 3 | `vpn_peers_one_live_per_device_node_engine_uq` (`CONCURRENTLY`, NO TRANSACTION) |
+| 00054 | peers_session_live_index | ADR-0048 Phase 3 | `vpn_peers_session_live_idx` for session-only capacity counts (`CONCURRENTLY`, NO TRANSACTION) |
+| 00055 | drop_peers_one_live_per_device | ADR-0048 Phase 3 | drops `vpn_peers_one_live_per_device_uq` (`CONCURRENTLY`), replaced for session rows by 00052; rolling back refuses while fleet rows exist |
+| 00056 | validate_fleet_peer_constraints | ADR-0048 Phase 3 | `VALIDATE CONSTRAINT` for the seven constraints of 00051; rolling back does nothing |

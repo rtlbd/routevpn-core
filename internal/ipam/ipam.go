@@ -15,6 +15,11 @@
 //
 // Locking order: the vpn_nodes row (by the caller), then the IPv4 pool
 // row, then the IPv6 pool row.
+//
+// Fleet installations (ADR-0048 Phase 3) do not use these pools: a
+// device's fleet address comes from a fleet pool (fleet.go). Per-node
+// pools stay clear of the fleet ranges except on awg nodes, and fleet
+// nodes have none (Set, AutoPrefix, CheckFleetOverlap).
 package ipam
 
 import (
@@ -221,9 +226,19 @@ func ValidAutoSupernet(supernet netip.Prefix, bits int) error {
 // node has its own tunnel addresses while there is room. Pools of
 // different nodes may overlap (3x-ui's address uniqueness is per instance),
 // so once every block is taken the one the fewest pools overlap is reused.
+// A supernet that overlaps a fleet range is refused (ErrFleetOverlap; the
+// API also refuses to start with one, CheckFleetOverlap).
 func AutoPrefix(ctx context.Context, db database.DBTX, supernet netip.Prefix, bits int) (netip.Prefix, error) {
 	if err := ValidAutoSupernet(supernet, bits); err != nil {
 		return netip.Prefix{}, err
+	}
+	var fleet *netip.Prefix
+	if err := db.QueryRow(ctx, `SELECT cidr FROM vpn_fleet_pools WHERE cidr && $1::cidr ORDER BY family LIMIT 1`, supernet).Scan(&fleet); err != nil &&
+		!errors.Is(err, pgx.ErrNoRows) {
+		return netip.Prefix{}, fmt.Errorf("ipam: check fleet ranges: %w", err)
+	}
+	if fleet != nil {
+		return netip.Prefix{}, &prefixError{kind: ErrFleetOverlap, msg: fmt.Sprintf("the pool supernet %s overlaps the fleet range %s", supernet, *fleet)}
 	}
 	rows, err := db.Query(ctx, `SELECT cidr FROM ip_pools WHERE family = 4 AND cidr && $1::cidr`, supernet)
 	if err != nil {
@@ -327,10 +342,15 @@ func livePeersOf(ctx context.Context, db database.DBTX, p *Pool) (bool, error) {
 
 // Set creates the pool of an engine's family, or changes its prefix. The
 // family is the prefix's. A prefix can only be changed while no live peer
-// uses the pool, and must not overlap the node's other pools. The caller
-// holds the node row lock.
+// uses the pool, and must not overlap the node's other pools. A fleet node
+// gets no per-node pool, and the pool of a node other than an awg one must
+// not overlap a fleet range (ErrFleetNodePool, ErrFleetOverlap; both also
+// match ErrInvalidPrefix). The caller holds the node row lock.
 func Set(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, engineID string, prefix netip.Prefix, actor uuid.UUID) (*Pool, bool, error) {
 	if _, err := ParsePrefix(prefix.String()); err != nil {
+		return nil, false, err
+	}
+	if err := checkFleetPoolPrefix(ctx, tx, nodeID, prefix); err != nil {
 		return nil, false, err
 	}
 	family := FamilyOf(prefix)

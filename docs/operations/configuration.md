@@ -96,6 +96,32 @@ Agent, not from here.
 | `VPN_CLIENT_MTU` | `1280` | 1280–1420 | Client interface MTU. 1280 is safe on every path; raise it only with measurements. |
 | `VPN_CLIENT_KEEPALIVE` | `25` | 0–120 seconds | `PersistentKeepalive`; 0 disables it. Keeps NAT mappings open on mobile networks. |
 
+### Fleet-wide installations (API and worker, ADR-0048 Phase 3)
+
+Fleet installations give a device one peer on every eligible fleet node,
+with a stable fleet address
+([ipam.md](../modules/ipam.md#fleet-addresses),
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)).
+The IPv4 fleet range is fixed at `10.200.0.0/16` (65,532 usable
+addresses; the Agent hard-codes it) and is not configurable. Set the same
+values on every API and worker replica; Compose passes both from `.env` to
+the `api` and `worker` services.
+
+| Variable | Default | Range | Applies to | Description |
+|---|---|---|---|---|
+| `VPN_FLEET_MODE` | `off` | `off`, `staff`, `all` (case-insensitive) | A W | Rollout switch. `off`: no fleet installation is written (and, from Phase 3D, existing ones are revoked with reason `fleet_disabled`, throttled: this is the rollback). `staff`: only staff accounts' devices. `all`: every eligible device. Keep it `off` until every API and worker replica runs a release that reads fleet installations: an older release cannot read a peer without a per-node pool. Phase 3B only validates and logs it; Phase 3D acts on it. |
+| `VPN_FLEET_IPV6_CIDR` | *(empty)* | a unique local IPv6 `/64` inside `fd00::/8`, written as its network address | A W | The deployment's IPv6 fleet range (RFC 4193). Generate it **once** with `admin fleet-ula`, which prints a random `fdXX:XXXX:XXXX::/64` and needs no database. The API stores it in `vpn_fleet_pools` at its first start with it set, and afterwards **refuses to start** if the value differs (the stored range never changes; nodes hold addresses from it). Empty: no IPv6 fleet addresses are allocated. IPv6 fleet installs stay disabled until the Debian 13 verification even when it is set. Test: `TestFleetSettings` (`internal/platform/config`), `TestFleetIPv6Pool` (`internal/ipam`). |
+
+**Start-up check (API).** The API refuses to start, naming the conflict,
+when a fleet range overlaps `NODE_SETUP_POOL_SUPERNET` or a per-node pool of
+a node that does not report the `awg` engine backend (a 3x-ui node; pools of
+decommissioned nodes are ignored). Pools of awg nodes are ignored because
+their engine subnets lie inside the fleet range by design and pools with
+history cannot be deleted. Renumber a conflicting 3x-ui pool (drain the
+node, then change its prefix) before upgrading. Creating or changing a
+per-node pool is refused the same way, and a fleet node (one that reports
+`fleet_address.v1` with the `awg` backend) gets no per-node pool at all.
+
 ### Mobile app (API, ADR-0031 amendment of 2026-12-12)
 
 Served by `GET /api/v1/app/config?platform=android` (public), so the app

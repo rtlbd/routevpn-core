@@ -127,6 +127,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	ready.Add("schema", schema.Check)
 	ready.Add("valkey", func(ctx context.Context) error { return cache.Ping(ctx, vk) })
 
+	if err := checkFleetRanges(ctx, cfg, pool, log); err != nil {
+		return err
+	}
+
 	identity, err := NewIdentity(cfg, pool, vk, reg, log)
 	if err != nil {
 		return err
@@ -170,6 +174,25 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	defer func() { stopBeat(); <-beatDone }()
 
 	return runServers(ctx, log, ready, cfg.HTTP.DrainDelay, public, opsSrv)
+}
+
+// checkFleetRanges is the fleet start-up check (ADR-0048 decision 7, owner
+// decision D1): it stores the IPv6 fleet range once (VPN_FLEET_IPV6_CIDR)
+// and refuses to start when a fleet range overlaps NODE_SETUP_POOL_SUPERNET
+// or a per-node pool of a 3x-ui node.
+func checkFleetRanges(ctx context.Context, cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) error {
+	if err := ipam.EnsureFleetPools(ctx, pool, cfg.Fleet.IPv6); err != nil {
+		return fmt.Errorf("VPN_FLEET_IPV6_CIDR: %w", err)
+	}
+	if err := ipam.CheckFleetOverlap(ctx, pool, cfg.NodeSetup.PoolSupernet); err != nil {
+		return fmt.Errorf("fleet address ranges: %w", err)
+	}
+	attrs := []any{slog.String("mode", cfg.Fleet.Mode)}
+	if cfg.Fleet.IPv6.IsValid() {
+		attrs = append(attrs, slog.String("ipv6", cfg.Fleet.IPv6.String()))
+	}
+	log.InfoContext(ctx, "fleet installations", attrs...)
+	return nil
 }
 
 // NewIdentity wires the identity modules (auth, users, admin, audit).

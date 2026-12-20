@@ -672,6 +672,48 @@ erDiagram
 `backup_runs` has no relationships. The backup scripts write it as the
 database owner; the application role can only read it.
 
+## Implemented (ADR-0048 Phase 3: fleet addresses and installations)
+
+Migrations `00050_fleet_addresses` to `00056_validate_fleet_peer_constraints`.
+A device holds one fleet address per family (`device_addresses`) from the
+family's fleet pool (`vpn_fleet_pools`). A `vpn_peers` row of scope
+`fleet` is one installation of the device on one fleet node's engine: it
+references the fleet pools instead of a per-node pool (`pool_id` NULL),
+and a device may have one live fleet row per node and engine besides its
+one live session row. Only the new and changed tables are shown. Columns,
+constraints and indexes:
+[schema-reference.md](schema-reference.md#00050_fleet_addresses).
+
+```mermaid
+erDiagram
+  devices ||--o{ device_addresses : "device_id, RESTRICT (one per family)"
+  vpn_fleet_pools ||--o{ device_addresses : "pool_id, RESTRICT"
+  vpn_fleet_pools |o--o{ vpn_peers : "fleet_pool_id, RESTRICT (fleet IPv4)"
+  vpn_fleet_pools |o--o{ vpn_peers : "fleet_pool_v6_id, RESTRICT (fleet IPv6)"
+  ip_pools |o--o{ vpn_peers : "pool_id, RESTRICT (session rows only)"
+  vpn_fleet_pools {
+    uuid id PK
+    smallint family "4 or 6, unique"
+    cidr cidr "10.200.0.0/16, or a ULA /64"
+    timestamptz last_allocated_at "nullable"
+  }
+  device_addresses {
+    uuid device_id PK, FK
+    smallint family PK
+    uuid pool_id FK
+    inet address "unique while live"
+    timestamptz released_at "nullable"
+    timestamptz quarantine_until "set with released_at"
+  }
+  vpn_peers {
+    text scope "session or fleet"
+    uuid pool_id FK "nullable; NULL exactly for fleet rows"
+    uuid fleet_pool_id FK "fleet rows only"
+    uuid fleet_pool_v6_id FK "nullable"
+    timestamptz not_after "nullable"
+  }
+```
+
 ## Planned domain model
 
 **Design only.** Columns are finalised in each phase's migration, and the

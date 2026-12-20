@@ -45,6 +45,22 @@ const (
 	// RevokeIdle: neither a connect nor a handshake for the idle TTL, on a
 	// node that could have reported one (vpn_idle_peer_sweep).
 	RevokeIdle = "idle"
+	// RevokeNodeDrained: a fleet installation whose node left the fleet
+	// (drained or disabled; ADR-0048 Phase 3, migration 00051).
+	RevokeNodeDrained = "node_drained"
+	// RevokeFleetDisabled: a fleet installation removed because fleet mode
+	// was turned off (VPN_FLEET_MODE=off, the rollback; migration 00051).
+	RevokeFleetDisabled = "fleet_disabled"
+)
+
+// Peer scopes (vpn_peers.scope, migration 00051).
+const (
+	// ScopeSession is today's peer: at most one live per device, with an
+	// address from the node's pool.
+	ScopeSession = "session"
+	// ScopeFleet is a fleet installation: one per device, fleet node and
+	// engine, with the device's fleet address (ADR-0048 Phase 3).
+	ScopeFleet = "fleet"
 )
 
 // Job kinds handled by this package.
@@ -66,12 +82,27 @@ type Peer struct {
 	// EngineID is the node's engine the peer lives on ("default" for an
 	// Agent with one engine).
 	EngineID string
-	PoolID   uuid.UUID
-	Address  netip.Prefix
+	// Scope is ScopeSession (one live peer per device, per-node pool) or
+	// ScopeFleet (one installation per device, fleet node and engine,
+	// with the device's fleet address; ADR-0048 Phase 3).
+	Scope string
+	// PoolID is the per-node IPv4 pool of a session peer; nil for a fleet
+	// installation, whose address comes from FleetPoolID.
+	PoolID  *uuid.UUID
+	Address netip.Prefix
 	// PoolV6ID and AddressV6 are set on a dual-stack engine. PoolV6ID is
-	// nil for a finished peer whose IPv6 pool was removed since.
-	PoolV6ID          *uuid.UUID
-	AddressV6         *netip.Prefix
+	// nil for a finished peer whose IPv6 pool was removed since, and for a
+	// fleet installation (FleetPoolV6ID instead).
+	PoolV6ID  *uuid.UUID
+	AddressV6 *netip.Prefix
+	// FleetPoolID and FleetPoolV6ID are the fleet pools of a fleet
+	// installation's addresses (vpn_fleet_pools); nil for session peers.
+	FleetPoolID   *uuid.UUID
+	FleetPoolV6ID *uuid.UUID
+	// NotAfter is when the node stops accepting the peer on its own
+	// (Peer.not_after; for fleet installations the subscription's
+	// ends_at). Nil: no local expiry.
+	NotAfter          *time.Time
 	Status            PeerStatus
 	Generation        int64
 	AppliedGeneration int64
@@ -86,8 +117,8 @@ type Peer struct {
 	PublicKey []byte
 }
 
-const peerColumns = `p.id, p.user_id, p.device_id, p.device_key_id, p.node_id, p.engine_id, p.pool_id, p.address,
-	p.pool_v6_id, p.address_v6, p.status,
+const peerColumns = `p.id, p.user_id, p.device_id, p.device_key_id, p.node_id, p.engine_id, p.scope, p.pool_id, p.address,
+	p.pool_v6_id, p.address_v6, p.fleet_pool_id, p.fleet_pool_v6_id, p.not_after, p.status,
 	p.generation, p.applied_generation, p.revoke_reason, p.last_error, p.created_at, p.updated_at,
 	p.activated_at, p.revoke_requested_at, p.revoked_at, k.public_key`
 
@@ -96,8 +127,8 @@ const peerFrom = ` FROM vpn_peers p JOIN device_keys k ON k.id = p.device_key_id
 // scanPeer scans a row selected with peerColumns and peerFrom.
 func scanPeer(row pgx.Row) (*Peer, error) {
 	var p Peer
-	err := row.Scan(&p.ID, &p.UserID, &p.DeviceID, &p.DeviceKeyID, &p.NodeID, &p.EngineID, &p.PoolID, &p.Address,
-		&p.PoolV6ID, &p.AddressV6, &p.Status,
+	err := row.Scan(&p.ID, &p.UserID, &p.DeviceID, &p.DeviceKeyID, &p.NodeID, &p.EngineID, &p.Scope, &p.PoolID, &p.Address,
+		&p.PoolV6ID, &p.AddressV6, &p.FleetPoolID, &p.FleetPoolV6ID, &p.NotAfter, &p.Status,
 		&p.Generation, &p.AppliedGeneration, &p.RevokeReason, &p.LastError, &p.CreatedAt, &p.UpdatedAt,
 		&p.ActivatedAt, &p.RevokeRequestedAt, &p.RevokedAt, &p.PublicKey)
 	if errors.Is(err, pgx.ErrNoRows) {

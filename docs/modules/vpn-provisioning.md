@@ -26,7 +26,11 @@ A **peer** is one device key configured on one engine of one node
 dual-stack engine, one IPv6 tunnel address (`address`, `address_v6`).
 Peers created before Phase 8 are on engine `default` and IPv4 only.
 - A device has at most one `provisioning` or `active` peer
-  (`vpn_peers_one_live_per_device_uq`).
+  (`vpn_peers_one_live_per_device_uq`; since migration 00055 the index is
+  `vpn_peers_one_live_session_per_device_uq`, which applies to `session`
+  peers only: a device's fleet installations (ADR-0048 Phase 3, scope
+  `fleet`) are limited to one live row per node and engine by
+  `vpn_peers_one_live_per_device_node_engine_uq`).
 - While a device moves, its old peer may still be `revoking` next to the
   new one. Both hold their addresses until the old one is removed.
 

@@ -381,8 +381,9 @@ var updateOnly = map[string]bool{"app_info": true, "backup_settings": true}
 // noDelete lists the tables the application may read, insert into and
 // update but never delete from: the backup operations queue (00043), whose
 // rows are the record of every backup and restore started from the
-// dashboard.
-var noDelete = map[string]bool{"backup_operations": true}
+// dashboard, and the devices' fleet addresses (00050), kept for the
+// device's lifetime and re-used.
+var noDelete = map[string]bool{"backup_operations": true, "device_addresses": true}
 
 // sealedColumns lists the tables the application may read, insert into and
 // delete from, and update only in the named columns (no table-level
@@ -393,6 +394,17 @@ var sealedColumns = map[string][]string{"vpn_node_changes": {"revision", "sealed
 // fixedColumns are the columns of the sealedColumns tables the application
 // may never update.
 var fixedColumns = map[string][]string{"vpn_node_changes": {"id", "node_id", "peer_id", "generation", "kind", "priority", "created_at"}}
+
+// insertColumns lists the tables the application may read and insert into,
+// never delete from, and update only in the named columns: the fleet pools
+// (00050), whose range is fixed; last_allocated_at is updatable so the
+// allocator can lock the row (SELECT ... FOR UPDATE needs a column UPDATE
+// grant).
+var insertColumns = map[string][]string{"vpn_fleet_pools": {"last_allocated_at"}}
+
+// insertFixedColumns are the columns of the insertColumns tables the
+// application may never update.
+var insertFixedColumns = map[string][]string{"vpn_fleet_pools": {"id", "family", "cidr", "created_at"}}
 
 // TestAppRolePrivileges pins the application role's privileges on every
 // table (ADR-0022). A new append-only table must be added to appendOnly and
@@ -433,6 +445,8 @@ func TestAppRolePrivileges(t *testing.T) {
 			want = [4]bool{true, true, true, false}
 		case sealedColumns[name] != nil:
 			want = [4]bool{true, true, false, true}
+		case insertColumns[name] != nil:
+			want = [4]bool{true, true, false, false}
 		}
 		if got := [4]bool{sel, ins, upd, del}; got != want || trunc || refs || trig {
 			t.Errorf("%s: SELECT/INSERT/UPDATE/DELETE = %v (want %v), TRUNCATE %t, REFERENCES %t, TRIGGER %t",
@@ -442,6 +456,25 @@ func TestAppRolePrivileges(t *testing.T) {
 	rows.Close()
 	if seen < 50 {
 		t.Fatalf("only %d tables checked", seen)
+	}
+	for table, cols := range insertColumns {
+		for _, col := range cols {
+			var upd bool
+			if err := owner.QueryRow(ctx, `SELECT has_column_privilege('routevpn_app', $1, $2, 'UPDATE')`, table, col).Scan(&upd); err != nil || !upd {
+				t.Errorf("%s.%s: UPDATE %t, want granted (%v)", table, col, upd, err)
+			}
+		}
+		for _, col := range insertFixedColumns[table] {
+			var upd bool
+			if err := owner.QueryRow(ctx, `SELECT has_column_privilege('routevpn_app', $1, $2, 'UPDATE')`, table, col).Scan(&upd); err != nil || upd {
+				t.Errorf("%s.%s: UPDATE %t, want refused (%v)", table, col, upd, err)
+			}
+		}
+		var n int
+		if err := owner.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+			table).Scan(&n); err != nil || n != len(cols)+len(insertFixedColumns[table]) {
+			t.Errorf("%s: %d columns, the lists name %d (%v)", table, n, len(cols)+len(insertFixedColumns[table]), err)
+		}
 	}
 	for table, cols := range sealedColumns {
 		for _, col := range cols {
@@ -486,6 +519,9 @@ func TestAppRolePrivileges(t *testing.T) {
 		`DELETE FROM goose_db_version`,
 		`UPDATE vpn_node_changes SET generation = generation + 1`,
 		`UPDATE vpn_node_changes SET kind = 'upsert', revision = NULL`,
+		`UPDATE vpn_fleet_pools SET cidr = '10.201.0.0/16'`,
+		`DELETE FROM vpn_fleet_pools`,
+		`DELETE FROM device_addresses`,
 		`INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes) VALUES ('logical', 'forged', now(), now(), 0)`,
 		`CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
 		`CREATE ROLE intruder`,
