@@ -34,7 +34,21 @@ type Provisioner struct {
 	log         *slog.Logger
 	transitions *prometheus.CounterVec
 	commands    *prometheus.CounterVec
+	ready       *prometheus.HistogramVec
 }
+
+// Values of the path label of routevpn_vpn_peer_ready_seconds: the job
+// that activated the peer.
+const (
+	readyProvision = "provision"
+	readyReconcile = "reconcile"
+)
+
+// activateSQL makes a provisioning peer of the given generation active and
+// returns, on the database clock, the seconds from its creation to now.
+const activateSQL = `UPDATE vpn_peers SET status = 'active', activated_at = now(), applied_generation = $2, last_error = NULL
+	WHERE id = $1 AND status = 'provisioning' AND generation = $2
+	RETURNING extract(epoch FROM activated_at - created_at)::float8`
 
 // NewProvisioner returns a Provisioner; reg may be nil.
 func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg prometheus.Registerer) (*Provisioner, error) {
@@ -43,9 +57,13 @@ func NewProvisioner(pool *pgxpool.Pool, exec Executor, log *slog.Logger, reg pro
 			Help: "VPN peer status changes made by provisioning jobs, by new status."}, []string{"status"}),
 		commands: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "agent_commands_total",
 			Help: "Agent commands by kind and outcome (ok, rejected, failed, offline, timeout, error)."}, []string{"kind", "outcome"}),
+		ready: prometheus.NewHistogramVec(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "peer_ready_seconds",
+			Help: "Seconds from a VPN peer's creation to its activation (database clock), observed once per peer when it becomes active, " +
+				"by the job that activated it (path: provision, reconcile).",
+			Buckets: sessions.ConnectLatencyBuckets()}, []string{"path"}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{p.transitions, p.commands} {
+		for _, c := range []prometheus.Collector{p.transitions, p.commands, p.ready} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -186,22 +204,32 @@ func (p *Provisioner) handleProvision(ctx context.Context, job *queue.Job) error
 		p.noteError(ctx, peer.ID, peer.Generation, peer.Status, cause)
 		return p.failIfExhausted(ctx, job, peer, cause)
 	}
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'active', activated_at = now(), applied_generation = $2, last_error = NULL
-			WHERE id = $1 AND status = 'provisioning' AND generation = $2`, peer.ID, peer.Generation)
-		if err != nil {
-			return err
-		}
-		if tag.RowsAffected() == 0 {
+	var activated bool
+	var readySecs float64
+	if err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		activated = false
+		err := tx.QueryRow(ctx, activateSQL, peer.ID, peer.Generation).Scan(&readySecs)
+		if errors.Is(err, pgx.ErrNoRows) {
 			// Revoked while EnsurePeer was in flight. The revoke job removes
 			// the peer; a reconciliation also removes it should this
 			// EnsurePeer reach the Agent after the RevokePeer.
 			return EnqueueReconcileNodeDebounced(ctx, tx, peer.NodeID, ReconcileNodeSuperseded, ReconcileDebounce)
 		}
+		if err != nil {
+			return err
+		}
+		activated = true
 		p.transitions.WithLabelValues(string(PeerActive)).Inc()
 		from := PeerProvisioning
 		return recordEvent(ctx, tx, peer.ID, "activated", &from, PeerActive, peer.Generation, "")
-	})
+	}); err != nil {
+		return err
+	}
+	if activated {
+		// Observed after the commit, so a rolled-back activation is not counted.
+		p.ready.WithLabelValues(readyProvision).Observe(readySecs)
+	}
+	return nil
 }
 
 // failIfExhausted marks the peer failed on the job's last attempt (the
@@ -413,7 +441,9 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 			}
 		}
 	}
-	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+	var ready []float64 // seconds to activation of the peers made active
+	if err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		ready = ready[:0]
 		// One pass in ID order, so peer rows are locked in the same order
 		// as by every other multi-peer transaction (no deadlocks).
 		for _, peer := range snap {
@@ -423,17 +453,19 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 				if !ok || int64(gen) < peer.Generation { //nolint:gosec // compare only
 					continue
 				}
-				tag, err := tx.Exec(ctx, `UPDATE vpn_peers SET status = 'active', activated_at = now(), applied_generation = $2, last_error = NULL
-					WHERE id = $1 AND status = 'provisioning' AND generation = $2`, peer.ID, peer.Generation)
+				var secs float64
+				err := tx.QueryRow(ctx, activateSQL, peer.ID, peer.Generation).Scan(&secs)
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
 				if err != nil {
 					return err
 				}
-				if tag.RowsAffected() == 1 {
-					p.transitions.WithLabelValues(string(PeerActive)).Inc()
-					from := PeerProvisioning
-					if err := recordEvent(ctx, tx, peer.ID, "reconciled", &from, PeerActive, peer.Generation, "snapshot "+snapshot.String()); err != nil {
-						return err
-					}
+				ready = append(ready, secs)
+				p.transitions.WithLabelValues(string(PeerActive)).Inc()
+				from := PeerProvisioning
+				if err := recordEvent(ctx, tx, peer.ID, "reconciled", &from, PeerActive, peer.Generation, "snapshot "+snapshot.String()); err != nil {
+					return err
 				}
 			case PeerRevoking:
 				// Absent from the desired set, so the Agent removed it (or
@@ -452,7 +484,14 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 			slog.Int("desired", len(desired)), slog.Uint64("created", uint64(rec.GetCreated())),
 			slog.Uint64("updated", uint64(rec.GetUpdated())), slog.Uint64("removed", uint64(rec.GetRemoved())))
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	// Observed after the commit, so a rolled-back activation is not counted.
+	for _, secs := range ready {
+		p.ready.WithLabelValues(readyReconcile).Observe(secs)
+	}
+	return nil
 }
 
 // ReconcileDebounce bounds event-driven reconciliations (stream events,

@@ -1,0 +1,304 @@
+# ADR-0048: Instant Connect — node revision sync, fleet-wide peers and local switching
+
+- **Status:** Accepted (direction and owner decisions). Implemented in
+  phases; each phase lands only when its gate passes. All owner decisions
+  are taken (see the table).
+- **Date:** 2026-12-20
+- **Plan:** [docs/roadmap/instant-connect-final-plan.md](../../roadmap/instant-connect-final-plan.md)
+  holds the full design, the verified facts it rests on, the tests and the
+  rollout. This ADR records the decisions; where the two differ, this ADR
+  wins and the plan is corrected.
+- **Amends (as each phase lands):**
+  [ADR-0006](0006-vpn-engine-abstraction-and-3x-ui.md),
+  [ADR-0019](0019-agent-command-mailbox.md),
+  [ADR-0025](0025-multi-engine-nodes-ipv6-and-tiers.md),
+  [ADR-0028](0028-peers-outlive-disconnect.md),
+  [ADR-0030](0030-one-command-node-setup.md),
+  [ADR-0039](0039-permanent-probe-peer.md),
+  [ADR-0040](0040-location-and-health-aware-auto.md).
+
+  Each of these gets a dated `## Amendment` section, an *Amended by
+  ADR-0048* note and an updated README row in the pull request that
+  changes the behaviour it describes, not before.
+
+## Context
+
+Switching country in the app takes about 15–20 s, and every switch
+interrupts other customers. The causes, verified in code (plan §2):
+
+- `POST /api/v1/vpn/connect` revokes the device's peer and creates a new
+  one on a node of the new region (`internal/vpn/service.go`). A device
+  has at most one live peer (`vpn_peers_one_live_per_device_uq`).
+- The new peer travels through:
+  - the job queue (worker poll 1 s);
+  - the `agent_commands` mailbox (result poll 150 ms);
+  - the node gateway (dispatch every 250 ms);
+  - the Agent's batch window (1 s, `routevpn-agent`).
+
+  Together these take about 2–3 s.
+- 3x-ui applies every client change by resetting **all** sessions on the
+  inbound for about 15 s (ADR-0006, peer finding 6). This is the main
+  delay, and it hits every other customer on the old and the new node.
+- The Android app polls `GET /api/v1/vpn/connections/{connectionID}`
+  every second and holds no configuration for any other region. This is
+  reported from the `routevpn-android` repository; it cannot be verified
+  here.
+
+The product owner asked for an instant region switch, with the Core kept
+as the only source of truth and every node holding the peers it may need.
+The design was reviewed by the architecture and security roles before
+this ADR was accepted. Their required changes are part of the decision
+below.
+
+## Decision
+
+### Architecture
+
+1. **The Core stays the single source of truth.** Agents and apps hold
+   copies derived from it, each with a revision.
+
+2. **Direct AmneziaWG engine on each node.**
+   - The Agent drives `amneziawg-go` over the WireGuard UAPI and changes
+     one peer without `replace_peers`.
+   - A multi-peer `set` is **not** assumed to be atomic. Changes go in
+     bounded batches, and the Agent reads the engine back. Each peer is
+     reported from what the engine actually holds, and no public key
+     outside the desired set may remain in the engine.
+   - 3x-ui stays a supported engine during the migration.
+
+3. **Node-scoped revision sync** on the existing mTLS `Connect` stream:
+   - **Revisions and deltas:**
+     - Every desired-state change writes a per-node revision.
+     - The gateway sends snapshot-consistent deltas, with a chunked,
+       resumable snapshot as the fallback.
+     - Removes are never held back: a removes-only message may be sent
+       while a snapshot is being transferred.
+   - **Acknowledgement:**
+     - The Agent persists before it acknowledges.
+     - A **durable receipt** (`SyncAck`, `durable_revision`) is kept apart
+       from **engine apply results** (`PeerApplyStatus`).
+     - Only an engine result activates or revokes an installation.
+     - Results count only for installations on the reporting node.
+   - **Generations:** operations are generation-aware. A remove older than
+     the desired generation is ignored, and tombstones keep a removed peer
+     from coming back at an older generation.
+   - **Desired set:** the node's desired set includes its permanent probe
+     peers (ADR-0039).
+   - **Cursor safety:**
+     - On every stream open the gateway resumes from the cursor the Agent
+       *reports*.
+     - A cursor below the Core's stored value, or a changed `store_id`
+       (random, created with the Agent's store), forces a snapshot and an
+       alert. This covers a node or `agent.db` restored from an old copy.
+     - The heartbeat carries a digest of the desired set at
+       `durable_revision`, and a mismatch forces a snapshot. This replaces
+       the 15-minute full reconcile as anti-entropy on sync nodes.
+   - **Abuse limits:** `SyncRequest` snapshots are rate-limited per node.
+
+4. **Fleet-wide installations.**
+   - Each eligible device is installed on each eligible node with one
+     stable address per family.
+   - `vpn_peers` stays the per-(device, node, engine) row, so sessions,
+     usage and events keep working.
+   - The eligibility reconciler re-checks eligibility inside the inserting
+     transaction, under the same locks and lock order as `Connect`. It runs
+     below the revocation job priority (50).
+
+5. **Local switching on Android.**
+   - The app caches a network profile from
+     `GET /api/v1/devices/{deviceID}/network`.
+   - The profile holds no private keys and lists only nodes in regions the
+     plan allows. An ineligible device gets 404.
+   - A switch only reconfigures the tunnel and never waits for the network.
+   - `POST /api/v1/vpn/connect` remains the fallback and stays for older
+     apps. Its fleet branch re-checks entitlement under row locks.
+
+6. **Mixed fleet.**
+   - Nodes without `peersync.v1`, and every 3x-ui engine, keep today's
+     mailbox path unchanged.
+   - Revision sync needs `peersync.v1` only.
+   - Fleet installations additionally need `fleet_address.v1` and an awg
+     engine.
+   - A node with both a 3x-ui and an awg engine (ADR-0025) uses revision
+     sync for its awg engines only, and the legacy reconcile for the
+     others.
+   - Proto changes are additive within v1, and migrations are
+     expand/contract.
+
+7. **Revocation.**
+   - **Priority:** every revoking reason has priority 1 — device removal,
+     key rotation, subscription suspend or end, bandwidth limit, account
+     suspend or delete, and plan downgrade (region or tier removed). Drain
+     and other operational removals have priority 0.
+   - **Key rotation** is a revoke followed by new installations, never an
+     in-place upsert. A leaked key opens every node, so it must leave every
+     node.
+   - **Expiry on the node.** Each installation carries `not_after`, the
+     subscription's `ends_at`. The Agent removes the peer itself when that
+     time passes, using the Core's clock (the offset the heartbeat already
+     measures), even with no connection to the Core. A renewal sends an
+     upsert at a higher generation with the new `not_after`.
+   - **Decommission** of a sync node first sends a priority "remove all"
+     and waits, with a timeout, for the engine result before the node's
+     certificates are revoked. A decommissioned awg node must be destroyed
+     (runbook).
+   - **Node lease** (decision 16): when the gateway refuses the node's
+     certificate, the Agent removes every peer at once; after 24 h without
+     any successful contact with the Core, it stops the engine.
+   - **Key sharing** (decision 17): the Core detects a device with recent
+     handshakes on more than one node and raises a metric and an alert. It
+     does not block automatically.
+
+8. **Node network baseline** (nftables, applied before forwarding is
+   enabled and before the engine starts; the engine unit requires it):
+   - **Forward:** default drop. Allow the engine interface → uplink, and
+     only `ct state established,related` back. Drop anything that arrives
+     on the uplink for the fleet ranges.
+   - **Customer isolation:** traffic from an engine interface to an engine
+     interface is dropped (IPv4 and IPv6). Customers cannot reach each
+     other.
+   - **The node itself:** input from an engine interface is dropped except
+     established/related traffic (and ICMP echo, if enabled). sshd, the
+     panel and every other local service are unreachable through the
+     tunnel, on the server address and on the node's public addresses.
+   - **Egress:** customers cannot reach these destinations:
+     - private, CGNAT, link-local and ULA ranges;
+     - the RFC 6890 special-purpose ranges (IPv4 `0.0.0.0/8`,
+       `127.0.0.0/8`, `192.0.0.0/24`, `198.18.0.0/15`, `224.0.0.0/4`,
+       `240.0.0.0/4`, `255.255.255.255`; IPv6 `::1`, `fe80::/10`,
+       `ff00::/8`, `::ffff:0:0/96`, `64:ff9b::/96`, `64:ff9b:1::/48`,
+       `100::/64`, `2002::/16`);
+     - TCP port 25 on any address (decision 18).
+   - **Uplink:** `accept_ra=2` on the uplink when IPv6 forwarding is on.
+   - **Host overlap:** the Agent reports the engine not ready if the
+     host's own addresses or routes overlap a fleet range.
+
+9. **Engine privilege.**
+   - **The engine process:** `amneziawg-go` runs as a dedicated non-root
+     user with `CAP_NET_ADMIN` only and a hardened unit (`NoNewPrivileges`,
+     `ProtectSystem=strict`, `PrivateTmp`, `DeviceAllow=/dev/net/tun`,
+     restricted address families and system calls). Phase 1 also tries
+     running it with no capabilities on a persistent TUN created by a
+     privileged `ExecStartPre`, and prefers that if it works.
+   - **The UAPI socket** is `root:routevpn-uapi 0660` in a `0750`
+     directory, set again after every engine start. Only the Agent is in
+     the group, and the Agent checks the engine's uid (`SO_PEERCRED`).
+   - **Keys and logging:**
+     - The UAPI client drops `private_key` and `preshared_key` while
+       parsing and never logs raw UAPI text.
+     - The engine receives its key only over UAPI; no config file holds
+       it.
+   - **Validation:** the Agent accepts a peer only with exactly one /32
+     and one /128 inside the fleet ranges, unique across peers.
+   - **Node clock:** nodes run NTP.
+
+### Owner decisions (2026-12-20)
+
+Numbered as in plan §18.
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | Engine data plane | **Userspace `amneziawg-go`**, pinned by version and commit (v3.1.20261116 @08fe3d3, the build the Agent's tests use). The kernel module is not used. |
+| 2 | Supported node OS and kernel | **Debian 13 (trixie) with its stock kernel**, on every node and on the Core host. Engine and nftables packaging target Debian 13 only. Phase 1 CI runs the engine tests in a `debian:13` container; since a container uses the runner's kernel, the kernel-dependent results (TUN, nftables, forwarding, reboot order) count only when repeated on the Debian 13 test nodes, whose `uname -r` goes in the Phase 1 report. |
+| 3 | Xray routing rules to rebuild | **None.** 3x-ui was used only to manage AmneziaWG. The node gets the network baseline above (decision 8 of the Architecture list). |
+| 4 | First test | **Several nodes from the start.** CI runs the Core with two Agents (a two-node e2e added in Phase 2). The first real rollout is a test group of nodes in different regions with staff devices only, then a canary, then node by node. |
+| 5 | Billing counters | **The most exact count available:** the engine's per-peer byte counters, which count every byte the tunnel carries for that peer, with the existing reset-safe epochs (ADR-0021). Phase 1 test 10 calibrates them against transfers of known size, including whether AmneziaWG junk packets are counted. The result is added to this ADR before usage from awg nodes is billed. |
+| 6 | Installation scope | **All eligible nodes.** |
+| 7 | Fleet address ranges | **IPv4 `10.200.0.0/16`:** 65,536 addresses, 65,532 usable after the network, server, probe and broadcast addresses (`ipam.PoolSize`). **IPv6:** one ULA `/64`, generated at random per RFC 4193 when Phase 3 starts. **Overlap checks:** the Core refuses to start if a fleet range overlaps an existing node pool or `NODE_SETUP_POOL_SUPERNET`; creating or changing a node pool, and automatic pool choice, reject any prefix that overlaps a fleet range. |
+| 8 | Retention, active window, revocation objective | **Retention:** change log kept **7 days**, and the active-node window is also 7 days, so a node seen within it never loses unreceived changes; an older cursor gets a full snapshot. **Revocation:** within **15 seconds**, measured end to end from the entitlement change's commit (`RevokePeers.RequestedAt`; for expiry, the subscription's `ends_at`) until every online node (stream fresh within 90 s) has reported `PeerApplyStatus` for the remove. Pending revocations are alerted on online **and** offline nodes. An offline node stays visibly *revocation pending*; there is no offline exception. A burst test (1,000 devices revoked at once across two nodes) is part of the Phase 2 gate. |
+| 9 | Profile validity | **As long as the plan is active.** `expires_at` is the active subscription's `ends_at`, which moves when the plan is renewed or extended. The app refreshes the profile (with `ETag`, so normally a 304) at sign-in and app start, when the tunnel comes up, on network change and periodically while in use. A switch never waits for a refresh. |
+| 10 | `pg_notify` wake-up | **Not now.** The gateway's existing 250 ms tick checks for new revisions. Phase 2 measures whether it meets the targets. |
+| 11 | Push (FCM) invalidation | **Not now.** Enforcement does not depend on the profile; refresh and expiry are used. |
+| 12 | Android key storage hardening | A separate Android task, independent of this work. |
+| 13 | Selection reporting endpoint | **Not added.** |
+| 14 | `CLAUDE.md` in `routevpn-agent` | **Added** in Phase 0. |
+| 15 | Fleet pool model | **Separate fleet pool** (plan §5.4.1, option B). Per-node `ip_pools` and the 3x-ui path's IPAM stay exactly as they are. |
+| 16 | Node lease (enforcement while a node is cut off from the Core) | **Decided:** the Agent removes all peers at once when the gateway refuses its certificate, and stops the engine after **24 h** without any successful contact with the Core. Expiry (`not_after`) is already enforced locally. A Core outage longer than the lease would stop service on every node. |
+| 17 | One device key used on several nodes at once (device-limit bypass) | **Decided:** detect it (the same device with recent handshakes on more than one node), and add a metric and an alert. Enforcement can follow later. |
+| 18 | Outbound TCP port 25 (mail) from customers | **Decided:** block it in the node baseline, to protect the reputation of the nodes' addresses. |
+
+### Phases and gates
+
+| Phase | Name | Gate to pass before the next phase depends on it |
+|---|---|---|
+| 0 | Architecture and ADR | This ADR; the Agent's `CLAUDE.md`; baseline metrics `routevpn_vpn_peer_ready_seconds` and `routevpn_vpn_first_handshake_seconds` in Prometheus |
+| 1 | Direct AWG engine | **Hard gate:** plan §15.2 tests 1–10. They include no session reset for other peers, the network baseline (isolation, input, special ranges, boot order), UAPI atomicity, 100,000 peers and counter calibration. Tests 7 and 8 must pass on the Debian 13 test nodes (decision 2) |
+| 2 | Revision sync | Plan §15.3, including the two-node e2e, the 15 s revocation objective and the burst test, a restored Agent store, and the reconciler race |
+| 3 | Fleet-wide peers | Entry: fleet pool B (decided). Exit: plan §15.4 and the load test (65,000 devices) |
+| 4 | Android | Plan §15.5; a measured real-device switch |
+| 5 | Production | Test node group (several regions, staff devices only) → canary → node by node, with drain and rollback (plan §16) |
+
+If the Phase 1 no-reset test (2) or scale test (8) fails on the pinned
+build, the work stops at Phase 1 and this ADR is revisited.
+
+## Consequences
+
+**Better:**
+- A region switch becomes a local tunnel change on the phone.
+- Once the Phase 1 hard gate passes, no customer's session is reset by
+  anyone else's change.
+- Offline nodes catch up by themselves.
+- Revocation has its own priority path, a measured objective, local expiry
+  on the node and anti-entropy.
+- Customers are isolated from each other and from the node, which was not
+  written down for the 3x-ui path.
+
+**Harder:**
+- **Capacity:**
+  - Every node holds every eligible device's peer, so it holds far more
+    peers than today.
+  - At most 65,532 devices (minus addresses in the 24 h quarantine) can
+    hold a fleet address. Beyond that a device stays on the legacy connect
+    path until an operator widens the range.
+- **Keys and privacy:**
+  - One device key opens every eligible node, so revocation speed and key
+    rotation matter more.
+  - Every node now learns every eligible device's public key and address.
+    These are public data, but a seized node exposes the device inventory.
+- **Billing:** usage on awg nodes is counted on the engine instead of
+  through 3x-ui.
+- **Node operations:** nodes need a privileged engine unit, an nftables
+  baseline and NTP, separate from the unprivileged Agent.
+
+**Follow-ups:**
+- Phase 1 records its measurements in this ADR: peers per node, apply
+  times, batch size and counter calibration.
+- When Phases 1 and 2 land, `docs/security/threat-model.md` gets:
+  - a node data-plane row and a revision-sync row;
+  - amended A7, A10/A11, T14/T36, T29 and T47;
+  - updated Assets.
+
+  `docs/security/security-checklist.md` gets the node items.
+- The amended ADRs listed above are updated with each phase.
+- `docs/roadmap/known-limitations.md` is updated when awg nodes ship.
+
+## Alternatives considered
+
+- **Keep 3x-ui and batch harder.** Every change still resets the inbound
+  for about 15 s, for every customer on it. Rejected.
+- **Warm one peer per region, not per node.** A switch within a region
+  would still need the Core, and failover between nodes would stay slow.
+  Rejected in favour of all eligible nodes (decision 6).
+- **Global revision as the Agent's cursor.** Changes to other nodes would
+  make a node look behind, and lag would be meaningless. Rejected for
+  node-scoped revisions; a global ID is kept for audit only.
+- **One acknowledgement for "stored" and "applied".** A node could report
+  a revocation complete while the peer still passes traffic. Rejected:
+  durable receipt and engine result are separate messages.
+- **Trust the gateway's stored cursor.** A node restored from an old copy
+  would silently skip removes. Rejected: the Agent's reported cursor,
+  `store_id` and a digest decide.
+- **Key rotation as an in-place upsert.** It could leave the old public
+  key in the engine. Rejected: rotation is a revoke plus new
+  installations.
+- **`LISTEN/NOTIFY` now.** It adds a new wake-up mechanism, and the
+  existing 250 ms gateway tick is expected to meet the targets. Deferred
+  (decision 10); Phase 2 measures it.
+- **A separate `vpn_installations` table.** It would duplicate the peer
+  state machine, sessions, usage and events, which are all keyed by
+  `peer_id`. Rejected.
+- **A token-authenticated protocol (as some providers use).** It would add
+  a second, weaker control channel next to mTLS. Rejected.
+- **Nullable `ip_pools.node_id` for the fleet pool.** It puts NULL into a
+  column that existing node and pool code assume is set. Rejected in
+  favour of a separate fleet pool (decision 15).

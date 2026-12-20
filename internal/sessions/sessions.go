@@ -85,12 +85,21 @@ type Handshake struct {
 	At     time.Time
 }
 
+// ConnectLatencyBuckets returns the buckets, in seconds, of the connect
+// latency histograms: routevpn_vpn_first_handshake_seconds here and
+// routevpn_vpn_peer_ready_seconds in provisioning (the same buckets, so the
+// two stages can be compared).
+func ConnectLatencyBuckets() []float64 {
+	return []float64{0.25, 0.5, 1, 2, 3, 5, 10, 15, 20, 30, 60, 120}
+}
+
 // Service records sessions.
 type Service struct {
-	pool    *pgxpool.Pool
-	opened  prometheus.Counter
-	ignored *prometheus.CounterVec
-	open    prometheus.Gauge
+	pool           *pgxpool.Pool
+	opened         prometheus.Counter
+	ignored        *prometheus.CounterVec
+	open           prometheus.Gauge
+	firstHandshake prometheus.Histogram
 }
 
 // NewService returns a Service; reg may be nil.
@@ -102,9 +111,13 @@ func NewService(pool *pgxpool.Pool, reg prometheus.Registerer) (*Service, error)
 			Help: "Reported handshakes ignored, by reason (invalid, foreign_peer, future, stale)."}, []string{"reason"}),
 		open: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "sessions_open",
 			Help: "Open VPN sessions (refreshed by the worker's session sweep)."}),
+		firstHandshake: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "routevpn", Subsystem: "vpn", Name: "first_handshake_seconds",
+			Help: "Seconds from a VPN peer's activation to the start of its first session (first reported handshake), observed once per " +
+				"peer that was active before it. A handshake time before the activation (node clock behind the database) is observed as 0.",
+			Buckets: ConnectLatencyBuckets()}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{s.opened, s.ignored, s.open} {
+		for _, c := range []prometheus.Collector{s.opened, s.ignored, s.open, s.firstHandshake} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -140,9 +153,11 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 	slices.SortFunc(ids, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
 	opened := 0
 	seen := map[uuid.UUID]time.Time{} // device -> latest accepted handshake
+	var firsts []float64              // seconds from activation to a peer's first session
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		clear(seen)
 		opened = 0
+		firsts = firsts[:0]
 		var now time.Time
 		if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&now); err != nil {
 			return err
@@ -210,17 +225,25 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 				s.ignored.WithLabelValues("stale").Inc()
 				continue
 			}
+			var sessionID uuid.UUID
 			var inserted bool
 			if err := tx.QueryRow(ctx, `
 				INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at)
 				VALUES ($1, $2, $3, $4, $5, $5)
 				ON CONFLICT (peer_id) WHERE ended_at IS NULL
 				DO UPDATE SET last_handshake_at = GREATEST(vpn_sessions.last_handshake_at, EXCLUDED.last_handshake_at)
-				RETURNING xmax = 0`, peerID, userID, deviceID, nodeID, at).Scan(&inserted); err != nil {
+				RETURNING id, xmax = 0`, peerID, userID, deviceID, nodeID, at).Scan(&sessionID, &inserted); err != nil {
 				return err
 			}
 			if inserted {
 				opened++
+				secs, first, err := firstSessionDelay(ctx, tx, sessionID)
+				if err != nil {
+					return err
+				}
+				if first {
+					firsts = append(firsts, secs)
+				}
 			}
 			if t, ok := seen[deviceID]; !ok || at.After(t) {
 				seen[deviceID] = at
@@ -232,6 +255,9 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 		return 0, err
 	}
 	s.opened.Add(float64(opened))
+	for _, secs := range firsts {
+		s.firstHandshake.Observe(secs)
+	}
 	// Device activity is updated separately, in device ID order, without
 	// holding peer locks (connect locks a device before its peer).
 	devs := make([]uuid.UUID, 0, len(seen))
@@ -251,6 +277,32 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 		return opened, err
 	}
 	return opened, nil
+}
+
+// firstSessionDelay returns the seconds from the peer's activation to the
+// start of the session just opened, if that session is the peer's first
+// and the peer has been activated (a handshake can arrive while it is
+// still provisioning). Both times are the stored ones; a negative
+// difference (the node's clock behind the database's) counts as 0, so a
+// skewed node lowers the figures instead of hiding samples. Sessions are
+// pruned after RETENTION_VPN_SESSIONS_DAYS, which is never shorter than
+// the idle TTL, so a peer still active has a session left unless its node
+// stopped reporting for that long.
+func firstSessionDelay(ctx context.Context, tx pgx.Tx, sessionID uuid.UUID) (float64, bool, error) {
+	var secs float64
+	err := tx.QueryRow(ctx, `
+		SELECT GREATEST(extract(epoch FROM s.started_at - p.activated_at)::float8, 0)
+		FROM vpn_sessions s JOIN vpn_peers p ON p.id = s.peer_id
+		WHERE s.id = $1 AND p.activated_at IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM vpn_sessions o
+		                  WHERE o.device_id = s.device_id AND o.peer_id = s.peer_id AND o.id <> s.id)`, sessionID).Scan(&secs)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("sessions: first session delay: %w", err)
+	}
+	return secs, true, nil
 }
 
 // CloseForPeer ends the peer's open session (the peer was revoked).

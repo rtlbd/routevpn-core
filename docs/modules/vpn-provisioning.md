@@ -463,6 +463,7 @@ permanently (`ErrMessageTooLarge`).
 |---|---|---|
 | `routevpn_vpn_peer_transitions_total` | `status` | Status changes made by provisioning jobs |
 | `routevpn_vpn_agent_commands_total` | `kind`, `outcome` (`ok`, `rejected`, `failed`, `offline`, `timeout`, `error`) | Agent commands |
+| `routevpn_vpn_peer_ready_seconds` (histogram) | `path` (`provision`, `reconcile`) | Seconds from a peer's `created_at` to its `activated_at` (database time), observed once per peer after the activating transaction commits ([connect latency baseline](../operations/monitoring.md#connect-latency-baseline)) |
 | `routevpn_node_events_total` | `event` = `idle_clocks_restarted` | Heartbeats that restarted the idle clocks of a node's peers (exported by the gateway with the other node events, [nodes.md](nodes.md)) |
 
 Alerts: [monitoring.md](../operations/monitoring.md).
