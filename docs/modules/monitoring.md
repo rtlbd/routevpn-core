@@ -116,11 +116,13 @@ expired more than 7 days ago. A node recovers after 3 consecutive good
 heartbeats.
 
 Phase 5 metrics:
-- provisioning: `routevpn_vpn_peer_transitions_total{status}` and
-  `routevpn_vpn_agent_commands_total{kind,outcome}`;
+- provisioning: `routevpn_vpn_peer_transitions_total{status}`,
+  `routevpn_vpn_agent_commands_total{kind,outcome}` and the histogram
+  `routevpn_vpn_peer_ready_seconds{path}`;
 - sessions: `routevpn_vpn_sessions_opened_total`,
-  `routevpn_vpn_handshakes_ignored_total{reason}` and
-  `routevpn_vpn_sessions_open`;
+  `routevpn_vpn_handshakes_ignored_total{reason}`,
+  `routevpn_vpn_sessions_open` and the histogram
+  `routevpn_vpn_first_handshake_seconds`;
 - node gateway: `routevpn_nodegw_streams` and
   `routevpn_nodegw_stream_messages_total{type}`.
 
@@ -129,7 +131,9 @@ Engine settings (ADR-0035, worker): `routevpn_vpn_engines{state}` and
 ([engine-settings.md](engine-settings.md#states)).
 
 Details are in [vpn-provisioning.md](vpn-provisioning.md#metrics) and
-[sessions.md](sessions.md#metrics).
+[sessions.md](sessions.md#metrics); the two histograms are the connect
+latency baseline
+([operations/monitoring.md](../operations/monitoring.md#connect-latency-baseline)).
 
 Phase 6 metrics:
 - payments: `routevpn_payments_outcomes_total{provider,outcome}` and

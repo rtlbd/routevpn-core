@@ -1,7 +1,9 @@
 # Instant Connect: final architecture plan
 
-- **Status:** Proposed. Architecture planning only. Nothing in this document
-  is implemented. No implementation starts before explicit owner approval.
+- **Status:** Direction and owner decisions accepted in
+  [ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+  (2026-12-20). Implemented phase by phase; a section describes existing
+  behaviour only where it is marked **Verified**.
 - **Date:** 2026-12-19
 - **Repositories:** `rtlbd/routevpn-core` (this repository),
   `rtlbd/routevpn-agent`, `rtlbd/routevpn-android`.
@@ -108,7 +110,7 @@ used by WireGuard providers such as Mullvad:
 | 2 | Revision sync | Core → Agent versioned delta, snapshot, retry, reconciliation |
 | 3 | Fleet-wide peers | Stable IP, eligibility reconciler, capacity test |
 | 4 | Android | Cached profile, local region switching |
-| 5 | Production | India test node → canary → node-by-node migration |
+| 5 | Production | Test node group (several regions) → canary → node-by-node migration |
 
 **Hard gate.** Phase 1 must prove on the pinned `amneziawg-go` build that
 peer changes do not disturb other sessions. If the proof fails, the
@@ -367,7 +369,8 @@ every 5 s.
 | Node kind | Command path | Peers per device |
 |---|---|---|
 | 3x-ui engine, or Agent without `peersync.v1` | **Existing**: `agent_commands` mailbox, `EnsurePeer`/`RevokePeer`/`Reconcile`. | One live peer on one node (existing index). |
-| awg engine with `peersync.v1` and `fleet_address.v1` | **New**: node revision sync (§8). | One installation per eligible fleet node. |
+| awg engine with `peersync.v1` | **New**: node revision sync (§8). | One live peer per device until Phase 3. |
+| awg engine with `peersync.v1` and `fleet_address.v1` (Phase 3) | Node revision sync. | One installation per eligible fleet node. |
 
 ---
 
@@ -462,7 +465,6 @@ sequenceDiagram
     App->>E: setTunnelConfig(endpoint, server key, params; same address)
     E->>N: handshake (peer already installed)
     N-->>E: handshake response (< 1 s target)
-    App--)API: (async, optional) report selection + outcome
     Note over App: no handshake in 3 s → next node → refresh profile → legacy POST /vpn/connect
 ```
 
@@ -1032,7 +1034,7 @@ stateDiagram-v2
     provisioning --> active: PeerApplyStatus ok (UPSERT), applied_generation ≥ n
     provisioning --> provisioning: apply failed (retryable), Agent retries
     provisioning --> failed: permanent failure (invalid key, etc.)
-    active --> active: key rotation / address change (gen+1, upsert)
+    active --> active: address change (gen+1, upsert)
     active --> revoking: not eligible / revoked (gen+1, change remove, priority 1)
     provisioning --> revoking: revoked before applied
     revoking --> revoked: PeerApplyStatus ok (REMOVE), sessions closed
@@ -1088,14 +1090,20 @@ owner's stated preference: **all eligible nodes**.
    remove but not yet applied it still shows *revocation pending*.
 4. **Offline nodes.** The installation stays `revoking`; the node and the
    device show *revocation pending*. An alert fires when the oldest
-   pending revocation exceeds the SLO (§18 decision 8). On reconnect,
-   priority removes are sent before anything else.
+   pending revocation, on online or offline nodes, exceeds 15 s (ADR-0048
+   decision 8). On reconnect, priority removes are sent before anything
+   else, also while a snapshot is being transferred.
 5. **Reporting.** No API or dashboard view reports a fleet-wide revocation
-   as complete while any affected installation is `revoking`. Whether an
-   offline node may be documented as an exception is an owner decision
-   (§18).
-6. **Decommission** keeps its direct path (`provisioning.RetireNodePeers`),
-   because the node is going away.
+   as complete while any affected installation is `revoking`. There is no
+   offline-node exception (ADR-0048 decision 8).
+6. **Decommission** of a sync node first sends a priority "remove all" and
+   waits (with a timeout) for the engine result, then revokes the node's
+   certificates. A decommissioned awg node must be destroyed (ADR-0048).
+7. **Key rotation** is a revoke (priority 1) plus new installations, never
+   an in-place upsert (ADR-0048).
+8. **Local expiry.** Installations carry `not_after` (the subscription's
+   `ends_at`); the Agent removes the peer itself at that time, in the
+   Core's clock, even when offline (ADR-0048).
 
 ### 9.4 Usage and sessions
 
@@ -1168,11 +1176,8 @@ packages; upstream files stay untouched (repository `CLAUDE.md`).
 5. **Expired or stale profile.** Use the legacy path until a refresh
    succeeds. With no network at all, the existing `useSavedConfig`
    behaviour stays.
-6. **Reporting.** The app reports the selection and the handshake outcome
-   asynchronously:
-   - endpoint `POST /api/v1/devices/{deviceID}/selection`, statistics
-     only, never gating;
-   - only if the owner wants it (§18).
+6. **No selection reporting** (ADR-0048 decision 13). The node's own
+   handshake telemetry already shows which node a device uses.
 7. **Old app versions** keep calling `POST /vpn/connect`.
    - On a fleet node, `Connect` returns the device's existing applied
      installation in the requested region, with status `active`, with no
@@ -1201,7 +1206,7 @@ packages; upstream files stay untouched (repository `CLAUDE.md`).
 | Key material | Device private keys are never sent to nodes or apps. Server keys stay sealed (ADR-0035). The change log stores identities only. Logs and metrics never contain keys, configs or AWG `H*`/`I*` values. |
 | Authorisation | `GET /devices/{id}/network` is checked in the route table and in the service (owner only). No admin permission is needed for customers. Admin sync views use the existing `PermNodesRead`/`PermPeersRead`. |
 | Privilege on node | **Verified today:** the Agent has no capabilities. **Proposed:** `amneziawg-go` runs as its own systemd unit with `CAP_NET_ADMIN` only. The Agent stays unprivileged and reaches the UAPI socket through a dedicated group. `RestrictAddressFamilies` is unchanged, because AF_UNIX is already allowed. `install.sh` sets this up. |
-| Egress | No Xray routing on awg nodes. nftables table `routevpn`: masquerade from the fleet subnet; drop RFC 1918, CGNAT 100.64/10, link-local and ULA destinations except the engine's own; IPv6 forwarding only when dual-stack. The rules Xray applies today must be listed first (§18 decision 3). |
+| Egress and isolation | No Xray rules to rebuild (ADR-0048 decision 3). The node network baseline of ADR-0048 (Architecture item 8) applies: forward default drop, customer-to-customer drop, input from the engine dropped, RFC 6890 special ranges and private ranges dropped, nftables loaded before forwarding and the engine, host overlap check. |
 | DNS | The client gets `VPN_CLIENT_DNS` (default 1.1.1.1 and 1.0.0.1). No resolver on the node. Phase 1 tests resolution through the tunnel on IPv4 and IPv6. |
 | MTU | Client `VPN_CLIENT_MTU` is 1280 (existing). The node interface MTU is set by the unit (proposed 1420), and Phase 1 tests it with path MTU on IPv4 and IPv6. |
 | Billing | Usage comes from per-peer UAPI rx/tx (wire bytes), not Xray payload counters. §18 decision 5. |
@@ -1248,9 +1253,13 @@ packages; upstream files stay untouched (repository `CLAUDE.md`).
   priority 1, this is the **revocation enforcement time**.
 - `routevpn_vpn_peer_apply_failures{node}` (gauge, failed installations)
 - `routevpn_vpn_revocations_pending{node}` (gauge)
-- `routevpn_vpn_peer_ready_seconds` (histogram, created → active)
+- `routevpn_vpn_revocation_pending_oldest_seconds{node,online}` (gauge,
+  age of the oldest unconfirmed revocation; ADR-0048 decision 8)
+- `routevpn_vpn_peer_ready_seconds{path}` (histogram, created → active;
+  **implemented in Phase 0**, see
+  [monitoring](../operations/monitoring.md#connect-latency-baseline))
 - `routevpn_vpn_first_handshake_seconds` (histogram, active → first
-  handshake, from `vpn_sessions`)
+  session, from `vpn_sessions`; **implemented in Phase 0**)
 
 **Agent**
 - `routevpn_agent_sync_apply_seconds{mode}`
@@ -1269,7 +1278,8 @@ These are sent in the existing heartbeat metrics.
 
 - Receipt lag above 0 for more than 5 min on an enabled, connected node.
 - Apply pending for more than 5 min on an enabled, connected node.
-- Oldest pending revocation older than the SLO (§18 decision 8).
+- Oldest pending revocation older than 15 s, on online or offline nodes (`routevpn_vpn_revocation_pending_oldest_seconds{node,online}`, ADR-0048 decision 8).
+- Cursor regression or `store_id` change (snapshot reason `cursor_regressed`), and desired-set digest mismatch.
 - Failed installations above 0 for more than 15 min.
 - Snapshot rate above N per hour per node, which suggests a cursor problem.
 - `node_mismatch` snapshot (any).
@@ -1324,9 +1334,9 @@ Rules:
 | 0 | Architecture and ADR | Finalise the owner decisions (§18), write ADR-0048, capture the baseline metrics. | Decisions recorded, ADR merged, baseline measured |
 | 1 | Direct AWG engine | UAPI adapter, live peer updates without `replace_peers`, read-back verification, restart recovery, routing (NAT, egress blocks, DNS, MTU), **no-reset proof**, UAPI atomicity measured. | **Hard gate:** every test in §15.2 passes |
 | 2 | Revision sync | Core → Agent versioned deltas, full snapshot fallback, per-peer retry and reconciliation, priority revocation. | §15.3 passes; lag visible and alerted |
-| 3 | Fleet-wide peers | Stable device IP, eligibility reconciler, network profile API, capacity and load test. | **Entry:** fleet pool model chosen (§5.4.1, decision 15). **Exit:** §15.4 passes; 100k load test recorded |
+| 3 | Fleet-wide peers | Stable device IP, eligibility reconciler, network profile API, capacity and load test. | **Entry:** fleet pool model chosen (§5.4.1, decision 15). **Exit:** §15.4 passes; 65,000-device load test recorded |
 | 4 | Android | Cached network profile, local region switching, fallback to the legacy connect. | §15.5 passes; real-device switch measured |
-| 5 | Production | India test node → canary → node-by-node migration, with drain and rollback (§16). | Each step has its own go/no-go; legacy path kept |
+| 5 | Production | Test node group (several regions, staff devices only) → canary → node-by-node migration, with drain and rollback (§16). | Each step has its own go/no-go; legacy path kept |
 
 **General rules:**
 - Each phase uses separate PRs per repository, following each repo's PR
@@ -1433,7 +1443,7 @@ Planned only; none of these files are changed by this document.
 | `deploy/install.sh`, `deploy/routevpn-awg@.service` (new), `deploy/routevpn-agent.service` (group only) | Install, privilege separation, nftables, sysctl |
 | `test/` and `.github/workflows/ci.yml`, `e2e.yml` | awg integration job (NET_ADMIN, `/dev/net/tun`) |
 | `docs/` (`architecture.md`, `install.md`, `security.md`, `testing.md`, new `awg.md`) | Documentation |
-| (New) `CLAUDE.md` | Optional, owner decision: the repository has none today |
+| `CLAUDE.md` | Added in Phase 0 (ADR-0048 decision 14) |
 
 ### routevpn-android
 
@@ -1479,8 +1489,21 @@ Standard checks:
 5. Restart the Agent and the engine independently: every desired peer is
    restored.
 6. Usage epochs advance on counter reset; there is no double counting.
-7. Private, CGNAT, link-local and ULA destinations are blocked. IPv4 and
-   IPv6 forwarding, NAT, DNS resolution and MTU (path MTU) all work.
+7. **Network baseline** (ADR-0048, Architecture item 8):
+   - private, CGNAT, link-local, ULA and the RFC 6890 special ranges are
+     blocked, and so is outbound TCP port 25;
+   - peer A cannot reach peer B (IPv4 and IPv6);
+   - SSH, the panel and any other local service are unreachable through
+     the tunnel, on the server address and on the node's public IPv4 and
+     IPv6;
+   - traffic for the fleet ranges arriving on the uplink is dropped;
+   - after a reboot, nothing is forwarded before the nftables table is
+     loaded;
+   - IPv4 and IPv6 forwarding, NAT, DNS resolution and MTU (path MTU)
+     work;
+   - the engine runs with the hardened unit, the UAPI socket has mode
+     0660 in the `routevpn-uapi` group, and no raw UAPI text or key
+     appears in the logs.
 8. Scale: 100 000 configured peers. Record memory, CPU, apply time and the
    handshake latency of an existing peer during a 1000-peer change.
 9. **UAPI atomicity and partial application** (measured, not assumed):
@@ -1497,6 +1520,10 @@ Standard checks:
    The test passes when the Agent ends with engine state = desired state
    and correct per-peer results **whatever** the engine's atomicity turns
    out to be.
+10. **Counter calibration** (ADR-0048 decision 5): transfers of known
+    size in both directions. Record the counters against the payload,
+    including whether AmneziaWG junk packets are counted, and add the
+    result to ADR-0048 before awg usage is billed.
 
 ### 15.3 Phase 2
 
@@ -1510,8 +1537,24 @@ dbtest integration:
 - retention plus snapshot fallback;
 - offline catch-up;
 - two gateways and a takeover race;
-- `node_mismatch` after a simulated restore;
+- `node_mismatch` after a simulated Core restore;
+- an Agent store restored from an old copy (cursor regression, changed
+  `store_id`, digest mismatch) leads to a snapshot that removes the
+  revoked peers;
+- removes are delivered while a snapshot is being transferred;
+- the eligibility reconciler racing a revocation never leaves a live
+  installation behind;
+- `PeerApplyStatus` for another node's installation is dropped and
+  counted; `SyncRequest` is rate-limited;
 - mixed fleet: a legacy node and a sync node at the same time.
+
+End to end (new two-node e2e; whether it lives in the Core's
+`agent-e2e.yml` or the Agent's `e2e.yml` is decided in Phase 2):
+- the Core with two Agents on awg engines;
+- revocation reaches both engines within 15 s of the entitlement commit;
+- **burst:** 1,000 devices revoked at once across the two nodes, all
+  within the objective;
+- probe peers stay installed through deltas, snapshots and drift repair.
 
 ### 15.4 Phase 3
 
@@ -1522,7 +1565,7 @@ dbtest integration:
 - **Index migration:** both directions.
 - **Endpoint:** negative and unauthenticated tests for the network
   endpoint.
-- **Load** (`tests/load`): 100k devices × 20 nodes, measuring reconciler
+- **Load** (`tests/load`): 65,000 devices (the fleet IPv4 capacity) × 20 nodes, measuring reconciler
   time and delta sizes.
 
 ### 15.5 Phase 4
@@ -1555,9 +1598,10 @@ dbtest integration:
 1. Core releases with the new schema and code. They are inert until a node
    reports `peersync.v1`.
 2. An Agent release with the awg engine opt-in; `xui` stays the default.
-3. **Test node:** a separate node in India (recommended), installed with
-   the awg engine and the fleet subnet. There are no customers at first,
-   only staff devices. Compare against the Phase 0 baseline.
+3. **Test node group:** several nodes in different regions (ADR-0048
+   decision 4), installed with the awg engine and the fleet subnet. There
+   are no customers at first, only staff devices. Compare against the
+   Phase 0 baseline.
 4. **Canary:** a limited set of devices, by an operator-controlled
    allow-list for fleet installations (a proposed config flag).
 5. **Per node, one at a time:**
@@ -1591,14 +1635,16 @@ runs none of them.
 |---|---|---|
 | `amneziawg-go` disturbs other sessions on peer change after all | Unknown / critical | Phase 1 test 2 is a hard gate; stop and evaluate the kernel module. |
 | Userspace performance at 100k peers | Medium / high | Phase 1 test 8; kernel module fallback; cap per node from measured results. |
-| Loss of Xray routing rules on awg nodes | Medium / medium | §18 decision 3 lists them; rebuild in nftables; test in Phase 1. |
+| Customers reaching each other or the node itself (new with the direct engine) | High without the baseline / high | ADR-0048 network baseline; §15.2 test 7. |
+| Node or `agent.db` restored from an old copy skips removes | Medium / high | Agent-reported cursor, `store_id`, desired-set digest (ADR-0048). |
+| Node cut off from the Core keeps revoked devices | Medium / high | Local `not_after` expiry; node lease (ADR-0048 decision 16, open). |
+| One key used on several nodes at once | Medium / medium | Detection and alert (ADR-0048 decision 17, open). |
 | Billing changes from payload to wire bytes | High / medium | §18 decision 5; document in billing docs; test epochs. |
 | Revocation not confirmed on offline nodes | Certain over time / high | Per-node ack, *revocation pending*, alert, priority on reconnect; the owner defines the SLO. |
 | Larger blast radius of one device key (all nodes) | Certain / medium | Fast fleet revocation; Android key-storage hardening (§18 decision 12). |
 | Change-log growth and contention | Medium / medium | Per-node row lock (not global); retention; load test. |
 | Snapshot size for big nodes | Medium / medium | Chunked and staged snapshot (§8.5). |
 | Mixed-fleet bugs (double delivery, wrong path) | Medium / high | Capability gate; legacy skip with tests; mixed e2e. |
-| Agent repository has no `CLAUDE.md` | Certain / low | Follow `docs/testing.md`; owner decides whether to add one. |
 | Agent today runs with no capabilities | Certain / medium | Separate engine unit with CAP_NET_ADMIN; documented in the threat model. |
 | A multi-peer UAPI `set` is not atomic (partial application, or failure half way) | Unknown / medium | Never relied on: bounded batches, per-peer read-back, per-peer retry (§6.2 rule 7); measured in §15.2 test 9. |
 | Fleet pool model chosen late, after Phase 3 code starts | Medium / high | Phase 3 entry gate (task 3.0). |
@@ -1610,8 +1656,20 @@ runs none of them.
 
 ## 18. Owner decisions
 
+**Decided on 2026-12-20.** The owner's answers are recorded in
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md#owner-decisions-2026-12-20):
+userspace `amneziawg-go`; no Xray routing rules to rebuild; several test
+nodes from the start; engine per-peer counters, calibrated, for billing;
+all eligible nodes; IPv4 `10.200.0.0/16` and a random ULA `/64`; 7-day
+change-log retention; revocation within 15 s on online nodes; the profile
+valid while the plan is active; fleet pool B; Debian 13 with its stock
+kernel on every node and the Core. Decisions 16–18 follow the
+recommendations below. The table below keeps the questions and the original
+recommendations for the record; the ADR holds the decided values.
+
 The first nine come from both source documents. Decisions 10–14 are new
-from code verification; decision 15 comes from the owner's review (§19).
+from code verification; decision 15 comes from the owner's review (§19);
+decisions 16–18 come from the security review (§20).
 
 | # | Decision | Recommendation |
 |---|---|---|
@@ -1630,6 +1688,9 @@ from code verification; decision 15 comes from the owner's review (§19).
 | 13 | Selection reporting endpoint | Optional; only if the statistics are wanted. |
 | 14 | Add a `CLAUDE.md` to `routevpn-agent` | Yes, before Phase 1, so agents follow the same rules. |
 | 15 | Fleet pool model (§5.4.1): A `ip_pools.node_id` nullable, or B separate fleet pool. **Must be decided before Phase 3 starts.** | B: it leaves the 3x-ui path's per-node IPAM untouched. |
+| 16 | Node lease: what a node does when it cannot reach the Core (§20) | Wipe all peers when the Core refuses the certificate; stop the engine after 24 h without Core contact. **Decided as recommended.** |
+| 17 | One device key active on several nodes at once (§20) | Detect from handshakes and alert; no automatic block. **Decided as recommended.** |
+| 18 | Outbound TCP port 25 from customers | Block in the node baseline. **Decided as recommended.** |
 
 ---
 
@@ -1655,8 +1716,8 @@ Verification against the code changed these points:
    `/api/v1/vpn/connections/{id}`.** The original plan's `/connections` and
    `GET /devices/{id}/network` path forms were adjusted to the real
    routes.
-8. **The Agent repository has no `CLAUDE.md`** (the original plan pointed
-   to it).
+8. **The Agent repository had no `CLAUDE.md`** (the original plan pointed
+   to it). One is added in Phase 0 (decision 14).
 9. **The Agent runs with no Linux capabilities.** A direct engine needs a
    separate privileged unit (§11.1); the original plan said only "through
    a group".
@@ -1681,3 +1742,28 @@ applied throughout this document:
 | 15 | SyncAck | The durable ACK (`SyncAck`, command result) and the engine apply result (`PeerApplyStatus`, event) are separate messages. Only the engine result activates or revokes an installation. | §4.3, §4.5, §6.2, §7, §8.4, §9 |
 | 16 | UAPI atomicity | A 1000-peer UAPI `set` is not assumed to be atomic. Bounded batches, per-peer read-back verification and per-peer retry make correctness independent of it. Atomicity is measured in Phase 1. | §6.2 rule 7, §15.2 test 9, §17 |
 | 17 | Fleet IPAM | Nullable `ip_pools.node_id` vs a separate fleet pool is compared and must be decided before Phase 3 starts (entry gate, task 3.0, decision 15). | §5.4.1, §13, §18 |
+
+## 20. Architecture and security review (2026-12-20)
+
+Before ADR-0048 was accepted, the architecture and security roles
+reviewed this plan. Their required changes are decided in
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+(Architecture items 3, 6–9), and where the two documents differ, the ADR
+wins. In short:
+
+| Area | Change | Sections affected |
+|---|---|---|
+| Capability gating | Revision sync needs `peersync.v1` only; fleet installations also need `fleet_address.v1`; mixed 3x-ui/awg nodes use sync for awg engines only. | §3.3, §8.7 |
+| Probe peers | The node's desired set (delta, snapshot, local reconcile, digest) includes its permanent probe peers (ADR-0039). | §6, §8.2, §8.5 |
+| Cursor safety | The gateway resumes from the Agent-reported cursor; a regression or a changed `store_id` forces a snapshot (`cursor_regressed`) and an alert; the heartbeat carries a desired-set digest. Proto: `SyncStatus.store_id`, `SyncStatus.desired_digest` (new field numbers in Phase 2). | §7, §8.3, §11.2 |
+| Revocation | Priority 1 for every revoking reason (including key rotation and plan downgrade); drain priority 0; 15 s measured from the entitlement commit; removes allowed during a snapshot; reconciler re-checks under locks and runs below priority 50. | §5.2, §8.5, §9.2, §9.3, §12 |
+| Local expiry | `Peer.not_after` (new proto field in Phase 2); the Agent removes the peer itself at `ends_at`. | §6.2, §7, §9.3 |
+| Node lease | Owner decision 16: wipe on certificate refusal, engine stops after 24 h without Core contact. | §11.2 |
+| Decommission | Priority "remove all" before certificates are revoked; destroy the node. | §9.3 |
+| Network baseline | Forward default drop, customer isolation, input drop, RFC 6890 list, uplink inbound drop, boot order, host overlap check. | §11.1, §12.3, §15.2 |
+| Engine privilege | Hardened non-root engine with CAP_NET_ADMIN (or none on a persistent TUN), socket 0660, `SO_PEERCRED`, no key or raw UAPI in logs, Agent validates allowed IPs. | §11.1, task 1.3 |
+| Addresses | 65,532 usable IPv4 fleet addresses cap fleet devices; an address is released only when none of its installations is `revoking`; overlap checks at start-up and on pool changes. | §5.4, §15.4 |
+| Profile | Only allowed regions; 404 for an ineligible device; legacy `Connect` fleet branch re-checks under locks. | §10.1, task 3.6 |
+| Multi-node key sharing | Owner decision 17: detect and alert. | §9.4 |
+| Outbound port 25 | Owner decision 18: blocked in the node baseline. | §11.1 |
+| Threat model | Updated when Phases 1 and 2 land (node data plane, revision sync, A7, A10/A11, T14/T36, T29, T47, Assets). | §14 |

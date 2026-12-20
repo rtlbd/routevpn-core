@@ -84,6 +84,7 @@ row is open per peer (partial unique index).
 | `routevpn_vpn_sessions_opened_total` | Sessions opened from telemetry |
 | `routevpn_vpn_handshakes_ignored_total{reason}` | Ignored handshakes (`invalid`, `foreign_peer`, `future`, `stale`) |
 | `routevpn_vpn_sessions_open` | Open sessions (refreshed by the sweep) |
+| `routevpn_vpn_first_handshake_seconds` (histogram) | Seconds from a peer's `activated_at` to the `started_at` of its first session, observed once per peer that was active by then; a negative difference (node clock behind the database) counts as 0 ([connect latency baseline](../operations/monitoring.md#connect-latency-baseline)) |
 
 ## Not yet
 

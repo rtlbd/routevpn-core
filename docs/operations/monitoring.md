@@ -321,6 +321,41 @@ mean the provider adapter returned unusable data. Nothing was recorded, and
 the event is still unprocessed (`payment_events.processed_at IS NULL`).
 Fix the adapter, then re-run the job.
 
+## Connect latency baseline
+
+Two histograms measure how long a new peer takes to carry traffic. They
+are the baseline for the Instant Connect work, so a region switch can be
+compared before and after it. No alert and no dashboard panel uses them
+yet.
+
+| Metric | Labels | Measures | Observed |
+|---|---|---|---|
+| `routevpn_vpn_peer_ready_seconds` (worker) | `path` = `provision` or `reconcile` | From the peer's `created_at` to its `activated_at`, both database time: queueing, the EnsurePeer round trip to the Agent and its retries | Once per peer, when the provisioning job (`provision`) or a node reconciliation (`reconcile`) makes it active, after that transaction commits |
+| `routevpn_vpn_first_handshake_seconds` (node gateway; the worker exports it too, always empty) | none | From the peer's `activated_at` to the `started_at` of its first session, which is the first handshake the node reported | Once per peer, when its first `vpn_sessions` row is opened, and only if the peer was active by then |
+
+Both use the buckets 0.25, 0.5, 1, 2, 3, 5, 10, 15, 20, 30, 60 and 120
+seconds. A slower sample counts only in `+Inf`.
+
+- `started_at` is the node's clock and `activated_at` is the database's.
+  A node clock that runs behind can put the first handshake before the
+  activation. Such a sample is observed as 0, not dropped, so a skewed
+  node lowers the figures. Check `routevpn_vpn_handshakes_ignored_total{reason="future"}`
+  and the node's NTP when the 0.25 s bucket looks too full.
+- A peer that handshakes while it is still `provisioning` has its first
+  session before its activation and is not observed at all.
+- A first handshake comes only when the customer's app connects. The
+  second histogram therefore includes the time before the user tries to
+  connect, not only the time the node takes to apply the peer.
+
+```promql
+# p95 time to an active peer, by path (last hour; 0.5 for the median)
+histogram_quantile(0.95, sum by (le, path) (rate(routevpn_vpn_peer_ready_seconds_bucket[1h])))
+# p95 time from activation to the first handshake (last hour)
+histogram_quantile(0.95, sum by (le) (rate(routevpn_vpn_first_handshake_seconds_bucket[1h])))
+# share of new peers active within 3 s
+sum(rate(routevpn_vpn_peer_ready_seconds_bucket{le="3"}[1h])) / sum(rate(routevpn_vpn_peer_ready_seconds_count[1h]))
+```
+
 ## What is not measured
 
 Prometheus scrapes the three application processes and Alertmanager, from
