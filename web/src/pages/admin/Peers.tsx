@@ -4,12 +4,26 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { relative, shortId } from "@/lib/format";
-import { isUuid, PEER_STATUS_DEFAULT, PEER_USER_MAX, useDebouncedParam, validatePeersSearch } from "@/lib/search";
+import { isUuid, PEER_SCOPES, PEER_STATUS_DEFAULT, PEER_USER_MAX, useDebouncedParam, validatePeersSearch } from "@/lib/search";
 import { DataTable, Empty, Input, PageHeader, Panel, Select } from "@/ui";
 import { Status } from "../status";
 import { ActionButton, Filters } from "./common";
 import { nodesQuery } from "./Nodes";
 
+/** Why a peer was removed; a reason this dashboard does not know yet as its raw value. */
+function useRevokeReason() {
+  const { t, i18n } = useTranslation();
+  return (reason: string): string => {
+    const key = `peers.reason.${reason}`;
+    return i18n.exists(key) ? t(key) : reason.replace(/_/g, " ");
+  };
+}
+
+/**
+ * Peers as a table: connection peers and fleet installations (ADR-0048),
+ * told apart by the Scope column, after the node (or the user when the
+ * table belongs to one node).
+ */
 export function PeerTable({
   rows,
   loading,
@@ -25,6 +39,8 @@ export function PeerTable({
 }) {
   const { t } = useTranslation();
   const { can } = useAuth();
+  const revokeReason = useRevokeReason();
+  const scope = { key: "scope", header: t("peers.scope"), cell: (p: Schemas["AdminPeer"]) => <span className="text-[13px]">{t(`peers.scopeValue.${p.scope}`)}</span> };
   return (
     <DataTable
       rows={rows}
@@ -54,13 +70,14 @@ export function PeerTable({
           ),
         },
         ...(nodeName ? [{ key: "n", header: t("nodes.node"), cell: (p: Schemas["AdminPeer"]) => nodeName(p.node_id) }] : []),
+        scope,
         {
           key: "s",
           header: t("common.status"),
           cell: (p) => (
             <span className="flex flex-col items-start gap-0.5">
               <Status value={p.status} />
-              {p.revoke_reason && <span className="text-[12px] text-muted">{t(`peers.reason.${p.revoke_reason}`)}</span>}
+              {p.revoke_reason && <span className="text-[12px] text-muted">{revokeReason(p.revoke_reason)}</span>}
               {p.last_error && <span className="text-[12px] text-danger">{p.last_error}</span>}
             </span>
           ),
@@ -73,7 +90,7 @@ export function PeerTable({
           cell: (p) =>
             (p.status === "active" || p.status === "provisioning" || p.status === "failed") &&
             can("peers:revoke") && (
-              <ActionButton size="sm" variant="danger" label={t("admin.revoke")} title={t("peers.revoke")} body={t("peers.revokeBody")}
+              <ActionButton size="sm" variant="danger" label={t("admin.revoke")} title={t("peers.revoke")} body={p.scope === "fleet" ? t("peers.revokeFleetBody") : t("peers.revokeBody")}
                 action={() => unwrap(api.POST("/api/v1/admin/peers/{peerID}/revoke", { params: { path: { peerID: p.id } } }))}
                 invalidate={[["admin", "peers"]]} />
             ),
@@ -93,13 +110,18 @@ export default function Peers() {
   const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validatePeersSearch({ ...prev, ...patch }), replace: true });
   const status = search.status ?? PEER_STATUS_DEFAULT;
   const node = search.node ?? "";
+  const scope = search.scope ?? "";
   const [user, setUser] = useDebouncedParam(search.user ?? "", (v) => update({ user: v }), PEER_USER_MAX);
   const userId = search.user && isUuid(search.user) ? search.user.toLowerCase() : undefined;
   const nodes = useQuery(nodesQuery());
   const peers = useQuery({
-    queryKey: ["admin", "peers", { status, node, userId }],
+    queryKey: ["admin", "peers", { status, node, userId, scope }],
     queryFn: () =>
-      unwrap(api.GET("/api/v1/admin/peers", { params: { query: { status, limit: 200, ...(node ? { node_id: node } : {}), ...(userId ? { user_id: userId } : {}) } } })).then((r) => r.data),
+      unwrap(
+        api.GET("/api/v1/admin/peers", {
+          params: { query: { status, limit: 200, ...(node ? { node_id: node } : {}), ...(userId ? { user_id: userId } : {}), ...(search.scope ? { scope: search.scope } : {}) } },
+        }),
+      ).then((r) => r.data),
     refetchInterval: 30_000,
   });
   const nodeName = (id: string) => nodes.data?.find((n) => n.id === id)?.name ?? id.slice(0, 8);
@@ -119,6 +141,10 @@ export default function Peers() {
             <Select value={status} onChange={(e) => update({ status: e.target.value })} className="h-9 w-auto" aria-label={t("common.status")}>
               <option value="live">{t("peers.live")}</option>
               <option value="all">{t("peers.all")}</option>
+            </Select>
+            <Select value={scope} onChange={(e) => update({ scope: e.target.value })} className="h-9 w-auto" aria-label={t("peers.scope")}>
+              <option value="">{t("peers.anyScope")}</option>
+              {PEER_SCOPES.map((s) => <option key={s} value={s}>{t(`peers.scopeValue.${s}`)}</option>)}
             </Select>
           </Filters>
         }

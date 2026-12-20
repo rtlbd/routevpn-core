@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, date, dateTime, decimal2, num, regionName, relative } from "@/lib/format";
+import { isFleetNode } from "@/lib/nodefleet";
 import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
 import { inSetup } from "@/lib/nodesetup";
 import { Badge, Button, Copy, cx, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
@@ -12,6 +13,7 @@ import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton } from "./common";
 import { NodeCharts } from "./NodeCharts";
+import { FleetAlerts, NodeFleetPanel, useAlsoRemoved } from "./NodeFleet";
 import { Latency, latencyOf, NodeForm } from "./Nodes";
 import { ProbeDetails, SetupPanel } from "./NodeSetup";
 import { NodeSyncPanel, SyncAlerts } from "./NodeSync";
@@ -36,6 +38,18 @@ export default function Node() {
   });
   const n = q.data;
   const path = { params: { path: { nodeID: nodeId } } };
+  // Draining or disabling a fleet node removes its installations too.
+  const alsoRemoved = useAlsoRemoved(n);
+  const withFleet = (body: string) =>
+    alsoRemoved ? (
+      <>
+        <p>{body}</p>
+        <p className="mt-2">{alsoRemoved}</p>
+      </>
+    ) : (
+      body
+    );
+  const fleetNode = n != null && isFleetNode(n);
   const inv = [["admin", "node", nodeId], ["admin", "nodes"]];
   const hb = n?.latest_heartbeat;
   const host = hb?.host ?? null;
@@ -50,7 +64,7 @@ export default function Node() {
           action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/enable", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
       )}
       {n.admin_state === "enabled" && (
-        <ActionButton label={t("nodes.drain")} title={t("nodes.drainTitle", { name: n.name })} body={t("nodes.drainBody")} reason reasonRequired={false}
+        <ActionButton label={t("nodes.drain")} title={t("nodes.drainTitle", { name: n.name })} body={withFleet(t("nodes.drainBody"))} reason reasonRequired={false}
           action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/drain", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
       )}
       {n.admin_state !== "maintenance" && (
@@ -58,7 +72,7 @@ export default function Node() {
           action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/maintenance", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
       )}
       {n.admin_state !== "disabled" && (
-        <ActionButton label={t("nodes.disable")} variant="danger" title={t("nodes.disableTitle", { name: n.name })} body={t("nodes.disableBody")} reason reasonRequired={false}
+        <ActionButton label={t("nodes.disable")} variant="danger" title={t("nodes.disableTitle", { name: n.name })} body={withFleet(t("nodes.disableBody"))} reason reasonRequired={false}
           action={(reason) => unwrap(api.POST("/api/v1/admin/nodes/{nodeID}/disable", { ...path, body: reason ? { reason } : {} }))} invalidate={inv} />
       )}
     </>
@@ -101,6 +115,7 @@ export default function Node() {
             {n.enrolment_status === "pending" ? <Badge tone="info">{t("nodes.notEnrolled")}</Badge> : <Status value={n.health} />}
             {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
             <SyncAlerts n={n} />
+            <FleetAlerts n={n} />
             {n.health_reason && <span className="text-sm text-muted">{t(`admin.healthReason.${n.health_reason}`)}</span>}
             {n.decommissioned_at ? (
               <span className="text-sm text-muted">
@@ -113,7 +128,11 @@ export default function Node() {
           </div>
           {!gone && (inSetup(n) ? <SetupPanel node={n} /> : n.enrolment_status === "pending" && can("nodes:enrol") && <Enrol node={n} />)}
           <StatRow cols={4}>
-            <Stat label={t("nodes.peers")} value={hb ? `${num(hb.active_peers)} / ${num(n.max_peers)}` : "—"} />
+            {fleetNode ? (
+              <Stat label={t("nodes.peers")} value={hb ? num(hb.active_peers) : "—"} sub={t("nodes.fleet.peersSub")} />
+            ) : (
+              <Stat label={t("nodes.peers")} value={hb ? `${num(hb.active_peers)} / ${num(n.max_peers)}` : "—"} />
+            )}
             <Stat label={t("nodes.cpu")} value={hb ? `${num(Math.round(hb.cpu_percent))}%` : "—"} sub={cores ? t("nodes.cores", { count: cores, n: num(cores) }) : undefined} />
             <Stat
               label={t("nodes.memoryStat")}
@@ -194,7 +213,8 @@ export default function Node() {
             </Panel>
             <div className="flex flex-col gap-5">
               <NodeSyncPanel node={n} readAt={q.dataUpdatedAt} />
-              <Pools node={n} readOnly={gone} />
+              <NodeFleetPanel node={n} />
+              <Pools node={n} readOnly={gone} fleet={fleetNode} />
             </div>
           </div>
           {(decommission || remove) && (
@@ -256,7 +276,11 @@ function Enrol({ node, again }: { node: Schemas["Node"]; again?: boolean }) {
   );
 }
 
-function Pools({ node, readOnly }: { node: Schemas["Node"]; readOnly?: boolean }) {
+/**
+ * The node's own address pools. A fleet node takes its addresses from the
+ * fleet range (VPN settings), so it gets no pool of its own here.
+ */
+function Pools({ node, readOnly, fleet }: { node: Schemas["Node"]; readOnly?: boolean; fleet?: boolean }) {
   const { t } = useTranslation();
   const { can } = useAuth();
   const pools = useQuery({
@@ -265,7 +289,7 @@ function Pools({ node, readOnly }: { node: Schemas["Node"]; readOnly?: boolean }
   });
   const engine = node.engine?.engine_id;
   return (
-    <Panel title={t("nodes.pools")} flush actions={engine && !readOnly && can("nodes:write") && <SetPool nodeId={node.id} engineId={engine} />}>
+    <Panel title={t("nodes.pools")} flush actions={engine && !readOnly && !fleet && can("nodes:write") && <SetPool nodeId={node.id} engineId={engine} />}>
       <DataTable
         rows={pools.data}
         loading={pools.isLoading}
@@ -278,7 +302,7 @@ function Pools({ node, readOnly }: { node: Schemas["Node"]; readOnly?: boolean }
           { key: "u", header: t("nodes.inUse"), numeric: true, cell: (p) => `${num(p.live)} / ${num(p.size)}` },
           { key: "q", header: t("nodes.quarantined"), numeric: true, cell: (p) => num(p.quarantined) },
         ]}
-        empty={<Empty title={t("nodes.noPools")}>{engine ? t("nodes.noPoolsBody") : t("nodes.noEngine")}</Empty>}
+        empty={<Empty title={t("nodes.noPools")}>{fleet ? t("nodes.fleet.poolsBody") : engine ? t("nodes.noPoolsBody") : t("nodes.noEngine")}</Empty>}
       />
     </Panel>
   );

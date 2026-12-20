@@ -8,6 +8,7 @@ import { formatParams, parseParams } from "@/lib/awgparams";
 import { dateTime, num, relative } from "@/lib/format";
 import { Button, Checkbox, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, PageHeader, Panel, Stat, StatRow, Textarea, useToast } from "@/ui";
 import { Status } from "../status";
+import { VpnFleet } from "./VpnFleet";
 
 type Overview = Schemas["VPNSettingsOverview"];
 type Engine = Schemas["VPNEngineStatus"];
@@ -68,9 +69,11 @@ export default function VpnSettings() {
             <p className="mt-4 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm text-ink-2">{t("vpnSettings.noAgent")}</p>
           )}
           <Settings overview={o} />
-          <Engines overview={o} onUse={write ? (e) => setEditing({ text: formatParams(e.params), from: `${e.node_name} · ${e.engine_id}` }) : undefined} />
         </>
       )}
+      {/* The fleet (ADR-0048) has its own query: it shows while the settings load or fail. */}
+      {can("nodes:read") && <VpnFleet />}
+      {o && <Engines overview={o} onUse={write ? (e) => setEditing({ text: formatParams(e.params), from: `${e.node_name} · ${e.engine_id}` }) : undefined} />}
       {editing && o && <Editor overview={o} initial={editing.text} from={editing.from} onClose={() => setEditing(null)} />}
     </>
   );

@@ -103,4 +103,56 @@ describe("Nodes table", () => {
     show();
     expect(await screen.findByText(/2 sync problems/)).toBeTruthy();
   });
+
+  it("has no fleet column while no node has the fleet", async () => {
+    show();
+    const table = within(await screen.findByRole("table"));
+    expect(table.queryByRole("columnheader", { name: /^Fleet/ })).toBeNull();
+    expect(table.getByRole("columnheader", { name: /Latency/ }).className).not.toContain("min-[1440px]:table-cell");
+  });
+});
+
+describe("Nodes with the fleet (ADR-0048)", () => {
+  const beat = (active_peers: number) => ({
+    active_peers,
+    cpu_percent: 10,
+    memory_used_bytes: 1,
+    memory_total_bytes: 4,
+    host: null,
+    round_trip_ms: 20,
+    tx_bytes_per_second: 0,
+    rx_bytes_per_second: 0,
+  });
+  const fleetNode = { ...node("f", sync()), name: "fleet-1", latest_heartbeat: beat(950), fleet_enabled: true, fleet: { eligible: true, reason: null, installations: 940, provisioning: 0, revoking: 0, failed: 0 } };
+  const sessionNode = { ...node("s", sync()), name: "session-1", latest_heartbeat: beat(40), fleet_enabled: false, fleet: { eligible: false, reason: "not_enabled", installations: 0, provisioning: 0, revoking: 0, failed: 0 } };
+
+  beforeEach(() => {
+    m.GET.mockImplementation(() => Promise.resolve({ data: { data: [fleetNode, sessionNode] }, response: new Response(null, { status: 200 }) }));
+  });
+
+  it("puts the fleet column after peer sync and keeps latency for wide screens", async () => {
+    show();
+    const table = within(await screen.findByRole("table"));
+    const headers = table.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers.indexOf("Fleet")).toBe(headers.indexOf("Peer sync") + 1);
+    expect(table.getByRole("columnheader", { name: /Latency/ }).className).toContain("min-[1440px]:table-cell");
+  });
+
+  it("shows a fleet node's peers without a share of max_peers or a high-load sign", async () => {
+    show();
+    const table = within(await screen.findByRole("table"));
+    const row = within(table.getByText("fleet-1").closest("tr")!);
+    expect(row.getByText("950")).toBeTruthy();
+    expect(row.queryByText("/100")).toBeNull();
+    expect(row.queryByText("High load")).toBeNull();
+    expect(row.getByText("Eligible")).toBeTruthy();
+    const other = within(table.getByText("session-1").closest("tr")!);
+    expect(other.getByText("/100")).toBeTruthy();
+    expect(other.getByText("Off")).toBeTruthy();
+  });
+
+  it("leaves fleet nodes out of the peer total and says so", async () => {
+    show();
+    expect(await screen.findByText("of 100 · 40%, fleet nodes excluded")).toBeTruthy();
+  });
 });

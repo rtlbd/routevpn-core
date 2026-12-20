@@ -70,12 +70,16 @@ export function validateNodesSearch(raw: Raw): NodesSearch {
 export const PEER_STATUSES = ["live", "all"] as const;
 export const PEER_STATUS_DEFAULT = "live";
 export const PEER_USER_MAX = 64;
-export type PeersSearch = { status?: (typeof PEER_STATUSES)[number]; node?: string; user?: string };
+// Scope: connection (session) peers or fleet installations (ADR-0048);
+// both when unset.
+export const PEER_SCOPES = ["session", "fleet"] as const satisfies readonly Schemas["AdminPeer"]["scope"][];
+export type PeersSearch = { status?: (typeof PEER_STATUSES)[number]; node?: string; user?: string; scope?: (typeof PEER_SCOPES)[number] };
 export function validatePeersSearch(raw: Raw): PeersSearch {
   return {
     status: omitDefault(enumParam(raw.status, PEER_STATUSES), PEER_STATUS_DEFAULT),
     node: uuidParam(raw.node),
     user: textParam(raw.user, PEER_USER_MAX),
+    scope: enumParam(raw.scope, PEER_SCOPES),
   };
 }
 
