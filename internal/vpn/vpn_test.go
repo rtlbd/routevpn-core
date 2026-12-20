@@ -865,6 +865,13 @@ func TestReconcileKeepsTheProbePeer(t *testing.T) {
 	if !installed {
 		t.Fatal("the probe peer was not recorded as installed")
 	}
+	// The probe peer has no vpn_peers row: it must not make every
+	// reconciliation look superseded (which queued one every 10 s, forever).
+	var followUps int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM jobs WHERE kind = $1 AND payload->>'reason' = $2`,
+		provisioning.KindReconcileNode, provisioning.ReconcileNodeSuperseded).Scan(&followUps); err != nil || followUps != 0 {
+		t.Fatalf("superseded follow-ups after a reconcile with only the probe peer: %d %v", followUps, err)
+	}
 
 	// Its address is not the pool's probe address any more (the pool
 	// changed): left out, so the Agent removes it.

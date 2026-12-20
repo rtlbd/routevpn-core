@@ -391,6 +391,9 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	// The customer peers alone: the superseded check below compares them
+	// with vpn_peers, which has no row for a probe peer.
+	peerCount := len(desired)
 	// The permanent probe peers (ADR-0039) belong on the node too: left
 	// out, the Agent would remove them and the next probe would reset the
 	// inbound's sessions to add them again.
@@ -477,7 +480,7 @@ func (p *Provisioner) handleReconcile(ctx context.Context, job *queue.Job) error
 				// Active peers need no change; the snapshot holds no final ones.
 			}
 		}
-		if err := p.followUpIfSuperseded(ctx, tx, r.NodeID, desired); err != nil {
+		if err := p.followUpIfSuperseded(ctx, tx, r.NodeID, desired[:peerCount]); err != nil {
 			return err
 		}
 		p.log.InfoContext(ctx, "node reconciled", slog.String("node_id", r.NodeID.String()), slog.String("reason", r.Reason),
@@ -502,6 +505,9 @@ const ReconcileDebounce = 10 * time.Second
 // desired set changed after the snapshot was taken: a peer revoked
 // meanwhile could have been re-added by the snapshot (if the Agent lacked
 // its tombstone), and a peer created meanwhile could have been removed.
+// desired holds the node's vpn_peers only, never its probe peers: those
+// have no vpn_peers row and would always count as changed, so every
+// reconciliation would queue another one, without end.
 func (p *Provisioner) followUpIfSuperseded(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, desired []*agentv1.Peer) error {
 	ids := make([]uuid.UUID, 0, len(desired))
 	gens := make([]int64, 0, len(desired))
