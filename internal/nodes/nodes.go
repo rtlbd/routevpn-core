@@ -184,6 +184,10 @@ type Node struct {
 	// Engines are all engines the Agent has reported, withdrawn ones
 	// included, by engine ID.
 	Engines []*Engine
+	// Sync is the node's revision sync (ADR-0048), nil for a node on the
+	// mailbox path. Set only by the admin reads and writes (attachSync);
+	// nil on every other path.
+	Sync *Sync
 }
 
 // Status is a node's live state.
@@ -807,6 +811,9 @@ func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, f Fil
 	if err := attachEngines(ctx, s.pool, out); err != nil {
 		return nil, err
 	}
+	if err := attachSync(ctx, s.pool, out...); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
@@ -815,7 +822,7 @@ func (s *Service) AdminGet(ctx context.Context, actor *authctx.Principal, id uui
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
 	}
-	return get(ctx, s.pool, id, false)
+	return getAdmin(ctx, s.pool, id)
 }
 
 // --- admin writes -----------------------------------------------------------
@@ -843,7 +850,7 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 		if err != nil {
 			return err
 		}
-		if out, err = get(ctx, tx, id, false); err != nil {
+		if out, err = getAdmin(ctx, tx, id); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_created").Target("vpn_node", id.String()).
@@ -967,7 +974,7 @@ func (s *Service) Update(ctx context.Context, actor *authctx.Principal, id uuid.
 				return mapNameTaken(err)
 			}
 		}
-		if out, err = get(ctx, tx, id, false); err != nil {
+		if out, err = getAdmin(ctx, tx, id); err != nil {
 			return err
 		}
 		if len(changed) == 0 {
@@ -1004,7 +1011,7 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 		}
 		if cur.AdminState == state && !cur.AutoEnable {
 			out = cur
-			return nil
+			return attachSync(ctx, tx, out)
 		}
 		if state == StateEnabled && cur.EnrolmentStatus != EnrolmentEnrolled {
 			return ErrNotEnrolled
@@ -1017,7 +1024,7 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 			WHERE id = $1`, id, string(state), r); err != nil {
 			return err
 		}
-		if out, err = get(ctx, tx, id, false); err != nil {
+		if out, err = getAdmin(ctx, tx, id); err != nil {
 			return err
 		}
 		ev := audit.User(actor.UserID, "admin.node_state_changed").Target("vpn_node", id.String()).

@@ -87,6 +87,33 @@ func newNodeSystemView(i *nodes.HostInfo) *nodeSystemView {
 	return v
 }
 
+// nodeSyncView is a sync node's revision state (NodeSync).
+type nodeSyncView struct {
+	State                 nodes.SyncState `json:"state"`
+	DesiredRevision       int64           `json:"desired_revision"`
+	DurableRevision       int64           `json:"durable_revision"`
+	Behind                int64           `json:"behind"`
+	LastAckAt             *time.Time      `json:"last_ack_at"`
+	LastFullAt            *time.Time      `json:"last_full_at"`
+	LastFullReason        *string         `json:"last_full_reason"`
+	OldestUnstoredSeconds *float64        `json:"oldest_unstored_seconds"`
+	FailedPeers           int             `json:"failed_peers"`
+}
+
+func newNodeSyncView(s *nodes.Sync) *nodeSyncView {
+	if s == nil {
+		return nil
+	}
+	v := &nodeSyncView{State: s.State, DesiredRevision: s.DesiredRevision, DurableRevision: s.DurableRevision,
+		Behind: s.Behind(), LastAckAt: s.LastAckAt, LastFullAt: s.LastFullAt, LastFullReason: s.LastFullReason,
+		FailedPeers: s.FailedPeers}
+	if d := s.OldestUnstored; d != nil {
+		sec := d.Seconds()
+		v.OldestUnstoredSeconds = &sec
+	}
+	return v
+}
+
 // nodeMetricsView is a node's heartbeats averaged over time buckets.
 type nodeMetricsView struct {
 	Range       string                 `json:"range"`
@@ -137,7 +164,10 @@ type nodeView struct {
 	// System describes the node's host (Agent 0.1.3 and later); null when
 	// its latest heartbeat reported nothing.
 	System *nodeSystemView `json:"system"`
-	Tiers  []string        `json:"tiers"`
+	// Sync is the node's revision sync (ADR-0048); null for a node on the
+	// mailbox path.
+	Sync  *nodeSyncView `json:"sync"`
+	Tiers []string      `json:"tiers"`
 	// Latitude and Longitude are the node's position (ADR-0040), both
 	// null when not set.
 	Latitude  *float64 `json:"latitude"`
@@ -198,7 +228,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
 		Latitude: n.Latitude, Longitude: n.Longitude,
-		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System),
+		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {

@@ -335,6 +335,30 @@ The client-facing server list is `GET /api/v1/vpn/servers` (Phase 5). It
 shows regions, countries, cities and a load band (`low`, `medium`,
 `high`), never hosts or node IDs.
 
+### Sync state (ADR-0048)
+
+Every admin node response (list, detail and the writes that return a node)
+carries `sync`: the node's revision sync, or `null` for a node on the
+mailbox path (no `vpn_node_sync` row; every node until Phase 2B). It is
+read by `internal/nodes/sync.go` (`attachSync`): one set-based query for
+the whole list or the one node, with the database's clock, never per node.
+Fields: `desired_revision`, `durable_revision`, `behind` (their
+difference), `last_ack_at`, `last_full_at`, `last_full_reason`,
+`oldest_unstored_seconds` (age of the oldest change the Agent has not
+stored: sealed above `durable_revision`, or pending; `null` when none) and
+`failed_peers` (provisioning, active or revoking peers of the node with
+`apply_failed_at` set). `state` is the first rule that holds:
+
+| State | Rule |
+|---|---|
+| `snapshot` | a snapshot is in progress: `snapshot_id` set and `snapshot_revision < snapshot_target_revision` |
+| `in_sync` | `durable_revision = desired_revision` and no pending change older than 10 s (`SyncPendingGrace`) |
+| `lagging` | the oldest unstored change is older than 60 s (`SyncLagAfter`) |
+| `catching_up` | otherwise |
+
+The permission is unchanged (`nodes:read`); the view holds revisions,
+times and counts only, never peer keys or apply error texts.
+
 ## One-command setup
 
 [ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md).
@@ -533,6 +557,11 @@ gateway metrics in [monitoring.md](monitoring.md).
 - `internal/app/api/node_integration_test.go`: the admin API end to end;
   `TestNodePositionHTTP` covers setting, keeping and removing a position
   and the 422 answers (one coordinate, out of range, not a number).
+  `TestNodeSyncHTTP` covers `sync` on the detail, the list and a write
+  (`null` for a mailbox node) and the 401/403 answers.
+- `internal/nodes/sync_test.go` (the state rules and their thresholds) and
+  `internal/nodes/sync_integration_test.go` (each state, the `null` case,
+  failed peers by status, the list, write responses, `nodes:read`).
 - `internal/nodes/load_test.go` (the load arithmetic: half-life, reset
   after a gap, overlapping heartbeats, caps) and
   `internal/nodes/load_integration_test.go` (the figures a heartbeat

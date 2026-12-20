@@ -8194,6 +8194,54 @@ components:
           maxLength: 200
           description: With `engine_backend` `awg`, the pinned amneziawg-go release the node runs.
           examples: ["3.1.20261116"]
+    NodeSync:
+      type: object
+      additionalProperties: false
+      description: |
+        Revision sync of a node that receives its desired peers as node-scoped
+        revisions (`peersync.v1`, ADR-0048) instead of mailbox commands. Computed
+        when the node is read, with the database's clock. A *change* is one
+        entry of the node's change log: it is pending until it gets a revision,
+        and unstored until the Agent has durably stored it (its revision is at
+        most `durable_revision`).
+      required: [state, desired_revision, durable_revision, behind, last_ack_at, last_full_at, last_full_reason, oldest_unstored_seconds, failed_peers]
+      properties:
+        state:
+          type: string
+          enum: [in_sync, catching_up, snapshot, lagging]
+          description: |
+            The first rule that holds:
+            `snapshot`: a full snapshot is in progress (one is being sent and the
+            Agent has not stored it yet);
+            `in_sync`: `durable_revision` equals `desired_revision` and no pending
+            change is older than 10 s;
+            `lagging`: the oldest unstored change is older than 60 s
+            (`oldest_unstored_seconds` > 60);
+            `catching_up`: otherwise (the node is storing changes within a minute).
+            New values may be added.
+        desired_revision: { type: integer, format: int64, minimum: 0, description: Highest revision assigned for the node., examples: [1042] }
+        durable_revision: { type: integer, format: int64, minimum: 0, description: "Highest revision the Agent has durably stored (a receipt, not the engine's state).", examples: [1040] }
+        behind: { type: integer, format: int64, minimum: 0, description: "`desired_revision` minus `durable_revision`.", examples: [2] }
+        last_ack_at: { type: [string, "null"], format: date-time, description: "The Agent's last receipt; `null` before the first." }
+        last_full_at: { type: [string, "null"], format: date-time, description: "When the last full snapshot was sent; `null` before the first." }
+        last_full_reason:
+          type: [string, "null"]
+          enum: [cursor_unknown, cursor_pruned, cursor_regressed, node_mismatch, digest_mismatch, agent_request, admin, null]
+          description: Why the last full snapshot was sent; `null` with `last_full_at`.
+        oldest_unstored_seconds:
+          type: [number, "null"]
+          minimum: 0
+          description: |
+            Age in seconds of the oldest change the Agent has not stored yet: a
+            change with a revision above `durable_revision`, or a pending change.
+            `null` when there is none.
+          examples: [1.5]
+        failed_peers:
+          type: integer
+          minimum: 0
+          description: |
+            Peers on the node (provisioning, active or revoking) whose latest
+            apply the Agent reported as failed.
     SystemOverview:
       type: object
       additionalProperties: false
@@ -8437,7 +8485,7 @@ components:
     Node:
       type: object
       additionalProperties: false
-      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, system, tiers, latitude, longitude, engine, engines, auto_enable, probe, decommissioned_at, decommissioned_by, decommission_reason, created_by, created_at, updated_at]
+      required: [id, name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, enrolment_status, enrolled_at, admin_state, admin_state_reason, admin_state_changed_at, health, health_reason, health_changed_at, consecutive_ok_heartbeats, last_heartbeat_at, agent_version, capabilities, latest_heartbeat, system, sync, tiers, latitude, longitude, engine, engines, auto_enable, probe, decommissioned_at, decommissioned_by, decommission_reason, created_by, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -8470,6 +8518,13 @@ components:
             later); `null` when it described nothing.
           oneOf:
             - { $ref: "#/components/schemas/NodeSystem" }
+            - { type: "null" }
+        sync:
+          description: |
+            The node's revision sync (ADR-0048); `null` for a node that receives
+            its peers as mailbox commands (every node before `peersync.v1`).
+          oneOf:
+            - { $ref: "#/components/schemas/NodeSync" }
             - { type: "null" }
         tiers: { type: array, items: { type: string }, description: Plan tiers the node serves. }
         latitude:

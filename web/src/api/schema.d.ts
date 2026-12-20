@@ -5781,6 +5781,74 @@ export interface components {
              */
             awg_version: string | null;
         };
+        /**
+         * @description Revision sync of a node that receives its desired peers as node-scoped
+         *     revisions (`peersync.v1`, ADR-0048) instead of mailbox commands. Computed
+         *     when the node is read, with the database's clock. A *change* is one
+         *     entry of the node's change log: it is pending until it gets a revision,
+         *     and unstored until the Agent has durably stored it (its revision is at
+         *     most `durable_revision`).
+         */
+        NodeSync: {
+            /**
+             * @description The first rule that holds:
+             *     `snapshot`: a full snapshot is in progress (one is being sent and the
+             *     Agent has not stored it yet);
+             *     `in_sync`: `durable_revision` equals `desired_revision` and no pending
+             *     change is older than 10 s;
+             *     `lagging`: the oldest unstored change is older than 60 s
+             *     (`oldest_unstored_seconds` > 60);
+             *     `catching_up`: otherwise (the node is storing changes within a minute).
+             *     New values may be added.
+             * @enum {string}
+             */
+            state: "in_sync" | "catching_up" | "snapshot" | "lagging";
+            /**
+             * Format: int64
+             * @description Highest revision assigned for the node.
+             * @example 1042
+             */
+            desired_revision: number;
+            /**
+             * Format: int64
+             * @description Highest revision the Agent has durably stored (a receipt, not the engine's state).
+             * @example 1040
+             */
+            durable_revision: number;
+            /**
+             * Format: int64
+             * @description `desired_revision` minus `durable_revision`.
+             * @example 2
+             */
+            behind: number;
+            /**
+             * Format: date-time
+             * @description The Agent's last receipt; `null` before the first.
+             */
+            last_ack_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the last full snapshot was sent; `null` before the first.
+             */
+            last_full_at: string | null;
+            /**
+             * @description Why the last full snapshot was sent; `null` with `last_full_at`.
+             * @enum {string|null}
+             */
+            last_full_reason: "cursor_unknown" | "cursor_pruned" | "cursor_regressed" | "node_mismatch" | "digest_mismatch" | "agent_request" | "admin" | null;
+            /**
+             * @description Age in seconds of the oldest change the Agent has not stored yet: a
+             *     change with a revision above `durable_revision`, or a pending change.
+             *     `null` when there is none.
+             * @example 1.5
+             */
+            oldest_unstored_seconds: number | null;
+            /**
+             * @description Peers on the node (provisioning, active or revoking) whose latest
+             *     apply the Agent reported as failed.
+             */
+            failed_peers: number;
+        };
         SystemOverview: {
             /**
              * Format: date-time
@@ -6098,6 +6166,11 @@ export interface components {
              *     later); `null` when it described nothing.
              */
             system: components["schemas"]["NodeSystem"] | null;
+            /**
+             * @description The node's revision sync (ADR-0048); `null` for a node that receives
+             *     its peers as mailbox commands (every node before `peersync.v1`).
+             */
+            sync: components["schemas"]["NodeSync"] | null;
             /** @description Plan tiers the node serves. */
             tiers: string[];
             /**

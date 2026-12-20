@@ -1625,8 +1625,9 @@ change, or `null`), `admin_state_changed_at`, `health`, `health_reason`
 `consecutive_ok_heartbeats`, `last_heartbeat_at`, `agent_version` and
 `capabilities` (as last reported by the Agent; `null` and `[]` before the
 first enrolment), `latest_heartbeat` (the most recent heartbeat object, or
-`null` before the first one), `tiers` (Phase 8: the plan tiers the node
-serves, sorted), `engine` (the node's `default` engine as the Agent last
+`null` before the first one), `sync` (ADR-0048: the node's revision sync,
+or `null` for a node on the mailbox path; [nodes.md](../modules/nodes.md#sync-state-adr-0048)),
+`tiers` (Phase 8: the plan tiers the node serves, sorted), `engine` (the node's `default` engine as the Agent last
 reported it; `null` until reported, or when the node's engines all have
 other IDs), `engines` (Phase 8: every engine the Agent reported, withdrawn
 ones included, by `engine_id`; `[]` until reported), `decommissioned_at`,

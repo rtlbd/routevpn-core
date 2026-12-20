@@ -277,3 +277,87 @@ func TestNodePositionHTTP(t *testing.T) {
 		t.Fatalf("read after removal: %s", r.raw)
 	}
 }
+
+// TestNodeSyncHTTP: the node views carry the revision sync (NodeSync),
+// null for a node on the mailbox path.
+func TestNodeSyncHTTP(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	_, cust, _ := s.signUp("cust")
+	create := func(name string) string {
+		r := s.do("POST", "/api/v1/admin/nodes", boss, map[string]any{"name": name, "country_code": "sg", "city": "Singapore",
+			"region_code": "sg", "public_host": name + ".example.net", "vpn_port": 51820, "max_peers": 500, "bandwidth_mbps": 1000})
+		s.expect(r, 201, "")
+		if v, ok := r.data()["sync"]; !ok || v != nil {
+			t.Fatalf("create response sync: %v", r.raw)
+		}
+		return r.data()["id"].(string)
+	}
+	mailbox, synced := create("sg-mailbox"), create("sg-sync")
+
+	// The sync node: revision 4 stored up to 2, revision 3 sealed two
+	// minutes ago (lagging), a full snapshot sent earlier.
+	if _, err := s.pool.Exec(ctx, `INSERT INTO vpn_node_sync (node_id, desired_revision, durable_revision, last_ack_at,
+		last_full_at, last_full_reason) VALUES ($1, 4, 2, now() - interval '2 minutes', now() - interval '1 hour', 'admin')`, synced); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO vpn_node_changes (node_id, revision, peer_id, generation, kind, created_at, sealed_at)
+		VALUES ($1, 3, $2, 1, 'upsert', now() - interval '2 minutes', now() - interval '2 minutes'),
+		       ($1, 4, $3, 1, 'remove', now() - interval '1 minute', now() - interval '1 minute')`,
+		synced, uuid.New(), uuid.New()); err != nil {
+		t.Fatal(err)
+	}
+
+	checkSync := func(where string, v any) {
+		t.Helper()
+		sy, _ := v.(map[string]any)
+		if sy == nil || sy["state"] != "lagging" || sy["desired_revision"] != float64(4) || sy["durable_revision"] != float64(2) ||
+			sy["behind"] != float64(2) || sy["last_ack_at"] == nil || sy["last_full_at"] == nil || sy["last_full_reason"] != "admin" ||
+			sy["failed_peers"] != float64(0) {
+			t.Fatalf("%s: sync %v", where, v)
+		}
+		if age, _ := sy["oldest_unstored_seconds"].(float64); age < 119 || age > 180 {
+			t.Fatalf("%s: oldest_unstored_seconds %v", where, sy["oldest_unstored_seconds"])
+		}
+		if len(sy) != 9 {
+			t.Fatalf("%s: sync has %d members: %v", where, len(sy), sy)
+		}
+	}
+	r := s.do("GET", "/api/v1/admin/nodes/"+synced, support, nil)
+	s.expect(r, 200, "")
+	checkSync("detail", r.data()["sync"])
+	r = s.do("GET", "/api/v1/admin/nodes/"+mailbox, support, nil)
+	if v, ok := r.data()["sync"]; r.code != 200 || !ok || v != nil {
+		t.Fatalf("mailbox detail: %s", r.raw)
+	}
+	r = s.do("GET", "/api/v1/admin/nodes", support, nil)
+	s.expect(r, 200, "")
+	list, _ := r.body["data"].([]any)
+	if len(list) != 2 {
+		t.Fatalf("list: %s", r.raw)
+	}
+	for _, item := range list {
+		n := item.(map[string]any)
+		v, ok := n["sync"]
+		switch n["id"] {
+		case synced:
+			checkSync("list", v)
+		case mailbox:
+			if !ok || v != nil {
+				t.Fatalf("mailbox list item: %v", n)
+			}
+		}
+	}
+	// A write answers with the same view.
+	r = s.do("POST", "/api/v1/admin/nodes/"+synced+"/maintenance", boss, nil)
+	s.expect(r, 200, "")
+	checkSync("maintenance", r.data()["sync"])
+
+	// Unchanged permissions: customers and anonymous callers get nothing.
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+synced, cust, nil), 403, "")
+	s.expect(s.do("GET", "/api/v1/admin/nodes", cust, nil), 403, "")
+	s.expect(s.do("GET", "/api/v1/admin/nodes/"+synced, "", nil), 401, "unauthenticated")
+	s.expect(s.do("GET", "/api/v1/admin/nodes", "", nil), 401, "unauthenticated")
+}
