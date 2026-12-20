@@ -261,6 +261,8 @@ func TestNodeConstraintsRejectInvalidState(t *testing.T) {
 		"unknown health reason":     `UPDATE vpn_node_status SET health = 'unhealthy', health_reason = 'tired' WHERE node_id = '` + nodeID + `'`,
 		"negative recovery count":   `UPDATE vpn_node_status SET consecutive_ok = -1 WHERE node_id = '` + nodeID + `'`,
 		"agent version format":      `UPDATE vpn_node_status SET agent_version = 'v1' WHERE node_id = '` + nodeID + `'`,
+		"engine backend length":     `UPDATE vpn_node_status SET engine_backend = repeat('a', 201) WHERE node_id = '` + nodeID + `'`,
+		"awg version length":        `UPDATE vpn_node_status SET awg_version = repeat('1', 201) WHERE node_id = '` + nodeID + `'`,
 		"second live token":         `INSERT INTO vpn_node_enrolment_tokens (node_id, token_hash, expires_at) VALUES ('` + nodeID + `', decode(repeat('04', 32), 'hex'), now() + interval '1 hour')`,
 		"token hash length":         `UPDATE vpn_node_enrolment_tokens SET token_hash = decode('00', 'hex') WHERE id = '` + tokenID + `'`,
 		"token used and revoked":    `UPDATE vpn_node_enrolment_tokens SET used_at = now(), revoked_at = now() WHERE id = '` + tokenID + `'`,
@@ -287,9 +289,10 @@ func TestNodeConstraintsRejectInvalidState(t *testing.T) {
 	// The same statement shapes with valid values are accepted, so each case
 	// above fails on the rule it names.
 	for name, q := range map[string]string{
-		"heartbeat":    hb("", ""),
-		"admin state":  n("admin_state", "'maintenance'"),
-		"state reason": strings.Replace(n("admin_state_reason", "'kernel upgrade'"), "x-admin-state-reason", "x-reason", 1),
+		"heartbeat":      hb("", ""),
+		"engine backend": `UPDATE vpn_node_status SET engine_backend = repeat('a', 200), awg_version = repeat('1', 200) WHERE node_id = '` + nodeID + `'`,
+		"admin state":    n("admin_state", "'maintenance'"),
+		"state reason":   strings.Replace(n("admin_state_reason", "'kernel upgrade'"), "x-admin-state-reason", "x-reason", 1),
 	} {
 		if _, err := pool.Exec(ctx, q); err != nil {
 			t.Fatalf("valid %s rejected: %v", name, err)

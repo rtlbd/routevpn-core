@@ -967,6 +967,8 @@ health sweep.
 | `os_name`, `kernel_release`, `architecture`, `cpu_model` | text | yes | | the latest heartbeat's host facts (`host_info`), ≤ 200 characters; NULL when not reported (00040) |
 | `cpu_cores` | integer | yes | | 1–4096; NULL when not reported (00040) |
 | `panel_version`, `xray_version` | text | yes | | the 3x-ui and Xray versions the Agent's panel reports, ≤ 200 characters (00040) |
+| `engine_backend` | text | yes | | the engine backend the Agent drives (`host_info.engine_backend`): `xui` (3x-ui) or `awg` (direct AmneziaWG engines, ADR-0048); other values from newer Agents are stored as reported; ≤ 200 characters; NULL when not reported (00047) |
+| `awg_version` | text | yes | | with `engine_backend` `awg`, the pinned amneziawg-go release (`host_info.awg_version`), ≤ 200 characters; NULL when not reported (00047) |
 
 Constraints:
 
@@ -980,6 +982,7 @@ Constraints:
 | `vpn_node_status_capabilities_count` | `cardinality(capabilities) <= 32` |
 | `vpn_node_status_host_text_length` | the six host texts ≤ 200 characters (00040) |
 | `vpn_node_status_cpu_cores_valid` | `cpu_cores IS NULL OR cpu_cores BETWEEN 1 AND 4096` (00040) |
+| `vpn_node_status_engine_text_length` | `engine_backend` and `awg_version` ≤ 200 characters (00047) |
 
 Indexes:
 
@@ -2827,3 +2830,34 @@ Expand only: the previous release never writes `verify_logical` and runs
 against this schema unchanged. **Down** drops the index, deletes the
 `verify_logical` operations (the narrower CHECK cannot hold them) and puts
 the old CHECK and comment back.
+
+## 00047_node_engine_backend
+
+File: `migrations/00047_node_engine_backend.sql`. Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md); protocol:
+[agent-protocol.md](../grpc/agent-protocol.md#host-details).
+
+Which engine backend a node's Agent drives and, for the direct AmneziaWG
+engines, which amneziawg-go release it runs. The node page shows them;
+node readiness will use them (instant-connect plan section 12.3).
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `engine_backend` | text | yes | | `HostInfo.engine_backend`: `xui` or `awg`; not restricted to these, so a newer Agent's backend is kept |
+| `awg_version` | text | yes | | `HostInfo.awg_version`, e.g. `3.1.20261116` |
+
+Each heartbeat overwrites them like the other host facts (00040), so a
+heartbeat without them (an older Agent) leaves them NULL.
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_status_engine_text_length` | each ≤ 200 characters |
+
+One row per node, so the CHECK is validated at once. The application
+(`internal/nodes`) validates the values first (trimmed, UTF-8, no control
+characters, empty stored as NULL). No new grant: `routevpn_app` already
+updates the table. The previous release neither reads nor writes the
+columns. **Down** drops the constraint and the columns (the stored values
+are lost; the next heartbeat after a roll forward reports them again).

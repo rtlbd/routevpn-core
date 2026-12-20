@@ -127,7 +127,9 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
         "cpu_model": "AMD EPYC 7543 32-Core Processor",
         "cpu_cores": 1,
         "panel_version": "3.12.0",
-        "xray_version": "25.9.11"
+        "xray_version": "25.9.11",
+        "engine_backend": "awg",
+        "awg_version": "3.1.20261116"
       },
       "tiers": [
         "standard"
@@ -395,7 +397,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -629,7 +633,9 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -893,7 +899,9 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -1196,7 +1204,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -1442,7 +1452,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -1687,7 +1699,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -1932,7 +1946,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -2199,7 +2215,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"
@@ -2537,7 +2555,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
         "cpu_model": "AMD EPYC 7543 32-Core Processor",
         "cpu_cores": 1,
         "panel_version": "3.12.0",
-        "xray_version": "25.9.11"
+        "xray_version": "25.9.11",
+        "engine_backend": "awg",
+        "awg_version": "3.1.20261116"
       },
       "tiers": [
         "standard"
@@ -2782,7 +2802,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
         "cpu_model": "AMD EPYC 7543 32-Core Processor",
         "cpu_cores": 1,
         "panel_version": "3.12.0",
-        "xray_version": "25.9.11"
+        "xray_version": "25.9.11",
+        "engine_backend": "awg",
+        "awg_version": "3.1.20261116"
       },
       "tiers": [
         "standard"
@@ -3027,7 +3049,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
       "cpu_model": "AMD EPYC 7543 32-Core Processor",
       "cpu_cores": 1,
       "panel_version": "3.12.0",
-      "xray_version": "25.9.11"
+      "xray_version": "25.9.11",
+      "engine_backend": "awg",
+      "awg_version": "3.1.20261116"
     },
     "tiers": [
       "standard"

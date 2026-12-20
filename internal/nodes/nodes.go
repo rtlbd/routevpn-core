@@ -211,6 +211,12 @@ type HostInfo struct {
 	CPUCores      int
 	PanelVersion  string
 	XrayVersion   string
+	// EngineBackend is the backend the Agent drives: "xui" (3x-ui) or
+	// "awg" (direct AmneziaWG engines, ADR-0048). Other values from a newer
+	// Agent are kept as reported.
+	EngineBackend string
+	// AWGVersion is the amneziawg-go release an "awg" node runs.
+	AWGVersion string
 }
 
 // HostMetrics is a heartbeat's load, swap and root filesystem.
@@ -601,6 +607,7 @@ const nodeColumns = `
 	h.memory_total_bytes, h.rx_bytes_per_sec, h.tx_bytes_per_sec, h.active_peers, h.uptime_seconds, h.round_trip_ms,
 	` + heartbeatHostColumns + `,
 	s.os_name, s.kernel_release, s.architecture, s.cpu_model, s.cpu_cores, s.panel_version, s.xray_version,
+	s.engine_backend, s.awg_version,
 	n.tiers,
 	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
 	n.decommissioned_at, n.decommissioned_by, n.decommission_reason,
@@ -645,6 +652,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&receivedAt, &engine, &engineMsg, &cpu, &memUsed, &memTotal, &rx, &tx, &peers, &uptime, &roundTrip,
 		&host.l1, &host.l5, &host.l15, &host.swapU, &host.swapT, &host.diskU, &host.diskT,
 		&sys.os, &sys.kernel, &sys.arch, &sys.cpu, &sys.cores, &sys.panel, &sys.xray,
+		&sys.backend, &sys.awg,
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
 		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason,
@@ -1165,8 +1173,8 @@ func (h hostScan) metrics() *HostMetrics {
 
 // systemScan receives a status row's host facts.
 type systemScan struct {
-	os, kernel, arch, cpu, panel, xray *string
-	cores                              *int32
+	os, kernel, arch, cpu, panel, xray, backend, awg *string
+	cores                                            *int32
 }
 
 // info is nil when the latest heartbeat reported no host facts.
@@ -1178,7 +1186,7 @@ func (s systemScan) info() *HostInfo {
 		return *p
 	}
 	i := HostInfo{OSName: str(s.os), KernelRelease: str(s.kernel), Architecture: str(s.arch), CPUModel: str(s.cpu),
-		PanelVersion: str(s.panel), XrayVersion: str(s.xray)}
+		PanelVersion: str(s.panel), XrayVersion: str(s.xray), EngineBackend: str(s.backend), AWGVersion: str(s.awg)}
 	if s.cores != nil {
 		i.CPUCores = int(*s.cores)
 	}

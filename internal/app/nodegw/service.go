@@ -375,5 +375,6 @@ func hostInfo(h *agentv1.HostInfo) *nodes.HostInfo {
 		cores = int(c)
 	}
 	return &nodes.HostInfo{OSName: h.GetOsName(), KernelRelease: h.GetKernelRelease(), Architecture: h.GetArchitecture(),
-		CPUModel: h.GetCpuModel(), CPUCores: cores, PanelVersion: h.GetPanelVersion(), XrayVersion: h.GetXrayVersion()}
+		CPUModel: h.GetCpuModel(), CPUCores: cores, PanelVersion: h.GetPanelVersion(), XrayVersion: h.GetXrayVersion(),
+		EngineBackend: h.GetEngineBackend(), AWGVersion: h.GetAwgVersion()}
 }

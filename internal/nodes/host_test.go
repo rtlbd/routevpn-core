@@ -17,7 +17,8 @@ func hostBeat() nodes.HeartbeatInput {
 	in.Host = &nodes.HostMetricsInput{Load1: 0.92, Load5: 1.1, Load15: 0.87, SwapUsedBytes: 0, SwapTotalBytes: 1 << 30,
 		DiskUsedBytes: 17 << 30, DiskTotalBytes: 20 << 30}
 	in.System = &nodes.HostInfo{OSName: " Ubuntu 24.04.3 LTS ", KernelRelease: "6.8.0-79-generic", Architecture: "x86_64",
-		CPUModel: "AMD EPYC 7543 32-Core Processor", CPUCores: 4, PanelVersion: "3.12.0", XrayVersion: "25.9.11"}
+		CPUModel: "AMD EPYC 7543 32-Core Processor", CPUCores: 4, PanelVersion: "3.12.0", XrayVersion: "25.9.11",
+		EngineBackend: " awg ", AWGVersion: "3.1.20261116"}
 	return in
 }
 
@@ -55,7 +56,8 @@ func TestHeartbeatStoresHostDetails(t *testing.T) {
 		t.Fatalf("host metrics: %+v", h)
 	}
 	want := nodes.HostInfo{OSName: "Ubuntu 24.04.3 LTS", KernelRelease: "6.8.0-79-generic", Architecture: "x86_64",
-		CPUModel: "AMD EPYC 7543 32-Core Processor", CPUCores: 4, PanelVersion: "3.12.0", XrayVersion: "25.9.11"}
+		CPUModel: "AMD EPYC 7543 32-Core Processor", CPUCores: 4, PanelVersion: "3.12.0", XrayVersion: "25.9.11",
+		EngineBackend: "awg", AWGVersion: "3.1.20261116"}
 	if got.Status.System == nil || *got.Status.System != want {
 		t.Fatalf("host info: %+v", got.Status.System)
 	}
@@ -78,8 +80,25 @@ func TestHeartbeatStoresHostDetails(t *testing.T) {
 	if s := get().Status.System; s == nil || *s != (nodes.HostInfo{Architecture: "aarch64"}) {
 		t.Fatalf("partial info: %+v", s)
 	}
-	if f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND os_name IS NULL AND cpu_cores IS NULL`, n.ID) != 1 {
+	if f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND os_name IS NULL AND cpu_cores IS NULL
+		AND engine_backend IS NULL AND awg_version IS NULL`, n.ID) != 1 {
 		t.Fatal("unknown facts not stored as NULL")
+	}
+	// An older Agent reports no engine backend; a newer one may report a
+	// backend this Core does not know yet, which is kept as reported.
+	for _, backend := range []string{"xui", "nftables-next"} {
+		in := hostBeat()
+		in.System.EngineBackend, in.System.AWGVersion = backend, ""
+		if _, err := f.svc.Heartbeat(f.ctx, id, in); err != nil {
+			t.Fatalf("backend %q: %v", backend, err)
+		}
+		if s := get().Status.System; s == nil || s.EngineBackend != backend || s.AWGVersion != "" {
+			t.Fatalf("backend %q: %+v", backend, s)
+		}
+		if f.count(`SELECT count(*) FROM vpn_node_status WHERE node_id = $1 AND engine_backend = $2 AND awg_version IS NULL`,
+			n.ID, backend) != 1 {
+			t.Fatalf("backend %q not stored with a NULL awg_version", backend)
+		}
 	}
 	if _, err := f.svc.Heartbeat(f.ctx, id, okBeat()); err != nil {
 		t.Fatal(err)
@@ -99,7 +118,13 @@ func TestHeartbeatStoresHostDetails(t *testing.T) {
 		"disk overflow":   func(in *nodes.HeartbeatInput) { in.Host.DiskTotalBytes = 1 << 63 },
 		"long text":       func(in *nodes.HeartbeatInput) { in.System.CPUModel = strings.Repeat("x", nodes.MaxHostTextRune+1) },
 		"control char":    func(in *nodes.HeartbeatInput) { in.System.OSName = "Ubuntu\n24.04" },
-		"too many cores":  func(in *nodes.HeartbeatInput) { in.System.CPUCores = nodes.MaxCPUCores + 1 },
+		"long backend": func(in *nodes.HeartbeatInput) {
+			in.System.EngineBackend = strings.Repeat("a", nodes.MaxHostTextRune+1)
+		},
+		"backend control char": func(in *nodes.HeartbeatInput) { in.System.EngineBackend = "awg\x00" },
+		"awg invalid utf-8":    func(in *nodes.HeartbeatInput) { in.System.AWGVersion = "3.1\xff" },
+		"awg control char":     func(in *nodes.HeartbeatInput) { in.System.AWGVersion = "3.1\t20261116" },
+		"too many cores":       func(in *nodes.HeartbeatInput) { in.System.CPUCores = nodes.MaxCPUCores + 1 },
 	} {
 		in := hostBeat()
 		mod(&in)
@@ -115,6 +140,7 @@ func TestHeartbeatStoresHostDetails(t *testing.T) {
 	in.Host.Load1, in.Host.SwapUsedBytes, in.Host.SwapTotalBytes = nodes.MaxLoadAverage, 0, 0
 	in.Host.DiskUsedBytes = in.Host.DiskTotalBytes
 	in.System.CPUModel, in.System.CPUCores = strings.Repeat("é", nodes.MaxHostTextRune), nodes.MaxCPUCores
+	in.System.EngineBackend, in.System.AWGVersion = strings.Repeat("b", nodes.MaxHostTextRune), strings.Repeat("ৃ", nodes.MaxHostTextRune)
 	if _, err := f.svc.Heartbeat(f.ctx, id, in); err != nil {
 		t.Fatalf("bounds: %v", err)
 	}

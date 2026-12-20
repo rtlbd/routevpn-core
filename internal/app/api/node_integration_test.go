@@ -109,7 +109,8 @@ func TestNodeHTTPFlow(t *testing.T) {
 	}
 	for range 2 {
 		if _, err := gw.Heartbeat(ctx, id, nodes.HeartbeatInput{AgentVersion: "1.0.0", EngineStatus: nodes.EngineOK,
-			CPUPercent: 3, MemoryUsedBytes: 10, MemoryTotalBytes: 20, ActivePeers: 4}); err != nil {
+			CPUPercent: 3, MemoryUsedBytes: 10, MemoryTotalBytes: 20, ActivePeers: 4,
+			System: &nodes.HostInfo{Architecture: "x86_64", EngineBackend: "awg", AWGVersion: "3.1.20261116"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -118,6 +119,13 @@ func TestNodeHTTPFlow(t *testing.T) {
 	if r.code != 200 || r.data()["health"] != "healthy" || r.data()["enrolment_status"] != "enrolled" || lh == nil ||
 		lh["active_peers"].(float64) != 4 || r.data()["agent_version"] != "1.0.0" {
 		t.Fatalf("node after heartbeats: %v", r.raw)
+	}
+	// The host facts, unknown ones null (NodeSystem).
+	if sys, _ := r.data()["system"].(map[string]any); sys == nil || sys["architecture"] != "x86_64" || sys["engine_backend"] != "awg" ||
+		sys["awg_version"] != "3.1.20261116" || sys["panel_version"] != nil || sys["xray_version"] != nil {
+		t.Fatalf("node system: %v", r.raw)
+	} else if _, ok := sys["panel_version"]; !ok {
+		t.Fatalf("node system without the null panel_version: %v", r.raw)
 	}
 	if r := s.do("GET", "/api/v1/admin/nodes/"+nodeID+"/heartbeats?limit=1", support, nil); r.code != 200 || len(r.body["data"].([]any)) != 1 {
 		t.Fatalf("heartbeats: %v", r.raw)

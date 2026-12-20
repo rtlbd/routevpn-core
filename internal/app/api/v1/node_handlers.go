@@ -63,6 +63,8 @@ type nodeSystemView struct {
 	CPUCores      *int    `json:"cpu_cores"`
 	PanelVersion  *string `json:"panel_version"`
 	XrayVersion   *string `json:"xray_version"`
+	EngineBackend *string `json:"engine_backend"`
+	AWGVersion    *string `json:"awg_version"`
 }
 
 func newNodeSystemView(i *nodes.HostInfo) *nodeSystemView {
@@ -76,7 +78,8 @@ func newNodeSystemView(i *nodes.HostInfo) *nodeSystemView {
 		return &s
 	}
 	v := &nodeSystemView{OSName: str(i.OSName), KernelRelease: str(i.KernelRelease), Architecture: str(i.Architecture),
-		CPUModel: str(i.CPUModel), PanelVersion: str(i.PanelVersion), XrayVersion: str(i.XrayVersion)}
+		CPUModel: str(i.CPUModel), PanelVersion: str(i.PanelVersion), XrayVersion: str(i.XrayVersion),
+		EngineBackend: str(i.EngineBackend), AWGVersion: str(i.AWGVersion)}
 	if i.CPUCores > 0 {
 		c := i.CPUCores
 		v.CPUCores = &c

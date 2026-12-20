@@ -5770,6 +5770,16 @@ export interface components {
             panel_version: string | null;
             /** @example 25.9.11 */
             xray_version: string | null;
+            /**
+             * @description The engine backend the Agent drives: `xui` (3x-ui) or `awg` (direct AmneziaWG engines, ADR-0048). Other values may appear from newer Agents; `null` from Agents that do not report it.
+             * @example awg
+             */
+            engine_backend: string | null;
+            /**
+             * @description With `engine_backend` `awg`, the pinned amneziawg-go release the node runs.
+             * @example 3.1.20261116
+             */
+            awg_version: string | null;
         };
         SystemOverview: {
             /**

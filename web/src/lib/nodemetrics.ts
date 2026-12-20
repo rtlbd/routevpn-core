@@ -65,3 +65,18 @@ export function summarize(values: (number | null)[]): { now: number; avg: number
   if (last === undefined) return null;
   return { now: last, avg: v.reduce((a, b) => a + b, 0) / v.length, max: Math.max(...v) };
 }
+
+/**
+ * The engine backend a node's Agent reports, for display: 3x-ui, AmneziaWG
+ * (with its pinned amneziawg-go release when known), or a value from a newer
+ * Agent shown as it came. Null when the Agent does not report it.
+ */
+export type EngineBackend = { kind: "xui" } | { kind: "awg"; version: string | null } | { kind: "other"; value: string };
+
+export function engineBackend(backend: string | null | undefined, awgVersion: string | null | undefined): EngineBackend | null {
+  const b = backend?.trim();
+  if (!b) return null;
+  if (b === "xui") return { kind: "xui" };
+  if (b === "awg") return { kind: "awg", version: awgVersion?.trim() || null };
+  return { kind: "other", value: b };
+}
