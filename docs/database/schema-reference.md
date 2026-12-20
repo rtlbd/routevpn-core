@@ -1347,6 +1347,9 @@ Down: drops the five new tables, removes the stream columns, and restores
 - `vpn_peers`: kept (usage and session rows refer to them).
   `vpn_peer_events` and ended `vpn_sessions`: pruned after 180 days by the
   `data_retention` task since Phase 7 ([00021](#00021_retention)).
+- `vpn_node_changes` (00048): pruned after 7 days by `data_retention`,
+  except what a sync node still needs; sealed rows go after four windows
+  whatever the node ([00048](#00048_node_sync)).
 
 ---
 
@@ -2861,3 +2864,155 @@ characters, empty stored as NULL). No new grant: `routevpn_app` already
 updates the table. The previous release neither reads nor writes the
 columns. **Down** drops the constraint and the columns (the stored values
 are lost; the next heartbeat after a roll forward reports them again).
+
+## 00048_node_sync
+
+File: `migrations/00048_node_sync.sql`. Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+(decisions 8, 25 and 27); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#node-change-log-adr-0048-phase-2).
+
+Storage for node revision sync (Phase 2): nodes that report
+`peersync.v1` (a later release) will receive their desired peers as
+node-scoped revisions instead of mailbox commands. A node syncs by
+revision exactly when it has a `vpn_node_sync` row. **No node has one
+yet** (Phase 2B creates them), so nothing is written to either table and
+the mailbox path is unchanged.
+
+### `vpn_node_sync`
+
+One row per sync node. Kept apart from `vpn_nodes` (operator-edited) and
+`vpn_node_status` (heartbeats) so sync bookkeeping, which changes many
+times a second, contends with neither.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `node_id` | uuid | no | | PK. FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `desired_revision` | bigint | no | 0 | highest revision sealed for the node; the sealer moves it on by the number of rows it seals |
+| `sent_revision` | bigint | no | 0 | highest revision sent on the current stream (gateway) |
+| `durable_revision` | bigint | no | 0 | highest contiguous revision the Agent has **durably stored**: a receipt, not the engine's state (that is `vpn_peers.applied_generation`) |
+| `snapshot_revision` | bigint | no | 0 | revision of the last full snapshot the Agent stored |
+| `snapshot_id` | uuid | yes | | snapshot in progress or last completed |
+| `snapshot_target_revision` | bigint | yes | | revision `snapshot_id` was built at; set exactly with `snapshot_id` |
+| `last_full_reason` | text | yes | | why the last full snapshot was sent: `cursor_unknown`, `cursor_pruned`, `cursor_regressed`, `node_mismatch`, `digest_mismatch`, `agent_request`, `admin` |
+| `last_full_at` | timestamptz | yes | | set exactly with `last_full_reason` |
+| `last_ack_at` | timestamptz | yes | | |
+| `store_id` | uuid | yes | | the Agent's store identity, recorded by the gateway (Phase 2B); NULL until reported |
+| `full_requested_at` | timestamptz | yes | | a full snapshot was requested and not yet served; set exactly with `full_requested_reason` |
+| `full_requested_reason` | text | yes | | why it was requested; the same seven reasons as `last_full_reason` |
+| `created_at` / `updated_at` | timestamptz | no | `now()` | trigger `vpn_node_sync_set_updated_at` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_sync_revisions_valid` | every revision ≥ 0; `sent_revision`, `durable_revision` and `snapshot_revision` ≤ `desired_revision` |
+| `vpn_node_sync_snapshot_valid` | `snapshot_id` and `snapshot_target_revision` both NULL or both set; the target in 0 … `desired_revision` |
+| `vpn_node_sync_full_reason_valid` | `last_full_reason` NULL or one of the seven reasons |
+| `vpn_node_sync_full_consistency` | `last_full_reason` and `last_full_at` both NULL or both set |
+| `vpn_node_sync_full_requested_reason_valid` | `full_requested_reason` NULL or one of the seven reasons |
+| `vpn_node_sync_full_requested_consistency` | `full_requested_reason` and `full_requested_at` both NULL or both set |
+
+### `vpn_node_changes`
+
+The node change log: one row per change of a peer's desired state on a
+sync node. Rows carry identities and generations only, never key
+material; the peer's state is read from `vpn_peers` when a revision is
+sent. `peer_id` has no foreign key, so the log can name probe peers later
+and never blocks a peer's deletion.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint identity | no | | PK; global insert order (audit and the sealer's order) |
+| `node_id` | uuid | no | | FK → `vpn_nodes(id)` **ON DELETE CASCADE** |
+| `revision` | bigint | yes | | NULL while **pending**; then ≥ 1, node-scoped, gap-free, unique per node |
+| `peer_id` | uuid | no | | `vpn_peers.id` (no FK) |
+| `generation` | bigint | no | | ≥ 1; the peer's generation after the change |
+| `kind` | text | no | | `upsert` or `remove`: the intended effect on the node |
+| `priority` | smallint | no | 0 | 0 or 1; 1 is enforcement (revocation reasons `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`, `bandwidth_exceeded`, `admin`, `node_decommissioned`); 0 for creates and the removals `moved`, `idle` |
+| `created_at` | timestamptz | no | `now()` | retention age |
+| `sealed_at` | timestamptz | yes | | when the sealer assigned the revision; set exactly with `revision` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_changes_kind_valid` | `kind IN ('upsert', 'remove')` |
+| `vpn_node_changes_priority_valid` | `priority IN (0, 1)` |
+| `vpn_node_changes_generation_positive` | `generation >= 1` |
+| `vpn_node_changes_sealed_consistency` | `revision` and `sealed_at` both NULL or both set; `revision >= 1` |
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_node_changes_node_revision_uq` | UNIQUE `(node_id, revision) WHERE revision IS NOT NULL` | no revision twice per node; deltas by revision range |
+| `vpn_node_changes_pending_idx` | `(node_id, id) WHERE revision IS NULL` | the sealer's pending rows in id order |
+| `vpn_node_changes_created_idx` | `(created_at)` | retention |
+| `vpn_node_changes_peer_generation_idx` | `(peer_id, generation)` | the Phase 2B mailbox fallback's per-(peer, generation) lookup |
+
+| Trigger | Function | Rule |
+|---|---|---|
+| `vpn_node_changes_seal_once` (BEFORE UPDATE, per row) | `vpn_node_changes_seal_once()` | an UPDATE is allowed only from pending to sealed: `OLD.revision IS NULL`, `NEW.revision` and `NEW.sealed_at` set, every other column unchanged. Anything else (un-sealing, re-sealing, moving `sealed_at`, sealing without `sealed_at`, changing another column) raises `insufficient_privilege` ("sealed once"), for every role including the owner |
+
+**Writing and sealing** (`internal/provisioning/changes.go`). A
+transaction that changes a peer's desired state inserts pending rows
+(revision NULL) only, for nodes that have a `vpn_node_sync` row, reading
+that row without a lock: `CreatePeer` (upsert, generation 1, priority 0),
+`RequestRevoke` (remove at the new generation, priority by reason) and
+`RetireNodePeers` (one remove per peer that was provisioning or active,
+priority 1). So transactions that touch several nodes take no node locks
+in any order, and a rolled-back savepoint takes its rows with it. The
+sealer (`SealChanges`), in its own short transaction, locks the node's
+`vpn_node_sync` row, numbers up to 10 000 pending rows
+`desired_revision + 1 …` in id order, sets `sealed_at` and moves
+`desired_revision` on by the count. Revisions follow id (insert) order
+within a seal batch, not commit order: a writer that commits late is
+sealed in a later batch. The order of two changes of one peer is carried
+by the peer's generation.
+
+**Privileges.** `routevpn_app` may SELECT, INSERT and DELETE (retention);
+table-level UPDATE is revoked and UPDATE granted on `revision` and
+`sealed_at` only, so every other column is fixed once written.
+`TestAppRolePrivileges` pins both, column by column. The column grant
+alone would also allow un-sealing or re-numbering a row; the trigger
+`vpn_node_changes_seal_once` refuses that (`TestNodeChangesSealOnce`). The
+trigger function runs with the caller's rights and reads no table, so,
+like the other trigger functions, it sets no `search_path` and keeps the
+default EXECUTE grant (PostgreSQL refuses to call a trigger function
+outside a trigger).
+
+### Retention
+
+`data_retention` deletes rows older than `RETENTION_NODE_CHANGES_DAYS`
+(default 7, 1–3650, never forever; the window is also the active-node
+window of ADR-0048 decision 8), in batches, except:
+- a sealed row its node has not durably stored yet
+  (`revision > durable_revision`) while the node was in contact within the
+  window (`vpn_node_status.last_heartbeat_at` at or after the cutoff; the
+  heartbeat time survives a closed stream, `stream_seen_at` does not). A
+  node away longer loses them and gets a full snapshot when it returns;
+- a pending row (revision NULL) of a node with a `vpn_node_sync` row: it
+  has no revision yet, so its loss could not be detected as a gap and the
+  node would never receive the change.
+
+Rows of a node without a `vpn_node_sync` row are deleted by age alone.
+**Hard cap:** a sealed row older than four windows (28 days by default)
+is deleted whatever its node, so a node that keeps sending heartbeats but
+never stores cannot grow the log without bound; it gets a `cursor_pruned`
+snapshot instead. Pending rows have no cap.
+
+### `vpn_peers` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `last_apply_error` | text | yes | | the Agent-reported failure of the latest apply (`PeerApplyStatus`, Phase 2B), for display; ≤ 500 characters. `last_error` keeps its meaning (command errors). |
+| `apply_failed_at` | timestamptz | yes | | set exactly with `last_apply_error` |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_peers_last_apply_error_length` | `last_apply_error` NULL or ≤ 500 characters (NOT VALID: existing rows are all NULL; new writes are checked) |
+| `vpn_peers_apply_failure_consistency` | `last_apply_error` and `apply_failed_at` both NULL or both set (NOT VALID, likewise) |
+
+Nullable without a default, so adding them rewrites no row. Nothing
+writes them before Phase 2B.
+
+The previous release neither reads nor writes any of this and runs
+against the schema unchanged. **Down** drops the peer constraints and
+columns, the seal-once trigger and function, the
+`(peer_id, generation)` index and both tables; sync nodes then start
+again from a full snapshot.

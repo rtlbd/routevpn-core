@@ -486,12 +486,25 @@ func TestRetentionSettings(t *testing.T) {
 	}
 	cfg, err := load(nil)
 	if err != nil || cfg.Retention != (RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30,
-		VPNSessionsDays: 180, PeerEventsDays: 180, SystemSamplesDays: 30}) {
+		VPNSessionsDays: 180, PeerEventsDays: 180, NodeChangesDays: 7, SystemSamplesDays: 30}) {
 		t.Fatalf("defaults: %+v %v", cfg.Retention, err)
 	}
 	if cfg, err := load(map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "0", "RETENTION_NOTIFICATIONS_DAYS": "7"}); err != nil ||
 		cfg.Retention.UsageLedgerDays != 0 || cfg.Retention.NotificationsDays != 7 {
 		t.Fatalf("keep forever / minimum: %+v %v", cfg.Retention, err)
+	}
+	// The node change log: 1-3650 days (it is also the active-node
+	// window, ADR-0048), never forever.
+	for v, want := range map[string]int{"1": 1, "30": 30, "3650": 3650} {
+		if cfg, err := load(map[string]string{"RETENTION_NODE_CHANGES_DAYS": v}); err != nil || cfg.Retention.NodeChangesDays != want {
+			t.Errorf("RETENTION_NODE_CHANGES_DAYS=%s: %+v %v", v, cfg.Retention, err)
+		}
+	}
+	for _, v := range []string{"0", "-1", "3651"} {
+		if _, err := load(map[string]string{"RETENTION_NODE_CHANGES_DAYS": v}); err == nil ||
+			!strings.Contains(err.Error(), "RETENTION_NODE_CHANGES_DAYS: "+v+" is out of range [1, 3650]") {
+			t.Errorf("RETENTION_NODE_CHANGES_DAYS=%s: %v", v, err)
+		}
 	}
 	for k, v := range map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "89", "RETENTION_PAYMENT_EVENTS_DAYS": "6",
 		"RETENTION_VPN_SESSIONS_DAYS": "3651", "RETENTION_PEER_EVENTS_DAYS": "-1"} {

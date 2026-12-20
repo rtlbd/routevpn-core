@@ -184,6 +184,11 @@ type RetentionConfig struct {
 	PaymentEventsDays int
 	VPNSessionsDays   int
 	PeerEventsDays    int
+	// NodeChangesDays keeps the node change log (vpn_node_changes,
+	// ADR-0048); it is also the active-node window: a change a node in
+	// contact within it has not stored yet is kept, up to four windows
+	// for a sealed change. 1-3650, never forever.
+	NodeChangesDays int
 	// SystemSamplesDays keeps the worker's samples of the Core server
 	// (core_host_samples, ADR-0044); 1-365, never forever.
 	SystemSamplesDays int
@@ -430,6 +435,7 @@ func loadWorker(l *loader, c *Config) {
 		PaymentEventsDays: l.retentionDays("RETENTION_PAYMENT_EVENTS_DAYS", 30, 7),
 		VPNSessionsDays:   l.retentionDays("RETENTION_VPN_SESSIONS_DAYS", 180, 7),
 		PeerEventsDays:    l.retentionDays("RETENTION_PEER_EVENTS_DAYS", 180, 7),
+		NodeChangesDays:   l.intRange("RETENTION_NODE_CHANGES_DAYS", 7, 1, 3650),
 		SystemSamplesDays: l.intRange("SYSTEM_SAMPLES_DAYS", 30, 1, 365),
 	}
 	c.System = SystemConfig{

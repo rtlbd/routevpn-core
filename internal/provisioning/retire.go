@@ -53,6 +53,10 @@ func LockNodePeers(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) error {
 // (they are never reused anyway: the node gets no peers again), and open
 // sessions are closed as sessions.CloseForPeer does.
 //
+// On a node that syncs by revision, each peer that was provisioning or
+// active gets a pending removal in the change log (priority 1); a revoking
+// peer got its removal when it was requested.
+//
 // Pending provision and revoke jobs of these peers find them revoked and do
 // nothing. The caller has locked the node's live peers (LockNodePeers) and
 // then the node's row (FOR NO KEY UPDATE), and the node is not enabled, so
@@ -123,6 +127,12 @@ func RetireNodePeers(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) (RetiredP
 		if _, err := tx.Exec(ctx, `INSERT INTO vpn_peer_events (peer_id, event, from_status, to_status, generation, detail)
 			SELECT id, 'revoke_requested', f, 'revoking', g, $4 FROM unnest($1::uuid[], $2::text[], $3::bigint[]) AS t(id, f, g)
 			ORDER BY id`, reqIDs, reqFrom, reqGen, RevokeNodeDecommissioned); err != nil {
+			return out, err
+		}
+		// On a node that syncs by revision, one removal per peer that was
+		// live, at its new generation, in one statement (changes.go). A
+		// revoking peer's removal was recorded when it was requested.
+		if err := writeChanges(ctx, tx, nodeID, reqIDs, reqGen, ChangeRemove, RevokePriority(RevokeNodeDecommissioned)); err != nil {
 			return out, err
 		}
 	}

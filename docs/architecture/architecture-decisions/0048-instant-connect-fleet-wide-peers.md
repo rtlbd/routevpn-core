@@ -119,9 +119,10 @@ below.
    - Revision sync needs `peersync.v1` only.
    - Fleet installations additionally need `fleet_address.v1` and an awg
      engine.
-   - A node with both a 3x-ui and an awg engine (ADR-0025) uses revision
-     sync for its awg engines only, and the legacy reconcile for the
-     others.
+   - Revision sync is decided **per node**, not per engine (decision 24):
+     an Agent advertises `peersync.v1` only with `ENGINE_BACKEND=awg`, so a
+     node with a 3x-ui engine (ADR-0025) stays entirely on the legacy
+     mailbox and reconcile path.
    - Proto changes are additive within v1, and migrations are
      expand/contract.
 
@@ -138,10 +139,13 @@ below.
      time passes, using the Core's clock (the offset the heartbeat already
      measures), even with no connection to the Core. A renewal sends an
      upsert at a higher generation with the new `not_after`.
-   - **Decommission** of a sync node first sends a priority "remove all"
-     and waits, with a timeout, for the engine result before the node's
-     certificates are revoked. A decommissioned awg node must be destroyed
-     (runbook).
+   - **Decommission** stays one transaction (decision 28): it revokes the
+     node's certificates, clears its stream and records a priority remove
+     per live peer in the change log. No "remove all" message is sent and
+     nothing waits for an engine result. The guaranteed removal is the
+     node lease below: once the gateway refuses the certificate, the Agent
+     removes every peer (about 50–65 s). A decommissioned awg node must
+     still be destroyed (runbook).
    - **Node lease** (decision 16): when the gateway refuses the node's
      certificate, the Agent removes every peer at once; after 24 h without
      any successful contact with the Core, it stops the engine.
@@ -248,6 +252,11 @@ Numbered as in plan §18.
 | 21 | Installing Phase 1 awg nodes | By hand from the Agent's GitHub release (Debian 13). The Core's one-command node setup keeps serving the 3x-ui files until Phase 5. |
 | 22 | Generation fencing of an older `RevokePeer` | On awg engines in Phase 1; on 3x-ui with the Phase 2 capability gate. |
 | 23 | Host firewalls | The awg installer refuses a node with Docker, ufw, firewalld or a drop policy on the host `FORWARD` chain unless the operator passes an explicit flag; it never edits their rules. |
+| 24 | Scope of revision sync (Phase 2) | Only awg engines: the Agent reports `peersync.v1` only with `ENGINE_BACKEND=awg`. 3x-ui nodes stay on the mailbox path (no `replace_peers` resets are added to them). Decided 2026-12-20. |
+| 25 | Writing the change log | A transaction that changes a peer's desired state only **inserts** a pending row (revision NULL) into `vpn_node_changes`, and only for nodes that have a `vpn_node_sync` row; it takes no lock on `vpn_node_sync`. A sealer assigns the node's revisions later, in its own short transaction holding that node's `vpn_node_sync` row lock, in id order. This supersedes the plan's write algorithm (§5.2), which bumped `desired_revision` inside the writer's transaction: transactions that touch two nodes (a connect that moves a device, the idle sweep, the revocation outbox) would take the node rows in no fixed order and could deadlock. Revisions stay gap-free per node and are assigned in id (insert) order within a seal batch; a writer that commits after a seal is sealed in a later batch; per-peer order is guaranteed by the peer's generation, which the Agent fences on. A rolled-back savepoint takes its rows with it. Migration 00048. |
+| 26 | Change priorities | Priority 1 (enforcement): `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`, `bandwidth_exceeded`, `admin`, `node_decommissioned`. Priority 0: `moved`, `idle` and new peers. A peer that becomes `failed` writes no change in Phase 2A; on sync nodes, failures come from `PeerApplyStatus` (Phase 2B). Probe peers are logged too (amended 2026-12-20, Phase 2B): replacing a probe peer writes an upsert for the new one and a remove for the old one, so snapshots and deltas stay reproducible; on sync nodes the prober skips the mailbox. |
+| 27 | Retention guard and the two-node test | The active-node window equals the retention window (decision 8): a change is pruned after `RETENTION_NODE_CHANGES_DAYS` (default 7, 1–3650; 0 "forever" is refused) unless its node was in contact within that window and has not durably stored it yet. A pending change (no revision yet) of a sync node is never pruned, because its loss could not be detected as a gap. A sealed change older than 4× the window is pruned regardless of the node (a node that never acknowledges cannot grow the log without limit); the node then gets a `cursor_pruned` snapshot. Sealing can be reversed by no one: a trigger lets `revision`/`sealed_at` go only from NULL to a value, once. The Phase 2 two-node end-to-end test lives in the Agent repository's `e2e.yml`, which already sets up awg engines. |
+| 28 | Phase 2B design (design review 2026-12-20) | **Cursor:** the gateway takes the Agent's cursor only from `Event.sync_status`, sent first on every stream; `HeartbeatRequest.sync` is for display and metrics. **Switch-over:** mailbox jobs are still queued for sync nodes; on a sync node a job does not use the mailbox but writes the missing change row for its (peer, generation) if there is none, so a change that committed while the node joined sync is never lost (index `vpn_node_changes_peer_generation_idx`). **Snapshots** carry removes for peers being revoked, at their generation. **`Peer.not_after`** is defined now and left unset by the Core until Phase 3 sends renewal upserts. **Decommission** needs no "remove all" message (item 7). **Migration 00048** also records the Agent's `store_id`, a requested full sync (`full_requested_at`/`_reason`) and the snapshot reasons `cursor_regressed` and `digest_mismatch`. Revisit the job fallback at Phase 3 scale. |
 
 ### Phases and gates
 

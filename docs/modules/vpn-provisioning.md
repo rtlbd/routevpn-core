@@ -376,6 +376,87 @@ permanently (`ErrMessageTooLarge`).
 | `vpn_idle_peer_sweep` | 5 min | Revokes peers unused for `VPN_PEER_IDLE_TTL`, on nodes that are reporting (see [Idle sweep](#idle-sweep-vpn_idle_peer_sweep)). |
 | `vpn_session_sweep` | 1 min | [sessions.md](sessions.md) |
 
+## Node change log (ADR-0048 Phase 2)
+
+Storage and writer for node revision sync
+([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+decisions 25 and 27; tables in [schema-reference](../database/schema-reference.md#00048_node_sync)).
+A node syncs by revision exactly when it has a `vpn_node_sync` row.
+**Inactive until Phase 2B:** no node has a sync row yet (the gateway will
+create one when a node reports `peersync.v1`), so the writer inserts
+nothing and every node stays on the mailbox path above. Code:
+`internal/provisioning/changes.go`.
+
+**Writer.** Every change of a peer's desired state inserts one pending
+row (revision NULL) into `vpn_node_changes`, in the transaction (and
+savepoint) that makes the change, if the peer's node has a sync row:
+
+| Path | Kind | Generation | Priority |
+|---|---|---|---|
+| `CreatePeer` (Connect's placement, inside its savepoint) | `upsert` | 1 | 0 |
+| `RequestRevoke` (Connect's replace and move, admin revoke, the `vpn.revoke_peers` outbox, the idle sweep) | `remove` | the new generation | by reason, below |
+| `RetireNodePeers` (decommission; one set-based insert) | `remove`, for each peer that was provisioning or active | the new generation | 1 |
+
+Priority 1 (enforcement, delivered first): `device_revoked`,
+`key_rotated`, `subscription_suspended`, `subscription_ended`,
+`account_suspended`, `account_deleted`, `bandwidth_exceeded`, `admin`,
+`node_decommissioned` (`RevokePriority`). Priority 0: creates, `moved`,
+`idle` and any other reason.
+
+No row for bookkeeping that does not change what the node should have:
+activation, the confirmed revocation, a recorded command error, a failed
+peer, the idle clocks (`TouchPeer`, `RestartIdleClocks`), a revocation of a
+peer that is already revoking (it reports false and changes nothing), and
+probe peers (`vpn_probe_peers`).
+
+The writer reads `vpn_node_sync` with a plain `EXISTS` and never locks it:
+a transaction that touches several nodes (a connect that moves a device,
+the outbox, the idle sweep) takes no node-level lock in any order, so it
+cannot deadlock on them. Its only lock is the foreign key's `KEY SHARE`
+on the `vpn_nodes` row, which a peer insert takes anyway.
+
+**Sealer.** `SealChanges(ctx, tx, nodeID) (from, to, err)` runs in its own
+short transaction (the gateway's, in Phase 2B; only tests call it now). It
+locks the node's `vpn_node_sync` row (`FOR UPDATE`), locks and numbers up
+to `MaxSealBatch` (10 000) pending rows `desired_revision + 1 …` in id
+order, sets `sealed_at`, moves `desired_revision` on by the count and
+returns the range (`from > to` when nothing was pending;
+`ErrNodeNotSynced` without a sync row). Concurrent sealers of one node
+wait for each other on the row lock, so revisions are gap-free and never
+assigned twice. Revisions are assigned in id (insert) order within a seal
+batch, not in commit order: a writer that commits after a seal, even with
+a lower id, is sealed in a later batch. Per-peer order is carried by the
+peer's generation, on which the Agent fences (two changes of one peer
+also keep their order, since the second transaction must see the first
+committed to lock the peer). The database seals a row once: the trigger
+`vpn_node_changes_seal_once` allows only revision NULL to a value with
+`sealed_at`, nothing else changed, so a revision a node may hold is never
+un-sealed or re-numbered.
+
+**Retention.** `data_retention` prunes the log after
+`RETENTION_NODE_CHANGES_DAYS` (default 7, 1–3650, never forever), keeping
+what a sync node still needs: sealed changes it has not durably stored
+while it was in contact within the window (`last_heartbeat_at`), and
+pending changes of any sync node. Hard cap: a sealed change older than
+four windows is pruned whatever its node, so a node that heartbeats but
+never stores gets a `cursor_pruned` snapshot instead of an unbounded log
+([schema-reference](../database/schema-reference.md#00048_node_sync)).
+
+**Left for Phase 2B.**
+- Creating a sync row must not miss a writer that read "no sync row" just
+  before and commits after the node's first snapshot was read; the
+  snapshot must be taken once such writers have committed (for example
+  under the node lock connects take, `scheduler.Lock`, plus the peer lock
+  a revocation takes).
+- Pending rows of a sync node are kept until sealed (they have no
+  retention cap): Phase 2B adds a worker sealer that seals every sync node
+  periodically (not only while it is connected) and an alert on the age
+  of the oldest pending row, and deletes the sync row when a node is
+  decommissioned, or a node that never returns keeps its pending rows.
+- The gateway records the Agent's `store_id` and serves
+  `full_requested_at` / `full_requested_reason` (columns present, unused
+  until then).
+
 ## Invariants and security rules
 
 - **A successful provisioning response does not mean connected.**
@@ -515,6 +596,14 @@ Alerts: [monitoring.md](../operations/monitoring.md).
     mutual TLS (Heartbeat and handshakes on the stream).
 - `internal/sessions/lockorder_test.go`: a handshake report locks a
   peer's user and device before the peer, like Connect.
+- `internal/provisioning/changes_test.go` covers the node change log:
+  one pending row per create, revocation (every reason) and decommission
+  on a sync node and none elsewhere; the outbox and the idle sweep;
+  savepoint rollback; no row for bookkeeping; the sealer (contiguous from
+  `desired_revision + 1` in id order, idempotent, batches, a node without
+  a sync row); two sealers and many writers at once; a writer committing
+  while a sealer holds the sync row; and two transactions writing to two
+  sync nodes in opposite order (no deadlock).
 - `internal/provisioning/commands_test.go` covers the mailbox.
 - `internal/app/nodegw/stream_test.go` covers commands and events over a
   real gRPC stream.

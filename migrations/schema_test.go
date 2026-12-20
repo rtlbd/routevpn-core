@@ -384,10 +384,20 @@ var updateOnly = map[string]bool{"app_info": true, "backup_settings": true}
 // dashboard.
 var noDelete = map[string]bool{"backup_operations": true}
 
+// sealedColumns lists the tables the application may read, insert into and
+// delete from, and update only in the named columns (no table-level
+// UPDATE): the node change log (00048), whose rows are fixed once written
+// except for the sealer's revision and sealed_at.
+var sealedColumns = map[string][]string{"vpn_node_changes": {"revision", "sealed_at"}}
+
+// fixedColumns are the columns of the sealedColumns tables the application
+// may never update.
+var fixedColumns = map[string][]string{"vpn_node_changes": {"id", "node_id", "peer_id", "generation", "kind", "priority", "created_at"}}
+
 // TestAppRolePrivileges pins the application role's privileges on every
 // table (ADR-0022). A new append-only table must be added to appendOnly and
-// have UPDATE and DELETE revoked in its migration; likewise readOnly and
-// updateOnly.
+// have UPDATE and DELETE revoked in its migration; likewise readOnly,
+// updateOnly, noDelete and sealedColumns.
 func TestAppRolePrivileges(t *testing.T) {
 	pool, dsn := dbtest.NewMigratedPool(t)
 	owner := dbtest.OwnerPool(t, dsn)
@@ -421,6 +431,8 @@ func TestAppRolePrivileges(t *testing.T) {
 			want = [4]bool{true, false, true, false}
 		case noDelete[name]:
 			want = [4]bool{true, true, true, false}
+		case sealedColumns[name] != nil:
+			want = [4]bool{true, true, false, true}
 		}
 		if got := [4]bool{sel, ins, upd, del}; got != want || trunc || refs || trig {
 			t.Errorf("%s: SELECT/INSERT/UPDATE/DELETE = %v (want %v), TRUNCATE %t, REFERENCES %t, TRIGGER %t",
@@ -430,6 +442,26 @@ func TestAppRolePrivileges(t *testing.T) {
 	rows.Close()
 	if seen < 50 {
 		t.Fatalf("only %d tables checked", seen)
+	}
+	for table, cols := range sealedColumns {
+		for _, col := range cols {
+			var upd bool
+			if err := owner.QueryRow(ctx, `SELECT has_column_privilege('routevpn_app', $1, $2, 'UPDATE')`, table, col).Scan(&upd); err != nil || !upd {
+				t.Errorf("%s.%s: UPDATE %t, want granted (%v)", table, col, upd, err)
+			}
+		}
+		for _, col := range fixedColumns[table] {
+			var upd bool
+			if err := owner.QueryRow(ctx, `SELECT has_column_privilege('routevpn_app', $1, $2, 'UPDATE')`, table, col).Scan(&upd); err != nil || upd {
+				t.Errorf("%s.%s: UPDATE %t, want refused (%v)", table, col, upd, err)
+			}
+		}
+		// Every column is in one of the two lists.
+		var n int
+		if err := owner.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+			table).Scan(&n); err != nil || n != len(cols)+len(fixedColumns[table]) {
+			t.Errorf("%s: %d columns, the lists name %d (%v)", table, n, len(cols)+len(fixedColumns[table]), err)
+		}
 	}
 	for name := range appendOnly {
 		var exists bool
@@ -452,6 +484,8 @@ func TestAppRolePrivileges(t *testing.T) {
 		`UPDATE audit_logs SET action = 'x'`,
 		`DELETE FROM usage_ledger`,
 		`DELETE FROM goose_db_version`,
+		`UPDATE vpn_node_changes SET generation = generation + 1`,
+		`UPDATE vpn_node_changes SET kind = 'upsert', revision = NULL`,
 		`INSERT INTO backup_runs (kind, label, started_at, finished_at, bytes) VALUES ('logical', 'forged', now(), now(), 0)`,
 		`CREATE FUNCTION intruder() RETURNS int LANGUAGE sql AS 'SELECT 1'`,
 		`CREATE ROLE intruder`,
@@ -479,6 +513,25 @@ func TestAppRolePrivileges(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `SELECT max(version_id) FROM goose_db_version`); err != nil {
 		t.Fatalf("read the schema version: %v", err)
+	}
+	// The change log's column grant lets the sealer seal a pending row;
+	// the same grant would permit un-sealing it, which the seal-once
+	// trigger refuses (00048; TestNodeChangesSealOnce covers the rest).
+	var changeID int64
+	if err := pool.QueryRow(ctx, `WITH n AS (INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps)
+			VALUES ('priv-1', 'SG', 'Singapore', 'sg', 'priv-1.example.net', 51820, 100, 1000) RETURNING id)
+		INSERT INTO vpn_node_changes (node_id, peer_id, generation, kind) SELECT id, gen_random_uuid(), 1, 'upsert' FROM n RETURNING id`).
+		Scan(&changeID); err != nil {
+		t.Fatalf("write a node change: %v", err)
+	}
+	if tag, err := pool.Exec(ctx, `UPDATE vpn_node_changes SET revision = 1, sealed_at = now() WHERE id = $1`, changeID); err != nil ||
+		tag.RowsAffected() != 1 {
+		t.Fatalf("seal a node change: %v %s", err, tag)
+	}
+	_, err = pool.Exec(ctx, `UPDATE vpn_node_changes SET revision = NULL, sealed_at = NULL WHERE id = $1`, changeID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "42501" || !strings.Contains(pgErr.Message, "sealed once") {
+		t.Fatalf("un-seal a node change: want the seal-once refusal, got %v", err)
 	}
 }
 

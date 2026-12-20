@@ -489,7 +489,8 @@ flowchart TD
 ## 5. Core database schema changes
 
 All changes are **Proposed**. They use new migrations starting at
-`00047` (the highest today is `00046_backup_verify.sql`), expand/contract
+`00048` (00047 is the node engine backend of Phase 1; 00048 holds §5.1,
+§5.2 and the `vpn_peers` apply-error columns), expand/contract
 only, with named constraints. The application role `routevpn_app` gets
 least privilege (ADR-0022). Every change is documented in
 `docs/database/schema-reference.md`. No merged migration is edited.
@@ -555,16 +556,19 @@ ordering and audit, but it is never used as a node's cursor.
 | `created_at` | timestamptz DEFAULT now() | |
 
 Rules:
-- **Insert-only.** `routevpn_app` gets INSERT and SELECT. DELETE is
-  granted only for retention, as with `vpn_peer_events` (ADR-0023).
-- **Index** (`node_id`, `revision`).
+- **Insert-only.** `routevpn_app` gets SELECT, INSERT and DELETE (for
+  retention), and UPDATE only on the sealer's columns `revision` and
+  `sealed_at` (column privileges, 00048). Every other column is fixed once
+  written.
+- **Indexes:** unique (`node_id`, `revision`) for sealed rows; (`node_id`,
+  `id`) for pending rows; `created_at` for retention.
 - **The log carries identities and generations, not peer data.** The
   peer's state is always read from `vpn_peers` inside the delta's snapshot
   (§8.2), so no key material is duplicated.
 
-**Writing a change.** The change is written in the same transaction as
-the `vpn_peers` update, in `internal/provisioning` service code, not in a
-trigger (this keeps it explicit and testable):
+**Writing a change (superseded, see the next paragraph).** The proposal
+below wrote the change in the same transaction as the `vpn_peers` update,
+in `internal/provisioning` service code, not in a trigger:
 
 ```sql
 UPDATE vpn_node_sync
@@ -579,6 +583,25 @@ VALUES ($1, $rev, $2, $3, $4, $5);
 The row lock on `vpn_node_sync` serialises revisions per node. Revisions
 are therefore gap-free per node and committed in order. Contention is per
 node, not global.
+
+**Decided instead (ADR-0048 decision 25, step 2A).** Several transactions
+change peers on more than one node: a connect that moves a device revokes
+on one node and creates on another, the idle sweep and the revocation
+outbox work across nodes. Taking `vpn_node_sync` row locks inside them, in
+no fixed order, can deadlock. So:
+- the writer (still in `internal/provisioning`, same transaction as the
+  `vpn_peers` change) only **inserts** a pending row with `revision` NULL,
+  and only for nodes that have a `vpn_node_sync` row; it takes no lock on
+  `vpn_node_sync`, and a rolled-back savepoint takes its row with it;
+- a **sealer** (`SealChanges`, used by the gateway in Phase 2B) assigns the
+  revisions in its own short transaction holding that one node's
+  `vpn_node_sync` row lock: `desired_revision + 1 …` to the node's pending
+  rows in `id` order, then bumps `desired_revision`.
+
+Revisions stay gap-free per node and are assigned in id (insert) order
+within a seal batch; the sealer sees committed rows only, so a writer that
+commits after a seal is sealed in a later batch. Two changes of one peer are ordered by
+the peer's generation, which the Agent fences on.
 
 ### 5.3 Installations: `vpn_peers` (expand, then contract)
 
@@ -863,7 +886,8 @@ stays for the legacy commands. ADR-0019 is amended accordingly.
 ### 8.1 Change production (Core, Proposed)
 
 Every code path that changes an installation's desired state does three
-things in one transaction:
+things in one transaction (steps 2 and 3 as decided in §5.2: a pending
+row, sealed later):
 1. updates `vpn_peers` (generation + 1 when the desired state changes);
 2. bumps `vpn_node_sync.desired_revision` for that node;
 3. inserts one `vpn_node_changes` row.
@@ -1416,7 +1440,7 @@ Planned only; none of these files are changed by this document.
 
 | Path | Change |
 |---|---|
-| `migrations/00047…` onward | §5 tables, columns and indexes (several migrations; `CONCURRENTLY` steps separated) |
+| `migrations/00048…` onward | §5 tables, columns and indexes (several migrations; `CONCURRENTLY` steps separated) |
 | `api/proto/routevpn/agent/v1/agent.proto`, `api/gen/go` (generated) | §7 |
 | `internal/provisioning/` (`peers.go`, `jobs.go`, `outbox.go`, new `sync.go`, `eligibility.go`) | Change writer, legacy skip, reconciler |
 | `internal/app/nodegw/` (`stream.go`, new `sync.go`) | Delta and snapshot builder, ack handling |
@@ -1791,3 +1815,42 @@ decisions 19–23:
 | A fresh awg engine has no server key, and the Core adopts only reported engines. | The Agent generates one key at generation 0; the Core adopts and may replace it (decision 20, ADR-0035 amendment). |
 | The refusal wipe lived only in memory, so a reboot would restore peers on a refused node. | The refusal is persisted and checked before any local restore. |
 
+## 22. Phase 2A design (2026-12-20)
+
+Read-only analysis of the Core's write paths before step 2A, and what was
+decided (ADR-0048 decisions 24–27):
+
+| Finding (verified in the code) | Decision |
+|---|---|
+| Only `CreatePeer`, `RequestRevoke` and `RetireNodePeers` change a peer's desired state; engine moves and address changes are revoke plus create; keys never change in place. | The writer runs in those three; bookkeeping updates (activation, `markRevoked`, errors, idle clocks) write nothing. |
+| `Connect`, the idle sweep and the revocation outbox touch several nodes in one transaction, in no node order. | Pending rows plus a sealer (decision 25); no `vpn_node_sync` lock in the writer. |
+| `markFailed` does not bump the generation, so a `remove` could not be fenced. | No change for `failed` in 2A; failures on sync nodes come from `PeerApplyStatus` (2B). |
+| Probe peers live in `vpn_probe_peers` with a fixed generation. | Not logged in 2A; logged from 2B (decision 26 as amended, §23). `peer_id` has no foreign key. |
+| `vpn_peer_events` is not append-only by grants, so it is no precedent. | `vpn_node_changes`: SELECT, INSERT, DELETE, and UPDATE on `revision`/`sealed_at` only. |
+| The retention rule passes only the cutoff and a batch size. | The active window equals the retention window (decision 27), so the guard uses the same cutoff. |
+| For outbox revocations the change row is written when the worker runs `vpn.revoke_peers` (priority 50, polled every second). | Counted against the 15 s objective; measured in the Phase 2 gate. |
+| `RetireNodePeers` revokes a whole node in one statement, and the node's certificates are revoked in the same transaction. | Set-based rows for previously live peers. No "remove all" message: the Agent's refusal wipe is the guarantee (§23). |
+| A pending row has no revision, so pruning it could never be detected as a gap. | Pending rows of sync nodes are never pruned; a sealed row older than 4× the window is pruned regardless (decision 27). `0` ("forever") is refused. |
+| The app's column grant would allow un-sealing a row. | A trigger lets `revision`/`sealed_at` go only from NULL to a value, once. |
+
+## 23. Phase 2B design review (2026-12-20)
+
+Read-only review of both repositories before step 2B, reconciled with the
+proto draft (task 2.3) and recorded in ADR-0048 decisions 26–28. Where
+this section differs from §6–§9, this section wins.
+
+| Finding | Decision |
+|---|---|
+| `HeartbeatRequest` is a separate RPC that may reach another gateway replica, so the stream cannot resume from it (§7). | `Event.sync_status = 7` is sent first on every stream, after a snapshot commit and every 60 s; the gateway acts only on it. `HeartbeatRequest.sync = 11` is for display and metrics. |
+| `HostInfo.engine_backend`/`awg_version` (§7 table) already exist from task 1.6. | Not added again. |
+| §8.5 forbids deltas during a snapshot transfer, ADR item 3 allows removes. | `PEER_SYNC_MODE_REMOVE_ONLY`: removes only, the cursor does not move; the next delta repeats them. |
+| §8.4 answers a gap with `SyncRequest{gap}`: an extra round trip. | A delta whose `from_revision` is not the cursor gets `FAILED_PRECONDITION` with `SyncAck{durable_revision}`; `SyncRequest` only for an invalid snapshot or a corrupt store (`SyncRequestReason`). |
+| A protocol number field duplicates the capability string. | Dropped; `peersync.v1` versions the protocol. |
+| ADR item 3 needs a store identity and a digest. | `SyncStatus.store_id`, `desired_digest` (SHA-256 over `"<peer_id> <generation>\n"`, sorted, probe peers included) and `desired_count`. A changed `store_id` or a lower cursor forces a `cursor_regressed` snapshot; a digest mismatch a `digest_mismatch` snapshot. |
+| A writer can read "no sync row" just before a node joins sync and commit after its first snapshot is read; that change would reach neither path. | Mailbox jobs are still queued; on a sync node a job writes the missing change row for its (peer, generation) instead of using the mailbox (decision 28). |
+| A snapshot that omits revoking peers can never confirm their revocation (`markRevoked` needs the generation). | Snapshots carry removes for revoking peers at their generation. |
+| Decommission revokes certificates and clears the stream in one transaction; waiting for an engine result would change API behaviour. | No "remove all" message; the Agent's refusal wipe (about 50–65 s) is the guarantee (ADR item 7 amended). |
+| On the Agent, deleting the desired record before the engine remove loses the key the engine needs. | The Agent keeps the public key in its pending per-peer state until the remove is read back (task 2.5). |
+| Renewals write no upsert before Phase 3, so a `not_after` set now would remove renewed customers. | `Peer.not_after` is defined and left unset until Phase 3. |
+| Probe peers sent outside the log would make snapshots irreproducible. | Probe peers are logged; on sync nodes the prober skips the mailbox (decision 26 as amended). |
+| Pending rows of an offline sync node are sealed only while it is connected. | A worker sealer seals every sync node, with an alert on the oldest pending row (task 2.4/2.7). |
