@@ -257,6 +257,44 @@ Numbered as in plan §18.
 | 26 | Change priorities | Priority 1 (enforcement): `device_revoked`, `key_rotated`, `subscription_suspended`, `subscription_ended`, `account_suspended`, `account_deleted`, `bandwidth_exceeded`, `admin`, `node_decommissioned`. Priority 0: `moved`, `idle` and new peers. A peer that becomes `failed` writes no change in Phase 2A; on sync nodes, failures come from `PeerApplyStatus` (Phase 2B). Probe peers are logged too (amended 2026-12-20, Phase 2B): replacing a probe peer writes an upsert for the new one and a remove for the old one, so snapshots and deltas stay reproducible; on sync nodes the prober skips the mailbox. |
 | 27 | Retention guard and the two-node test | The active-node window equals the retention window (decision 8): a change is pruned after `RETENTION_NODE_CHANGES_DAYS` (default 7, 1–3650; 0 "forever" is refused) unless its node was in contact within that window and has not durably stored it yet. A pending change (no revision yet) of a sync node is never pruned, because its loss could not be detected as a gap. A sealed change older than 4× the window is pruned regardless of the node (a node that never acknowledges cannot grow the log without limit); the node then gets a `cursor_pruned` snapshot. Sealing can be reversed by no one: a trigger lets `revision`/`sealed_at` go only from NULL to a value, once. The Phase 2 two-node end-to-end test lives in the Agent repository's `e2e.yml`, which already sets up awg engines. |
 | 28 | Phase 2B design (design review 2026-12-20) | **Cursor:** the gateway takes the Agent's cursor only from `Event.sync_status`, sent first on every stream; `HeartbeatRequest.sync` is for display and metrics. **Switch-over:** mailbox jobs are still queued for sync nodes; on a sync node a job does not use the mailbox but writes the missing change row for its (peer, generation) if there is none, so a change that committed while the node joined sync is never lost (index `vpn_node_changes_peer_generation_idx`). **Snapshots** carry removes for peers being revoked, at their generation. **`Peer.not_after`** is defined now and left unset by the Core until Phase 3 sends renewal upserts. **Decommission** needs no "remove all" message (item 7). **Migration 00048** also records the Agent's `store_id`, a requested full sync (`full_requested_at`/`_reason`) and the snapshot reasons `cursor_regressed` and `digest_mismatch`. Revisit the job fallback at Phase 3 scale. |
+| 29 | Fleet range and existing awg pools (Phase 3 design review, D1) | The overlap check compares the fleet ranges only with 3x-ui (session) pools and the fleet supernet. A per-node pool on a fleet node is refused. Existing awg pools inside `10.200.0.0/16` that have history are ignored: they cannot be deleted and must not stop startup. This narrows decision 7's startup check. Decided 2026-12-20. |
+| 30 | When a device gets a fleet address (D2) | Lazily, on the first profile request or connect. An address is reclaimed after 30 days without a handshake and kept in a 24 h quarantine before reuse. Decided 2026-12-20. |
+| 31 | `max_peers` on fleet nodes (D3) | Fleet installations do not count; the CHECK is unchanged. Decided 2026-12-20. |
+| 32 | Fleet rollout switch (D4) | `VPN_FLEET_MODE` = `off` (default), `staff` or `all`. A plan allow-list for the canary comes later (plan §16.1). Turning it off revokes fleet rows, throttled. Decided 2026-12-20. |
+| 33 | IPv6 (D5) | The deployment's ULA /64 (`VPN_FLEET_IPV6_CIDR`, generated once by `cmd/admin fleet-ula`) is stored now. IPv6 installations stay off until the Debian 13 nodes verify the engine's IPv6 path. Decided 2026-12-20. |
+| 34 | Admin states that remove installations (D6) | `disabled` and `draining` remove a node's fleet installations; `maintenance` and an unhealthy node keep them, and health gates only the profile list. Decided 2026-12-20. |
+| 35 | Profile version (D7) | `GET /api/v1/devices/{id}/network` carries an opaque ETag; the app sends `If-None-Match`. Decided 2026-12-20. |
+| 36 | Connections and config with several fleet rows (D8) | `GET /vpn/connections` and `GET /devices/{id}/config` show session rows plus the most recently used fleet installation per device. Decided 2026-12-20. |
+| 37 | `not_after` (D9) | Stored on `vpn_peers`, equal to the subscription's exact `ends_at`, and part of deltas, snapshots and the fingerprint. Decided 2026-12-20. |
+| 38 | Key sharing (D10) | Handshakes on two or more nodes within the same 3-minute window, twice in a row: a metric and an alert, no automatic block. Session overlap is not used, because sessions stay open 10 minutes after a switch. Decided 2026-12-20. |
+| 39 | Fleet nodes are fleet-only (D11) | A fleet node serves only fleet installations and its probe peer. During the canary, devices outside the canary cannot use fleet nodes. Decided 2026-12-20. |
+| 40 | Plan change (D12) | A plan change creates a new subscription, so installations churn on every eligible node. Accepted and documented. Decided 2026-12-20. |
+| 41 | Phase 3 load test (D14) | Core `tests/load/fleet` (build tag `load`, 65,000 devices × 20 in-process sync Agents) and the Agent's `test-awg` scale test at 65,533 peers on Debian 13. Plan task 3.4's "100k installations" is replaced by 65,000 devices (decision 19). Decided 2026-12-20. |
+
+### Phase 1 measurements (2026-12-20)
+
+Measured by the Agent's `make test-awg` gate (`AWG_GATE_SCALE=65536`) on
+the pinned `amneziawg-go` over raw UAPI, in a container (Ubuntu 24.04.5
+image, host kernel 6.18.44). The container uses the runner's kernel, so
+these numbers do **not** replace the Debian 13 node run that decision 2
+requires; that run, with its `uname -r`, is still to be recorded here.
+
+| Measure | Result |
+|---|---|
+| Peers per interface | 65,536 accepted; peer 65,537 refused (`EINVAL`) |
+| Fill to 65,536 (batches of 256) | 9.8 s for 64,534 peers, about 6,570 peers/s, 16.5 s CPU |
+| Memory | RSS 1.69 GB at 65,536 peers, about 26 KB per peer |
+| Read-back at 65,536 peers | 17.9 MB `get`, 190–320 ms |
+| 1,000-peer change at 65,536 | 400 ms apply; an existing peer lost no packets and kept its handshake; a new peer handshook in 1.4 ms |
+| Remove all 65,534 peers | 0.72 s |
+| No reset for other peers (test 2) | 10 and 1,000 peers added, updated and removed: 0 packets lost, handshake unchanged on both sides |
+| Batch size | 256 peers per set; a 1,000-peer add took 135 ms in batches of 256 and 143 ms in one set |
+| Failed set (test 9) | An invalid peer at position 500 fails the set: peers 1–499 stay, 501–1,000 are absent; the Agent's read-back corrects this |
+| Engine restart (test 9) | After `kill -9` during a 20,000-peer set, a new engine started in 2.1 s with no peers; restoring 20,001 peers took 2.0 s |
+| Counter calibration (test 10) | The counters include the AmneziaWG framing: a 1,000-byte datagram counts 1,072 bytes (44 bytes over the inner packet) and 1,104 with `s4=32`; junk packets before a handshake are counted too (180 bytes received, 122 sent for a handshake alone) |
+
+Usage from awg nodes counts these framed bytes. Billing stays off for awg
+nodes until the owner accepts that rule (decision 5).
 
 ### Phases and gates
 
@@ -302,8 +340,8 @@ build, the work stops at Phase 1 and this ADR is revisited.
   baseline and NTP, separate from the unprivileged Agent.
 
 **Follow-ups:**
-- Phase 1 records its measurements in this ADR: peers per node, apply
-  times, batch size and counter calibration.
+- Phase 1 measurements are recorded above (container run); the Debian 13
+  node run of tests 7 and 8 is still to be added.
 - When Phases 1 and 2 land, `docs/security/threat-model.md` gets:
   - a node data-plane row and a revision-sync row;
   - amended A7, A10/A11, T14/T36, T29 and T47;
