@@ -112,6 +112,12 @@ func (p *Prober) check(t *nodes.ProbeTarget) *Result {
 		return fail("the connection probe has no peer store")
 	case t.Engine == nil:
 		return fail("the node has not reported its default engine")
+	case t.FleetSetup && !t.Fleet:
+		// A fleet setup installs one engine on the IPv4 fleet range and no
+		// pool (ADR-0048 decision 55); anything else is not what was set
+		// up, and enabling it would opt a wrong engine into the fleet.
+		return fail("the node was set up as a fleet node, but its default engine's subnet " + t.Engine.IPv4Subnet.String() +
+			" is not the IPv4 fleet range " + ipam.FleetIPv4.String() + " (or the node has a pool)")
 	case !t.Pool4.IsValid():
 		return fail("the node's default engine has no IPv4 address pool")
 	case t.Engine.IPv4Subnet != t.Pool4:

@@ -843,6 +843,23 @@ audits nothing; 409 for a decommissioned node). The node view has
 revokes the node's installations as draining does (`node_drained`, 4,096
 per node and run).
 
+**One-command setup of a fleet node** (decision 55). `POST
+/api/v1/admin/nodes/setup` with `"kind": "fleet"` creates a node with no
+pool and `vpn_nodes.setup_kind = 'fleet'` (migration 00066), and its
+command installs the Agent with one engine `default` (`rvawg0`) on
+`10.200.0.0/16` (Debian 13, Agent v0.3.1 or later;
+[node-setup.md](../operations/node-setup.md#fleet-nodes-amneziawg)). With
+`auto_enable`, the probe that enables the node also opts it in
+(`fleet_enabled`, audited `system.node_fleet_auto_enabled` with
+`requested_by`, the creating administrator), only after checking in the
+same transaction that the engine is on the fleet range; an operator who
+changes the node's state or fleet setting first cancels it. This is the
+only path on which the system, not an operator's request, sets
+`fleet_enabled`, and it acts only on a node an administrator created as a
+fleet node. The node then passes the rest of the order above as any
+fleet node (sync, capability, the sync hold) before it gets
+installations.
+
 **Sync hold** (decision 52, security review S2). The reconciler, the
 device job and a fleet connect create nothing on a node whose
 `vpn_node_sync` row is younger than `FleetSyncHold` (10 minutes, database

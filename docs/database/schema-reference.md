@@ -3446,3 +3446,32 @@ DELETE is revoked. The previous release neither reads nor writes the
 table. **Down** drops it. Tests: `TestFleetReviewSchema`,
 `TestAppRolePrivileges` (`migrations/`), `TestAdminFleetSnapshot`
 (`internal/vpn`), `TestFleetAdminHTTP` (`internal/app/api`).
+
+## 00066_node_setup_kind
+
+File: `migrations/00066_node_setup_kind.sql`. Decision 55 of
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+and the 2026-12-21 amendment of
+[ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md);
+module: [nodes](../modules/nodes.md#one-command-setup).
+
+### `vpn_nodes` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `setup_kind` | text | yes | | how `POST /api/v1/admin/nodes/setup` installs the node's server: `standard` (3x-ui and the Agent with a Core-chosen IPv4 pool) or `fleet` (the Agent with one AmneziaWG engine on the IPv4 fleet range, no pool). `NULL` for nodes created with `POST /api/v1/admin/nodes` and for every node from before 00066. Fixed at setup. A `fleet` node needs no pool for a new setup command, gets none from IPAM (`ErrFleetNodePool`), and is opted into the fleet (`fleet_enabled`) by the probe that auto-enables it |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_nodes_setup_kind_valid` | `setup_kind IN ('standard', 'fleet')` (NULL passes) |
+
+A nullable column without a default adds no table rewrite; the CHECK
+reads every row of `vpn_nodes` once while the column is added (one row
+per server). No new grant: `routevpn_app` already inserts into and updates
+`vpn_nodes`. The previous release neither reads nor writes the column.
+**Down** drops the column and its CHECK; afterwards a fleet node is an
+ordinary one to the Core (a new setup command needs a pool, a pending
+auto-enable no longer opts it in). Tests: `TestNodeSetupKindSchema`,
+`TestNodeSetupKindMigrationDown` (`migrations/`), `TestFleetSetup`,
+`TestFleetSetupAutoEnable` (`internal/nodes`), `TestFleetSetupBlocksNodePool`
+(`internal/ipam`), `TestNodeSetupFleetHTTP` (`internal/app/api`).

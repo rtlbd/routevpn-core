@@ -69,6 +69,24 @@ func testAgentDir(t *testing.T) string {
 	return dir
 }
 
+// testFleetAgentDir is testAgentDir with the AmneziaWG files and VERSION
+// (an Agent release that fleet setups can use).
+func testFleetAgentDir(t *testing.T, version string) string {
+	t.Helper()
+	dir := testAgentDir(t)
+	for _, f := range awgFiles {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte(f+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if version != "" {
+		if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte(version+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
 func testNodeSetup(t *testing.T) (NodeSetup, string) {
 	t.Helper()
 	ca, cert := testCA(t)
@@ -210,6 +228,16 @@ func TestNodeSetupViewHasBothCommands(t *testing.T) {
 		strings.Contains(v.RootCommand, "sudo") || v.IPv4Pool != "10.64.0.0/16" || v.Token != "rvn_enrol_abc" {
 		t.Fatalf("view: %+v", v)
 	}
+	if v.Node.SetupKind != nil {
+		t.Fatalf("setup_kind of a node without one: %v", *v.Node.SetupKind)
+	}
+	// A fleet node has no pool: ipv4_pool is the IPv4 fleet range, and
+	// the node view says its kind.
+	fleet := nodes.SetupFleet
+	v = s.view(&nodes.SetupResult{Node: &nodes.Node{SetupKind: &fleet}, Token: &nodes.EnrolmentToken{Token: "rvn_enrol_abc", ExpiresAt: time.Now()}})
+	if v.IPv4Pool != "10.200.0.0/16" || v.Node.SetupKind == nil || *v.Node.SetupKind != nodes.SetupFleet {
+		t.Fatalf("fleet view: %+v", v)
+	}
 }
 
 func TestNodeSetupNeedsToken(t *testing.T) {
@@ -222,8 +250,15 @@ func TestNodeSetupNeedsToken(t *testing.T) {
 			}
 		}
 	}
+	// The AmneziaWG files need the token too.
+	for _, name := range awgFiles {
+		if rec := get(t, h, "/files/"+name, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("/files/%s without a token: status %d, want 401", name, rec.Code)
+		}
+	}
 	// Only the release's files are served, whatever the token.
-	for _, name := range []string{"..%2f..%2fetc%2fpasswd", "VERSION", "routevpn-agent-linux-386", "%2e%2e"} {
+	for _, name := range []string{"..%2f..%2fetc%2fpasswd", "VERSION", "routevpn-agent-linux-386", "%2e%2e", "amneziawg-go-linux-386",
+		"routevpn-awg.conf", "awg-quick"} {
 		if rec := get(t, h, "/files/"+name, "Bearer rvn_enrol_x"); rec.Code != http.StatusNotFound {
 			t.Errorf("/files/%s: status %d, want 404", name, rec.Code)
 		}

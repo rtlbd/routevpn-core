@@ -82,7 +82,8 @@ type EnrolmentToken struct {
 // as this node within EnrolmentTokenTTL. Any earlier unused token of the
 // node stops working. Issuing a token for an enrolled node allows
 // re-enrolment (for example after a key compromise): the old certificates
-// are revoked when the new enrolment completes.
+// are revoked when the new enrolment completes. A fleet node that still
+// waits for its automatic enable also needs nodes:write (canIssueToken).
 func (s *Service) IssueEnrolmentToken(ctx context.Context, actor *authctx.Principal, nodeID uuid.UUID) (*EnrolmentToken, error) {
 	if !actor.Has(PermEnrol) {
 		return nil, ErrForbidden
@@ -102,9 +103,28 @@ func (s *Service) IssueEnrolmentToken(ctx context.Context, actor *authctx.Princi
 	return out, err
 }
 
+// fleetOptInPending reports whether n was set up as a fleet node and still
+// waits for its automatic enable, which also opts it into the fleet
+// (ADR-0048 decision 55).
+func fleetOptInPending(n *Node) bool { return n.IsFleetSetup() && n.AutoEnable }
+
+// canIssueToken refuses a token for a node whose next successful probe
+// would opt it into the fleet unless the actor may also change nodes
+// (nodes:write): a new token re-arms that opt-in, which the setup itself
+// requires nodes:write and nodes:enrol for (threat model T71).
+func canIssueToken(actor *authctx.Principal, n *Node) error {
+	if fleetOptInPending(n) && !actor.Has(PermWrite) {
+		return ErrForbidden
+	}
+	return nil
+}
+
 // issueToken replaces the node's unused tokens with a new one and audits
 // it. The caller holds the node row lock.
 func issueToken(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, n *Node) (*EnrolmentToken, error) {
+	if err := canIssueToken(actor, n); err != nil {
+		return nil, err
+	}
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
 		return nil, err
@@ -122,10 +142,16 @@ func issueToken(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, n *Nod
 		n.ID, hashToken(token), actor.UserID, EnrolmentTokenTTL.Seconds()).Scan(&expires); err != nil {
 		return nil, err
 	}
-	return &EnrolmentToken{NodeID: n.ID, Token: token, ExpiresAt: expires},
-		audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_enrolment_token_issued").
-			Target("vpn_node", n.ID.String()).With("re_enrolment", n.EnrolmentStatus == EnrolmentEnrolled).
-			With("replaced_tokens", tag.RowsAffected()))
+	ev := audit.User(actor.UserID, "admin.node_enrolment_token_issued").
+		Target("vpn_node", n.ID.String()).With("re_enrolment", n.EnrolmentStatus == EnrolmentEnrolled).
+		With("replaced_tokens", tag.RowsAffected())
+	if n.SetupKind != nil {
+		ev = ev.With("kind", string(*n.SetupKind))
+	}
+	if fleetOptInPending(n) {
+		ev = ev.With("fleet_opt_in_pending", true)
+	}
+	return &EnrolmentToken{NodeID: n.ID, Token: token, ExpiresAt: expires}, audit.Record(ctx, tx, ev)
 }
 
 // --- agent identity -------------------------------------------------------------

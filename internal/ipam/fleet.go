@@ -284,14 +284,19 @@ func CheckFleetOverlap(ctx context.Context, db database.DBTX, supernet netip.Pre
 }
 
 // checkFleetPoolPrefix enforces D1 when a per-node pool is created or
-// changed: a fleet node (one that reports fleet_address.v1, or still holds
-// a live fleet installation) gets no per-node pool at all, and a pool of
-// any other node except an awg one must not overlap a fleet range.
+// changed: a fleet node (one set up as a fleet node, one that reports
+// fleet_address.v1, or one that still holds a live fleet installation)
+// gets no per-node pool at all, and a pool of any other node except an awg
+// one must not overlap a fleet range.
 func checkFleetPoolPrefix(ctx context.Context, db database.DBTX, nodeID uuid.UUID, prefix netip.Prefix) error {
-	var awg, fleetNode, fleetRows bool
+	var awg, fleetSetup, fleetNode, fleetRows bool
 	var fleet *netip.Prefix
 	if err := db.QueryRow(ctx, `
 		SELECT COALESCE(s.engine_backend = $2, false),
+		       -- vpn_nodes.setup_kind (00066): the one-command setup
+		       -- installed the node's engine on the fleet range, before
+		       -- its Agent has reported anything.
+		       COALESCE((SELECT v.setup_kind = 'fleet' FROM vpn_nodes v WHERE v.id = n.id), false),
 		       COALESCE(s.engine_backend = $2 AND $3 = ANY(s.capabilities), false),
 		       -- vpn_peers_node_live_idx: a node that holds a live fleet
 		       -- installation is a fleet node whatever its last heartbeat
@@ -301,8 +306,11 @@ func checkFleetPoolPrefix(ctx context.Context, db database.DBTX, nodeID uuid.UUI
 		               AND v.scope = 'fleet'),
 		       (SELECT f.cidr FROM vpn_fleet_pools f WHERE f.cidr && $4::cidr ORDER BY f.family LIMIT 1)
 		FROM (SELECT $1::uuid AS id) n LEFT JOIN vpn_node_status s ON s.node_id = n.id`,
-		nodeID, engineBackendAWG, CapabilityFleetAddress, prefix).Scan(&awg, &fleetNode, &fleetRows, &fleet); err != nil {
+		nodeID, engineBackendAWG, CapabilityFleetAddress, prefix).Scan(&awg, &fleetSetup, &fleetNode, &fleetRows, &fleet); err != nil {
 		return fmt.Errorf("ipam: check fleet ranges: %w", err)
+	}
+	if fleetSetup {
+		return &prefixError{kind: ErrFleetNodePool, msg: "the node was set up as a fleet node (setup_kind fleet); fleet nodes have no per-node pools"}
 	}
 	if fleetNode {
 		return &prefixError{kind: ErrFleetNodePool, msg: "the node is a fleet node (" + CapabilityFleetAddress + "); fleet nodes have no per-node pools"}

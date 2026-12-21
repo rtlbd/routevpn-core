@@ -2,15 +2,18 @@ package v1
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +40,11 @@ import (
 // creates the AmneziaWG inbound with the node's pool, opens the firewall,
 // enrols and starts the Agent. The token authorises the downloads until
 // the Agent consumes it by enrolling.
+//
+// A fleet setup (kind fleet, ADR-0048 decision 55) runs install.sh
+// --engine awg instead: the Agent with one AmneziaWG engine rvawg0 on the
+// IPv4 fleet range and no 3x-ui, on Debian 13 only. It needs the release's
+// AmneziaWG files (awgFiles, Agent v0.3.1 or later).
 
 // NodeSetup configures the setup endpoints (config.NodeSetupConfig).
 type NodeSetup struct {
@@ -55,6 +63,45 @@ type NodeSetup struct {
 
 // agentFiles are the files of an Agent release the script downloads.
 var agentFiles = []string{"SHA256SUMS", "install.sh", "routevpn-agent.service", "routevpn-agent-linux-amd64", "routevpn-agent-linux-arm64"}
+
+// awgFiles are the AmneziaWG files of an Agent release that a fleet setup
+// downloads as well (install.sh --engine awg checks them against SHA256SUMS
+// and the engine against the sha256 it pins).
+var awgFiles = []string{"amneziawg-go-linux-amd64", "amneziawg-go-linux-arm64", "routevpn-awg@.service", "routevpn-netbase.service",
+	"routevpn-awg-helper.sh", "routevpn-awg.tmpfiles.conf"}
+
+// minFleetAgent is the oldest Agent release a fleet setup accepts: v0.3.0's
+// engine unit cannot bind UDP ports below 1024 (the default port 443);
+// v0.3.1 gives it CAP_NET_BIND_SERVICE.
+var minFleetAgent = [3]int{0, 3, 1}
+
+// releaseVersionPattern is VERSION as scripts/agent-release-from-image.sh
+// and scripts/fetch-agent-release.sh write it: the release's tag.
+var releaseVersionPattern = regexp.MustCompile(`^v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})([-+][0-9A-Za-z.+-]*)?$`)
+
+// parseReleaseVersion parses a VERSION file's content (vX.Y.Z with an
+// optional pre-release or build suffix, which is ignored).
+func parseReleaseVersion(raw string) ([3]int, bool) {
+	m := releaseVersionPattern.FindStringSubmatch(strings.TrimSpace(raw))
+	if m == nil {
+		return [3]int{}, false
+	}
+	var v [3]int
+	for i := range v {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return [3]int{}, false
+		}
+		v[i] = n
+	}
+	return v, true
+}
+
+// regularFile reports whether path is a regular file.
+func regularFile(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.Mode().IsRegular()
+}
 
 // errSetupUnavailable answers when the setup is not configured.
 func errSetupUnavailable(why string) *httpx.Error {
@@ -83,11 +130,57 @@ func (s NodeSetup) ready() ([]byte, error) {
 		}
 	}
 	for _, f := range agentFiles {
-		if st, err := os.Stat(filepath.Join(s.AgentDir, f)); err != nil || !st.Mode().IsRegular() {
+		if !regularFile(filepath.Join(s.AgentDir, f)) {
 			return nil, errSetupUnavailable("the Agent release in NODE_SETUP_AGENT_DIR is missing " + f + " (scripts/fetch-agent-release.sh)")
 		}
 	}
 	return ca, nil
+}
+
+// errFleetUnavailable answers a fleet setup the Agent release cannot serve.
+func errFleetUnavailable(why string) *httpx.Error {
+	return httpx.NewError(http.StatusServiceUnavailable, httpx.CodeServiceUnavailable,
+		"fleet node setup is not available: "+why+"; fleet setups need Agent v0.3.1 or later in NODE_SETUP_AGENT_DIR (make agent-release)")
+}
+
+// fleetReady is ready for a fleet setup: the Agent release must also hold
+// every AmneziaWG file and, if it says its version (VERSION), be v0.3.1 or
+// later. A VERSION that is not a release tag is not checked.
+func (s NodeSetup) fleetReady() ([]byte, error) {
+	ca, err := s.ready()
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range awgFiles {
+		if !regularFile(filepath.Join(s.AgentDir, f)) {
+			return nil, errFleetUnavailable("the Agent release has no " + f)
+		}
+	}
+	// A release without VERSION (copied by hand) is not checked.
+	if raw, err := os.ReadFile(filepath.Join(s.AgentDir, "VERSION")); err == nil {
+		if v, ok := parseReleaseVersion(string(raw)); ok && compareVersion(v, minFleetAgent) < 0 {
+			return nil, errFleetUnavailable(fmt.Sprintf("the Agent release is v%d.%d.%d", v[0], v[1], v[2]))
+		}
+	}
+	return ca, nil
+}
+
+// compareVersion compares two release versions like cmp.Compare.
+func compareVersion(a, b [3]int) int {
+	for i := range a {
+		if a[i] != b[i] {
+			return cmp.Compare(a[i], b[i])
+		}
+	}
+	return 0
+}
+
+// readyFor is ready, or fleetReady for a fleet setup.
+func (s NodeSetup) readyFor(kind nodes.SetupKind) ([]byte, error) {
+	if kind == nodes.SetupFleet {
+		return s.fleetReady()
+	}
+	return s.ready()
 }
 
 // Problem says why a configured node setup cannot work (nil when it can,
@@ -97,6 +190,16 @@ func (s NodeSetup) Problem() error {
 		return nil
 	}
 	_, err := s.ready()
+	return err
+}
+
+// FleetProblem says why fleet setups cannot work while standard ones can
+// (nil when they can, or when Problem is not nil).
+func (s NodeSetup) FleetProblem() error {
+	if s.Problem() != nil || s.PublicURL == "" {
+		return nil
+	}
+	_, err := s.fleetReady()
 	return err
 }
 
@@ -195,8 +298,10 @@ func (s NodeSetup) rootCommand(token string) string {
 	return "curl -fsSL " + shellQuote(s.PublicURL+"/api/v1/node-setup/script") + " | sh -s -- " + token
 }
 
+// view is the setup answer; ipv4_pool is the subnet the server's engine
+// gets (the IPv4 fleet range for a fleet node, which has no pool).
 func (s NodeSetup) view(res *nodes.SetupResult) nodeSetupView {
-	return nodeSetupView{Node: newNodeView(res.Node), IPv4Pool: res.Pool.Prefix.String(), Token: res.Token.Token,
+	return nodeSetupView{Node: newNodeView(res.Node), IPv4Pool: res.Subnet().String(), Token: res.Token.Token,
 		ExpiresAt: res.Token.ExpiresAt, Command: s.command(res.Token.Token), RootCommand: s.rootCommand(res.Token.Token)}
 }
 
@@ -211,7 +316,20 @@ type nodeSetupView struct {
 
 type nodeSetupRequest struct {
 	nodeRequest
-	AutoEnable *bool `json:"auto_enable"`
+	AutoEnable *bool   `json:"auto_enable"`
+	Kind       *string `json:"kind"`
+}
+
+// kind is the request's setup kind (standard when absent), or a 422.
+func (q nodeSetupRequest) kind() (nodes.SetupKind, error) {
+	if q.Kind == nil {
+		return nodes.SetupStandard, nil
+	}
+	k := nodes.SetupKind(*q.Kind)
+	if !nodes.ValidSetupKind(k) {
+		return "", httpx.ErrValidation(httpx.FieldError{Field: "kind", Reason: "must be standard or fleet"})
+	}
+	return k, nil
 }
 
 func (h *handlers) adminSetupNode(w http.ResponseWriter, r *http.Request) error {
@@ -226,11 +344,16 @@ func (h *handlers) adminSetupNode(w http.ResponseWriter, r *http.Request) error 
 	if err := req.check(); err != nil {
 		return err
 	}
-	if _, err := h.NodeSetup.ready(); err != nil {
+	kind, err := req.kind()
+	if err != nil {
+		return err
+	}
+	if _, err := h.NodeSetup.readyFor(kind); err != nil {
 		return err
 	}
 	auto := req.AutoEnable == nil || *req.AutoEnable
-	res, err := h.Nodes.Setup(r.Context(), p, req.fields(), nodes.SetupOptions{Supernet: h.NodeSetup.PoolSupernet, AutoEnable: auto})
+	res, err := h.Nodes.Setup(r.Context(), p, req.fields(),
+		nodes.SetupOptions{Kind: kind, Supernet: h.NodeSetup.PoolSupernet, AutoEnable: auto})
 	if err != nil {
 		return err
 	}
@@ -253,7 +376,12 @@ func (h *handlers) adminNodeSetupCommand(w http.ResponseWriter, r *http.Request)
 	if _, err := h.NodeSetup.ready(); err != nil {
 		return err
 	}
-	res, err := h.Nodes.SetupToken(r.Context(), p, id)
+	// A fleet node's command also needs the AmneziaWG files; checked before
+	// the earlier token is revoked.
+	res, err := h.Nodes.SetupToken(r.Context(), p, id, func(kind nodes.SetupKind) error {
+		_, err := h.NodeSetup.readyFor(kind)
+		return err
+	})
 	if errors.Is(err, ipam.ErrNoPool) {
 		return conflict("the node's default engine has no IPv4 pool: set one with PUT .../engines/default/ip-pools/ipv4 first")
 	}
@@ -345,9 +473,21 @@ func (h *handlers) nodeSetupManifest(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	body := fmt.Sprintf("NODE_ID=%s\nVPN_PORT=%d\nIPV4_POOL=%s\nEXPIRES_AT=%s\n", t.NodeID, t.VPNPort, t.IPv4Pool,
+	if _, err := h.NodeSetup.readyFor(t.Kind); err != nil {
+		return err
+	}
+	return writeText(w, "text/plain; charset=utf-8", []byte(manifest(t)))
+}
+
+// manifest is a node's settings for the script: NODE_ID, KIND, VPN_PORT,
+// then IPV4_POOL (standard) or FLEET_SUBNET (fleet), and EXPIRES_AT.
+func manifest(t *nodes.InstallTarget) string {
+	subnet := "IPV4_POOL"
+	if t.Kind == nodes.SetupFleet {
+		subnet = "FLEET_SUBNET"
+	}
+	return fmt.Sprintf("NODE_ID=%s\nKIND=%s\nVPN_PORT=%d\n%s=%s\nEXPIRES_AT=%s\n", t.NodeID, t.Kind, t.VPNPort, subnet, t.Subnet,
 		t.ExpiresAt.UTC().Format(time.RFC3339))
-	return writeText(w, "text/plain; charset=utf-8", []byte(body))
 }
 
 // nodeSetupFile serves one file of the configured Agent release.
@@ -356,13 +496,22 @@ func (h *handlers) nodeSetupFile(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	name := chiURLParam(r, "name")
-	if !slices.Contains(agentFiles, name) {
+	awg := slices.Contains(awgFiles, name)
+	if !awg && !slices.Contains(agentFiles, name) {
 		return httpx.ErrNotFound()
 	}
-	if _, err := h.setupTarget(r); err != nil {
+	t, err := h.setupTarget(r)
+	if err != nil {
 		return err
 	}
-	f, err := os.Open(filepath.Join(h.NodeSetup.AgentDir, name)) //nolint:gosec // name is one of agentFiles
+	if awg && t.Kind != nodes.SetupFleet {
+		// Only a fleet setup installs the AmneziaWG engine.
+		return httpx.ErrNotFound()
+	}
+	f, err := os.Open(filepath.Join(h.NodeSetup.AgentDir, name)) //nolint:gosec // name is one of agentFiles or awgFiles
+	if awg && errors.Is(err, fs.ErrNotExist) {
+		return errFleetUnavailable("the Agent release has no " + name)
+	}
 	if err != nil {
 		return err
 	}
@@ -395,6 +544,13 @@ var setupScript = template.Must(template.New("setup").Parse(`#!/bin/sh
 #      port and subnet, opens the port in the host firewall, enrols the
 #      node and starts the Agent.
 # The Core then tests a real VPN connection through the node and enables it.
+#
+# A fleet node (Debian 13 only) gets no 3x-ui: install.sh --engine awg
+# installs the Agent with one AmneziaWG engine, rvawg0, on the node's UDP
+# port and the fleet subnet 10.200.0.0/16 (the release's pinned
+# amneziawg-go). nftables, iproute2 and kmod are installed with apt-get if
+# nft, ip or modprobe is missing. The host firewall is not changed. After a
+# passing test the Core also adds the node to the fleet.
 set -eu
 
 CORE={{.Core}}
@@ -448,14 +604,46 @@ fetch() { # path output
 say "Fetching this node's settings from $CORE"
 fetch manifest "$work/manifest" || die "the Core refused the setup token (used or expired?): create a new setup command in the admin panel"
 setting() { sed -n "s/^$1=//p" "$work/manifest" | head -n 1; }
+kind=$(setting KIND)
+case "$kind" in
+  ''|standard) kind=standard ;;
+  fleet) ;;
+  *) die "the Core asked for a kind of setup this script does not know: create a new setup command" ;;
+esac
 port=$(setting VPN_PORT)
-pool=$(setting IPV4_POOL)
 case "$port" in ''|*[!0-9]*) die "the Core sent an invalid VPN port" ;; esac
-case "$pool" in ''|*[!0-9./]*) die "the Core sent an invalid address pool" ;; esac
-say "VPN port $port/udp, tunnel subnet $pool"
+if [ "$kind" = standard ]; then
+  pool=$(setting IPV4_POOL)
+  case "$pool" in ''|*[!0-9./]*) die "the Core sent an invalid address pool" ;; esac
+  say "VPN port $port/udp, tunnel subnet $pool"
+  files=''
+else
+  subnet=$(setting FLEET_SUBNET)
+  [ "$subnet" = 10.200.0.0/16 ] || die "the Core sent an invalid fleet subnet (a fleet node uses 10.200.0.0/16)"
+  [ "$port" != 51820 ] || die "UDP port 51820 is reserved on a fleet node (WireGuard and 3x-ui use it): create the node with another port"
+  os_id=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  os_ver=$(sed -n 's/^VERSION_ID=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  [ "$os_id $os_ver" = "debian 13" ] || die "a fleet node needs Debian 13 (this is ${os_id:-unknown} ${os_ver:-}): nothing was changed"
+  missing=''
+  for c in nft ip modprobe; do
+    command -v "$c" >/dev/null 2>&1 || missing="$missing $c"
+  done
+  if [ -n "$missing" ]; then
+    say "Installing nftables, iproute2 and kmod with apt-get (missing:$missing)"
+    DEBIAN_FRONTEND=noninteractive apt-get -q update || die "apt-get update failed: install nftables, iproute2 and kmod, then run the command again"
+    DEBIAN_FRONTEND=noninteractive apt-get -q install -y --no-install-recommends nftables iproute2 kmod ||
+      die "apt-get could not install nftables, iproute2 and kmod: install them, then run the command again"
+    for c in nft ip modprobe; do
+      command -v "$c" >/dev/null 2>&1 || die "$c is still missing after apt-get: install nftables, iproute2 and kmod, then run the command again"
+    done
+  fi
+  say "Fleet node: AmneziaWG engine rvawg0 on VPN port $port/udp, fleet subnet $subnet"
+  files="amneziawg-go-linux-$arch routevpn-awg@.service routevpn-netbase.service routevpn-awg-helper.sh routevpn-awg.tmpfiles.conf"
+fi
 
 say "Downloading the RouteVPN Agent ($arch)"
-for f in SHA256SUMS install.sh routevpn-agent.service "routevpn-agent-linux-$arch"; do
+# shellcheck disable=SC2086 # $files is a list of file names
+for f in SHA256SUMS install.sh routevpn-agent.service "routevpn-agent-linux-$arch" $files; do
   fetch "files/$f" "$work/release/$f" || die "could not download $f"
 done
 # install.sh checks the binary and the unit; this checks install.sh itself.
@@ -467,13 +655,25 @@ cat > "$work/core-ca.pem" <<'ROUTEVPN_CA'
 {{.CA}}
 ROUTEVPN_CA
 
-say "Installing 3x-ui and the RouteVPN Agent"
-set -- --core "$GATEWAY" --ca-file "$work/core-ca.pem" --token-file "$work/token" \
-  --install-xui --secure-panel --inbound "$port:$pool" --open-firewall
+if [ "$kind" = standard ]; then
+  say "Installing 3x-ui and the RouteVPN Agent"
+  set -- --core "$GATEWAY" --ca-file "$work/core-ca.pem" --token-file "$work/token" \
+    --install-xui --secure-panel --inbound "$port:$pool" --open-firewall
+else
+  # install.sh checks the AmneziaWG files against SHA256SUMS and the engine
+  # against the sha256 it pins; it never changes another firewall.
+  say "Installing the RouteVPN Agent and its AmneziaWG engine"
+  set -- --engine awg --core "$GATEWAY" --ca-file "$work/core-ca.pem" --token-file "$work/token" \
+    --awg "rvawg0:$port:$subnet"
+fi
 if [ -n "$SERVER_NAME" ]; then set -- "$@" --server-name "$SERVER_NAME"; fi
 sh "$work/release/install.sh" "$@"
 
-say "Done. The Core now tests a real VPN connection through this node and enables it when the test passes."
+if [ "$kind" = standard ]; then
+  say "Done. The Core now tests a real VPN connection through this node and enables it when the test passes."
+else
+  say "Done. The Core now tests a real VPN connection through this node; when the test passes it enables the node and adds it to the fleet (if the setup asked for automatic enabling)."
+fi
 say "If the test fails, the admin panel shows why (most often: UDP port $port is closed in a cloud firewall)."
 }
 

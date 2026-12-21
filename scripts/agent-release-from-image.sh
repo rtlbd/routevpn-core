@@ -19,6 +19,11 @@
 # a restart. Nodes set up afterwards get the new release; nodes already
 # running keep theirs. scripts/fetch-agent-release.sh (from the GitHub release,
 # with the GitHub CLI) does the same from a release's downloads.
+#
+# When the image's SHA256SUMS lists the AmneziaWG files (Agent v0.3.0 and
+# later; fleet setups need v0.3.1, ADR-0048 decision 55), all six are
+# checked and copied too; when it lists none, AmneziaWG files left from an
+# earlier release are removed (fleet setups then answer 503).
 set -euo pipefail
 
 export LC_ALL=C
@@ -26,6 +31,8 @@ image=${1:-}
 dir=${2:-${AGENT_RELEASE_DIR:-./agent-release}}
 pull=${AGENT_RELEASE_PULL:-always}
 files="SHA256SUMS install.sh routevpn-agent.service routevpn-agent-linux-amd64 routevpn-agent-linux-arm64"
+awg_files="amneziawg-go-linux-amd64 amneziawg-go-linux-arm64 routevpn-awg@.service routevpn-netbase.service routevpn-awg-helper.sh routevpn-awg.tmpfiles.conf"
+awg_re='(amneziawg-go-linux-(amd64|arm64)|routevpn-awg@\.service|routevpn-netbase\.service|routevpn-awg-helper\.sh|routevpn-awg\.tmpfiles\.conf)'
 
 [ -n "$image" ] || { echo "usage: scripts/agent-release-from-image.sh IMAGE [dir]" >&2; exit 2; }
 # A registry reference: name[:tag][@sha256:digest], nothing a shell or Docker
@@ -69,13 +76,49 @@ docker cp "$cid:/agent-release/." "$tmp/" || { echo "agent-release: $image holds
   done
   grep -E "  \*?(install\.sh|routevpn-agent\.service|routevpn-agent-linux-(amd64|arm64))\$" SHA256SUMS | sha256sum -c --strict --quiet - ||
     { echo "agent-release: the files in $image do not match its SHA256SUMS" >&2; exit 1; }
+  # The AmneziaWG files: all six or none.
+  # Each one at most once, so a duplicate cannot stand in for a missing one.
+  listed=0
+  for f in $awg_files; do
+    case $(grep -cE "^[0-9a-f]{64}  \*?${f//./\\.}\$" SHA256SUMS || true) in
+      0) ;;
+      1) listed=$((listed + 1)) ;;
+      *) echo "agent-release: the SHA256SUMS of $image lists $f more than once" >&2; exit 1 ;;
+    esac
+  done
+  case $listed in
+    0) ;;
+    6)
+      for f in $awg_files; do
+        [ -f "$f" ] && [ ! -L "$f" ] || { echo "agent-release: $image has no $f (its SHA256SUMS lists it)" >&2; exit 1; }
+      done
+      grep -E "  \*?$awg_re\$" SHA256SUMS | sha256sum -c --strict --quiet - ||
+        { echo "agent-release: the files in $image do not match its SHA256SUMS" >&2; exit 1; }
+      ;;
+    *) echo "agent-release: the SHA256SUMS of $image lists some AmneziaWG files but not all six" >&2; exit 1 ;;
+  esac
 )
 version=$(head -c 64 "$tmp/VERSION" | tr -cd 'A-Za-z0-9._-')
+if grep -qE "^[0-9a-f]{64}  \*?$awg_re\$" "$tmp/SHA256SUMS"; then
+  awg=$awg_files
+else
+  awg=''
+fi
 
 # In place: each changed file is written next to its target and renamed over
 # it. SHA256SUMS and VERSION go last, after the files they describe.
+# AmneziaWG files of an earlier release that this one does not have go
+# first, so the folder never offers files its SHA256SUMS does not list.
 changed=0
-for f in routevpn-agent-linux-amd64 routevpn-agent-linux-arm64 install.sh routevpn-agent.service SHA256SUMS VERSION; do
+if [ -z "$awg" ]; then
+  for f in $awg_files; do
+    if [ -e "$dir/$f" ] || [ -L "$dir/$f" ]; then
+      rm -f -- "$dir/$f"
+      changed=1
+    fi
+  done
+fi
+for f in routevpn-agent-linux-amd64 routevpn-agent-linux-arm64 install.sh routevpn-agent.service $awg SHA256SUMS VERSION; do
   if cmp -s "$tmp/$f" "$dir/$f"; then continue; fi
   cp "$tmp/$f" "$dir/.$f.new"
   chmod 0644 "$dir/.$f.new"

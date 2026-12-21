@@ -78,8 +78,11 @@ Rules:
 
 ### Automatic pools
 
-A node created with `POST /admin/nodes/setup` gets its `default` engine's
-IPv4 pool from the Core (`ipam.AutoPrefix`):
+A node created with `POST /admin/nodes/setup` (kind `standard`) gets its
+`default` engine's IPv4 pool from the Core (`ipam.AutoPrefix`); a `fleet`
+setup gets none, as its engine uses the IPv4 fleet range
+([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+decision 55):
 
 - the lowest `/16` inside `NODE_SETUP_POOL_SUPERNET` (default
   `10.64.0.0/10`: `10.64.0.0/16` to `10.127.0.0/16`) that overlaps no
@@ -219,10 +222,12 @@ checks this at start (`CheckFleetOverlap`, which names the conflicting
 pools). Pools of awg nodes are ignored: their engine subnets lie inside
 the IPv4 fleet range by design, and pools with history cannot be deleted.
 `Set` refuses a pool that overlaps a fleet range on any node other than an
-awg node (`ErrFleetOverlap`), and any pool on a fleet node, one that
-reports `fleet_address.v1` with the `awg` backend (`ErrFleetNodePool`);
-both also match `ErrInvalidPrefix`, so the admin API answers them as
-validation errors. `AutoPrefix` refuses a supernet that overlaps a fleet
+awg node (`ErrFleetOverlap`), and any pool on a fleet node: one set up
+as a fleet node (`vpn_nodes.setup_kind = 'fleet'`, migration 00066, even
+before its Agent has reported anything), one that reports
+`fleet_address.v1` with the `awg` backend, or one that still holds a live
+fleet installation (`ErrFleetNodePool`); both also match
+`ErrInvalidPrefix`, so the admin API answers them as validation errors. `AutoPrefix` refuses a supernet that overlaps a fleet
 range.
 
 ## Tests
@@ -251,7 +256,8 @@ a returning device getting its own address
 range and at the real bounds, `10.200.255.253` being the last of 65,532
 (`TestFleetExhaustion`); waiting allocations under the pool lock
 (`TestFleetConcurrentAllocations`); the IPv6 pool
-(`TestFleetIPv6Pool`); the overlap checks (`TestFleetOverlapChecks`).
+(`TestFleetIPv6Pool`); the overlap checks (`TestFleetOverlapChecks`); no
+pool for a node set up as a fleet node (`TestFleetSetupBlocksNodePool`).
 
 `internal/vpn/engines_test.go` (`TestIPv6AllocationIsUniqueUnderConcurrencyAndQuarantined`)
 runs 24 concurrent connects on a dual-stack engine: every IPv4 and IPv6

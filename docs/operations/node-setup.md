@@ -15,6 +15,10 @@ command. Pasted on a fresh server, the command:
 The Core then tests a real VPN connection through the node and enables it
 when the test passes.
 
+A **fleet node** ([below](#fleet-nodes-amneziawg), ADR-0048) gets no 3x-ui:
+the command installs the Agent with one AmneziaWG engine on the fleet range
+`10.200.0.0/16`, and a passing test also adds the node to the fleet.
+
 ## Once per Core
 
 1. **Set `PUBLIC_URL`** in `.env` to the Core's public https URL, for
@@ -41,7 +45,7 @@ when the test passes.
      ([deployment.md](deployment.md#agent-release)):
 
      ```bash
-     AGENT_RELEASE_IMAGE=ghcr.io/rtlbd/routevpn-agent-release:v0.1.2
+     AGENT_RELEASE_IMAGE=ghcr.io/rtlbd/routevpn-agent-release:v0.3.1
      GHCR_USER=your-github-account
      GHCR_TOKEN=…                       # classic token, read:packages only
      ```
@@ -51,7 +55,7 @@ when the test passes.
 
      ```bash
      gh auth login                      # an account that can read rtlbd/routevpn-agent
-     scripts/fetch-agent-release.sh v0.1.0
+     scripts/fetch-agent-release.sh v0.3.1
      ```
 
      The script checks every file against the release's `SHA256SUMS` and
@@ -61,7 +65,13 @@ when the test passes.
      (step 4).
 
    Either way, new nodes get the new release, and running nodes keep theirs.
-   Agent v0.1.1 and earlier have no release-files image.
+   Agent v0.1.1 and earlier have no release-files image. Fleet nodes need
+   Agent **v0.3.1** or later, whose release also holds the six AmneziaWG
+   files (`amneziawg-go-linux-amd64`, `amneziawg-go-linux-arm64`,
+   `routevpn-awg@.service`, `routevpn-netbase.service`,
+   `routevpn-awg-helper.sh`, `routevpn-awg.tmpfiles.conf`); both ways copy
+   them when the release's `SHA256SUMS` lists them, and remove old ones
+   when it does not.
 4. **Restart the API and the worker** (`docker compose up -d api worker`).
    The root CA reaches the API as the `node_ca_bundle` secret, which
    `compose.yaml` already mounts.
@@ -126,6 +136,56 @@ The 3x-ui panel listens on `127.0.0.1` only. Its random admin credentials
 are in `/root/routevpn-xui-credentials` on the node; reach it through an
 SSH tunnel.
 
+## Fleet nodes (AmneziaWG)
+
+A fleet node serves the fleet-wide device installations of
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+(decision 55). In the **Add node** form choose the kind **Fleet
+(AmneziaWG)**; the API takes `"kind": "fleet"`
+([nodes.md](../modules/nodes.md#one-command-setup)). The Core picks no pool:
+the node's engine uses the fleet range `10.200.0.0/16`. Session capacity
+(`max_peers`) does not apply to a fleet node and is refused, and so is UDP
+port 51820.
+
+1. **The Agent release** in `AGENT_RELEASE_DIR` must be **v0.3.1** or later
+   with its AmneziaWG files (step 3 above). Otherwise the form answers 503
+   (`fleet node setup is not available: the Agent release has no …` or
+   `… is v0.3.0`), and the API logs `fleet node setup is unavailable` once
+   at start. v0.3.0 cannot bind UDP ports below 1024, so it cannot use the
+   default port 443.
+2. **Get a server** with **Debian 13** (amd64 or arm64), systemd, a public
+   IPv4 address, root access, `curl` and `sha256sum`. The installer refuses
+   any other system before it downloads anything. The server must not run
+   **Docker, ufw or firewalld**, nor have a `FORWARD` policy of drop: the
+   installer refuses such a host and never changes their rules (the setup
+   never passes `--allow-host-firewall`; install by hand for that, below).
+   No address or route of the host may lie in `10.200.0.0/16`.
+3. **Open the VPN port in the provider's firewall**: UDP **443** by default
+   (or the port you chose; not 51820). Nothing on the host opens it for
+   you, and nothing else on the server may use that UDP port.
+4. **Run the command** as for any node. On the fleet path it also:
+   - installs `nftables`, `iproute2` and `kmod` with `apt-get` when `nft`,
+     `ip` or `modprobe` is missing (it says so; it stops with a message if
+     `apt-get` fails);
+   - downloads the AmneziaWG files with the Agent; `install.sh` checks
+     them against `SHA256SUMS` and the engine against the sha256 it pins;
+   - runs `install.sh --engine awg --awg rvawg0:PORT:10.200.0.0/16`: the
+     engine `rvawg0` in its own hardened unit, the network baseline and
+     its nftables table, then the Agent, enrolled.
+5. **Watch the progress.** With "Enable automatically" on, the passing
+   connection test enables the node **and** opts it into the fleet
+   (`fleet_enabled`), audited as `system.node_fleet_auto_enabled` with the
+   administrator who created the setup. If you change the node's state or
+   its fleet setting before the test passes, the Core leaves both to you.
+   The test refuses a fleet node whose engine is not on the fleet range.
+
+Devices get installations on the node only once `VPN_FLEET_MODE` is on and
+10 minutes after the node first synced (the sync hold); IPv4 only. The kind
+cannot be changed later: a node created with `POST /admin/nodes` or
+installed by hand has no kind (`setup_kind` null), and a new setup command
+for a fleet node needs no pool. To reinstall the server, use **New setup
+command**.
+
 ## When the connection test fails
 
 The panel shows the failed stage and the error. A failed test is retried
@@ -133,7 +193,7 @@ after 30 s, then less and less often, up to every 10 minutes.
 
 | Stage | Usual cause | Fix |
 |---|---|---|
-| `prepare` | The Agent has not reported its inbound, or the inbound's subnet differs from the node's pool | Check `journalctl -u routevpn-agent` on the node. Do not change the inbound's subnet by hand. |
+| `prepare` | The Agent has not reported its inbound, or the inbound's subnet differs from the node's pool; on a fleet node, the engine is not on `10.200.0.0/16` | Check `journalctl -u routevpn-agent` on the node. Do not change the inbound's subnet by hand. |
 | `add_peer` | The Agent is offline, or refused the probe peer | Check that the Agent is running and connected (the node's health in the panel) |
 | `handshake` | **UDP port closed** in the provider's firewall, or a wrong public host | Open UDP `<port>` in the cloud firewall; check the node's public host |
 | `traffic` | The node cannot reach the internet, or forwarding/NAT is off. The test asks every second for `NODE_PROBE_TRAFFIC_TIMEOUT` (45 s), because 3x-ui starts carrying the tunnel's traffic only after it restarts Xray, up to 30 s after the first client; the error says how many attempts were made | Check the node's outbound connectivity, and that the worker can reach `NODE_PROBE_URL`. On the node, `journalctl -u x-ui` shows `RelayTCP: SOCKS5 CONNECT … connection refused` while Xray is not carrying the inbound yet |

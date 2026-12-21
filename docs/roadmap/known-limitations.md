@@ -242,6 +242,30 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **When the supernet's 64 blocks are used up**, new nodes reuse the least
   used block. This is safe (pools are per node), but it makes addresses
   less telling in logs.
+- **Fleet setups (`kind: fleet`, ADR-0048 decision 55)**:
+  - **Debian 13 only**, amd64 and arm64; the script refuses anything else
+    before it downloads. The host must not run Docker, ufw or firewalld nor
+    have a `FORWARD` drop policy (the installer refuses it; the setup never
+    passes `--allow-host-firewall`), and must not use `10.200.0.0/16` for
+    any address or route.
+  - **The fleet branch of the script is not run in CI** against a real
+    server: the unit test runs the served script on stand-ins (curl,
+    apt-get, a fixture os-release and a recording `install.sh`), and the
+    Agent's `install.sh --engine awg` is tested in the Agent repository.
+  - **Agent v0.3.1 or later**: v0.3.0 cannot bind UDP ports below 1024
+    (the default 443). The Core checks the release's `VERSION` when there
+    is one; a release copied by hand without `VERSION`, or with a
+    `VERSION` that is not a release tag, is not checked.
+  - **The kind is fixed at setup.** `setup_kind` is `null` for nodes
+    created with `POST /admin/nodes` or installed by hand, even awg fleet
+    nodes; those are opted in with `PUT .../fleet` as before.
+  - **IPv4 only**: the setup installs no IPv6 subnet.
+  - **Devices get installations only** with `VPN_FLEET_MODE` on and after
+    the 10-minute sync hold, even though the probe enabled the node and
+    opted it in.
+  - The automatic opt-in still happens when the creating administrator
+    lost their roles before the probe (owner decision; audited with
+    `requested_by`).
 
 ## Provisioning (Phase 5)
 

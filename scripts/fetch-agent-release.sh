@@ -16,6 +16,11 @@
 #
 # On a host that runs `make up`, AGENT_RELEASE_IMAGE does this without the
 # GitHub CLI (scripts/agent-release-from-image.sh; Agent releases after v0.1.1).
+#
+# When the release's SHA256SUMS lists the AmneziaWG files (Agent v0.3.0 and
+# later; fleet setups need v0.3.1, ADR-0048 decision 55), all six are
+# downloaded and checked too, and the amneziawg-go binaries' provenance is
+# verified like the Agent's.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,6 +29,8 @@ tag=${1:-}
 dir=${2:-${AGENT_RELEASE_DIR:-./agent-release}}
 repo=${AGENT_REPO:-rtlbd/routevpn-agent}
 files="SHA256SUMS install.sh routevpn-agent.service routevpn-agent-linux-amd64 routevpn-agent-linux-arm64"
+awg_files="amneziawg-go-linux-amd64 amneziawg-go-linux-arm64 routevpn-awg@.service routevpn-netbase.service routevpn-awg-helper.sh routevpn-awg.tmpfiles.conf"
+awg_re='(amneziawg-go-linux-(amd64|arm64)|routevpn-awg@\.service|routevpn-netbase\.service|routevpn-awg-helper\.sh|routevpn-awg\.tmpfiles\.conf)'
 
 case $tag in
 	v[0-9]*.[0-9]*.[0-9]*) ;;
@@ -39,19 +46,43 @@ trap 'rm -rf "$tmp"' EXIT
 for f in $files; do
 	gh release download "$tag" --repo "$repo" --pattern "$f" --dir "$tmp"
 done
+# The AmneziaWG files: all six or none, as SHA256SUMS says, each at most
+# once (a duplicate cannot stand in for a missing one).
+listed=0
+for f in $awg_files; do
+	case $(grep -cE "^[0-9a-f]{64}  \*?${f//./\\.}\$" "$tmp/SHA256SUMS" || true) in
+		0) ;;
+		1) listed=$((listed + 1)) ;;
+		*) echo "fetch-agent-release: SHA256SUMS lists $f more than once" >&2; exit 1 ;;
+	esac
+done
+case $listed in
+	0) awg='' ;;
+	6) awg=$awg_files ;;
+	*) echo "fetch-agent-release: SHA256SUMS lists some AmneziaWG files but not all six" >&2; exit 1 ;;
+esac
+for f in $awg; do
+	gh release download "$tag" --repo "$repo" --pattern "$f" --dir "$tmp"
+done
 
 # Every served file must be listed in SHA256SUMS and match it.
 (
 	cd "$tmp"
-	for f in $files; do
+	for f in $files $awg; do
 		[ "$f" = SHA256SUMS ] && continue
-		grep -Eq "^[0-9a-f]{64}  \*?$f\$" SHA256SUMS || { echo "fetch-agent-release: $f is not in SHA256SUMS" >&2; exit 1; }
+		[ -f "$f" ] || { echo "fetch-agent-release: the release has no $f" >&2; exit 1; }
+		grep -Eq "^[0-9a-f]{64}  \*?${f//./\\.}\$" SHA256SUMS || { echo "fetch-agent-release: $f is not in SHA256SUMS" >&2; exit 1; }
 	done
 	grep -E "  \*?(install\.sh|routevpn-agent\.service|routevpn-agent-linux-(amd64|arm64))\$" SHA256SUMS | sha256sum -c --strict -
+	if [ -n "$awg" ]; then
+		grep -E "  \*?$awg_re\$" SHA256SUMS | sha256sum -c --strict -
+	fi
 )
 
 if [ "${AGENT_SKIP_ATTESTATION:-0}" != 1 ]; then
-	for f in routevpn-agent-linux-amd64 routevpn-agent-linux-arm64; do
+	bins="routevpn-agent-linux-amd64 routevpn-agent-linux-arm64"
+	[ -z "$awg" ] || bins="$bins amneziawg-go-linux-amd64 amneziawg-go-linux-arm64"
+	for f in $bins; do
 		gh attestation verify "$tmp/$f" --repo "$repo" >/dev/null
 	done
 fi

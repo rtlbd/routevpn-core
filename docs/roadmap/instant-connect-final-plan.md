@@ -1453,7 +1453,7 @@ Planned only; none of these files are changed by this document.
 | `internal/app/api/v1/` + `api/openapi/openapi.yaml` (+ `make openapi-sync`, `make api-docs`) | Profile endpoint, admin node view fields |
 | `web/src/pages/admin/Node.tsx`, `Nodes.tsx`, `web/src/i18n/{en,bn}.ts` | Sync badge |
 | `configs/prometheus/` rules and tests | Alerts |
-| `internal/app/api/v1/node_setup_handlers.go` | Engine choice in one-command setup (install line) |
+| `internal/app/api/v1/node_setup_handlers.go` | Engine choice in one-command setup (install line). **Done** 2026-12-21: `kind: fleet` (ADR-0048 decision 55, migration 00066) |
 | `docs/architecture/architecture-decisions/0048-…`, `docs/architecture/control-plane.md`, `docs/database/schema-reference.md`, `docs/security/threat-model.md`, `docs/roadmap/known-limitations.md`, `docs/operations/node-setup.md` | Documentation |
 
 ### routevpn-agent
@@ -1637,7 +1637,10 @@ End to end (new two-node e2e; whether it lives in the Core's
    - enable;
    - the reconciler installs eligible devices.
 6. The node setup page offers the engine choice: the install line in
-   `node_setup_handlers.go`, in en and bn.
+   `node_setup_handlers.go`, in en and bn. **Done (Core API, 2026-12-21):**
+   `POST /admin/nodes/setup` takes `kind: fleet` and the script runs
+   `install.sh --engine awg` (ADR-0048 decision 55); the dashboard form is
+   the web change.
 7. 3x-ui stays installed and supported until the whole fleet is proven.
    Removing it is a separate, later decision.
 

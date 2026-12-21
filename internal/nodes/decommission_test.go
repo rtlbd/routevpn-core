@@ -298,7 +298,7 @@ func TestDecommission(t *testing.T) {
 		"disable": func() error { _, err := f.svc.SetAdminState(f.ctx, f.boss, n.ID, nodes.StateDisabled, nil); return err },
 		"update":  func() error { _, err := f.svc.Update(f.ctx, f.boss, n.ID, nodes.Fields{MaxPeers: ptr(10)}); return err },
 		"token":   func() error { _, err := f.svc.IssueEnrolmentToken(f.ctx, f.boss, n.ID); return err },
-		"setup":   func() error { _, err := f.svc.SetupToken(f.ctx, f.boss, n.ID); return err },
+		"setup":   func() error { _, err := f.svc.SetupToken(f.ctx, f.boss, n.ID, nil); return err },
 		"probe":   func() error { _, err := f.svc.RequestProbe(f.ctx, f.boss, n.ID); return err },
 		"database": func() error {
 			_, err := f.pool.Exec(f.ctx, `UPDATE vpn_nodes SET admin_state = 'enabled' WHERE id = $1`, n.ID)

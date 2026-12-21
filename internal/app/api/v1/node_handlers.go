@@ -184,6 +184,9 @@ type nodeView struct {
 	// FleetEnabled: an operator opted the node into the fleet (ADR-0048,
 	// PUT /admin/nodes/{nodeID}/fleet); in every node answer.
 	FleetEnabled bool `json:"fleet_enabled"`
+	// SetupKind is how the one-command setup installs the node's server
+	// (standard or fleet); null for a node created without it.
+	SetupKind *nodes.SetupKind `json:"setup_kind"`
 	// DecommissionedAt is set once the node was retired for good, with the
 	// administrator and the reason.
 	DecommissionedAt   *time.Time `json:"decommissioned_at"`
@@ -272,7 +275,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
 		Latitude: n.Latitude, Longitude: n.Longitude,
-		AutoEnable: n.AutoEnable, FleetEnabled: n.FleetEnabled, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
+		AutoEnable: n.AutoEnable, FleetEnabled: n.FleetEnabled, SetupKind: n.SetupKind, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {

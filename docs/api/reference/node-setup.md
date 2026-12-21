@@ -54,9 +54,11 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Node setup token (`Authorization: Bearer <token>`), issued with the setup command |
 | Operation ID | `nodeSetupManifest` |
 
-The node's settings as `KEY=VALUE` lines: `NODE_ID`, `VPN_PORT`, `IPV4_POOL`
-and `EXPIRES_AT`. Authorised by the node's enrolment token
-(`Authorization: Bearer rvn_enrol_...`), which this does not consume.
+The node's settings as `KEY=VALUE` lines: `NODE_ID`, `KIND` (`standard` or
+`fleet`), `VPN_PORT`, `IPV4_POOL` and `EXPIRES_AT`; for `fleet`,
+`FLEET_SUBNET=10.200.0.0/16` instead of `IPV4_POOL`. Authorised by the
+node's enrolment token (`Authorization: Bearer rvn_enrol_...`), which
+this does not consume.
 
 ### Example request
 
@@ -88,14 +90,20 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Node setup token (`Authorization: Bearer <token>`), issued with the setup command |
 | Operation ID | `nodeSetupFile` |
 
-One file of the Agent release in `NODE_SETUP_AGENT_DIR`. Authorised by the
-node's enrolment token, which this does not consume. Supports `Range`.
+One file of the Agent release in `NODE_SETUP_AGENT_DIR`. The AmneziaWG
+files (`amneziawg-go-linux-*`, `routevpn-awg@.service`,
+`routevpn-netbase.service`, `routevpn-awg-helper.sh`,
+`routevpn-awg.tmpfiles.conf`) are for `fleet` setups (Agent v0.3.1 or
+later), and only a `fleet` node's token gets them (404 otherwise); 503
+when the requested one is missing from the release. Authorised by the
+node's enrolment token, which this does not consume.
+Supports `Range`.
 
 ### Parameters
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
-| `name` | path | enum: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64` | yes |  |
+| `name` | path | enum: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64`, `amneziawg-go-linux-amd64`, `amneziawg-go-linux-arm64`, `routevpn-awg@.service`, `routevpn-netbase.service`, `routevpn-awg-helper.sh`, `routevpn-awg.tmpfiles.conf` | yes |  |
 
 ### Example request
 

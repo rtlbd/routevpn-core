@@ -148,7 +148,7 @@ func TestInstallTargetAndSetupToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tg.NodeID != a.Node.ID || tg.VPNPort != nodes.DefaultVPNPort || tg.IPv4Pool != a.Pool.Prefix || tg.Name != "de-1" {
+	if tg.NodeID != a.Node.ID || tg.VPNPort != nodes.DefaultVPNPort || tg.Subnet != a.Pool.Prefix || tg.Kind != nodes.SetupStandard || tg.Name != "de-1" {
 		t.Fatalf("target: %+v", tg)
 	}
 	// Looking the token up does not use it.
@@ -170,10 +170,10 @@ func TestInstallTargetAndSetupToken(t *testing.T) {
 	}
 
 	// A new setup command revokes the old token.
-	if _, err := f.svc.SetupToken(f.ctx, f.support, a.Node.ID); !errors.Is(err, nodes.ErrForbidden) {
+	if _, err := f.svc.SetupToken(f.ctx, f.support, a.Node.ID, nil); !errors.Is(err, nodes.ErrForbidden) {
 		t.Fatalf("support: %v", err)
 	}
-	again, err := f.svc.SetupToken(f.ctx, f.boss, a.Node.ID)
+	again, err := f.svc.SetupToken(f.ctx, f.boss, a.Node.ID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestInstallTargetAndSetupToken(t *testing.T) {
 
 	// A node without a pool cannot get a setup command.
 	plain := f.node("plain")
-	if _, err := f.svc.SetupToken(f.ctx, f.boss, plain.ID); !errors.Is(err, ipam.ErrNoPool) {
+	if _, err := f.svc.SetupToken(f.ctx, f.boss, plain.ID, nil); !errors.Is(err, ipam.ErrNoPool) {
 		t.Fatalf("setup token without pool: %v", err)
 	}
 	if _, err := f.svc.InstallTarget(f.ctx, f.token(plain.ID)); !errors.Is(err, ipam.ErrNoPool) {

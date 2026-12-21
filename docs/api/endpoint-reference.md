@@ -1613,7 +1613,8 @@ no-store` on every response). In addition:
   `admin.node_created`, `admin.node_updated` (the changed fields),
   `admin.node_state_changed` (`from`, `to`, `reason`),
   `admin.node_enrolment_token_issued` (whether it is a re-enrolment, how
-  many unused tokens it replaced; never the token) and
+  many unused tokens it replaced, the node's setup `kind` and
+  `fleet_opt_in_pending`; never the token) and
   `admin.node_certificate_revoked` (certificate ID and serial). Setting a
   node to the state it already has writes nothing.
 
@@ -1940,7 +1941,11 @@ its node a fleet node until an operator opts it in. Opting a node out
 makes it ineligible (`fleet.reason` `not_enabled`), and the worker revokes
 its fleet installations, at most 4,096 per minute. A change is audited
 (`admin.node_fleet_changed`, with `from` and `to`); setting the current
-value again changes nothing and is not audited.
+value again changes nothing and is not audited. Exception: on a node set up
+with `kind: fleet` that still waits for its probe (`auto_enable`), the
+request (even with the current value) cancels the automatic enable and
+fleet opt-in: `auto_enable` becomes `false`, audited with
+`auto_enable_cancelled` (decision 55).
 
 Success: 200 node (with `fleet_enabled`). Errors: 400 (not a UUID,
 malformed JSON), 401, 403 (no `nodes:write`, or 2FA not enrolled), 404,
@@ -2790,18 +2795,38 @@ The **node object** gains:
   `consecutive_failures`, and `last` (`at`, `ok`, `stage` — `done` or the
   failed stage `prepare`, `add_peer`, `handshake`, `traffic` — `error`,
   `duration_ms`), all `null` before the first probe.
+- `setup_kind` (`standard`, `fleet` or `null`): how the one-command setup
+  installs the node's server; `null` for a node created with
+  `POST /admin/nodes` or before setup kinds existed. Fixed at setup.
 
 ### POST /api/v1/admin/nodes/setup
 
 Creates a node ready for the one-command setup. It needs `nodes:write` and
 `nodes:enrol`. The body is the node create body, with these changes:
 `vpn_port` (default 443, UDP), `max_peers` (default 1000) and `bandwidth_mbps`
-(default 1000) are optional, and `auto_enable` (default `true`) is added.
-In one transaction the Core:
+(default 1000) are optional, and `auto_enable` (default `true`) and `kind`
+(`standard` or `fleet`, default `standard`) are added.
+
+`kind: standard` installs 3x-ui and the Agent. In one transaction the Core:
 - creates the node;
 - picks an IPv4 /16 for its `default` engine inside
   `NODE_SETUP_POOL_SUPERNET` ([ipam.md](../modules/ipam.md#automatic-pools));
 - issues an enrolment token.
+
+`kind: fleet` (ADR-0048 decision 55, Debian 13 only) installs only the Agent
+with one AmneziaWG engine `default` (`rvawg0`) on the IPv4 fleet range
+`10.200.0.0/16`; the Core picks no pool, and `ipv4_pool` in the response is
+`10.200.0.0/16`. `max_peers` is refused (422, it does not apply to a fleet
+node: fleet nodes add no session capacity), and so is `vpn_port` 51820. With
+`auto_enable`, the successful connection probe enables the node **and** opts
+it into the fleet (`fleet_enabled`), audited with the administrator who
+created the setup. The Core never opts a node into the fleet unless its
+setup asked for `fleet`. The node's `setup_kind` records the kind.
+
+```json
+{ "name": "de-fleet-1", "country_code": "DE", "city": "Frankfurt",
+  "region_code": "eu", "public_host": "203.0.113.10", "kind": "fleet" }
+```
 
 ```json
 { "data": {
@@ -2821,18 +2846,25 @@ The token is shown only here. Success: 201. Errors:
 - 400, 401;
 - 403 (a missing permission);
 - 409 (the name is taken);
-- 422 (invalid fields);
-- 503 `service_unavailable` (the setup is not configured; the message
-  names what is missing).
+- 422 (invalid fields, an unknown `kind`, `max_peers` or `vpn_port` 51820
+  with `kind: fleet`);
+- 503 `service_unavailable` (the setup is not configured, or, for `fleet`,
+  the Agent release in `NODE_SETUP_AGENT_DIR` has no AmneziaWG files: fleet
+  setups need Agent v0.3.1 or later; the message names what is missing).
 
-**Audit:** `admin.node_created` with `setup`, `ipv4_pool` and
-`auto_enable`; `admin.node_enrolment_token_issued`.
+**Audit:** `admin.node_created` with `setup`, `kind`, `auto_enable` and,
+for `standard`, `ipv4_pool`; `admin.node_enrolment_token_issued`. The probe
+that enables a `fleet` node writes `system.node_auto_enabled` (with
+`fleet_enabled: true`) and `system.node_fleet_auto_enabled` (`requested_by`,
+`from`, `to`).
 
 ### POST /api/v1/admin/nodes/{nodeID}/setup-command
 
-Issues a new token and command for a node, which keeps its pool. Earlier
-unused tokens stop working. Success: 201, the same object. Errors: 400,
-401, 403, 404, 409 (the node has no IPv4 pool for its default engine), 503.
+Issues a new token and command for a node, which keeps its pool (a `fleet`
+node needs none). Earlier unused tokens stop working. Success: 201, the same
+object. Errors: 400, 401, 403, 404, 409 (a node not set up as `fleet` that
+has no IPv4 pool for its default engine), 503 (not configured, or the
+AmneziaWG files are missing for a `fleet` node).
 
 ### POST /api/v1/admin/nodes/{nodeID}/probe
 
@@ -2853,15 +2885,16 @@ authorises the last two, until the Agent enrols with the token.
 | Endpoint | Answers |
 |---|---|
 | `GET /api/v1/node-setup/script` | The setup script (`text/x-shellscript`), the same for every node: the Core's URL, the gateway address and the root CA |
-| `GET /api/v1/node-setup/manifest` | `text/plain` lines `NODE_ID=`, `VPN_PORT=`, `IPV4_POOL=`, `EXPIRES_AT=` |
-| `GET /api/v1/node-setup/files/{name}` | One file of the Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64` or `routevpn-agent-linux-arm64` (`Range` supported) |
+| `GET /api/v1/node-setup/manifest` | `text/plain` lines `NODE_ID=`, `KIND=` (`standard` or `fleet`), `VPN_PORT=`, `IPV4_POOL=`, `EXPIRES_AT=`; for `fleet`, `FLEET_SUBNET=10.200.0.0/16` instead of `IPV4_POOL=` |
+| `GET /api/v1/node-setup/files/{name}` | One file of the Agent release: `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64`, and for `fleet` setups `amneziawg-go-linux-amd64`, `amneziawg-go-linux-arm64`, `routevpn-awg@.service`, `routevpn-netbase.service`, `routevpn-awg-helper.sh`, `routevpn-awg.tmpfiles.conf` (`Range` supported) |
 
 Errors:
 - 401 `unauthenticated` (no bearer token);
 - 401 `invalid_token` (unknown, used, revoked or expired);
 - 404 (another file name);
-- 409 (the node has no IPv4 pool);
-- 503 (not configured).
+- 409 (a `standard` node with no IPv4 pool);
+- 503 (not configured, or the requested AmneziaWG file is missing from the
+  release).
 
 ## VPN engine settings (ADR-0035)
 
