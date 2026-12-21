@@ -9,6 +9,78 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.0 (2026-12-21)
+
+Changes since v0.2.11: 10.
+
+### Features
+
+- feat(vpn): ADR-0048 instant connect and connect latency baseline ([#114](https://github.com/rtlbd/routevpn-core/pull/114))
+- feat(vpn): ADR-0048 Phase 1 design review and node engine backend ([#115](https://github.com/rtlbd/routevpn-core/pull/115))
+- feat(provisioning): node change log, sealer and retention (ADR-0048 step 2A) ([#116](https://github.com/rtlbd/routevpn-core/pull/116))
+- feat(proto): node revision sync messages (ADR-0048 task 2.3) ([#117](https://github.com/rtlbd/routevpn-core/pull/117))
+- feat(nodegw): revision sync for awg nodes (ADR-0048 step 2B) ([#119](https://github.com/rtlbd/routevpn-core/pull/119))
+- feat(nodes): revision sync state on the admin node pages (ADR-0048 step 2C) ([#120](https://github.com/rtlbd/routevpn-core/pull/120))
+- feat(vpn): fleet-wide peers for instant connect (ADR-0048 Phase 3) ([#121](https://github.com/rtlbd/routevpn-core/pull/121))
+- feat(vpn): list fleet regions in GET /vpn/servers (ADR-0048 Phase 4) ([#122](https://github.com/rtlbd/routevpn-core/pull/122))
+
+### Fixes
+
+- fix(provisioning): stop endless reconciles on nodes with a probe peer ([#118](https://github.com/rtlbd/routevpn-core/pull/118))
+
+### Documentation
+
+- docs(roadmap): instant connect final architecture plan ([#113](https://github.com/rtlbd/routevpn-core/pull/113))
+
+### Before upgrading
+
+- **Database migrations** (19), applied by `make up` and the CI deploy before the services start:
+  - `00047_node_engine_backend.sql`
+  - `00048_node_sync.sql`
+  - `00049_node_snapshot_started.sql`
+  - `00050_fleet_addresses.sql`
+  - `00051_fleet_peers.sql`
+  - `00052_peers_live_session_index.sql`
+  - `00053_peers_live_fleet_index.sql`
+  - `00054_peers_session_live_index.sql`
+  - `00055_drop_peers_one_live_per_device.sql`
+  - `00056_validate_fleet_peer_constraints.sql`
+  - `00057_node_fleet_capability.sql`
+  - `00058_peers_fleet_address_index.sql`
+  - `00059_peers_session_idle_index.sql`
+  - `00060_peers_fleet_not_after_index.sql`
+  - `00061_fleet_reclaim_key_share.sql`
+  - `00062_node_fleet_enabled.sql`
+  - `00063_peers_fleet_not_after_check.sql`
+  - `00064_validate_peers_fleet_not_after.sql`
+  - `00065_fleet_health.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/admin/vpn/fleet`
+  - Added: `GET /api/v1/devices/{deviceID}/network`
+  - Added: `PUT /api/v1/admin/nodes/{nodeID}/fleet`
+- **Agent protocol:** changed (`api/proto/routevpn/agent/v1/agent.proto`).
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings** (`.env.example`; see `docs/operations/configuration.md`):
+  - New: `NODE_SYNC_ENABLED`
+  - New: `VPN_FLEET_ADDRESSES_PER_USER`
+  - New: `VPN_FLEET_IPV6_CIDR`
+  - New: `VPN_FLEET_MODE`
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0019: Agent commands through a PostgreSQL mailbox (`docs/architecture/architecture-decisions/0019-agent-command-mailbox.md`)
+- Changed: ADR-0023: Data retention by periodic, batched pruning (`docs/architecture/architecture-decisions/0023-data-retention.md`)
+- Changed: ADR-0035: The Core manages VPN engine settings and server keys (`docs/architecture/architecture-decisions/0035-core-managed-engine-settings.md`)
+- New: ADR-0048: Instant Connect — node revision sync, fleet-wide peers and local switching (`docs/architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md`)
+
+Go modules (direct):
+
+- `github.com/prometheus/client_model` v0.6.3 (added)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.2.11...v0.3.0
+
 ## v0.2.11 (2026-12-19)
 
 Changes since v0.2.10: 4.
