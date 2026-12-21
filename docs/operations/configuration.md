@@ -23,7 +23,7 @@ change as any variable.**
 | `DATABASE_ALLOW_PRIVILEGED_ROLE` | `false` | bool | A W G C | Phase 7. A service whose connection role is a superuser, owns the schema, or can create roles or databases is **refused in production** (warned elsewhere). Set to `true` only for a deliberate exception. |
 | `DATABASE_APP_USER` | — | lower-case role name (`[a-z_][a-z0-9_]*`, ≤ 63), not `routevpn_app` | M | Phase 7. When set, `migrate up` creates or updates this login role as a member of `routevpn_app`, the role the services use. It needs CREATEROLE. |
 | `DATABASE_APP_PASSWORD` 🔑 | — | ≥ 16 characters; required with `DATABASE_APP_USER` | M | The application role's password. It is sent to PostgreSQL as a SCRAM-SHA-256 verifier, never in plaintext. |
-| `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W G C | Pool maximum |
+| `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W G C | Pool maximum. In the worker, at most a quarter of it (at least 1) runs periodic tasks at once, each holding about two connections (its advisory lock and its work); the rest stays free for jobs and readiness |
 | `DATABASE_MIN_CONNS` | `2` | 0–1000, ≤ max | A W G C | Pool minimum |
 | `DATABASE_MAX_CONN_LIFETIME` | `1h` | 1m–24h | A W G C | Connection recycling (±10% jitter) |
 | `DATABASE_MAX_CONN_IDLE_TIME` | `15m` | 1s–24h | A W G C | Idle connection close |

@@ -2,6 +2,9 @@ package worker
 
 import (
 	"context"
+	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +133,59 @@ func TestRunStartsAndStopsCleanly(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("worker did not stop")
 	}
+}
+
+// TestRunBecomesReadyWithEveryTask: the worker with every periodic task,
+// on the default pool (DATABASE_MAX_CONNS 20), answers ready within a few
+// seconds of its start. Every task starts at once and holds a connection
+// for its lock while it needs another for its work; with more tasks than
+// connections the pool once deadlocked and the readiness check timed out
+// (periodic.Concurrency).
+func TestRunBecomesReadyWithEveryTask(t *testing.T) {
+	_, dsn := dbtest.NewMigratedPool(t)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close()
+	cfg := workerConfig(t, dsn)
+	cfg.Ops.Addr = addr
+	if cfg.Database.MaxConns != 20 {
+		t.Fatalf("default DATABASE_MAX_CONNS = %d, the test expects 20", cfg.Database.MaxConns)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, cfg, logger.Discard()) }()
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("worker shutdown: %v", err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Error("worker did not stop")
+		}
+	}()
+	// Past the readiness check's own timeout, so a starved pool shows.
+	time.Sleep(6 * time.Second)
+	client := &http.Client{Timeout: 5 * time.Second}
+	var last string
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+		res, err := client.Get("http://" + addr + "/readyz")
+		if err != nil {
+			last = err.Error()
+			continue
+		}
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		last = res.Status + " " + string(body)
+		if res.StatusCode == http.StatusOK {
+			return
+		}
+	}
+	t.Fatalf("worker not ready: %s", last)
 }
 
 func TestRunRefusesOutdatedSchema(t *testing.T) {

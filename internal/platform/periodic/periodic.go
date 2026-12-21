@@ -4,6 +4,15 @@
 // task name, so with several workers each task still runs at most once at a
 // time. Tasks must be idempotent; a run skipped because another worker holds
 // the lock is normal.
+//
+// A run holds one pooled connection for its lock and needs at least one
+// more for its work, and every task starts at once. So that the tasks can
+// never take every connection of the pool for their locks and wait for
+// each other (a pool of 20 deadlocked at 24 tasks), at most a quarter of
+// the pool's connections run tasks at the same time (Concurrency); a task
+// waits for a slot before its run, and the wait does not count against
+// its Timeout. The other half of the pool stays free for the job runner
+// and the readiness checks.
 package periodic
 
 import (
@@ -42,6 +51,15 @@ type Runner struct {
 	// successful run is overdue (RouteVPNPeriodicTaskOverdue).
 	lastSuccess  *prometheus.GaugeVec
 	overdueAfter *prometheus.GaugeVec
+	// slots holds one token per run in progress (Concurrency).
+	slots chan struct{}
+}
+
+// Concurrency is how many tasks may run at once on a pool of maxConns
+// connections: a quarter of them, at least one. Each run holds about two
+// (its lock and its work).
+func Concurrency(maxConns int32) int {
+	return max(1, int(maxConns)/4)
 }
 
 // New validates tasks and returns a Runner. reg may be nil.
@@ -56,7 +74,7 @@ func New(pool *pgxpool.Pool, tasks []Task, log *slog.Logger, reg prometheus.Regi
 		}
 		seen[t.Name] = true
 	}
-	r := &Runner{pool: pool, tasks: tasks, log: log}
+	r := &Runner{pool: pool, tasks: tasks, log: log, slots: make(chan struct{}, Concurrency(pool.Config().MaxConns))}
 	r.runs = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "periodic", Name: "runs_total",
 		Help: "Periodic task runs by task and result (succeeded, failed, skipped).",
@@ -126,7 +144,15 @@ func (r *Runner) loop(ctx context.Context, t Task) {
 			return
 		case <-timer.C:
 		}
+		// Wait for a slot (see the package comment); the run's own
+		// timeout starts after it.
+		select {
+		case <-ctx.Done():
+			return
+		case r.slots <- struct{}{}:
+		}
 		r.RunOnce(ctx, t)
+		<-r.slots
 		timer.Reset(t.Interval)
 	}
 }
