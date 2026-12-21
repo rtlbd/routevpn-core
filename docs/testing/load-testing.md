@@ -142,9 +142,15 @@ PostgreSQL:
   backfill starts the next `vpn_fleet_reconcile` run once the Agents have
   applied the previous batch, and reports how many runs it needed (one a
   minute in production).
-- After the backfill the test runs `ANALYZE` on the fleet tables as the
-  database owner, as autovacuum would after that much change, so the
-  full-scale plans use current statistics.
+- After the backfill the test runs `VACUUM (ANALYZE)` on the fleet tables
+  as the database owner, as autovacuum would after that much change, so
+  the full-scale plans use current statistics. The vacuum matters to the
+  plan bounds: the backfill moves every installation from `provisioning`
+  to `active`, which leaves a dead index entry per row until it is
+  vacuumed, and an index probe would then count each installation twice.
+- A renewal job finds nothing to create, so the device job's candidate
+  read under the creation lock may not run at all; the results then say
+  so instead of showing its plan.
 
 **Phases and checks.** The checks are sanity checks, not timing
 thresholds; timings go into the results table.
@@ -166,9 +172,9 @@ database (`dbtest`) and drops it at the end, also when it fails.
 A periodic task that passes its production time limit is cancelled, as
 the worker would cancel it, and recorded under "findings"; the test goes
 on (the renewal sweep is run again, as the next interval would) and fails
-at its end. The coverage-plan check behaves the same way. At the time of
-writing both fail at full scale, and the coverage check also fails at the
-smoke scale: see the results.
+at its end. The coverage-plan check behaves the same way. Before the
+ADR-0048 Phase 3 load-test fixes both failed at full scale; since them
+the test passes at the smoke and full scales: see the results.
 
 **Settings** (environment):
 
@@ -188,19 +194,22 @@ smoke scale: see the results.
 # Smoke run (about 3 minutes on 4 CPUs)
 ROUTEVPN_TEST_DATABASE_URL=... go test -tags load -run TestFleetLoad -v -timeout 30m ./tests/load/fleet
 
-# Full scale (decision 41), about 65 minutes; the database grows to about 2.8 GB, keep 5 GB free on the database server
+# Full scale (decision 41), about 17 minutes on 4 CPUs; the database grows to about 2.9 GB, keep 5 GB free on the database server
 ROUTEVPN_TEST_DATABASE_URL=... FLEET_LOAD_DEVICES=65000 FLEET_LOAD_NODES=20 \
   FLEET_LOAD_REVOKE_SAMPLES=10 FLEET_LOAD_REVOKE_BURST=1000 FLEET_LOAD_RENEW_JOBS=2000 \
   FLEET_LOAD_WATCH_PATH=/var/lib/docker FLEET_LOAD_OUT=/tmp/fleet-load.md \
   go test -tags load -run TestFleetLoad -v -timeout 4h ./tests/load/fleet
 ```
 
-`FLEET_LOAD_RENEW_JOBS=2000` measures the device-job path on a sample:
-renewing all 65,000 accounts through device jobs takes hours (see the
-results). Lint and vet with the tag: `go vet -tags load ./tests/load/...`.
+`FLEET_LOAD_RENEW_JOBS=2000` measures the device-job path on a sample
+(62 jobs/s at full scale; all 65,000 accounts would take about 18
+minutes); the sweep then renews everything. Lint and vet with the tag: `go vet -tags load ./tests/load/...`.
 
 **Results** are recorded in
-[ADR-0048, "Phase 3 load test"](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md#phase-3-load-test-2026-12-20).
+[ADR-0048, "Phase 3 load test"](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md#phase-3-load-test-2026-12-20)
+(runs 1–5, before the fixes) and
+["Full-scale rerun after the fixes"](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md#full-scale-rerun-after-the-fixes-2026-12-21-run-6)
+(run 6, passed).
 
 **Not covered:** a real Agent and engine (the Agent's `test-awg` scale test
 covers 65,533 peers on one engine), the network between gateway and

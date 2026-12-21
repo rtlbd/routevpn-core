@@ -910,37 +910,32 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   device works on every fleet node; the Core only raises an alert. A
   device switching nodes back and forth within about six minutes can be
   counted as sharing.
-- **Fleet health at full scale is not measured since its fix.**
-  `vpn_fleet_health` counts coverage in one statement, every minute with
-  a 2-minute timeout. The Phase 3 load test found the first statement not
-  linear: 33–39 s at 65,000 devices on 20 nodes, because each device's
-  installations were read once per node. Since the fix (ADR-0048
-  decision 50, amended 2026-12-21), installations are read once per
-  eligible device's key and counted per node and device class. Plan
-  tests on small databases, with statistics, check this for mixed and
-  uniform plans. The run time at full scale is unmeasured until the load
-  test is run again. A run past the timeout leaves the gauges and the
-  overview at the last snapshot, and `RouteVPNPeriodicTaskOverdue`
-  fires.
-- **A mass renewal by the sweep is not measured since its fix.** The Phase
-  3 load test found the renewal sweep quadratic: renewing every
-  subscription took about 65 minutes over five runs, four of them
-  cancelled at the 10-minute limit. Installations whose old `not_after`
-  passed before their batch stopped on their node. A sweep now reads the
-  due devices once per run and renews them in 4,096-row batches that read
-  only their own devices, soonest expiry first. Its time at 1.3 million
-  installations is unmeasured until the load test is run again. An
+- **Fleet health takes about 16 s at full scale.** `vpn_fleet_health`
+  counts coverage in one statement, every minute with a 2-minute timeout.
+  Since the fix of ADR-0048 decision 50 (amended 2026-12-21) the statement
+  is linear: one probe of `vpn_peers` per eligible device's key. The load
+  test measured 16.2–16.6 s at 65,000 devices on 20 nodes (33–39 s before
+  the fix), in a container with default PostgreSQL settings. The cost
+  grows with devices × nodes (the installations it counts). A run past
+  the timeout leaves the gauges and the overview at the last snapshot,
+  and `RouteVPNPeriodicTaskOverdue` fires.
+- **A mass renewal by the sweep takes about 4 minutes.** Renewing every
+  subscription at once (1,279,800 installations, 65,000 devices × 20
+  nodes) took the sweep 250 s in one run, within its 10-minute limit
+  (before the fix: about 65 minutes over five runs, four cancelled). A
+  sweep reads the due devices once per run and renews them in 4,096-row
+  batches that read only their own devices, soonest expiry first, so an
+  installation close to its old `not_after` is renewed first. An
   installation that falls due after a run started waits for its device
   job or the next run (up to 15 minutes). Renewals through
   `subscriptions.Extend` and `Fulfil` also queue device jobs.
-- **Device-job throughput is not measured since its fix.** A
-  `vpn.fleet_reconcile_device` job now takes a node's creation lock only
+- **Device jobs that create still serialise per node.** A
+  `vpn.fleet_reconcile_device` job takes a node's creation lock only
   where one of its devices misses an installation, one short transaction
-  per node. Jobs with nothing to create (renewals, revocation follow-ups)
-  no longer queue behind each other or the reconciler. Jobs that do
-  create still serialise per node on the creation lock (decision 54). The
-  load test's figure (about 6 jobs/s at concurrency 8, 65,000 × 20) is
-  from before the fix. A job's installations on several nodes are no
+  per node. Renewal jobs ran at 62 jobs/s at concurrency 8 at 65,000 × 20
+  (about 6 jobs/s before the fix), and took no creation lock. Jobs that
+  do create still serialise per node on the creation lock (decision 54);
+  their throughput was not measured at full scale. A job's installations on several nodes are no
   longer created all at once: a failure on one node leaves the others
   created, and the job retries.
 - **Fleet probes read a key's whole peer history.** The coverage count
@@ -958,14 +953,14 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Backfill and reconcile cost at full scale.** Filling an empty
   20-node fleet for 65,000 devices takes 16 reconcile runs (the pending
   limit lets a run create 81,920 installations), about 16 minutes in
-  production. Each run took 23–35 s against its 5-minute limit. A
+  production. Each run took 22–35 s against its 5-minute limit. A
   `vpn_fleet_reconcile` run with nothing to do still takes 11–21 s every
   minute. The database is about 2 GB after the backfill (`vpn_peers`
   about 950 MiB, two thirds of it indexes) and grows with the change log
-  and peer events: 2.7 GB after one mass renewal.
+  and peer events: 2.7–2.9 GB after one mass renewal.
 - **A 1,000-account revocation burst is at the objective.** Suspending
-  1,000 accounts at once (20,000 removes on 20 nodes) was measured five
-  times. The slowest account's removes were applied 14.0–15.3 s after its
+  1,000 accounts at once (20,000 removes on 20 nodes) was measured six
+  times. The slowest account's removes were applied 13.8–15.3 s after its
   commit, against the 15 s objective, which one run missed. Nearly all of
   it is the `revoke_peers` outbox queue (8 jobs at a time, 1 s poll);
   sealing and delivery took at most 0.2 s.

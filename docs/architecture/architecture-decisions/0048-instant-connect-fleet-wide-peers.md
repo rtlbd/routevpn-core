@@ -431,9 +431,9 @@ no digest mismatch.
 
 The Phase 3 load test (decision 41; 65,000 devices × 20 nodes) found three
 results that did not meet the design. The owner approved the fixes below.
-Integration tests verify them on small databases with fresh statistics.
-Their full-scale numbers are **not measured** until the load test is run
-again. No schema change and no new index; the lock order of decision 49 is
+Integration tests verify them on small databases with fresh statistics,
+and the load test passed at full scale after them
+([rerun](#full-scale-rerun-after-the-fixes-2026-12-21-run-6)). No schema change and no new index; the lock order of decision 49 is
 unchanged.
 
 1. **Coverage statement not linear (decision 50 amended).**
@@ -529,6 +529,38 @@ unchanged.
      device revoked, or an account suspended, after the unlocked read
      named the node gets no installation there.
 
+#### Full-scale rerun after the fixes (2026-12-21, run 6)
+
+Same container host and settings as runs 1–5 (`FLEET_LOAD_DEVICES=65000
+FLEET_LOAD_NODES=20 FLEET_LOAD_REVOKE_SAMPLES=10
+FLEET_LOAD_REVOKE_BURST=1000 FLEET_LOAD_RENEW_JOBS=2000`). The test
+**passed**: every sanity check, the coverage-plan bound and every task's
+time limit. The whole run took 1,009 s (runs 1–5: about 62 minutes).
+After the backfill the test now runs `VACUUM (ANALYZE)` instead of
+`ANALYZE`: the backfill leaves a dead index entry per installation
+(`provisioning` → `active`) until it is vacuumed, as autovacuum would do,
+and an index probe would otherwise count every installation twice.
+
+| Measure | Before the fixes (runs 1–5) | After (run 6) |
+|---|---|---|
+| `vpn_fleet_health` (limit 2 min) | 33.3–38.6 s | 16.2–16.6 s |
+| Coverage plan: largest node / bound | 26–30.5 M rows / 1.37 M | 1.30 M rows / 1.37 M |
+| Coverage plan: probes of `vpn_peers` | 1.3 M (one per device and node) | 65,000 (one per device) |
+| Mass renewal by the sweep (1,279,800 installations) | 2,682 s over 5 runs, 4 cancelled at 10 min | **250 s in one run** (5,113/s); due read 4.4 s, 314 batches of mean 0.77 s |
+| Device jobs, 2,000 renewals (40,000 installations) | 5–6 jobs/s | **62 jobs/s** at concurrency 8; no job took a creation lock |
+| Revocation burst, 1,000 accounts: slowest account | 13.96–15.31 s | 13.80 s (wall clock 14.40 s) |
+| Revocation, one account: median / max | about 0.94–0.98 s | 0.98 s / 1.24 s |
+| Backfill to full coverage | 507–605 s, 16 runs | 498 s, 16 runs of 22.5–30.5 s |
+| Reconcile with nothing to do | 11.4–21.2 s | 12.3–20.3 s |
+| `FleetRenewalDue`, nothing due | about 1.6 s | 2.2 s |
+| Database after backfill / at the end | 1,969–1,980 MiB / 2,746 MiB | 1,978 MiB / 2,877 MiB |
+| Gateway | 0 timeouts, drops, refusals or mismatches | 0 timeouts, drops, refusals or mismatches; 219 digest checks matched |
+
+The revocation burst still sits close to its 15 s objective (decision 41);
+nearly all of it is the `revoke_peers` outbox queue, which this work did
+not change. The reconciler's idle run (12–20 s a minute) and the
+database size are unchanged.
+
 ### Phases and gates
 
 | Phase | Name | Gate to pass before the next phase depends on it |
@@ -578,9 +610,10 @@ build, the work stops at Phase 1 and this ADR is revisited.
 - The Core's Phase 3 load test is recorded above (container run, before
   the fixes): it failed on the coverage plan and the renewal sweep's time
   limit and reported the device-job lock serialisation. The three
-  findings are fixed in the Core (*Phase 3 load-test fixes* above); the
-  load test must be run again at full scale before the load-test part of
-  the Phase 3 exit gate counts as met.
+  findings are fixed in the Core (*Phase 3 load-test fixes* above), and
+  the full-scale rerun passed, so the Core's load-test part of the Phase 3
+  exit gate is met in a container run. The Agent's scale test on Debian
+  13 (A3) and a run with real Agents are still to come.
 - When Phases 1 and 2 land, `docs/security/threat-model.md` gets:
   - a node data-plane row and a revision-sync row;
   - amended A7, A10/A11, T14/T36, T29 and T47;

@@ -365,10 +365,13 @@ func (s *stack) startWorker(log *slog.Logger) {
 	})
 }
 
-// analyze refreshes the planner statistics of the fleet tables as the
-// database owner (the application role may not ANALYZE), as autovacuum
-// does in production, so that the plans measured at full scale do not
-// depend on when autovacuum last ran.
+// analyze vacuums the fleet tables and refreshes their planner statistics
+// as the database owner (the application role may not VACUUM or ANALYZE),
+// as autovacuum does in production, so that the plans measured at full
+// scale do not depend on when autovacuum last ran. The vacuum matters to
+// the plan bounds: the backfill updates every installation from
+// provisioning to active, which leaves a dead index entry per row until
+// it is vacuumed, so an index probe would count each installation twice.
 func (s *stack) analyze() time.Duration {
 	owner, err := url.Parse(dbtest.AdminURL(s.t))
 	s.must(err, "parse the admin URL")
@@ -379,9 +382,9 @@ func (s *stack) analyze() time.Duration {
 	s.must(err, "connect as the owner")
 	defer func() { _ = conn.Close(context.Background()) }()
 	start := time.Now()
-	_, err = conn.Exec(s.ctx, `ANALYZE vpn_peers, vpn_node_changes, vpn_peer_events, devices, users, subscriptions, device_keys,
+	_, err = conn.Exec(s.ctx, `VACUUM (ANALYZE) vpn_peers, vpn_node_changes, vpn_peer_events, devices, users, subscriptions, device_keys,
 		device_addresses, usage_terms, vpn_nodes, vpn_node_status, vpn_node_sync`)
-	s.must(err, "ANALYZE")
+	s.must(err, "VACUUM (ANALYZE)")
 	return time.Since(start)
 }
 

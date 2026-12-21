@@ -56,7 +56,7 @@ func TestFleetLoad(t *testing.T) {
 		count(int64(cfg.devices)), secs(time.Since(start)))
 
 	s.backfill()
-	rep.add("full scale", "planner statistics refreshed (ANALYZE as the owner, as autovacuum would)", "%s", secs(s.analyze()))
+	rep.add("full scale", "dead rows vacuumed and planner statistics refreshed (VACUUM (ANALYZE) as the owner, as autovacuum would)", "%s", secs(s.analyze()))
 	s.steadyState()
 	s.explainAll()
 	s.snapshot()
@@ -737,8 +737,14 @@ func (s *stack) renewByJobs() {
 	s.rep.add(sec, "first enqueue → every job done", "**%s** (%.0f jobs/s at concurrency %d)", secs(drained),
 		float64(len(us))/drained.Seconds(), s.cfg.concurrency)
 	s.rep.add(sec, "first enqueue → every renewal applied by every Agent", "%s", secs(all))
-	s.stmtRows(sec, s.tracer.takeStats(), stmtRenew, stmtJobUnwanted, stmtNodeStates, stmtPending, stmtJobCandidates)
-	s.explain(stmtJobCandidates, "missing installations of one device on one node (device job)", false)
+	s.stmtRows(sec, s.tracer.takeStats(), stmtRenew, stmtJobUnwanted, stmtNodeStates, stmtJobNodes, stmtPending, stmtJobCandidates)
+	// Since the device job reads first, without locks, which nodes miss an
+	// installation, a renewal job with nothing to create never runs this.
+	if _, ok := s.tracer.latest(stmtJobCandidates); ok {
+		s.explain(stmtJobCandidates, "missing installations of one device on one node (device job)", false)
+	} else {
+		s.rep.add(sec, "candidates read under the creation lock", "not run: no device job had an installation to create")
+	}
 }
 
 // renewBySweep renews every remaining subscription again without jobs and
@@ -791,7 +797,7 @@ func (s *stack) renewBySweep() {
 			int(runs[len(runs)-1].Minutes())+1)
 	}
 	s.rep.add(sec, "sweep start → every renewal applied by every Agent", "%s", secs(all))
-	s.stmtRows(sec, s.tracer.takeStats(), stmtRenew)
+	s.stmtRows(sec, s.tracer.takeStats(), stmtRenewDue, stmtRenew)
 }
 
 // verifyAgents compares every Agent's stored desired set with the node's

@@ -53,6 +53,12 @@ const (
 	stmtJobCandidates = "job_candidates"
 	stmtJobUnwanted   = "job_unwanted"
 	stmtNodeStates    = "node_states"
+	// The device job's unlocked read of the nodes that miss an
+	// installation (fleetNodesMissing).
+	stmtJobNodes = "job_nodes_missing"
+	// The sweep's one read of the due devices per run
+	// (fleetRenewalBatches).
+	stmtRenewDue = "renew_due"
 )
 
 func newStmtTracer() *stmtTracer {
@@ -77,6 +83,10 @@ func newStmtTracer() *stmtTracer {
 			{stmtJobUnwanted, []string{"THEN 'device_revoked'", "AND p.device_id = ANY($2) ORDER BY p.id"}},
 			// FleetNodeStates (every node, or one in fleetNodeGate).
 			{stmtNodeStates, []string{"EXISTS (SELECT 1 FROM vpn_node_sync y WHERE y.node_id = n.id AND y.created_at <="}},
+			// fleetNodesMissing.
+			{stmtJobNodes, []string{"AND NOT EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_id = d.id AND p.node_id = n.id"}},
+			// fleetRenewalBatches.
+			{stmtRenewDue, []string{"GROUP BY p.device_id", "ORDER BY min(p.not_after), p.device_id"}},
 			// handleRevokePeers' unentitled fleet rows.
 			{stmtRevoke, []string{"AND p.status IN ('provisioning', 'active') AND NOT EXISTS (SELECT 1 FROM devices d JOIN users u"}},
 		},
