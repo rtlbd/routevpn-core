@@ -9,6 +9,32 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.1 (2026-12-21)
+
+Changes since v0.3.0: 1.
+
+### Features
+
+- feat(nodes): Fleet (AmneziaWG) kind in the one-command node setup (ADR-0048 decision 55) ([#124](https://github.com/rtlbd/routevpn-core/pull/124))
+
+### Before upgrading
+
+- **Database migrations** (1), applied by `make up` and the CI deploy before the services start:
+  - `00066_node_setup_kind.sql`
+- **REST API:** no operation added or removed; the specification changed (fields, descriptions or errors).
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0030: One-command node setup, with a Core-chosen /16 and a real-connection probe before enabling (`docs/architecture/architecture-decisions/0030-one-command-node-setup.md`)
+- Changed: ADR-0048: Instant Connect — node revision sync, fleet-wide peers and local switching (`docs/architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.3.0...v0.3.1
+
 ## v0.3.0 (2026-12-21)
 
 Changes since v0.2.11: 10.
