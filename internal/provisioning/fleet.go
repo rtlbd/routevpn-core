@@ -82,11 +82,13 @@ import (
 //     and key) FOR SHARE SKIP LOCKED (a device a connect, a key rotation or
 //     a suspension holds is skipped until the next run), then the new rows
 //     (INSERT ... ON CONFLICT DO NOTHING). Nothing waits for a row lock.
-//   - the device job's creation: the accounts, then the active
-//     subscriptions, then the devices, then the keys FOR SHARE, each in ID
-//     order and waiting (Connect's order: account, subscription, device),
-//     then each node's sync row and creation lock in node ID order, then
-//     the new rows.
+//   - the device job's creation: one transaction per node that misses an
+//     installation of its devices (found first without locks), in node ID
+//     order; in each, the accounts, then the active subscriptions, then
+//     the devices, then the keys FOR SHARE, each in ID order and waiting
+//     (Connect's order: account, subscription, device), then the node's
+//     sync row and creation lock, then the new rows. A job with nothing to
+//     create takes no creation lock.
 //
 // Holding the entitlement rows FOR SHARE until commit closes the race of
 // security review B1 for suspensions, revocations and key rotations: such
@@ -122,6 +124,17 @@ type FleetSettings struct {
 	Mode string
 	// PendingLimit overrides FleetPendingLimit when positive (tests).
 	PendingLimit int
+	// RenewBatch overrides FleetBatch as the renewal sweep's batch when
+	// positive (tests).
+	RenewBatch int
+}
+
+// renewBatch is the renewal sweep's batch (installations per transaction).
+func (s FleetSettings) renewBatch() int {
+	if s.RenewBatch > 0 {
+		return s.RenewBatch
+	}
+	return FleetBatch
 }
 
 // pendingLimit is the per-node limit of provisioning installations.
@@ -630,36 +643,127 @@ func createOnNode(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, s F
 
 // --- renewal ---------------------------------------------------------------------
 
-// renewFleet renews up to FleetBatch live installations of fleet-eligible
-// devices whose not_after differs from their subscription's ends_at, in
-// one transaction: generation + 1, not_after = ends_at, a renewed event
-// and, on a sync node, a priority-0 upsert change row. devices narrows it
-// to the given devices (nil: all). It returns the number renewed.
-func renewFleet(ctx context.Context, pool *pgxpool.Pool, mode string, devices []uuid.UUID) (int64, error) {
+// fleetRenewSQL renews up to $2 live installations of the fleet-eligible
+// devices $3 (mode $1) whose not_after differs from their subscription's
+// ends_at: generation + 1, not_after = ends_at, a renewed event and, on a
+// sync node, a priority-0 upsert change row. Its cost follows the devices
+// given, not the installations still due (the Phase 3 load test's finding
+// 2), whatever the planner estimates: each device's eligibility (e) and
+// then its installations (due) are read by probes of their own (LATERAL;
+// OFFSET 0 keeps them from being flattened into joins the planner could
+// turn round, scanning every installation or every account once per
+// device); the installations' probe holds only the device and key
+// conditions, so that no partial index on scope and status is used to
+// filter every live installation once per device, as in fleetCoverageSQL.
+// The due rows are then locked by primary key only (no scope or status
+// condition, which a partial index would match), in ID order (decision
+// 42). The UPDATE then requires the locked row to be at the generation
+// the statement read, still live and still due: a row another writer
+// changed in between (a device job that renewed it, possibly to a later
+// ends_at than this statement read, or a revocation) is skipped, so a
+// renewal never moves not_after back; the next sweep or job renews it if
+// it is still due. The devices are always
+// given: an "all devices" form would share the statement's cached plan
+// between the device job and a full scan.
+func fleetRenewSQL() string {
+	return `
+	WITH e AS MATERIALIZED (SELECT x.device_id, x.key_id, x.ends_at FROM unnest($3::uuid[]) AS b(id)
+	           CROSS JOIN LATERAL (SELECT d.id AS device_id, k.id AS key_id, s.ends_at` + fleetDevicesFrom(1) + ` AND d.id = b.id
+	                               OFFSET 0) x),
+	due AS MATERIALIZED (SELECT q.id, q.generation, e.ends_at FROM e CROSS JOIN LATERAL (
+	           SELECT p.id, p.scope, p.status, p.not_after, p.generation FROM vpn_peers p
+	           WHERE p.device_id = e.device_id AND p.device_key_id = e.key_id
+	           OFFSET 0) q
+	         WHERE q.scope = 'fleet' AND q.status IN ('provisioning', 'active') AND q.not_after IS DISTINCT FROM e.ends_at),
+	old AS (SELECT p.id, due.generation, due.ends_at FROM vpn_peers p JOIN due ON due.id = p.id
+	        WHERE p.id = ANY (ARRAY(SELECT id FROM due))
+	        ORDER BY p.id LIMIT $2 FOR UPDATE OF p),
+	upd AS (UPDATE vpn_peers p SET generation = p.generation + 1, not_after = old.ends_at
+	        FROM old WHERE p.id = old.id AND p.generation = old.generation AND p.status IN ('provisioning', 'active')
+	          AND p.not_after IS DISTINCT FROM old.ends_at
+	        RETURNING p.id, p.node_id, p.generation, p.status, p.not_after),
+	ev AS (INSERT INTO vpn_peer_events (peer_id, event, from_status, to_status, generation, detail)
+	       SELECT id, 'renewed', status, status, generation,
+	              'not_after ' || to_char(not_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+	       FROM upd ORDER BY id),
+	ch AS (INSERT INTO vpn_node_changes (node_id, peer_id, generation, kind, priority)
+	       SELECT u.node_id, u.id, u.generation, 'upsert', 0 FROM upd u
+	       WHERE EXISTS (SELECT 1 FROM vpn_node_sync y WHERE y.node_id = u.node_id) ORDER BY u.id)
+	SELECT count(*) FROM upd`
+}
+
+// renewFleet renews up to limit live installations of the given
+// fleet-eligible devices whose not_after differs from their
+// subscription's ends_at, in one transaction (fleetRenewSQL), and returns
+// the number renewed.
+func renewFleet(ctx context.Context, pool *pgxpool.Pool, mode string, devices []uuid.UUID, limit int) (int64, error) {
+	if len(devices) == 0 {
+		return 0, nil
+	}
 	var n int64
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
-			WITH e AS (SELECT d.id AS device_id, k.id AS key_id, s.ends_at`+fleetDevicesFrom(1)+`
-			           AND ($3::uuid[] IS NULL OR d.id = ANY($3))),
-			old AS (SELECT p.id, p.status, e.ends_at FROM vpn_peers p JOIN e ON e.device_id = p.device_id AND e.key_id = p.device_key_id
-			        WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active') AND p.not_after IS DISTINCT FROM e.ends_at
-			        ORDER BY p.id LIMIT $2 FOR UPDATE OF p),
-			upd AS (UPDATE vpn_peers p SET generation = p.generation + 1, not_after = old.ends_at
-			        FROM old WHERE p.id = old.id AND p.status IN ('provisioning', 'active')
-			        RETURNING p.id, p.node_id, p.generation, p.status, p.not_after),
-			ev AS (INSERT INTO vpn_peer_events (peer_id, event, from_status, to_status, generation, detail)
-			       SELECT id, 'renewed', status, status, generation,
-			              'not_after ' || to_char(not_after AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
-			       FROM upd ORDER BY id),
-			ch AS (INSERT INTO vpn_node_changes (node_id, peer_id, generation, kind, priority)
-			       SELECT u.node_id, u.id, u.generation, 'upsert', 0 FROM upd u
-			       WHERE EXISTS (SELECT 1 FROM vpn_node_sync y WHERE y.node_id = u.node_id) ORDER BY u.id)
-			SELECT count(*) FROM upd`, mode, FleetBatch, devices).Scan(&n)
+		return tx.QueryRow(ctx, fleetRenewSQL(), mode, limit, devices).Scan(&n)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("provisioning: renew fleet installations: %w", err)
 	}
 	return n, nil
+}
+
+// renewalBatch is a group of devices whose due installations a renewal
+// sweep renews in one transaction.
+type renewalBatch struct {
+	devices []uuid.UUID
+	due     int64
+}
+
+// fleetRenewalBatchesSQL lists the devices with installations due for
+// renewal under mode $1 (fleetRenewalBatches): device, due count, soonest
+// old not_after first.
+func fleetRenewalBatchesSQL() string {
+	return `SELECT p.device_id, count(*) FROM vpn_peers p
+		JOIN (SELECT d.id AS device_id, k.id AS key_id, s.ends_at` + fleetDevicesFrom(1) + `) e
+		  ON e.device_id = p.device_id AND e.key_id = p.device_key_id
+		WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active') AND p.not_after IS DISTINCT FROM e.ends_at
+		GROUP BY p.device_id
+		ORDER BY min(p.not_after), p.device_id`
+}
+
+// fleetRenewalBatches reads, in one statement, the fleet-eligible devices
+// with live installations due for renewal (not_after differs from the
+// subscription's ends_at), soonest old not_after first, and packs them in
+// that order into batches of at most limit installations (a device with
+// more than limit is a batch of its own). It is one pass over the live
+// fleet installations (as FleetRenewalDue) per sweep, not per batch, and
+// holds one row per device: at most the fleet pool's 65,532 addresses.
+func fleetRenewalBatches(ctx context.Context, db database.DBTX, mode string, limit int) ([]renewalBatch, error) {
+	rows, err := db.Query(ctx, fleetRenewalBatchesSQL(), mode)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: read due fleet renewals: %w", err)
+	}
+	defer rows.Close()
+	var out []renewalBatch
+	var cur renewalBatch
+	for rows.Next() {
+		var dev uuid.UUID
+		var due int64
+		if err := rows.Scan(&dev, &due); err != nil {
+			return nil, fmt.Errorf("provisioning: read due fleet renewals: %w", err)
+		}
+		if len(cur.devices) > 0 && cur.due+due > int64(limit) {
+			out = append(out, cur)
+			cur = renewalBatch{}
+		}
+		cur.devices = append(cur.devices, dev)
+		cur.due += due
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("provisioning: read due fleet renewals: %w", err)
+	}
+	if len(cur.devices) > 0 {
+		out = append(out, cur)
+	}
+	return out, nil
 }
 
 // --- the periodic run ------------------------------------------------------------
@@ -772,18 +876,45 @@ func revokeAllOnNode(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, 
 	return n, more, err
 }
 
-// RenewFleet renews every live installation whose not_after differs from
-// its subscription's ends_at (vpn_fleet_renewal_sweep), in batches of
-// FleetBatch, and returns the number renewed.
+// RenewFleet renews every live installation of a fleet-eligible device
+// whose not_after differs from its subscription's ends_at
+// (vpn_fleet_renewal_sweep) and returns the number renewed. It reads the
+// due devices once (fleetRenewalBatches), soonest old not_after first, so
+// that an installation close to its node-enforced expiry is renewed before
+// those with time left, and renews them in batches of up to FleetBatch
+// installations, one short transaction each; a batch reads only its own
+// devices' rows. A cancelled run keeps the batches it committed.
+// Installations that fall due after the read are left to the device jobs
+// and the next run.
 func RenewFleet(ctx context.Context, pool *pgxpool.Pool, s FleetSettings) (int64, error) {
+	mode := s.EffectiveMode()
+	if mode == FleetModeOff {
+		return 0, nil
+	}
+	limit := s.renewBatch()
+	batches, err := fleetRenewalBatches(ctx, pool, mode, limit)
+	if err != nil {
+		return 0, err
+	}
 	var total int64
-	for {
-		n, err := renewFleet(ctx, pool, s.EffectiveMode(), nil)
-		total += n
-		if err != nil || n < FleetBatch {
+	for _, b := range batches {
+		if err := ctx.Err(); err != nil {
 			return total, err
 		}
+		for left := b.due; ; {
+			n, err := renewFleet(ctx, pool, mode, b.devices, limit)
+			total += n
+			if err != nil {
+				return total, err
+			}
+			// Only a device with more than limit installations due needs
+			// a second statement.
+			if left -= n; n < int64(limit) || left <= 0 {
+				break
+			}
+		}
 	}
+	return total, nil
 }
 
 // --- the device job ----------------------------------------------------------------
@@ -797,9 +928,14 @@ type FleetDeviceRun struct {
 // devices (a vpn.fleet_reconcile_device job): renewals first, then
 // removals of installations no longer wanted (entitlement, mode, tier
 // and regions; with the mode off every live installation, fleet_disabled),
-// then the missing installations on every eligible node whose gate is
-// open, node by node in ID order. A node over its pending limit is left to
-// the periodic run.
+// then the missing installations, node by node in ID order, one short
+// transaction per node, and only on the eligible nodes, past their sync
+// hold and holding a first snapshot, where one of the devices misses one
+// (fleetNodesMissing, read without locks; the node's transaction checks
+// again under the locks). A job with nothing to create takes no creation
+// lock, so it never waits for the reconciler or another job (the Phase 3
+// load test's finding 3). A node over its pending limit is left to the
+// periodic run; a node that fails does not stop the others.
 func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSettings, devices []uuid.UUID) (FleetDeviceRun, error) {
 	var out FleetDeviceRun
 	if len(devices) == 0 {
@@ -807,7 +943,7 @@ func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSetti
 	}
 	mode := s.EffectiveMode()
 	if mode != FleetModeOff {
-		n, err := renewFleet(ctx, pool, mode, devices)
+		n, err := renewFleet(ctx, pool, mode, devices, FleetBatch)
 		if err != nil {
 			return out, err
 		}
@@ -846,62 +982,108 @@ func ReconcileFleetDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSetti
 	if err != nil {
 		return out, err
 	}
-	if len(nodes) == 0 {
+	held := make([]uuid.UUID, 0, len(nodes))
+	for _, n := range nodes {
+		if n.SyncHeld {
+			held = append(held, n.NodeID)
+		}
+	}
+	if len(held) == 0 {
 		return out, nil
 	}
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		out.Created = 0
+	missing, err := fleetNodesMissing(ctx, pool, mode, devices, held)
+	if err != nil {
+		return out, err
+	}
+	var errs []error
+	for _, node := range missing {
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		n, err := createForDevices(ctx, pool, s, devices, node)
+		out.Created += n
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+// fleetNodesMissing returns, in ID order, those of the given nodes that
+// hold a first snapshot and on which one of the given fleet-eligible
+// devices, served by the node, has no live installation. It reads without
+// locks (a hint: createForDevices checks again under the node's locks).
+func fleetNodesMissing(ctx context.Context, db database.DBTX, mode string, devices, nodes []uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := db.Query(ctx, `SELECT n.id FROM vpn_nodes n
+		WHERE n.id = ANY($2)
+		  AND EXISTS (SELECT 1 FROM vpn_node_sync y WHERE y.node_id = n.id AND y.snapshot_revision > 0)
+		  AND EXISTS (SELECT 1`+fleetDevicesFrom(1)+` AND d.id = ANY($3) AND `+fleetServesSQL+`
+		              AND NOT EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_id = d.id AND p.node_id = n.id AND p.engine_id = $4
+		                              AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active')))
+		ORDER BY n.id`, mode, nodes, devices, DefaultEngineID)
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: find nodes missing fleet installations: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("provisioning: find nodes missing fleet installations: %w", err)
+	}
+	return ids, nil
+}
+
+// createForDevices creates, in one bounded transaction, the missing
+// installations of the given devices on the node, if its gate is open and
+// up to its room, and returns how many it created. Lock order (decision
+// 49): the devices' entitlement rows FOR SHARE, waiting
+// (lockFleetEntitlement), then the node's sync row FOR KEY SHARE and its
+// creation lock (fleetNodeGate), then the new rows. The candidates are
+// read again under those locks.
+func createForDevices(ctx context.Context, pool *pgxpool.Pool, s FleetSettings, devices []uuid.UUID, nodeID uuid.UUID) (int64, error) {
+	var created int64
+	mode := s.EffectiveMode()
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		created = 0
 		if err := boundFleetTx(ctx, tx); err != nil {
 			return err
 		}
-		// The entitlement rows first (waiting: the transaction holds
-		// nothing yet), in Connect's order, then each node's sync row and
-		// creation lock in node ID order.
 		locked, err := lockFleetEntitlement(ctx, tx, devices)
-		if err != nil {
+		if err != nil || len(locked) == 0 {
 			return err
 		}
-		for _, n := range nodes {
-			ok, err := LockNodeSyncShared(ctx, tx, n.NodeID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-			ok, room, _, err := fleetNodeGate(ctx, tx, n.NodeID, s.pendingLimit())
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-			rows, err := tx.Query(ctx, `SELECT d.user_id, d.id, k.id, a.pool_id, a.address, s.ends_at`+fleetDevicesFrom(2)+`
-				AND d.id = ANY($4)
-				AND EXISTS (SELECT 1 FROM vpn_nodes n WHERE n.id = $1 AND `+fleetServesSQL+`)
-				AND NOT EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_id = d.id AND p.node_id = $1 AND p.engine_id = $3
-				                AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active'))
-				ORDER BY d.id LIMIT $5`, n.NodeID, mode, DefaultEngineID, locked, room)
-			if err != nil {
-				return fmt.Errorf("provisioning: find missing fleet installations: %w", err)
-			}
-			cands, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fleetCandidate, error) {
-				var c fleetCandidate
-				err := r.Scan(&c.userID, &c.deviceID, &c.keyID, &c.poolID, &c.address, &c.notAfter)
-				return c, err
-			})
-			if err != nil {
-				return fmt.Errorf("provisioning: find missing fleet installations: %w", err)
-			}
-			created, err := insertFleetRows(ctx, tx, n.NodeID, cands)
-			if err != nil {
-				return err
-			}
-			out.Created += int64(len(created))
+		ok, err := LockNodeSyncShared(ctx, tx, nodeID)
+		if err != nil || !ok {
+			return err
 		}
-		return nil
+		ok, room, _, err := fleetNodeGate(ctx, tx, nodeID, s.pendingLimit())
+		if err != nil || !ok {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT d.user_id, d.id, k.id, a.pool_id, a.address, s.ends_at`+fleetDevicesFrom(2)+`
+			AND d.id = ANY($4)
+			AND EXISTS (SELECT 1 FROM vpn_nodes n WHERE n.id = $1 AND `+fleetServesSQL+`)
+			AND NOT EXISTS (SELECT 1 FROM vpn_peers p WHERE p.device_id = d.id AND p.node_id = $1 AND p.engine_id = $3
+			                AND p.scope = 'fleet' AND p.status IN ('provisioning', 'active'))
+			ORDER BY d.id LIMIT $5`, nodeID, mode, DefaultEngineID, locked, room)
+		if err != nil {
+			return fmt.Errorf("provisioning: find missing fleet installations: %w", err)
+		}
+		cands, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (fleetCandidate, error) {
+			var c fleetCandidate
+			err := r.Scan(&c.userID, &c.deviceID, &c.keyID, &c.poolID, &c.address, &c.notAfter)
+			return c, err
+		})
+		if err != nil {
+			return fmt.Errorf("provisioning: find missing fleet installations: %w", err)
+		}
+		ids, err := insertFleetRows(ctx, tx, nodeID, cands)
+		created = int64(len(ids))
+		return err
 	})
-	return out, err
+	if err != nil {
+		return 0, err
+	}
+	return created, nil
 }
 
 // lockFleetEntitlement locks, in tx and waiting, the entitlement rows of

@@ -736,7 +736,7 @@ func TestFleetRepeatedRemoveOK(t *testing.T) {
 // and few session peers, the idle sweep reads the session-only index of
 // migration 00059 rather than walking every active row.
 func TestIdleSweepUsesTheSessionIndex(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, dsn := dbtest.NewMigratedPool(t)
 	ctx := context.Background()
 	node := readyFleetNode(t, pool)
 	bulkFleetDevices(t, pool, 2000, 2)
@@ -745,9 +745,7 @@ func TestIdleSweepUsesTheSessionIndex(t *testing.T) {
 		WHERE node_id = $1`, node); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `ANALYZE vpn_peers`); err != nil {
-		t.Fatal(err)
-	}
+	analyzeFleet(t, dsn)
 	inTx(t, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
 			return err

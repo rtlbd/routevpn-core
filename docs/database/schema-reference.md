@@ -1283,8 +1283,8 @@ Indexes:
 | `vpn_peers_live_address_uq` | UNIQUE `(pool_id, address) WHERE status IN ('provisioning', 'active', 'revoking')` | no duplicate addresses on a node |
 | `vpn_peers_node_live_idx` | `(node_id, status)` over live statuses | scheduler capacity counts, reconcile snapshots, session checks |
 | `vpn_peers_pool_released_idx` | `(pool_id, address) WHERE status IN ('revoked', 'failed')` | IPAM quarantine |
-| `vpn_peers_user_idx`, `vpn_peers_device_idx`, `vpn_peers_node_idx` | `(…, created_at DESC)` | listings, revocation fan-out |
-| `vpn_peers_device_key_idx` | `(device_key_id)` | key-level fan-out, FK |
+| `vpn_peers_user_idx`, `vpn_peers_device_idx`, `vpn_peers_node_idx` | `(…, created_at DESC)` | listings, revocation fan-out; `vpn_peers_device_idx` (with `vpn_peers_device_key_idx`) also serves the fleet probes by device and key below |
+| `vpn_peers_device_key_idx` | `(device_key_id)` | key-level fan-out, FK; the fleet coverage count (`vpn_fleet_health`) and the fleet renewal batches probe a device's installations by device and key, once per device (ADR-0048 decision 50 and the Phase 3 load-test fixes) |
 
 ### `vpn_peer_events`
 

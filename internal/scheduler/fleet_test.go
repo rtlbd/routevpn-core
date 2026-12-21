@@ -152,12 +152,14 @@ func TestFleetInstallationsDoNotFillNodes(t *testing.T) {
 // Sequential and bitmap scans are switched off so that the planner shows
 // which index can answer the count on a small table.
 func TestCapacityCountUsesSessionIndex(t *testing.T) {
-	pool, _ := dbtest.NewMigratedPool(t)
+	pool, dsn := dbtest.NewMigratedPool(t)
 	ctx := context.Background()
 	node := schedNode(t, pool, "node-a", "10.81.0.0/24", 100)
 	sessionRow(t, pool, node, 2)
 	fleetRows(t, pool, node, 3)
-	if _, err := pool.Exec(ctx, `ANALYZE vpn_peers`); err != nil {
+	// ANALYZE needs the table owner: as the app role it is skipped with a
+	// warning only.
+	if _, err := dbtest.OwnerPool(t, dsn).Exec(ctx, `ANALYZE vpn_peers`); err != nil {
 		t.Fatal(err)
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

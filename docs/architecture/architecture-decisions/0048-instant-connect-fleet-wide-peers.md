@@ -278,11 +278,11 @@ Numbered as in plan §18.
 | 47 | Sync details for fleet rows (step 3C) | `not_after` is sent in PeerSync upserts and is part of the Core's snapshot fingerprint for fleet rows only; the desired-set digest shared with the Agent stays `<peer_id> <generation>` (a renewal bumps the generation). Priority-1 removes beyond the next delta are sent as REMOVE_ONLY first. Leaving sync moves a node's fleet rows to revoking (`node_drained`) in one statement. A fleet snapshot chunk of 16,384 entries is at most about 3.1 MiB (dual stack, `not_after`, a 32-character engine ID), under the 4 MiB message limit. The fleet engine is `default`, IPv4 `10.200.0.0/16`, without IPv6; the capability is held for 10 minutes after it is last reported. Decided 2026-12-20. |
 | 48 | Fleet API (step 3E) | `GET /api/v1/devices/{id}/network` is owner only (no staff or reseller path) and answers one identical 404 for every refusal, a full fleet pool included. Four rate limits fail closed: 120/hour per device and 600/hour per account on every request, and 6/hour per device and 100/hour per account on requests that allocate the address. Responses carry `Cache-Control: private, no-store` and `Vary: Authorization`; the ETag comparison is weak, and `expires_at` is part of the tagged content, so a renewal changes the ETag. `POST /vpn/connect` takes an optional `scope` (`session`, `fleet`). Admin nodes gain a `fleet` object, `/admin/peers` a scope filter, and `GET /admin/vpn/fleet` reports pools, installations and coverage (`nodes:read`; coverage is bounded to 5 s and may be `null`). `GET /app/config` reports `features.local_switching` only for mode `all`. Decided 2026-12-20. Amended by decisions 50 (coverage from the stored snapshot) and 53 (no allocation, so no allocate limits). |
 | 49 | Revoking fleet installations (security review B1; amends decisions 40 and 42) | `revoke_peers` selects a target's **fleet** rows by current eligibility (the device active, its account active, the key the row was made with still active, an active subscription within its data limit), not by creation time, so a row a creator committed after the entitlement changed is revoked too; session rows keep the `RequestedAt` cut-off. Every revocation queues a follow-up device job 10 s later (`FleetRevokeFollowUp`), which removes what a still-open creator commits afterwards and what no longer matches tier, regions or mode (`node_drained`). Creator transactions are bounded (`statement_timeout` 5 s, `transaction_timeout` 8 s, both shorter than the follow-up delay). Creators hold the entitlement rows FOR SHARE in Connect's order (users → subscriptions → devices → device keys, ID order; the reconciler with SKIP LOCKED), so a suspension or device revocation waits for an open creator and its revocation job sees the new row. Usage terms are not locked; the follow-up covers the data limit. Lock order, complete: user → subscription → device → device key → `vpn_node_sync` (KEY SHARE) → per-node creation lock (`pg_advisory_xact_lock(480043, hashtext(node_id))`) → fleet pool → peer rows. A plan change no longer churns installations on nodes that still serve the new plan (decision 40 superseded). Decided 2026-12-20. |
-| 50 | Fleet health off the hot paths (security review B2; amends decision 48) | Coverage (missing installations, the coverage gap), installation counts and late renewals are measured by their own periodic task `vpn_fleet_health` (every minute, 2-minute timeout), never by the reconciler or an API request. The coverage statement is linear: eligible devices are grouped by (tier, allowed regions) before the join with the nodes, and installations are counted with one index probe per eligible device's key. The result is stored in `vpn_fleet_health` (one row, migration 00065); `GET /admin/vpn/fleet` reads it and reports `missing`/`coverage_gap` as `null` when it is missing, older than 10 minutes or measured under another mode, with `coverage_measured_at`. Every periodic task exports its last success and an overdue threshold (`RouteVPNPeriodicTaskOverdue`). Decided 2026-12-20. |
+| 50 | Fleet health off the hot paths (security review B2; amends decision 48) | Coverage (missing installations, the coverage gap), installation counts and late renewals are measured by their own periodic task `vpn_fleet_health` (every minute, 2-minute timeout), never by the reconciler or an API request. The coverage statement is linear: eligible devices are grouped by (tier, allowed regions) before the join with the nodes, and installations are counted with one index probe per eligible device's key. The result is stored in `vpn_fleet_health` (one row, migration 00065); `GET /admin/vpn/fleet` reads it and reports `missing`/`coverage_gap` as `null` when it is missing, older than 10 minutes or measured under another mode, with `coverage_measured_at`. Every periodic task exports its last success and an overdue threshold (`RouteVPNPeriodicTaskOverdue`). Decided 2026-12-20. **Amended 2026-12-21** ([Phase 3 load-test fixes](#phase-3-load-test-fixes-2026-12-21), finding 1): installations are counted per (node, device class) from one probe per eligible device's key, and only those counts are matched with the nodes; no statement joins devices with nodes. |
 | 51 | Operator opt-in per fleet node (security review S1) | `vpn_nodes.fleet_enabled` (default `false`, migration 00062) is required for fleet eligibility (reason `not_enabled`, checked right after the admin state). It is set by `PUT /api/v1/admin/nodes/{nodeID}/fleet` `{"enabled": bool}` (`nodes:write`, MFA, audited as `admin.node_fleet_changed`; 409 for a decommissioned node). A node's Agent can no longer make it a fleet node by reporting `fleet_address.v1`. Turning it off revokes the node's installations like draining (`node_drained`, throttled to 4,096 per node and run). Decided 2026-12-20. |
 | 52 | Sync hold (security review S2) | No fleet installation is created on a node, and no fleet connect is placed on it, until its `vpn_node_sync` row is 10 minutes old (`FleetSyncHold`, database clock). The row is deleted when a node leaves sync, so its age is the time in sync without interruption. The hold gates creation only; the reconciler reports such nodes as `sync_hold`. The gateway counts leave cycles per node class (`routevpn_nodegw_sync_cycles_total{class="fleet"|"standard"}`, no node IDs) and alerts on more than 3 an hour (`RouteVPNNodeSyncCycling`). Decided 2026-12-20. |
 | 53 | Fleet address on connect only, capped per account (security review S3; amends decisions 30, 44 and 48) | Only a fleet connect allocates a device's fleet address or ends a reclaim mark; `GET /devices/{id}/network` reads only and answers the shared 404 while the device has no live address or its address is marked (the app then calls `POST /vpn/connect`). The allocate rate limits of decision 48 are removed with the allocation (the two read limits stay). An account holds at most `VPN_FLEET_ADDRESSES_PER_USER` live fleet addresses per family (default 0 = the plan's device limit), counted under the pool lock; addresses of revoked devices count until released. Over the cap a connect takes the session path (503 for `scope=fleet`) and `routevpn_vpn_fleet_address_limited_total` counts it. An address in quarantine goes back to a device of the account that released it (the lowest first), never to another account. Decided 2026-12-20. |
-| 54 | Pending limit under concurrency (security review L4; amends decision 43) | Creators take the per-node creation lock (decision 49) before they count the node's provisioning rows and hold it to commit, so concurrent device jobs and reconciler runs cannot pass 4,096 together; a device job creates at most the room left. Fleet connects are exempt (one row per device, needed for the connect to work) and do not take the lock. Decided 2026-12-20. |
+| 54 | Pending limit under concurrency (security review L4; amends decision 43) | Creators take the per-node creation lock (decision 49) before they count the node's provisioning rows and hold it to commit, so concurrent device jobs and reconciler runs cannot pass 4,096 together; a device job creates at most the room left. Fleet connects are exempt (one row per device, needed for the connect to work) and do not take the lock. Decided 2026-12-20. **Refined 2026-12-21** ([Phase 3 load-test fixes](#phase-3-load-test-fixes-2026-12-21), finding 3): a device job takes a node's lock only where its devices miss an installation, in one short transaction per node. |
 
 ### Phase 1 measurements (2026-12-20)
 
@@ -308,6 +308,108 @@ requires; that run, with its `uname -r`, is still to be recorded here.
 
 Usage from awg nodes counts these framed bytes. Billing stays off for awg
 nodes until the owner accepts that rule (decision 5).
+
+### Phase 3 load-test fixes (2026-12-21)
+
+The Phase 3 load test (decision 41; 65,000 devices × 20 nodes) found three
+results that did not meet the design. The owner approved the fixes below.
+Integration tests verify them on small databases with fresh statistics.
+Their full-scale numbers are **not measured** until the load test is run
+again. No schema change and no new index; the lock order of decision 49 is
+unchanged.
+
+1. **Coverage statement not linear (decision 50 amended).**
+   - *Cause:* `fleetCoverageSQL` matched each eligible device with the
+     nodes serving its class before it probed the device's installations.
+     The planner estimated that product at 26 rows where there were 10,000
+     (1.3 M at full scale) and nested the probe under it. Each device's
+     installations were read once per node.
+   - *Change:* each eligible device's installations are read once (the
+     same LATERAL probe by device and key) and counted per (node, tier,
+     allowed regions). Only those counts, nodes × classes rows, are matched
+     with the nodes that serve the class.
+   - *Tests:* `TestFleetCoverageIsLinear` (mixed tiers and regions) and
+     `TestFleetCoverageIsLinearUniform` (one tier, every region, every node
+     serving every device) compare the count with the pairwise count. They
+     fail if a plan node handles more rows than devices + installations +
+     4 × nodes, or if `vpn_peers` is probed more often than there are
+     eligible devices.
+   - *Test harness:* the plan tests had run `ANALYZE` as the application
+     role, which PostgreSQL skips with only a warning, so they planned
+     without statistics and missed this. They now run `VACUUM (ANALYZE)` as
+     the owner. With statistics, the old statement fails both cases (480
+     probes for 120 devices; 900 for 300); the new one probes once per
+     device.
+2. **Renewal sweep quadratic.**
+   - *Cause:* every 4,096-row batch of `renewFleet` re-read and sorted
+     every installation still due.
+   - *Change:* a sweep reads the due devices once (one pass, like
+     `FleetRenewalDue`). It orders them by their earliest old `not_after`,
+     lapsed ones first, so the installations closest to their
+     node-enforced expiry are renewed first. It then packs them into
+     batches of up to 4,096 installations.
+   - *Batch statement:* reads only its own devices. Eligibility and
+     installations are read by per-device probes, and the rows are locked
+     by primary key in ID order. The `UPDATE` renews a locked row only if
+     it is still at the generation the statement read, still live and
+     still due. A row another writer changed in between is skipped, for
+     example a device job that renewed it, perhaps to a later `ends_at`
+     than the sweep read. So a renewal never moves `not_after` back. The
+     next sweep or device job renews the row if it is still due.
+   - *Unchanged:* one short transaction per batch, generation + 1, the
+     `renewed` event, the priority-0 upsert on sync nodes, and only peer
+     rows locked, in ID order (decision 42).
+   - *Device job:* uses the same statement with its own devices.
+   - *New limit:* an installation that falls due after the sweep's read
+     waits for its device job or the next run (15 minutes).
+   - *Tests:*
+     - `TestFleetRenewalSweepIsLinear` (16,000 installations of 8,000
+       devices due on 2 nodes) explains the sweep's first batch statement
+       again with everything due. No plan node may handle more rows than
+       the batch itself (its 2,048 devices or its 4,096 installations,
+       whichever is more) plus 16. The check of the change rows against
+       `vpn_node_sync` is left out: it costs rows written × sync nodes,
+       as for every change writer. The new statement's largest node is
+       4,096 rows; the old one's is 16,000. The batches follow the old
+       `not_after`; the old code renewed in ID order.
+     - `TestFleetRenewalDueIsLinear` explains the two statements that read
+       the whole due set: the sweep's batch list and the renewal gauge
+       (`FleetRenewalDue`). It covers one device class and several, with
+       nothing due and with everything due. Each statement reads
+       `vpn_peers` in one scan, and no plan node handles more rows than
+       the installations. They join no nodes, so they needed no change.
+     - `TestFleetRenewalSweepBatches` covers a device with more
+       installations due than a batch, and a sweep running at the same
+       time as device jobs (each installation is renewed once).
+     - `TestFleetRenewalNeverMovesBack`: a sweep that waits for a row a
+       device job renews to a later `ends_at` skips it. Without the
+       generation check it moved `not_after` back.
+3. **Device jobs serialised on creation locks (decision 54 refined).**
+   - *Cause:* a job walked every eligible node in one transaction and held
+     each node's creation lock until commit, even with nothing to create.
+   - *Change:* the job first reads, without locks, which eligible nodes
+     (past their sync hold, holding a first snapshot) miss an installation
+     of its devices. Only on those does it open one bounded transaction
+     per node, in node ID order, taking the locks in the order of decision
+     49: entitlement rows FOR SHARE, sync row FOR KEY SHARE, creation
+     lock. It reads the candidates again under the locks.
+   - *Unchanged:* the pending limit, the first-snapshot gate, the sync
+     hold, and the B1 follow-up. Every creator transaction is still
+     bounded to 8 s, so it ends before the follow-up runs.
+   - *New:* a job with nothing to create takes no creation lock. A node
+     that fails no longer rolls back the job's other nodes; the job
+     retries.
+   - *Not changed:* a node at its pending limit still counts as missing
+     in the unlocked read. So while it is throttled, a job whose devices
+     miss it still takes its creation lock, only to find no room.
+   - *Test:* `TestFleetDeviceJobLocksOnlyMissingNodes`. Jobs with nothing
+     to create, and a renewal-only job, finish while another transaction
+     holds every creation lock. A job missing one node does not wait for
+     another node's lock. A job does wait for the lock of a node it
+     creates on. The old code fails at the first case: it waited for the
+     lock until its deadline. `TestCreateForDevicesRechecksUnderLocks`: a
+     device revoked, or an account suspended, after the unlocked read
+     named the node gets no installation there.
 
 ### Phases and gates
 
@@ -355,6 +457,9 @@ build, the work stops at Phase 1 and this ADR is revisited.
 **Follow-ups:**
 - Phase 1 measurements are recorded above (container run); the Debian 13
   node run of tests 7 and 8 is still to be added.
+- The three Phase 3 load-test findings are fixed in the Core (*Phase 3
+  load-test fixes* above); the load test must be run again at full scale
+  before the load-test part of the Phase 3 exit gate counts as met.
 - When Phases 1 and 2 land, `docs/security/threat-model.md` gets:
   - a node data-plane row and a revision-sync row;
   - amended A7, A10/A11, T14/T36, T29 and T47;

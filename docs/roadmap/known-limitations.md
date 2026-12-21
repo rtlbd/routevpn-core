@@ -910,13 +910,51 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   device works on every fleet node; the Core only raises an alert. A
   device switching nodes back and forth within about six minutes can be
   counted as sharing.
-- **Fleet health at full scale is not measured.** `vpn_fleet_health`
-  counts coverage in one statement linear in devices, nodes and
-  installations (one index probe per eligible device's key; a plan test
-  checks this on a test database), every minute with a 2-minute timeout.
-  Its run time at 65,000 devices on 20 nodes is not measured yet (the
-  Phase 3 load test); a run past the timeout leaves the gauges and the
-  overview at the last snapshot, and `RouteVPNPeriodicTaskOverdue` fires.
+- **Fleet health at full scale is not measured since its fix.**
+  `vpn_fleet_health` counts coverage in one statement, every minute with
+  a 2-minute timeout. The Phase 3 load test found the first statement not
+  linear: 33–39 s at 65,000 devices on 20 nodes, because each device's
+  installations were read once per node. Since the fix (ADR-0048
+  decision 50, amended 2026-12-21), installations are read once per
+  eligible device's key and counted per node and device class. Plan
+  tests on small databases, with statistics, check this for mixed and
+  uniform plans. The run time at full scale is unmeasured until the load
+  test is run again. A run past the timeout leaves the gauges and the
+  overview at the last snapshot, and `RouteVPNPeriodicTaskOverdue`
+  fires.
+- **A mass renewal by the sweep is not measured since its fix.** The Phase
+  3 load test found the renewal sweep quadratic: renewing every
+  subscription took about 65 minutes over five runs, four of them
+  cancelled at the 10-minute limit. Installations whose old `not_after`
+  passed before their batch stopped on their node. A sweep now reads the
+  due devices once per run and renews them in 4,096-row batches that read
+  only their own devices, soonest expiry first. Its time at 1.3 million
+  installations is unmeasured until the load test is run again. An
+  installation that falls due after a run started waits for its device
+  job or the next run (up to 15 minutes). Renewals through
+  `subscriptions.Extend` and `Fulfil` also queue device jobs.
+- **Device-job throughput is not measured since its fix.** A
+  `vpn.fleet_reconcile_device` job now takes a node's creation lock only
+  where one of its devices misses an installation, one short transaction
+  per node. Jobs with nothing to create (renewals, revocation follow-ups)
+  no longer queue behind each other or the reconciler. Jobs that do
+  create still serialise per node on the creation lock (decision 54). The
+  load test's figure (about 6 jobs/s at concurrency 8, 65,000 × 20) is
+  from before the fix. A job's installations on several nodes are no
+  longer created all at once: a failure on one node leaves the others
+  created, and the job retries.
+- **Fleet probes read a key's whole peer history.** The coverage count
+  and the renewal batches read each device's installations by device and
+  key. That returns every `vpn_peers` row ever made with the key, on
+  every node: session rows and revoked rows too, which are never deleted.
+  The cost per device therefore grows with the key's history. The
+  connect rate limits bound how fast it grows, and a key rotation starts
+  it again from nothing.
+- **Throttled nodes still take device jobs' creation locks.** A device
+  job skips a node's creation lock only when its devices miss nothing
+  there. A node at its pending limit (4,096 provisioning rows) still
+  counts as missing in the job's unlocked read. While it is throttled,
+  such jobs take its lock in turn, only to find no room.
 - **A creator can commit after a revocation ran.** A fleet installation
   committed by a creator that read the old entitlement (bounded to 8 s)
   is removed by the follow-up device job 10 s after the revocation, not by

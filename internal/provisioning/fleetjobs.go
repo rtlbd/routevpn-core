@@ -231,20 +231,29 @@ type FleetHealth struct {
 // fleetCoverageSQL counts, in one statement, the wanted (device, node)
 // pairs without a live installation (missing) and those on healthy nodes
 // without an active one (coverage gap), over the eligible nodes $2 under
-// mode $1 (security review B2). It is linear in devices, nodes and
-// installations: the eligible devices are counted per class (tier,
-// allowed regions), a handful of rows, and only the classes are joined
-// with the nodes; the installations are counted by one index probe per
-// eligible device and key (LATERAL on vpn_peers_device_key_idx), which
-// reads that key's rows only. The probe holds only the device and key
-// conditions and OFFSET 0 keeps it from being flattened into a join:
-// otherwise the planner, misled by small or fresh tables, may pick a
-// partial index on scope and status (or on node and engine) and filter
-// every installation once per device, or a nested loop that rescans the
-// eligible devices once per installation. The result is materialised so
-// that the per-node join does not repeat it. It never builds a row per
-// (device, node) pair, which at 65,000 devices and 20 nodes is 1.3
-// million rows.
+// mode $1 (security review B2; decision 50 as amended after the Phase 3
+// load test). It is linear in devices, nodes and installations and never
+// joins devices with nodes:
+//
+//   - wanted pairs: the eligible devices are counted per class (tier,
+//     allowed regions), a handful of rows, and only the classes are joined
+//     with the nodes;
+//   - live pairs: each eligible device's installations are read once, by
+//     one index probe per device and key (LATERAL on
+//     vpn_peers_device_key_idx), and counted per (node, class); only those
+//     counts, nodes x classes rows, are then matched with the nodes that
+//     serve the class. The probe holds only the device and key conditions
+//     and OFFSET 0 keeps it from being flattened into a join: otherwise the
+//     planner, misled by small or fresh tables, may pick a partial index on
+//     scope and status (or on node and engine) and filter every
+//     installation once per device, or a nested loop that rescans the
+//     eligible devices once per installation.
+//
+// The first design matched each device with the nodes before the probe;
+// the planner estimated that product at a few rows where it is devices x
+// nodes (1.3 million at 65,000 x 20) and nested the probe under it, so
+// each device's installations were read once per node (the Phase 3 load
+// test's finding 1).
 const fleetCoverageSQL = `
 	WITH e AS MATERIALIZED (SELECT d.id AS device_id, k.id AS key_id, s.tier, s.allowed_regions` + "%s" + `),
 	cls AS (SELECT tier, allowed_regions, count(*) AS devices FROM e GROUP BY tier, allowed_regions),
@@ -252,16 +261,19 @@ const fleetCoverageSQL = `
 	         FROM vpn_nodes n JOIN cls c ON c.tier = ANY(n.tiers)
 	              AND (cardinality(c.allowed_regions) = 0 OR n.region_code = ANY(c.allowed_regions))
 	         WHERE n.id = ANY($2::uuid[]) GROUP BY n.id),
-	have AS MATERIALIZED (SELECT p.node_id, count(*) AS live, count(*) FILTER (WHERE p.status = 'active') AS active
+	inst AS MATERIALIZED (SELECT p.node_id, e.tier, e.allowed_regions, count(*) AS live,
+	              count(*) FILTER (WHERE p.status = 'active') AS active
 	         FROM e CROSS JOIN LATERAL (
 	              SELECT p.node_id, p.engine_id, p.scope, p.status FROM vpn_peers p
 	              WHERE p.device_id = e.device_id AND p.device_key_id = e.key_id
 	              OFFSET 0) p
-	         JOIN vpn_nodes n ON n.id = p.node_id AND e.tier = ANY(n.tiers)
-	              AND (cardinality(e.allowed_regions) = 0 OR n.region_code = ANY(e.allowed_regions))
 	         WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active')
 	           AND p.node_id = ANY($2::uuid[]) AND p.engine_id = $3
-	         GROUP BY p.node_id)
+	         GROUP BY p.node_id, e.tier, e.allowed_regions),
+	have AS (SELECT i.node_id, sum(i.live) AS live, sum(i.active) AS active
+	         FROM inst i JOIN vpn_nodes n ON n.id = i.node_id AND i.tier = ANY(n.tiers)
+	              AND (cardinality(i.allowed_regions) = 0 OR n.region_code = ANY(i.allowed_regions))
+	         GROUP BY i.node_id)
 	SELECT COALESCE(sum(w.wanted - COALESCE(h.live, 0)), 0)::bigint,
 	       COALESCE(sum(w.wanted - COALESCE(h.active, 0)) FILTER (WHERE st.health = 'healthy'), 0)::bigint
 	FROM want w LEFT JOIN have h ON h.node_id = w.node_id JOIN vpn_node_status st ON st.node_id = w.node_id`
@@ -351,15 +363,21 @@ func ReadStoredFleetHealth(ctx context.Context, db database.DBTX) (*StoredFleetH
 	return &out, nil
 }
 
+// fleetRenewalDueSQL counts the live installations of the devices
+// eligible under mode $1 whose not_after differs from their
+// subscription's ends_at (FleetRenewalDue).
+func fleetRenewalDueSQL() string {
+	return `SELECT count(*) FROM vpn_peers p
+		JOIN (SELECT d.id AS device_id, k.id AS key_id, s.ends_at` + fleetDevicesFrom(1) + `) e
+		  ON e.device_id = p.device_id AND e.key_id = p.device_key_id
+		WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active') AND p.not_after IS DISTINCT FROM e.ends_at`
+}
+
 // FleetRenewalDue counts the live installations of eligible devices whose
 // not_after differs from their subscription's ends_at.
 func FleetRenewalDue(ctx context.Context, pool *pgxpool.Pool, s FleetSettings) (int64, error) {
 	var n int64
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM vpn_peers p
-		JOIN (SELECT d.id AS device_id, k.id AS key_id, s.ends_at`+fleetDevicesFrom(1)+`) e
-		  ON e.device_id = p.device_id AND e.key_id = p.device_key_id
-		WHERE p.scope = 'fleet' AND p.status IN ('provisioning', 'active') AND p.not_after IS DISTINCT FROM e.ends_at`,
-		s.EffectiveMode()).Scan(&n); err != nil {
+	if err := pool.QueryRow(ctx, fleetRenewalDueSQL(), s.EffectiveMode()).Scan(&n); err != nil {
 		return 0, fmt.Errorf("provisioning: count due renewals: %w", err)
 	}
 	return n, nil

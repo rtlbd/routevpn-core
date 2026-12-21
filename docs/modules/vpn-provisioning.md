@@ -906,7 +906,7 @@ one, so a device that never connected through the fleet gets nothing. Fleet inst
 | task `vpn_fleet_reconcile` | every minute | node by node: on a node that is not eligible (or with the mode `off`) revokes up to 4,096 live installations (`node_drained`; `fleet_disabled`); on an eligible node revokes the unwanted ones (up to 4,096) and creates the missing ones (up to the node's room) |
 | job `vpn.fleet_reconcile_device` (priority 30, queue `provisioning`) | Extend and Fulfil (`renewed`, every device of the user), a connect that created an installation (`connect`), 10 s after every `vpn.revoke_peers` (`revoked`) | renews, removes and creates for those devices at once (creating at most the room each node has left) |
 | task `vpn_fleet_health` | every minute (timeout 2 min) | [fleet health](#fleet-health): the fleet gauges and the stored snapshot |
-| task `vpn_fleet_renewal_sweep` | every 15 minutes | renews whatever the jobs missed |
+| task `vpn_fleet_renewal_sweep` | every 15 minutes | renews whatever the jobs missed: reads the due devices once per run, soonest old `not_after` first (lapsed first), and renews them in batches of up to 4,096 installations, one short transaction each, so a batch's cost does not grow with what is still due |
 | task `vpn_fleet_address_reclaim` | hourly | [address reclaim](#fleet-address-reclaim) |
 | task `vpn_fleet_key_share` | every minute | [key sharing](#key-sharing-detection) |
 
@@ -965,10 +965,14 @@ another; `TestFleetDecommissionRace`):
   row. Holding the entitlement rows `FOR SHARE` makes a suspension, a
   device revocation or a key rotation wait for an open creator, so the
   revocation job it queues sees the creator's rows;
-- the device job: the users, their active subscriptions, the devices and
-  their active keys `FOR SHARE` (waiting, ID order within each table),
-  then each node's sync row and creation lock in node ID order, then the
-  inserts;
+- the device job: first, without locks, which eligible nodes (past their
+  sync hold, with a first snapshot) miss an installation of its devices;
+  then, only for those nodes and in node ID order, one bounded transaction
+  per node: the users, their active subscriptions, the devices and their
+  active keys `FOR SHARE` (waiting, ID order within each table), the
+  node's sync row and creation lock, the candidates read again, then the
+  inserts. A job with nothing missing takes no creation lock; a node that
+  fails does not undo the others, and the job retries;
 - Connect: the device `FOR UPDATE`, its installation, the fleet pool row
   (`FOR NO KEY UPDATE`) and address row, then one node's sync row;
 - Decommission: the node's sync row `FOR UPDATE` **first** (it waits for
@@ -1124,12 +1128,16 @@ backlog, `renewal_late`) and stores the counts in `vpn_fleet_health`
 (migration 00065) for the API. It never runs inside the reconciler. The
 coverage statement is linear in devices, nodes and installations: the
 eligible devices are counted per (tier, allowed regions) class and only
-the classes are joined with the nodes; the installations are counted by
-one probe of `vpn_peers_device_key_idx` per eligible device's key
-(`LATERAL … OFFSET 0`, so the planner cannot turn it into a nested loop
-that rescans the devices per installation). `TestFleetCoverageIsLinear`
-checks the result against the pairwise count and that no plan node
-handles more rows than devices plus installations.
+the classes are joined with the nodes; each eligible device's
+installations are read once, by one probe of `vpn_peers_device_key_idx`
+per device key (`LATERAL … OFFSET 0`), and counted per (node, class);
+only those counts are matched with the nodes that serve the class, so no
+step joins devices with nodes. `TestFleetCoverageIsLinear` (mixed tiers
+and regions) and `TestFleetCoverageIsLinearUniform` (one tier, every
+region) check the result against the pairwise count, with statistics
+taken as the table owner, that no plan node handles more rows than
+devices plus installations plus 4 × nodes, and that `vpn_peers` is probed
+at most once per eligible device.
 
 ### Fleet address reclaim
 
