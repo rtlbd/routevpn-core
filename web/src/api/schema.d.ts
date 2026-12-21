@@ -1955,9 +1955,13 @@ export interface paths {
          *     `fleet.reason`); its Agent cannot opt it in. Turning it off makes
          *     the worker revoke the node's fleet installations (`node_drained`, at
          *     most 4,096 per minute), as disabling or draining the node does.
-         *     Setting the current value again changes nothing. Audited as
-         *     `admin.node_fleet_changed`. A decommissioned node is `409
-         *     conflict`.
+         *     Setting the current value again changes nothing, except on a node
+         *     created by the one-command setup as a fleet node (`setup_kind`
+         *     `fleet`) that is still waiting for its automatic enable: there
+         *     any call also cancels the pending automatic enable (and so the
+         *     automatic opt-in), and the audit entry records
+         *     `auto_enable_cancelled`. Audited as `admin.node_fleet_changed`. A
+         *     decommissioned node is `409 conflict`.
          */
         put: operations["adminSetNodeFleet"];
         post?: never;
@@ -2031,8 +2035,11 @@ export interface paths {
          *     and stored only as a SHA-256 hash. Issuing a new token invalidates the
          *     node's previous unused token. For an enrolled node this allows
          *     re-enrolment: the node's existing certificates are revoked when the new
-         *     enrolment completes. Does not accept `Idempotency-Key` (the response
-         *     holds a secret). No request body.
+         *     enrolment completes. A node set up as `fleet` (`setup_kind`) that
+         *     still waits for its automatic enable also needs `nodes:write`, as
+         *     its setup did: its next successful probe opts it into the fleet.
+         *     Does not accept `Idempotency-Key` (the response holds a secret). No
+         *     request body.
          */
         post: operations["adminIssueNodeEnrolmentToken"];
         delete?: never;
@@ -2059,10 +2066,20 @@ export interface paths {
          *     server. The command installs 3x-ui and the Agent, creates the AmneziaWG
          *     inbound with the pool's subnet, opens the port, and enrols the node. With
          *     `auto_enable` (the default) the worker then probes the node with a real
-         *     connection and enables it when the probe succeeds. Answers 503 while the
-         *     setup is not configured (`PUBLIC_URL`, `NODE_SETUP_CA_FILE`,
-         *     `NODE_SETUP_AGENT_DIR`). Does not accept `Idempotency-Key` (the response
-         *     holds a secret).
+         *     connection and enables it when the probe succeeds.
+         *
+         *     With `kind: fleet` (ADR-0048 decision 55) the Core chooses no pool: the
+         *     command installs only the Agent (Debian 13) with one AmneziaWG engine
+         *     `default` (`rvawg0`) on the IPv4 fleet range `10.200.0.0/16`, and
+         *     `max_peers` is refused (`422`). With `auto_enable`, the successful probe
+         *     also opts the node into the fleet (`fleet_enabled`). The node's
+         *     `setup_kind` records the kind.
+         *
+         *     Answers 503 while the setup is not configured (`PUBLIC_URL`,
+         *     `NODE_SETUP_CA_FILE`, `NODE_SETUP_AGENT_DIR`), and for `fleet` when the
+         *     Agent release in `NODE_SETUP_AGENT_DIR` has no AmneziaWG files (fleet
+         *     setups need Agent v0.3.1 or later). Does not accept `Idempotency-Key`
+         *     (the response holds a secret).
          */
         post: operations["adminSetupNode"];
         delete?: never;
@@ -2085,10 +2102,15 @@ export interface paths {
         /**
          * Issue a new setup command for a node
          * @description Permission: `nodes:enrol`. A new enrolment token and setup command for a
-         *     node whose `default` engine has an IPv4 pool, for example after the
-         *     earlier token expired, or to set up a replacement server (re-enrolment).
-         *     The node's earlier unused token stops working. No request body; not
-         *     idempotent (the response holds a secret).
+         *     node whose `default` engine has an IPv4 pool, or a node set up as `fleet`
+         *     (`setup_kind`), which needs no pool, for example after the earlier token
+         *     expired, or to set up a replacement server (re-enrolment). The node's
+         *     earlier unused token stops working. A `fleet` node that still waits
+         *     for its automatic enable (`auto_enable`) also needs `nodes:write`, as
+         *     its setup did: its next successful probe opts it into the fleet.
+         *     Answers 503 while the setup is not configured, and for a `fleet` node
+         *     when the Agent release has no AmneziaWG files. No request body; not idempotent (the response holds a
+         *     secret).
          */
         post: operations["adminNodeSetupCommand"];
         delete?: never;
@@ -2155,9 +2177,11 @@ export interface paths {
         };
         /**
          * The settings of the node being set up
-         * @description The node's settings as `KEY=VALUE` lines: `NODE_ID`, `VPN_PORT`, `IPV4_POOL`
-         *     and `EXPIRES_AT`. Authorised by the node's enrolment token
-         *     (`Authorization: Bearer rvn_enrol_...`), which this does not consume.
+         * @description The node's settings as `KEY=VALUE` lines: `NODE_ID`, `KIND` (`standard` or
+         *     `fleet`), `VPN_PORT`, `IPV4_POOL` and `EXPIRES_AT`; for `fleet`,
+         *     `FLEET_SUBNET=10.200.0.0/16` instead of `IPV4_POOL`. Authorised by the
+         *     node's enrolment token (`Authorization: Bearer rvn_enrol_...`), which
+         *     this does not consume.
          */
         get: operations["nodeSetupManifest"];
         put?: never;
@@ -2173,14 +2197,20 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                name: "SHA256SUMS" | "install.sh" | "routevpn-agent.service" | "routevpn-agent-linux-amd64" | "routevpn-agent-linux-arm64";
+                name: "SHA256SUMS" | "install.sh" | "routevpn-agent.service" | "routevpn-agent-linux-amd64" | "routevpn-agent-linux-arm64" | "amneziawg-go-linux-amd64" | "amneziawg-go-linux-arm64" | "routevpn-awg@.service" | "routevpn-netbase.service" | "routevpn-awg-helper.sh" | "routevpn-awg.tmpfiles.conf";
             };
             cookie?: never;
         };
         /**
          * A file of the Agent release
-         * @description One file of the Agent release in `NODE_SETUP_AGENT_DIR`. Authorised by the
-         *     node's enrolment token, which this does not consume. Supports `Range`.
+         * @description One file of the Agent release in `NODE_SETUP_AGENT_DIR`. The AmneziaWG
+         *     files (`amneziawg-go-linux-*`, `routevpn-awg@.service`,
+         *     `routevpn-netbase.service`, `routevpn-awg-helper.sh`,
+         *     `routevpn-awg.tmpfiles.conf`) are for `fleet` setups (Agent v0.3.1 or
+         *     later), and only a `fleet` node's token gets them (404 otherwise); 503
+         *     when the requested one is missing from the release. Authorised by the
+         *     node's enrolment token, which this does not consume.
+         *     Supports `Range`.
          */
         get: operations["nodeSetupFile"];
         put?: never;
@@ -6418,6 +6448,16 @@ export interface components {
              *     succeeds (ADR-0030). Changing the administrative state by hand clears it.
              */
             auto_enable: boolean;
+            /**
+             * @description How the one-command setup (`POST /admin/nodes/setup`) installs the
+             *     node's server: `standard` (3x-ui and the Agent with a Core-chosen
+             *     IPv4 pool) or `fleet` (the Agent with one AmneziaWG engine on the
+             *     IPv4 fleet range, ADR-0048). `null` for a node created with
+             *     `POST /admin/nodes` or before setup kinds existed. Fixed at setup.
+             * @example standard
+             * @enum {string|null}
+             */
+            setup_kind: "standard" | "fleet" | null;
             probe: components["schemas"]["NodeProbe"];
             /**
              * Format: date-time
@@ -6617,12 +6657,30 @@ export interface components {
             /** @description The address customers' clients dial (public IP or DNS name). */
             public_host: string;
             /**
-             * @description The UDP port of the AmneziaWG inbound.
+             * @description What the setup installs. `standard` installs 3x-ui and the Agent,
+             *     with an IPv4 pool the Core chooses for the `default` engine (as
+             *     before). `fleet` (ADR-0048 decision 55) installs the Agent with one
+             *     AmneziaWG engine `default` (interface `rvawg0`) on the IPv4 fleet
+             *     range `10.200.0.0/16` and no pool; Debian 13 only. The Core never
+             *     opts a node into the fleet unless its setup asked for `fleet`.
+             *     Another value is `422 validation_failed`.
+             * @default standard
+             * @example fleet
+             * @enum {string}
+             */
+            kind: "standard" | "fleet";
+            /**
+             * @description The UDP port of the AmneziaWG inbound (`standard`) or engine
+             *     (`fleet`). For `fleet`, port 51820 is refused (`422`).
              * @default 443
              */
             vpn_port: number;
-            /** @default 1000 */
-            max_peers: number;
+            /**
+             * @description The node's session capacity; 1000 when omitted for `standard`.
+             *     Refused (`422`, does not apply to a fleet node) when `kind` is
+             *     `fleet`: fleet nodes add no session capacity (ADR-0048 decision 31).
+             */
+            max_peers?: number;
             /** @default 1000 */
             bandwidth_mbps: number;
             tiers?: string[];
@@ -6637,7 +6695,10 @@ export interface components {
              */
             longitude?: number | null;
             /**
-             * @description Enable the node after a successful connection probe.
+             * @description Enable the node after a successful connection probe. For `fleet`,
+             *     the same success also opts the node into the fleet
+             *     (`fleet_enabled`), audited with the administrator who created the
+             *     setup.
              * @default true
              */
             auto_enable: boolean;
@@ -6645,7 +6706,9 @@ export interface components {
         NodeSetup: {
             node: components["schemas"]["Node"];
             /**
-             * @description The default engine's IPv4 pool the Core chose (a /16); the server's inbound gets this subnet.
+             * @description The subnet the server's engine gets: for `standard`, the `default`
+             *     engine's IPv4 pool the Core chose (a /16); for `fleet`, the IPv4
+             *     fleet range `10.200.0.0/16` (the node has no pool).
              * @example 10.65.0.0/16
              */
             ipv4_pool: string;
@@ -10933,7 +10996,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                name: "SHA256SUMS" | "install.sh" | "routevpn-agent.service" | "routevpn-agent-linux-amd64" | "routevpn-agent-linux-arm64";
+                name: "SHA256SUMS" | "install.sh" | "routevpn-agent.service" | "routevpn-agent-linux-amd64" | "routevpn-agent-linux-arm64" | "amneziawg-go-linux-amd64" | "amneziawg-go-linux-arm64" | "routevpn-awg@.service" | "routevpn-netbase.service" | "routevpn-awg-helper.sh" | "routevpn-awg.tmpfiles.conf";
             };
             cookie?: never;
         };
