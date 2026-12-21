@@ -668,23 +668,30 @@ type Server struct {
 	RegionCode  string
 	CountryCode string
 	Cities      []string
-	// Load is low, medium or high (share of capacity in use).
+	// Load is low, medium or high (share of the session nodes' capacity
+	// in use; fleet nodes add neither use nor capacity, ADR-0048 decision
+	// 31, so a region served only by fleet nodes is low).
 	Load string
 	// Allowed reports whether the caller's plan includes the region.
 	Allowed bool
 }
 
-// Servers lists the regions that currently have an eligible node. No
-// addresses or node identities are revealed.
+// Servers lists the regions that currently have an eligible session node
+// and, when VPN_FLEET_MODE includes the caller and it has an active
+// subscription, the regions of the fleet nodes a fleet connect could use
+// for it (fleetServers): one entry per region, sorted by code, with the
+// cities of both kinds of node. Allowed is the plan's region list for
+// both kinds. No addresses or node identities are revealed.
 func (s *Service) Servers(ctx context.Context, p *authctx.Principal) ([]Server, error) {
 	cands, err := scheduler.Candidates(ctx, s.pool)
 	if err != nil {
 		return nil, err
 	}
 	var allowed []string
+	var tier string
 	hasSub := true
-	err = s.pool.QueryRow(ctx, `SELECT allowed_regions FROM subscriptions
-		WHERE user_id = $1 AND status = 'active' AND ends_at > now()`, p.UserID).Scan(&allowed)
+	err = s.pool.QueryRow(ctx, `SELECT allowed_regions, tier FROM subscriptions
+		WHERE user_id = $1 AND status = 'active' AND ends_at > now()`, p.UserID).Scan(&allowed, &tier)
 	if errors.Is(err, pgx.ErrNoRows) {
 		hasSub, err = false, nil
 	}
@@ -735,11 +742,32 @@ func (s *Service) Servers(ctx context.Context, p *authctx.Principal) ([]Server, 
 		a.used += n.livePeers
 		a.capacity += min(n.maxPeers, n.livePeers+n.poolRoom)
 	}
+	var fleet []provisioning.FleetConnectNode
+	if hasSub {
+		if fleet, err = s.fleetServers(ctx, p.UserID, tier); err != nil {
+			return nil, err
+		}
+	}
+	for _, n := range fleet {
+		a, ok := byRegion[n.RegionCode]
+		if !ok {
+			a = &agg{s: Server{RegionCode: n.RegionCode, CountryCode: n.CountryCode,
+				Allowed: len(allowed) == 0 || contains(allowed, n.RegionCode)}}
+			byRegion[n.RegionCode] = a
+			order = append(order, n.RegionCode)
+		}
+		if !contains(a.s.Cities, n.City) {
+			a.s.Cities = append(a.s.Cities, n.City)
+		}
+	}
 	sortStrings(order)
 	out := make([]Server, 0, len(order))
 	for _, r := range order {
 		a := byRegion[r]
-		share := float64(a.used) / float64(a.capacity)
+		share := 0.0 // no session capacity: only fleet nodes
+		if a.capacity > 0 {
+			share = float64(a.used) / float64(a.capacity)
+		}
 		switch {
 		case share < 0.5:
 			a.s.Load = "low"
@@ -752,6 +780,19 @@ func (s *Service) Servers(ctx context.Context, p *authctx.Principal) ([]Server, 
 		out = append(out, a.s)
 	}
 	return out, nil
+}
+
+// fleetServers returns the fleet nodes a fleet connect could use for the
+// account on its plan's tier, in every region (Servers flags the plan's
+// regions as it does for session nodes): none when VPN_FLEET_MODE excludes
+// the account (FleetIncludes, as connect and profile decide), else
+// provisioning.FleetUsableNodes. Off costs no query.
+func (s *Service) fleetServers(ctx context.Context, userID uuid.UUID, tier string) ([]provisioning.FleetConnectNode, error) {
+	in, err := provisioning.FleetIncludes(ctx, s.pool, s.fleet.FleetSettings, userID)
+	if err != nil || !in {
+		return nil, err
+	}
+	return provisioning.FleetUsableNodes(ctx, s.pool, tier, nil, "")
 }
 
 func sortStrings(xs []string) {

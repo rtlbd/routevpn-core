@@ -1152,13 +1152,18 @@ func FleetIncludes(ctx context.Context, db database.DBTX, s FleetSettings, userI
 type FleetConnectNode struct {
 	NodeID     uuid.UUID
 	RegionCode string
+	// CountryCode and City locate the node for the server list
+	// (GET /vpn/servers); connects and profiles do not read them.
+	CountryCode string
+	City        string
 }
 
 // FleetUsableNodes returns the fleet-eligible nodes (in ID order) a
 // client on the given tier and allowed regions may use now, optionally in
 // one region: admin state enabled (not maintenance), healthy, in revision
 // sync for FleetSyncHold, and holding a first snapshot. Health gates this
-// list only, never the installations.
+// list only, never the installations. The fleet connect, the fleet profile
+// and the server list (vpn.Service.Servers) all decide with it.
 func FleetUsableNodes(ctx context.Context, db database.DBTX, tier string, allowed []string, region string) ([]FleetConnectNode, error) {
 	all, err := FleetEligibleNodes(ctx, db, FleetOptions{})
 	if err != nil {
@@ -1174,7 +1179,7 @@ func FleetUsableNodes(ctx context.Context, db database.DBTX, tier string, allowe
 	if allowed == nil {
 		allowed = []string{}
 	}
-	rows, err := db.Query(ctx, `SELECT n.id, n.region_code FROM vpn_nodes n
+	rows, err := db.Query(ctx, `SELECT n.id, n.region_code, n.country_code, n.city FROM vpn_nodes n
 		JOIN vpn_node_status st ON st.node_id = n.id
 		JOIN vpn_node_sync y ON y.node_id = n.id
 		WHERE n.id = ANY($1) AND n.admin_state = 'enabled' AND st.health = 'healthy' AND y.snapshot_revision > 0
@@ -1186,7 +1191,7 @@ func FleetUsableNodes(ctx context.Context, db database.DBTX, tier string, allowe
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (FleetConnectNode, error) {
 		var n FleetConnectNode
-		err := r.Scan(&n.NodeID, &n.RegionCode)
+		err := r.Scan(&n.NodeID, &n.RegionCode, &n.CountryCode, &n.City)
 		return n, err
 	})
 }

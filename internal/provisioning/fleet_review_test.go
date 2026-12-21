@@ -461,8 +461,18 @@ func TestFleetSyncHold(t *testing.T) {
 	if run := reconcile(t, pool, fleetAll); run.Created != 1 {
 		t.Fatalf("after the hold: %+v", run)
 	}
-	if nodes, err := FleetUsableNodes(ctx, pool, "standard", nil, ""); err != nil || len(nodes) != 1 {
+	nodes, err := FleetUsableNodes(ctx, pool, "standard", nil, "")
+	if err != nil || len(nodes) != 1 {
 		t.Fatalf("usable nodes after the hold: %+v %v", nodes, err)
+	}
+	// The node's location, for the server list.
+	var region, country, city string
+	if err := pool.QueryRow(ctx, `SELECT region_code, country_code, city FROM vpn_nodes WHERE id = $1`, node).
+		Scan(&region, &country, &city); err != nil {
+		t.Fatal(err)
+	}
+	if n := nodes[0]; n.NodeID != node || n.RegionCode != region || n.CountryCode != country || n.City != city || city == "" {
+		t.Fatalf("usable node: %+v, want %s %s %s", n, region, country, city)
 	}
 }
 

@@ -95,6 +95,7 @@ func TestUnknownRoutesReturnErrorEnvelope(t *testing.T) {
 		{http.MethodGet, "/api/v1/users", 404, httpx.CodeNotFound},
 		{http.MethodGet, "/api/v1/profile", 401, httpx.CodeUnauthenticated},
 		{http.MethodGet, "/api/v1/admin/users", 401, httpx.CodeUnauthenticated},
+		{http.MethodGet, "/api/v1/vpn/servers", 401, httpx.CodeUnauthenticated},
 		{http.MethodPost, "/healthz", 405, httpx.CodeMethodNotAllowed},
 	} {
 		rec := do(h, tc.method, tc.path)
