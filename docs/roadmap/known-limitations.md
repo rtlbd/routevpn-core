@@ -191,7 +191,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   place to be hot-reloaded ([pki.md](../operations/pki.md)).
 - Only a node no customer used can be deleted (`DELETE /admin/nodes/{id}`:
   never enrolled, or decommissioned, and without peers, sessions or usage).
-  A node that had customers is decommissioned and kept for history.
+  A node that had customers is decommissioned and kept for history; it
+  keeps its name, which a new node may reuse (names are unique only among
+  nodes that are not decommissioned).
   Heartbeat history is kept 7 days, so the node charts reach back at most
   a week.
 - Load, swap, disk and the system facts need Agent 0.1.3 or later; older

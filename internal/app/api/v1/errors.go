@@ -226,7 +226,7 @@ func apiError(err error) error {
 	case errors.Is(err, nodes.ErrForbidden):
 		return httpx.ErrForbidden()
 	case errors.Is(err, nodes.ErrNameTaken):
-		return conflict("a node with this name already exists")
+		return conflict("a node with this name already exists (names of decommissioned nodes may be reused)")
 	case errors.Is(err, nodes.ErrNotEnrolled):
 		return conflict("the node must complete enrolment before it can be enabled")
 	case errors.Is(err, nodes.ErrDecommissioned):

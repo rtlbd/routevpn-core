@@ -325,7 +325,7 @@ enrolment token next, and enable it once it has enrolled.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | yes | Unique; trimmed and lower-cased before validation. |
+| `name` | string | yes | Unique among the nodes that are not decommissioned (a new node may reuse a decommissioned node's name; 409 `conflict` otherwise); trimmed and lower-cased before validation. |
 | `country_code` | string | yes | ISO 3166-1 alpha-2 format (only the format is checked); upper-cased. |
 | `city` | string | yes |  |
 | `region_code` | string | yes | Region code such as sg or us-east; lower-cased. |
@@ -870,7 +870,7 @@ Permission: `nodes:write`. Only the fields sent change; at least one is required
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | no | Unique; trimmed and lower-cased before validation. |
+| `name` | string | no | Unique among the nodes that are not decommissioned (a new node may reuse a decommissioned node's name; 409 `conflict` otherwise); trimmed and lower-cased before validation. |
 | `country_code` | string | no | ISO 3166-1 alpha-2 format (only the format is checked); upper-cased. |
 | `city` | string | no |  |
 | `region_code` | string | no | Region code such as sg or us-east; lower-cased. |
@@ -2944,7 +2944,7 @@ setups need Agent v0.3.1 or later). Does not accept `Idempotency-Key`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `name` | string | yes |  |
+| `name` | string | yes | Unique among the nodes that are not decommissioned, as in `NodeWritable` (409 `conflict` otherwise). |
 | `country_code` | string | yes |  |
 | `city` | string | yes |  |
 | `region_code` | string | yes |  |
