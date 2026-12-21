@@ -145,6 +145,8 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPost, "/nodes/{nodeID}/disable", admin.PermNodesWrite, h.adminNodeState(nodes.StateDisabled)},
 		{http.MethodPost, "/nodes/{nodeID}/maintenance", admin.PermNodesWrite, h.adminNodeState(nodes.StateMaintenance)},
 		{http.MethodPost, "/nodes/{nodeID}/drain", admin.PermNodesWrite, h.adminNodeState(nodes.StateDraining)},
+		// The operator's fleet opt-in (ADR-0048, security review S1).
+		{http.MethodPut, "/nodes/{nodeID}/fleet", admin.PermNodesWrite, h.adminSetNodeFleet},
 		// Also needs nodes:enrol (it revokes the node's credentials), checked
 		// by the service.
 		{http.MethodPost, "/nodes/{nodeID}/decommission", admin.PermNodesWrite, h.adminDecommissionNode},
@@ -168,6 +170,8 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/vpn/settings", admin.PermNodesRead, h.adminGetVPNSettings},
 		{http.MethodPut, "/vpn/settings", admin.PermNodesWrite, h.adminSaveVPNSettings},
 		{http.MethodPost, "/vpn/settings/preview", admin.PermNodesRead, h.adminPreviewVPNSettings},
+		// The fleet's pools and installations (ADR-0048 Phase 3): read only.
+		{http.MethodGet, "/vpn/fleet", admin.PermNodesRead, h.adminGetVPNFleet},
 
 		{http.MethodGet, "/peers", admin.PermPeersRead, h.adminListPeers},
 		{http.MethodGet, "/peers/{peerID}", admin.PermPeersRead, h.adminGetPeer},
@@ -369,6 +373,9 @@ func Mount(r chi.Router, d Deps) {
 			r.Delete("/devices/{deviceID}", h.wrap(h.revokeDevice))
 			r.Method(http.MethodPost, "/devices/{deviceID}/keys", idem(http.MethodPost, "/api/v1/devices/{deviceID}/keys", h.wrap(h.rotateDeviceKey)))
 			r.Get("/devices/{deviceID}/config", h.wrap(h.getDeviceConfig))
+			// The fleet network profile (ADR-0048): owner only, rate
+			// limited, ETag.
+			r.Get("/devices/{deviceID}/network", h.wrap(h.getDeviceNetwork))
 
 			r.Get("/vpn/servers", h.wrap(h.vpnServers))
 			r.Method(http.MethodPost, "/vpn/connect", idem(http.MethodPost, "/api/v1/vpn/connect", h.wrap(h.vpnConnect)))

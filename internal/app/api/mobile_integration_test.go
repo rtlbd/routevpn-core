@@ -118,7 +118,7 @@ func TestAppConfig(t *testing.T) {
 	}
 	// The links and texts (ADR-0038): every key, as seeded by migration
 	// 00037 (only the company is set).
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
 		t.Fatalf("keys: %v", got)
 	}
 	links, about, tagline := checkAppContent(t, d)

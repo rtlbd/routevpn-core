@@ -592,6 +592,9 @@ func (s *server) applyResults(ctx context.Context, sess *streamSession, st *agen
 	for _, v := range out.ReadySeconds {
 		m.ready.WithLabelValues("sync").Observe(v)
 	}
+	for _, v := range out.ReadyFleetSeconds {
+		m.ready.WithLabelValues("fleet").Observe(v)
+	}
 	for _, v := range out.RevokeSeconds {
 		m.revoke.WithLabelValues("sync").Observe(v)
 	}

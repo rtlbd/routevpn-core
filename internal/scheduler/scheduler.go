@@ -8,7 +8,9 @@
 // pool (if any) matches its IPv6 subnet, its pools have room, and an engine
 // other than "default" is only used with an Agent that advertises
 // engines.v1. Unhealthy, disabled, maintenance, draining and decommissioned
-// nodes are never selected. Among eligible pairs the device's previous engine is preferred
+// nodes are never selected, nor are fleet nodes (fleet_address.v1,
+// ADR-0048 decision 39). Capacity counts session peers only: fleet
+// installations never make a node look full (decision 31). Among eligible pairs the device's previous engine is preferred
 // (sticky), then its previous node; otherwise one of the least-loaded
 // pairs is picked at random so that simultaneous connects do not all land
 // on one node. Capacity is re-checked under the node's row lock by Lock,
@@ -115,10 +117,15 @@ type Candidate struct {
 	PoolSize   int64 // IPv4; 0 when the engine has no pool
 	PoolSizeV6 int64 // 0 unless DualStack
 	MaxPeers   int
-	// LivePeers counts the node's live peers over all its engines.
+	// LivePeers counts the node's live session peers over all its engines
+	// (fleet installations do not count: ADR-0048 decision 31).
 	LivePeers int
 	// EngineLivePeers counts those on this engine (they hold its pools).
 	EngineLivePeers int
+	// FleetNode: the node reports fleet_address.v1 (ADR-0048 Phase 3). A
+	// fleet node serves only fleet installations and its probe peer
+	// (decision 39), so it never receives a session peer.
+	FleetNode bool
 
 	// The fields below feed only the geo placement (ADR-0040); Eligible
 	// and Lock do not read them.
@@ -189,7 +196,7 @@ func Eligible(c Candidate, r Request) bool {
 	switch {
 	case !c.Enrolled, c.AdminState != "enabled", c.Decommissioned, c.Health != "healthy", !c.StreamFresh, !c.HasPeerCommands:
 		return false
-	case !c.EngineAllowed, !c.HasEngine, !c.SubnetMatches, c.IPv6Mismatch, c.OutOfSync:
+	case !c.EngineAllowed, !c.HasEngine, !c.SubnetMatches, c.IPv6Mismatch, c.OutOfSync, c.FleetNode:
 		return false
 	case c.PoolSize <= 0, c.DualStack && c.PoolSizeV6 <= 0, c.MaxPeers <= 0:
 		return false
@@ -301,9 +308,15 @@ const candidateQuery = `
 	       p6.id IS NOT NULL AND (e.ipv6_subnet IS NULL OR e.ipv6_subnet <> p6.cidr),
 	       p4.cidr, p6.cidr,
 	       n.max_peers,
-	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking')),
+	       -- Session peers only, read from vpn_peers_session_live_idx (the
+	       -- predicate matches the partial index exactly): fleet
+	       -- installations do not count against max_peers (ADR-0048
+	       -- decision 31), and a fleet node holds up to 65,532 of them.
+	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id
+	                                          AND v.scope = 'session' AND v.status IN ('provisioning', 'active', 'revoking')),
 	       (SELECT count(*) FROM vpn_peers v WHERE v.node_id = n.id AND v.engine_id = e.engine_id
-	                                          AND v.status IN ('provisioning', 'active', 'revoking')),
+	                                          AND v.scope = 'session' AND v.status IN ('provisioning', 'active', 'revoking')),
+	       COALESCE($7 = ANY(s.capabilities), false),
 	       -- Mirrors engines.EngineStatus.inSync (ADR-0035).
 	       COALESCE($4 = ANY(s.capabilities) AND EXISTS (
 	           SELECT 1 FROM vpn_managed_engines m LEFT JOIN vpn_engine_settings st ON st.name = 'default'
@@ -331,7 +344,7 @@ func scanCandidates(rows pgx.Rows) ([]Candidate, error) {
 		var lat, lon, cpu, mem, uplink *float64
 		if err := rows.Scan(&c.NodeID, &c.EngineID, &c.RegionCode, &c.CountryCode, &c.City, &c.Tiers, &c.Enrolled, &c.AdminState, &c.Decommissioned, &c.Health,
 			&c.StreamFresh, &c.HasPeerCommands, &c.EngineAllowed, &c.HasEngine, &c.SubnetMatches, &c.DualStack, &c.IPv6Mismatch,
-			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers, &c.OutOfSync,
+			&p4, &p6, &c.MaxPeers, &c.LivePeers, &c.EngineLivePeers, &c.FleetNode, &c.OutOfSync,
 			&lat, &lon, &c.HasLoad, &cpu, &mem, &uplink, &c.ProbeFailing, &c.JustBooted); err != nil {
 			return nil, err
 		}
@@ -368,10 +381,10 @@ func deref(f *float64) float64 {
 	return *f
 }
 
-// queryArgs are the candidate query's parameters $1-$6.
+// queryArgs are the candidate query's parameters $1-$7.
 func queryArgs() []any {
 	return []any{StreamFreshness.Seconds(), CapabilityPeers, CapabilityEngines, CapabilityEngineSettings,
-		LoadFreshness.Seconds(), BootWindow.Seconds()}
+		LoadFreshness.Seconds(), BootWindow.Seconds(), ipam.CapabilityFleetAddress}
 }
 
 // Candidates loads the enrolled, enabled nodes (eligibility is decided by
@@ -474,7 +487,7 @@ func Lock(ctx context.Context, tx pgx.Tx, pl Placement, r Request) (Candidate, e
 		}
 		return Candidate{}, err
 	}
-	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $7 AND e.engine_id = $8`, append(queryArgs(), nodeID, pl.EngineID)...)
+	rows, err := sp.Query(ctx, candidateQuery+` WHERE n.id = $8 AND e.engine_id = $9`, append(queryArgs(), nodeID, pl.EngineID)...)
 	if err != nil {
 		return Candidate{}, err
 	}

@@ -16,6 +16,9 @@
 //	admin backup-runner <command>             used by the backup runner
 //	                                          (scripts/backup-runner.sh; see
 //	                                          backuprunner.go)
+//	admin fleet-ula                           print a new random unique local
+//	                                          IPv6 /64 for VPN_FLEET_IPV6_CIDR
+//	                                          (no database needed; fleet.go)
 //
 // The password must be piped (never passed as an argument, which would leave
 // it in shell history and the process list):
@@ -67,6 +70,9 @@ commands:
                                       for its commands; needs no database)
   backup-runner secrets|restore-finished ...
                                       used by scripts/backup-runner.sh (ADR-0042)
+  fleet-ula                           print a new random unique local IPv6 /64
+                                      (RFC 4193) for VPN_FLEET_IPV6_CIDR; needs
+                                      no database (ADR-0048)
 `
 
 func main() {
@@ -83,6 +89,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if args[0] == "pki" {
 		// The root CA is created offline: no configuration or database.
 		return runPKI(args[1:], stdout, stderr, time.Now())
+	}
+	if args[0] == "fleet-ula" {
+		// Generated offline: no configuration or database.
+		return runFleetULA(args[1:], defaultRandom(), stdout, stderr)
 	}
 	info := buildinfo.Get()
 	cfg, err := config.Load(config.FromEnvironment(), config.ComponentAdmin)

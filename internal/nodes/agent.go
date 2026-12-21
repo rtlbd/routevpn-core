@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
@@ -914,12 +915,13 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 			       os_name = $10, kernel_release = $11, architecture = $12, cpu_model = $13, panel_version = $14,
 			       xray_version = $15, cpu_cores = $16,
 			       cpu_ewma = $17, memory_ratio = $18, uplink_ratio_ewma = $19, load_updated_at = $20, booted_at = $21,
-			       engine_backend = $22, awg_version = $23
+			       engine_backend = $22, awg_version = $23,
+			       `+fleetCapabilitySet+`
 			WHERE node_id = $1`,
 			id.NodeID, string(newHealth), newReason, count, res.ServerTime, in.AgentVersion, caps, changed, sealingKey,
 			row.system[0], row.system[1], row.system[2], row.system[3], row.system[4], row.system[5], row.cores,
 			float32(load.CPU), memRatio, float32(load.UplinkRatio), load.UpdatedAt, load.BootedAt,
-			row.system[6], row.system[7]); err != nil {
+			row.system[6], row.system[7], ipam.CapabilityFleetAddress, provisioning.FleetCapabilityHysteresis.Seconds()); err != nil {
 			return err
 		}
 		if reported {
@@ -971,6 +973,25 @@ func (s *Service) Heartbeat(ctx context.Context, id *Identity, in HeartbeatInput
 	res.RenewAfter = id.RenewAfter()
 	return &res, nil
 }
+
+// fleetCapabilitySet is the heartbeat's SET list for the fleet capability
+// period (migration 00057): with the reported capabilities $7, the
+// heartbeat's time $5, the capability $24 (fleet_address.v1) and the
+// hysteresis $25 in seconds. While the capability is reported the period
+// keeps its start (a new period starts when it comes back after the
+// hysteresis ran out) and has no loss; the first heartbeat without it
+// records the loss, later ones keep that time. Every expression reads the
+// row's values from before the update.
+const fleetCapabilitySet = `fleet_capable_since = CASE
+	           WHEN $24 = ANY($7) THEN CASE
+	               WHEN fleet_capable_since IS NOT NULL
+	                    AND (fleet_capable_lost_at IS NULL OR fleet_capable_lost_at > $5 - make_interval(secs => $25))
+	               THEN fleet_capable_since ELSE $5 END
+	           ELSE fleet_capable_since END,
+	       fleet_capable_lost_at = CASE
+	           WHEN $24 = ANY($7) THEN NULL
+	           WHEN fleet_capable_since IS NOT NULL AND fleet_capable_lost_at IS NULL THEN $5
+	           ELSE fleet_capable_lost_at END`
 
 func (s *Service) recordTransition(ctx context.Context, nodeID uuid.UUID, h Health, reason *string) {
 	r := ""

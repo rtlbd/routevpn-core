@@ -12,7 +12,16 @@ Tooling: goose v3 Provider API, with SQL files embedded in every binary
    `-- +goose StatementBegin` / `-- +goose StatementEnd`.
 3. Each migration runs in a transaction (goose default). For
    `CREATE INDEX CONCURRENTLY`, use `-- +goose NO TRANSACTION` in a
-   migration that contains only that statement.
+   migration that contains only that index. A failed concurrent build
+   leaves an `INVALID` index of the same name behind and goose does not
+   record the version, so start the Up with
+   `DROP INDEX CONCURRENTLY IF EXISTS <name>;` before the `CREATE`: a
+   re-run then removes the leftover and builds it again (00052–00055,
+   00058–00060). A Down that builds a unique index again refuses first, in a
+   `DO` block, while rows exist that would break it (00055). A Down that
+   would drop data a later Up cannot restore (fleet addresses, reclaim
+   marks, an operator's opt-in) also refuses while such rows exist
+   (00050, 00061, 00062).
 4. Name every constraint, and comment important tables and columns.
 5. Add a section to [schema-reference.md](schema-reference.md), and update
    [er-diagram.md](er-diagram.md) if relationships change.
@@ -104,3 +113,19 @@ before it:
 | 00047 | node_engine_backend | ADR-0048, agent-protocol.md | `vpn_node_status.engine_backend` and `awg_version` (nullable text, the heartbeat's `HostInfo.engine_backend` / `awg_version`; CHECK `vpn_node_status_engine_text_length`, ≤ 200 characters, validated at once: one row per node); the previous release runs against it unchanged; rolling back drops them |
 | 00048 | node_sync | ADR-0048 (decisions 25, 27, 28) | New tables `vpn_node_sync` (one row per node that syncs by revision; none until Phase 2B) and `vpn_node_changes` (the node change log: pending rows written in the peer's transaction, revisions assigned by a sealer; `routevpn_app` may UPDATE only `revision` and `sealed_at`, and the trigger `vpn_node_changes_seal_once` lets them go only from NULL to a value, once; index `vpn_node_changes_peer_generation_idx`; pruned by `data_retention` after `RETENTION_NODE_CHANGES_DAYS`, 1–3650, with a 4× cap for sealed rows); `vpn_node_sync` also records `store_id` and a requested full sync (`full_requested_at`/`_reason`, CHECKed like `last_full_reason`); `vpn_peers.last_apply_error` and `apply_failed_at` (nullable, CHECKs added `NOT VALID`); the previous release runs against it unchanged; rolling back drops them (sync nodes start again from a full snapshot) |
 | 00049 | node_snapshot_started | ADR-0048 | `vpn_node_status.sync_snapshot_started_at` (nullable timestamptz, no default, no constraint): the last revision sync snapshot start of the node, kept across a leave so the per-node snapshot build limit holds for a node that leaves and joins again; no new grant; the previous release runs against it unchanged; rolling back drops it (the limit falls back to `vpn_node_sync.last_full_at`) |
+| 00050 | fleet_addresses | ADR-0048 Phase 3 | New tables `vpn_fleet_pools` (one row per family; IPv4 seeded and fixed at `10.200.0.0/16`, IPv6 a ULA `/64` the API inserts once; `routevpn_app` may SELECT and INSERT, and UPDATE only `last_allocated_at`, which lets the allocator lock the row) and `device_addresses` (a device's fleet address per family, unique while live, `released_at` / `quarantine_until` for the 24 h quarantine; no DELETE); the previous release runs against it unchanged; rolling back drops them |
+| 00051 | fleet_peers | ADR-0048 Phase 3 | `vpn_peers.scope` (`session` default / `fleet`), `fleet_pool_id`, `fleet_pool_v6_id` (FKs), `not_after`; `pool_id` nullable; CHECKs `vpn_peers_scope_valid`, `vpn_peers_scope_pools_valid`, `vpn_peers_live_v6_has_any_pool` (replaces `vpn_peers_live_v6_has_pool`); revoke reasons `node_drained`, `fleet_disabled`; peer event `renewed`; every constraint added `NOT VALID`; the previous release runs against it unchanged while no fleet row exists; rolling back refuses while fleet rows, the new reasons or `renewed` events exist |
+| 00052 | peers_live_session_index | ADR-0048 Phase 3 | `vpn_peers_one_live_session_per_device_uq` (`CONCURRENTLY`, NO TRANSACTION) |
+| 00053 | peers_live_fleet_index | ADR-0048 Phase 3 | `vpn_peers_one_live_per_device_node_engine_uq` (`CONCURRENTLY`, NO TRANSACTION) |
+| 00054 | peers_session_live_index | ADR-0048 Phase 3 | `vpn_peers_session_live_idx` for session-only capacity counts (`CONCURRENTLY`, NO TRANSACTION) |
+| 00055 | drop_peers_one_live_per_device | ADR-0048 Phase 3 | drops `vpn_peers_one_live_per_device_uq` (`CONCURRENTLY`), replaced for session rows by 00052; rolling back refuses while fleet rows exist |
+| 00056 | validate_fleet_peer_constraints | ADR-0048 Phase 3 | `VALIDATE CONSTRAINT` for the seven constraints of 00051; rolling back does nothing |
+| 00057 | node_fleet_capability | ADR-0048 Phase 3 (step 3C) | `vpn_node_status.fleet_capable_since` and `fleet_capable_lost_at` (nullable, no default; CHECK `vpn_node_status_fleet_capability_valid`, validated at once: one row per node): the `fleet_address.v1` period the heartbeat records for the 10-minute capability hysteresis; no new grant; the previous release runs against it unchanged; rolling back drops them |
+| 00058 | peers_fleet_address_index | ADR-0048 Phase 3 (step 3C) | `vpn_peers_fleet_live_address_uq` UNIQUE `(node_id, engine_id, address)` over provisioning and active fleet rows (`DROP … IF EXISTS` then `CREATE … CONCURRENTLY`, NO TRANSACTION); empty until Phase 3D; rolling back drops it |
+| 00059 | peers_session_idle_index | ADR-0048 Phase 3 (step 3D) | `vpn_peers_session_active_last_used_idx` `(last_used_at)` over active session rows, for the idle sweep (`DROP … IF EXISTS` then `CREATE … CONCURRENTLY`, NO TRANSACTION); 00024's index stays for the previous release; rolling back drops it |
+| 00060 | peers_fleet_not_after_index | ADR-0048 Phase 3 (step 3D) | `vpn_peers_fleet_not_after_idx` `(not_after)` over live fleet rows, for the late-renewal gauge (`CONCURRENTLY`, NO TRANSACTION); rolling back drops it |
+| 00061 | fleet_reclaim_key_share | ADR-0048 Phase 3 (step 3D) | `device_addresses.reclaim_requested_at` (nullable, no default) with CHECK `device_addresses_reclaim_live` (`NOT VALID`, then validated); new table `vpn_key_share_suspects` (full CRUD for `routevpn_app` through the default privileges); the previous release runs against it unchanged; rolling back drops them |
+| 00062 | node_fleet_enabled | ADR-0048 Phase 3 (decision 51, security review S1) | `vpn_nodes.fleet_enabled` boolean NOT NULL DEFAULT false (constant default, no rewrite): the operator's opt-in, required for fleet eligibility; no new grant; the previous release runs against it unchanged; rolling back refuses while a node is opted in |
+| 00063 | peers_fleet_not_after_check | ADR-0048 Phase 3 (decision 37, security review L3) | CHECK `vpn_peers_fleet_not_after_set` (`scope <> 'fleet' OR not_after IS NOT NULL`) added `NOT VALID`; every release that writes fleet rows sets `not_after`; rolling back drops it |
+| 00064 | validate_peers_fleet_not_after | ADR-0048 Phase 3 (security review L3) | `VALIDATE CONSTRAINT vpn_peers_fleet_not_after_set` (SHARE UPDATE EXCLUSIVE); rolling back does nothing |
+| 00065 | fleet_health | ADR-0048 Phase 3 (decision 50, security review B2) | New table `vpn_fleet_health` (one row, the worker's last fleet health measurement; `routevpn_app` SELECT, INSERT, UPDATE, DELETE revoked); the previous release ignores it; rolling back drops it |

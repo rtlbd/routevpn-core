@@ -119,6 +119,10 @@ func (p *Prober) check(t *nodes.ProbeTarget) *Result {
 	case t.Pool6.IsValid() && t.Engine.IPv6Subnet != t.Pool6:
 		// The scheduler does not use such an engine either (IPv6Mismatch).
 		return fail("the engine's IPv6 subnet differs from the IPv6 pool " + t.Pool6.String())
+	case t.Fleet && t.Engine.IPv6Subnet.IsValid() && !t.Pool6.IsValid():
+		// A fleet engine with an IPv6 subnet needs a /128 for every peer
+		// (ADR-0048 decision 9), and only the IPv6 fleet range gives one.
+		return fail("the fleet engine's IPv6 subnet " + t.Engine.IPv6Subnet.String() + " is not the IPv6 fleet range")
 	case t.ProbeAddressTaken:
 		return fail("a peer holds the probe address " + ipam.ProbeAddress(t.Pool4).String())
 	case !ipam.ProbeAddress(t.Pool4).IsValid():

@@ -3,10 +3,12 @@ package periodic
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -141,5 +143,122 @@ func TestRunIsLimitedByItsTimeout(t *testing.T) {
 				t.Fatalf("%s runs = %v", tc.result, v)
 			}
 		})
+	}
+}
+
+// TestLastSuccessGauges: every task starts with its overdue limit and the
+// process start as its last success (so a task that never succeeds becomes
+// overdue) and zeroed run counters; a successful run moves the timestamp,
+// a failed one does not.
+func TestLastSuccessGauges(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	fail := false
+	task := Task{Name: "gauged", Interval: 90 * time.Second, Run: func(context.Context) error {
+		if fail {
+			return errors.New("boom")
+		}
+		return nil
+	}}
+	r, err := New(pool, []Task{task}, logger.Discard(), prometheus.NewRegistry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := testutil.ToFloat64(r.overdueAfter.WithLabelValues("gauged")); v != 360 {
+		t.Fatalf("overdue after %v", v)
+	}
+	if d := OverdueAfter(Task{Interval: time.Minute, Timeout: 5 * time.Minute}); d != 12*time.Minute {
+		t.Fatalf("overdue after with a timeout: %v", d)
+	}
+	for _, res := range []string{"succeeded", "failed", "skipped"} {
+		if v := testutil.ToFloat64(r.runs.WithLabelValues("gauged", res)); v != 0 {
+			t.Fatalf("%s starts at %v", res, v)
+		}
+	}
+	// Back-date the start so a run's timestamp is visibly newer.
+	r.lastSuccess.WithLabelValues("gauged").Set(1000)
+	fail = true
+	r.RunOnce(context.Background(), task)
+	if v := testutil.ToFloat64(r.lastSuccess.WithLabelValues("gauged")); v != 1000 {
+		t.Fatalf("a failed run moved the last success to %v", v)
+	}
+	fail = false
+	before := float64(time.Now().Unix())
+	r.RunOnce(context.Background(), task)
+	if v := testutil.ToFloat64(r.lastSuccess.WithLabelValues("gauged")); v < before {
+		t.Fatalf("last success %v after a successful run (before %v)", v, before)
+	}
+}
+
+// TestManyTasksDoNotExhaustThePool: more tasks than the pool has
+// connections, each using a second connection for its work, all start at
+// once. Without the run slots every task held a connection for its lock
+// and waited for another, so none could run (the worker deadlocked at
+// startup with 24 tasks on a pool of 20).
+func TestManyTasksDoNotExhaustThePool(t *testing.T) {
+	_, dsn := dbtest.NewMigratedPool(t)
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 4
+	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if got := Concurrency(cfg.MaxConns); got != 1 {
+		t.Fatalf("Concurrency(4) = %d, want 1", got)
+	}
+	const n = 8
+	var done atomic.Int32
+	tasks := make([]Task, n)
+	for i := range tasks {
+		tasks[i] = Task{Name: fmt.Sprintf("work_%d", i), Interval: time.Hour, Timeout: 5 * time.Second,
+			Run: func(ctx context.Context) error {
+				if _, err := pool.Exec(ctx, `SELECT pg_sleep(0.05)`); err != nil {
+					return err
+				}
+				done.Add(1)
+				return nil
+			}}
+	}
+	r, err := New(pool, tasks, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { r.Run(ctx); close(stopped) }()
+	deadline := time.Now().Add(4 * time.Second)
+	for done.Load() < n && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// The pool must still serve other callers while the tasks run.
+	pingCtx, pingCancel := context.WithTimeout(context.Background(), time.Second)
+	pingErr := pool.Ping(pingCtx)
+	pingCancel()
+	cancel()
+	<-stopped
+	if got := done.Load(); got != n {
+		t.Fatalf("%d of %d tasks ran within 4 s", got, n)
+	}
+	if pingErr != nil {
+		t.Fatalf("pool ping while tasks ran: %v", pingErr)
+	}
+	for _, task := range tasks {
+		if v := testutil.ToFloat64(r.runs.WithLabelValues(task.Name, "failed")); v != 0 {
+			t.Fatalf("%s failed %v times", task.Name, v)
+		}
+	}
+}
+
+func TestConcurrency(t *testing.T) {
+	for _, tc := range []struct {
+		max  int32
+		want int
+	}{{1, 1}, {4, 1}, {7, 1}, {8, 2}, {20, 5}, {100, 25}} {
+		if got := Concurrency(tc.max); got != tc.want {
+			t.Errorf("Concurrency(%d) = %d, want %d", tc.max, got, tc.want)
+		}
 	}
 }

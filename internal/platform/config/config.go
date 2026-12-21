@@ -68,6 +68,8 @@ type Config struct {
 	NodeGateway NodeGatewayConfig
 	// VPNClient is loaded for ComponentAPI only.
 	VPNClient VPNClientConfig
+	// Fleet is loaded for ComponentAPI and ComponentWorker.
+	Fleet FleetConfig
 	// NodeSetup is loaded for ComponentAPI only.
 	NodeSetup NodeSetupConfig
 	// AppRelease is loaded for ComponentAPI only.
@@ -296,6 +298,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadAuth(l, &c)
 		loadVPNClient(l, &c)
 		loadNodeSetup(l, &c)
+		loadFleet(l, &c)
 		loadAppRelease(l, &c)
 		loadScheduler(l, &c)
 		loadWebAuthn(l, &c)
@@ -309,6 +312,7 @@ func Load(src Source, component Component) (Config, error) {
 		loadEmail(l, &c)
 		loadNodeProbe(l, &c)
 		loadTOTPKey(l, &c)
+		loadFleet(l, &c)
 	}
 	if component == ComponentNodeGateway {
 		loadValkey(l, &c)

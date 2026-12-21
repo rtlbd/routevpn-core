@@ -79,10 +79,12 @@ type ApplyOutcome struct {
 	Activated, Revoked, Failed, Applied, Probes int
 	// Dropped counts results that changed nothing, by reason.
 	Dropped map[string]int
-	// ReadySeconds are the activations' creation-to-activation times;
-	// RevokeSeconds the revocations' request-to-confirmation times
-	// (database clock). Observe them after the commit.
-	ReadySeconds, RevokeSeconds []float64
+	// ReadySeconds are the session peers' creation-to-activation times,
+	// ReadyFleetSeconds the fleet installations' (ADR-0048 Phase 3:
+	// routevpn_vpn_peer_ready_seconds{path="fleet"}); RevokeSeconds the
+	// revocations' request-to-confirmation times (database clock).
+	// Observe them after the commit.
+	ReadySeconds, ReadyFleetSeconds, RevokeSeconds []float64
 }
 
 func (o *ApplyOutcome) drop(reason string) {
@@ -122,7 +124,7 @@ func cleanReason(s string) string {
 const activateSyncSQL = `UPDATE vpn_peers SET status = 'active', activated_at = now(), applied_generation = $2, last_error = NULL,
 	last_apply_error = NULL, apply_failed_at = NULL
 	WHERE id = $1 AND status = 'provisioning' AND generation = $2 AND node_id = $3
-	RETURNING extract(epoch FROM activated_at - created_at)::float8`
+	RETURNING extract(epoch FROM activated_at - created_at)::float8, scope`
 
 // ApplyResults applies a node's engine results, in one transaction, for
 // the gateway that holds the node's stream, and only while the node syncs
@@ -278,7 +280,8 @@ func applyOne(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, r applyResult, s
 		}
 		if status == PeerProvisioning {
 			var secs float64
-			err := tx.QueryRow(ctx, activateSyncSQL, r.id, r.gen, nodeID).Scan(&secs)
+			var scope string
+			err := tx.QueryRow(ctx, activateSyncSQL, r.id, r.gen, nodeID).Scan(&secs, &scope)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return status, fmt.Errorf("provisioning: activate peer: %w", err)
 			}
@@ -288,7 +291,11 @@ func applyOne(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, r applyResult, s
 					return status, fmt.Errorf("provisioning: record activation: %w", err)
 				}
 				out.Activated++
-				out.ReadySeconds = append(out.ReadySeconds, secs)
+				if scope == ScopeFleet {
+					out.ReadyFleetSeconds = append(out.ReadyFleetSeconds, secs)
+				} else {
+					out.ReadySeconds = append(out.ReadySeconds, secs)
+				}
 				return PeerActive, nil
 			}
 		}

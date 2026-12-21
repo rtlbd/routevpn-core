@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
@@ -78,7 +80,9 @@ const (
 	// stays far below the 4 MiB message limit.
 	MaxDeltaRevisions = 4096
 	// SnapshotChunkEntries bounds the peers (upserts and removes) of one
-	// snapshot chunk (about 2 MiB at the largest peer).
+	// snapshot chunk: about 2 MiB at the largest session peer, about
+	// 3.1 MiB at the largest fleet installation (dual stack and not_after;
+	// TestFleetChunkFitsTheMessageLimit).
 	SnapshotChunkEntries = 16384
 	// AgentRequestInterval: at most one snapshot per node and interval is
 	// served for an Agent's SyncRequest.
@@ -289,21 +293,59 @@ func JoinSync(ctx context.Context, pool *pgxpool.Pool, gateway string, nodeID uu
 // and joins repeatedly gets at most one per window, and one that joined
 // again before it runs skips it (handleReconcile). It reports false if the
 // node had no sync row.
+//
+// Fleet installations live only on sync nodes (ADR-0048 Phase 3). In the
+// same transaction every provisioning or active fleet row of the node is
+// moved to revoking with a new generation (reason node_drained, priority
+// 0), in one statement with its revoke_requested events, and gets neither
+// a change row nor a job (plan section 3 item 5): the mailbox
+// reconciliation leaves them out of its desired set, so the Agent removes
+// them, and confirms them set-based. Sending them through the mailbox
+// instead would need a Reconcile of up to 65,000 peers, above the 4 MiB
+// message limit.
+//
+// Lock order: the sync row (the delete waits for writers holding
+// LockNodeSyncShared), the log, then the fleet rows; the update reads the
+// rows those writers committed.
 func LeaveSync(ctx context.Context, pool *pgxpool.Pool, gateway string, nodeID uuid.UUID) (left bool, err error) {
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		left = false
 		// The sync row first, then the log: the sealer's lock order.
 		ok, err := guarded(ctx, tx, gateway, nodeID, `DELETE FROM vpn_node_sync WHERE node_id = $1 AND `+ownerGuard)
 		if err != nil || !ok {
-			left = false
 			return err
 		}
 		left = true
 		if _, err := tx.Exec(ctx, `DELETE FROM vpn_node_changes WHERE node_id = $1`, nodeID); err != nil {
 			return fmt.Errorf("provisioning: delete node changes: %w", err)
 		}
+		if _, err := revokeNodeFleet(ctx, tx, nodeID, RevokeNodeDrained); err != nil {
+			return err
+		}
 		return EnqueueReconcileNodeDebounced(ctx, tx, nodeID, ReconcileNodeAgentConnected, ReconcileDebounce)
 	})
 	return left, err
+}
+
+// revokeNodeFleet moves every provisioning or active fleet installation of
+// the node to revoking with a new generation and reason, and records a
+// revoke_requested event for each, in one statement, in tx; rows are
+// locked in ID order (as by every multi-peer transaction). It writes no
+// change row and queues no job. It returns the number revoked.
+func revokeNodeFleet(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID, reason string) (int64, error) {
+	tag, err := tx.Exec(ctx, `
+		WITH upd AS (
+			UPDATE vpn_peers p SET status = 'revoking', generation = p.generation + 1, revoke_requested_at = now(), revoke_reason = $2
+			FROM (SELECT id, status FROM vpn_peers WHERE node_id = $1 AND scope = 'fleet' AND status IN ('provisioning', 'active')
+			      ORDER BY id FOR UPDATE) old
+			WHERE p.id = old.id AND p.status IN ('provisioning', 'active')
+			RETURNING p.id, old.status, p.generation)
+		INSERT INTO vpn_peer_events (peer_id, event, from_status, to_status, generation, detail)
+		SELECT id, 'revoke_requested', status, 'revoking', generation, $2 FROM upd ORDER BY id`, nodeID, reason)
+	if err != nil {
+		return 0, fmt.Errorf("provisioning: revoke the node's fleet installations: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // DropNodeSync deletes the node's sync row, in tx (decommissioning). The
@@ -653,6 +695,19 @@ func probeSyncable(p *ProbePeer, multiEngine bool) bool {
 	return multiEngine || p.EngineID == DefaultEngineID
 }
 
+// syncPeer is the peer as a PeerSync carries it: the mailbox's peer
+// (protoPeer) plus its local expiry, not_after, when the row has one (a
+// fleet installation; ADR-0048 decision 37). A session peer has none and
+// is sent exactly as before. EnsurePeer and Reconcile never carry it
+// (agent.proto).
+func syncPeer(peer *Peer) *agentv1.Peer {
+	out := protoPeer(peer)
+	if peer.NotAfter != nil {
+		out.NotAfter = timestamppb.New(*peer.NotAfter)
+	}
+	return out
+}
+
 func removeOf(id uuid.UUID, gen int64) *agentv1.PeerRemove {
 	return &agentv1.PeerRemove{PeerId: id.String(), Generation: uint64(gen)} //nolint:gosec // generation >= 1 (CHECK)
 }
@@ -743,7 +798,7 @@ func BuildDelta(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID, from 
 			}
 			if peer, ok := peers[c.id]; ok {
 				if syncable(peer, multi) {
-					d.Upserts = append(d.Upserts, protoPeer(peer))
+					d.Upserts = append(d.Upserts, syncPeer(peer))
 				} else {
 					d.Removes = append(d.Removes, removeOf(peer.ID, peer.Generation))
 				}
@@ -867,7 +922,7 @@ func desiredState(ctx context.Context, tx pgx.Tx, nodeID uuid.UUID) ([]syncEntry
 		case peer.Status == PeerRevoking:
 			out = append(out, syncEntry{ID: peer.ID, Generation: peer.Generation})
 		case syncable(peer, multi):
-			out = append(out, syncEntry{ID: peer.ID, Generation: peer.Generation, Peer: protoPeer(peer)})
+			out = append(out, syncEntry{ID: peer.ID, Generation: peer.Generation, Peer: syncPeer(peer)})
 		}
 	}
 	rows.Close()
@@ -953,8 +1008,8 @@ func BuildSnapshot(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID) (*
 		n := 0
 		for _, e := range entries {
 			if e.Peer != nil {
-				_, _ = fmt.Fprintf(h, "u %s %d %x %s %s\n", e.ID, e.Generation, e.Peer.GetPublicKey(),
-					strings.Join(e.Peer.GetAllowedIps(), ","), e.Peer.GetEngineId())
+				_, _ = fmt.Fprintf(h, "u %s %d %x %s %s%s\n", e.ID, e.Generation, e.Peer.GetPublicKey(),
+					strings.Join(e.Peer.GetAllowedIps(), ","), e.Peer.GetEngineId(), fingerprintNotAfter(e.Peer))
 				chunk.Upserts = append(chunk.Upserts, e.Peer)
 			} else {
 				_, _ = fmt.Fprintf(h, "r %s %d\n", e.ID, e.Generation)
@@ -975,6 +1030,18 @@ func BuildSnapshot(ctx context.Context, pool *pgxpool.Pool, nodeID uuid.UUID) (*
 		return nil, err
 	}
 	return snap, nil
+}
+
+// fingerprintNotAfter is the snapshot fingerprint's part for a peer's
+// not_after: empty without one (a session peer's line, and so the
+// fingerprint of a node without fleet installations, is what it was before
+// Phase 3), else " na=" and the time in Unix nanoseconds, so a renewal that
+// moves only not_after changes the snapshot's ID.
+func fingerprintNotAfter(p *agentv1.Peer) string {
+	if p.GetNotAfter() == nil {
+		return ""
+	}
+	return " na=" + strconv.FormatInt(p.GetNotAfter().AsTime().UnixNano(), 10)
 }
 
 // NewSnapshotID returns a new snapshot ID for snap: an RFC 9562 version 8

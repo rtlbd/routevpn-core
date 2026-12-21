@@ -23,7 +23,7 @@ change as any variable.**
 | `DATABASE_ALLOW_PRIVILEGED_ROLE` | `false` | bool | A W G C | Phase 7. A service whose connection role is a superuser, owns the schema, or can create roles or databases is **refused in production** (warned elsewhere). Set to `true` only for a deliberate exception. |
 | `DATABASE_APP_USER` | — | lower-case role name (`[a-z_][a-z0-9_]*`, ≤ 63), not `routevpn_app` | M | Phase 7. When set, `migrate up` creates or updates this login role as a member of `routevpn_app`, the role the services use. It needs CREATEROLE. |
 | `DATABASE_APP_PASSWORD` 🔑 | — | ≥ 16 characters; required with `DATABASE_APP_USER` | M | The application role's password. It is sent to PostgreSQL as a SCRAM-SHA-256 verifier, never in plaintext. |
-| `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W G C | Pool maximum |
+| `DATABASE_MAX_CONNS` | `20` | 1–1000 | A W G C | Pool maximum. In the worker, at most a quarter of it (at least 1) runs periodic tasks at once, each holding about two connections (its advisory lock and its work); the rest stays free for jobs and readiness |
 | `DATABASE_MIN_CONNS` | `2` | 0–1000, ≤ max | A W G C | Pool minimum |
 | `DATABASE_MAX_CONN_LIFETIME` | `1h` | 1m–24h | A W G C | Connection recycling (±10% jitter) |
 | `DATABASE_MAX_CONN_IDLE_TIME` | `15m` | 1s–24h | A W G C | Idle connection close |
@@ -95,6 +95,33 @@ Agent, not from here.
 | `VPN_CLIENT_DNS` | `1.1.1.1,1.0.0.1` | 1–4 comma-separated IPv4 addresses | DNS servers inside the tunnel. IPv6 addresses are rejected: tunnels are IPv4-only. |
 | `VPN_CLIENT_MTU` | `1280` | 1280–1420 | Client interface MTU. 1280 is safe on every path; raise it only with measurements. |
 | `VPN_CLIENT_KEEPALIVE` | `25` | 0–120 seconds | `PersistentKeepalive`; 0 disables it. Keeps NAT mappings open on mobile networks. |
+
+### Fleet-wide installations (API and worker, ADR-0048 Phase 3)
+
+Fleet installations give a device one peer on every eligible fleet node,
+with a stable fleet address
+([ipam.md](../modules/ipam.md#fleet-addresses),
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)).
+The IPv4 fleet range is fixed at `10.200.0.0/16` (65,532 usable
+addresses; the Agent hard-codes it) and is not configurable. Set the same
+values on every API and worker replica; Compose passes both from `.env` to
+the `api` and `worker` services.
+
+| Variable | Default | Range | Applies to | Description |
+|---|---|---|---|---|
+| `VPN_FLEET_MODE` | `off` | `off`, `staff`, `all` (case-insensitive) | A W | Rollout switch (ADR-0048 Phase 3). `off`: no fleet installation is written, no fleet address is allocated, Connect places session peers as before and profile requests are refused; the worker's `vpn_fleet_reconcile` revokes existing installations with reason `fleet_disabled` (priority 0), at most 4,096 per node and minute: this is the rollback. `staff`: only the devices of accounts that hold at least one permission (staff); other accounts' installations are revoked the same way. `all`: every eligible device. The API (Connect, profile) and the worker (reconciler, renewal sweep, device jobs) read it: set the same value on both. Keep it `off` until every API and worker replica runs a release that reads fleet installations: an older release cannot read a peer without a per-node pool. Test: `TestFleetModesMatchConfig`, `TestFleetReconcileCreatesAndGates` (`internal/provisioning`), `TestConnectFleetBranch` (`internal/vpn`). |
+| `VPN_FLEET_ADDRESSES_PER_USER` | `0` | integer 0–1000 | A | Cap of live fleet addresses per account and family (ADR-0048 decision 53, security review S3). `0`: the account's plan device limit. A fleet connect is the only place that allocates an address; over the cap it takes the session path (503 for `scope=fleet`) and `routevpn_vpn_fleet_address_limited_total` counts it. Addresses of revoked devices count until released. Only the API reads it. Test: `TestFleetSettings` (`internal/platform/config`), `TestFleetConnectAddressCap` (`internal/vpn`), `TestFleetAddressCap` (`internal/ipam`). |
+| `VPN_FLEET_IPV6_CIDR` | *(empty)* | a unique local IPv6 `/64` inside `fd00::/8`, written as its network address | A W | The deployment's IPv6 fleet range (RFC 4193). Generate it **once** with `admin fleet-ula`, which prints a random `fdXX:XXXX:XXXX::/64` and needs no database. The API stores it in `vpn_fleet_pools` at its first start with it set, and afterwards **refuses to start** if the value differs (the stored range never changes; nodes hold addresses from it). Empty: no IPv6 fleet addresses are allocated. IPv6 fleet installs stay disabled until the Debian 13 verification even when it is set. Test: `TestFleetSettings` (`internal/platform/config`), `TestFleetIPv6Pool` (`internal/ipam`). |
+
+**Start-up check (API).** The API refuses to start, naming the conflict,
+when a fleet range overlaps `NODE_SETUP_POOL_SUPERNET` or a per-node pool of
+a node that does not report the `awg` engine backend (a 3x-ui node; pools of
+decommissioned nodes are ignored). Pools of awg nodes are ignored because
+their engine subnets lie inside the fleet range by design and pools with
+history cannot be deleted. Renumber a conflicting 3x-ui pool (drain the
+node, then change its prefix) before upgrading. Creating or changing a
+per-node pool is refused the same way, and a fleet node (one that reports
+`fleet_address.v1` with the `awg` backend) gets no per-node pool at all.
 
 ### Mobile app (API, ADR-0031 amendment of 2026-12-12)
 

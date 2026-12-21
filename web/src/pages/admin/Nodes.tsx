@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, decimal2, num, regionName, relative } from "@/lib/format";
+import { fleetAttention, fleetRank, isFleetNode } from "@/lib/nodefleet";
 import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
 import { syncApplies, syncAttention, syncRank } from "@/lib/nodesync";
 import { coordinate, coordinateText } from "@/lib/position";
@@ -15,6 +16,7 @@ import { Status } from "../status";
 import { Filters } from "./common";
 import { PositionFields } from "./NodePosition";
 import { SetupForm } from "./NodeSetup";
+import { FleetCell } from "./NodeFleet";
 import { SyncCell } from "./NodeSync";
 
 export const nodesQuery = (filter: { health?: string; admin_state?: string; include_decommissioned?: boolean } = {}) => ({
@@ -110,11 +112,14 @@ export function Latency({ ms }: { ms: number | null | undefined }) {
 /**
  * Active peers of `max_peers`, with a bar. In the node table the bar shows only
  * on wide screens: at 1280 px the table has no room for it (the figures say
- * the same).
+ * the same). A fleet node shows only the engine's peer count: fleet
+ * installations do not count against `max_peers` (ADR-0048), so a share
+ * of it would read as false high load.
  */
 export function NodeLoad({ n, inTable }: { n: Schemas["Node"]; inTable?: boolean }) {
   const { t } = useTranslation();
   const peers = n.latest_heartbeat?.active_peers ?? 0;
+  if (isFleetNode(n)) return <span className="num">{num(peers)}</span>;
   const pct = n.max_peers ? Math.min(100, Math.round((peers / n.max_peers) * 100)) : 0;
   const high = pct > HIGH_LOAD_PCT;
   return (
@@ -160,6 +165,8 @@ function NodeHealth({ n }: { n: Schemas["Node"] }) {
 /** A node as a phone card: name and health, where and when last seen, load and state. */
 function NodeCard({ n }: { n: Schemas["Node"] }) {
   const { t } = useTranslation();
+  // A fleet node's peer count is no load share: its last line shows the fleet instead.
+  const fleet = isFleetNode(n);
   return (
     <span className="flex flex-col gap-1.5">
       <span className="flex items-center justify-between gap-3">
@@ -182,8 +189,14 @@ function NodeCard({ n }: { n: Schemas["Node"] }) {
           <SyncCell n={n} />
         </span>
       )}
+      {fleetAttention(n) && !fleet && (
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[12.5px] text-muted">{t("nodes.fleet.column")}</span>
+          <FleetCell n={n} />
+        </span>
+      )}
       <span className="flex items-center justify-between gap-3 text-[13.5px]">
-        <NodeLoad n={n} />
+        {fleet ? <FleetCell n={n} /> : <NodeLoad n={n} />}
         {n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />}
       </span>
     </span>
@@ -193,7 +206,9 @@ function NodeCard({ n }: { n: Schemas["Node"] }) {
 /**
  * The fleet at a glance, from the complete (never paginated) node list.
  * Load and traffic add up only nodes whose last heartbeat is current: a silent
- * node's last report is history, not load.
+ * node's last report is history, not load. Peers and capacity leave out
+ * fleet nodes (ADR-0048): their engines count fleet installations, which
+ * `max_peers` does not limit.
  */
 function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
   const { t } = useTranslation();
@@ -208,9 +223,10 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
   const silent = enrolled.filter((n) => n.health_reason === "heartbeat_missed").length;
   const reporting = enrolled.filter((n) => n.latest_heartbeat && n.health_reason !== "heartbeat_missed" && n.health !== "unknown");
   const sum = (f: (hb: Schemas["NodeHeartbeat"]) => number) => reporting.reduce((a, n) => a + (n.latest_heartbeat ? f(n.latest_heartbeat) : 0), 0);
-  const peers = sum((hb) => hb.active_peers);
-  const capacity = enrolled.filter((n) => n.admin_state === "enabled").reduce((a, n) => a + n.max_peers, 0);
+  const peers = reporting.reduce((a, n) => a + (n.latest_heartbeat && !isFleetNode(n) ? n.latest_heartbeat.active_peers : 0), 0);
+  const capacity = enrolled.filter((n) => n.admin_state === "enabled" && !isFleetNode(n)).reduce((a, n) => a + n.max_peers, 0);
   const pct = capacity ? Math.round((peers / capacity) * 100) : 0;
+  const fleetLeftOut = enrolled.some(isFleetNode);
   const timed = enrolled.map((n) => ({ n, ms: latencyOf(n) })).filter((x): x is { n: Schemas["Node"]; ms: number } => x.ms != null);
   const average = timed.length ? Math.round(timed.reduce((a, x) => a + x.ms, 0) / timed.length) : null;
   const slowest = timed.reduce<(typeof timed)[number] | undefined>((a, x) => (!a || x.ms > a.ms ? x : a), undefined);
@@ -230,7 +246,11 @@ function FleetOverview({ nodes }: { nodes: Schemas["Node"][] }) {
           t("nodes.overview.allReporting")
         }
       />
-      <Stat label={t("nodes.peers")} value={num(peers)} sub={t("nodes.overview.capacity", { total: num(capacity), pct: num(pct) })} />
+      <Stat
+        label={t("nodes.peers")}
+        value={num(peers)}
+        sub={fleetLeftOut ? t("nodes.overview.capacityNoFleet", { total: num(capacity), pct: num(pct) }) : t("nodes.overview.capacity", { total: num(capacity), pct: num(pct) })}
+      />
       <Stat
         label={t("nodes.throughput")}
         value={`${bytes(sum((hb) => hb.tx_bytes_per_second))}/s`}
@@ -264,6 +284,9 @@ export default function Nodes() {
   const count = (h: string) => all.data?.filter((n) => (h === "unknown" ? n.health === "unknown" : healthOf(n) === h)).length;
   const chips: [string, number | undefined][] = [["", all.data?.length], ["healthy", count("healthy")], ["unhealthy", count("unhealthy")], ["unknown", count("unknown")]];
   const extra = (state ? 1 : 0) + (gone ? 1 : 0);
+  // The fleet column only once the fleet means something here: the mode is
+  // on (nodes carry their fleet state) or an operator allowed a node.
+  const fleetColumn = !!all.data?.some((n) => n.fleet !== undefined || n.fleet_enabled === true);
   return (
     <>
       <PageHeader title={t("nav.nodes")} description={<span className="hidden sm:inline">{t("nodes.lead")}</span>} actions={can("nodes:write") && <Button variant="primary" onClick={() => setCreating(true)}>{t("nodes.add")}</Button>} />
@@ -345,9 +368,17 @@ export default function Nodes() {
               cell: (n) => (n.decommissioned_at ? <Badge tone="neutral">{t("decommission.badge")}</Badge> : <Status value={n.admin_state} />),
             },
             { key: "sync", header: t("nodes.sync.column"), desktopOnly: true, sort: (n) => syncRank(n), cell: (n) => <SyncCell n={n} /> },
-            { key: "load", header: t("nodes.peers"), numeric: true, sort: (n) => (n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0), cell: (n) => <NodeLoad n={n} inTable /> },
+            ...(fleetColumn ? [{ key: "fleet", header: t("nodes.fleet.column"), desktopOnly: true, sort: fleetRank, cell: (n: Schemas["Node"]) => <FleetCell n={n} /> }] : []),
+            {
+              key: "load",
+              header: t("nodes.peers"),
+              numeric: true,
+              sort: (n) => (isFleetNode(n) ? null : n.max_peers ? (n.latest_heartbeat?.active_peers ?? 0) / n.max_peers : 0),
+              cell: (n) => <NodeLoad n={n} inTable />,
+            },
             { key: "hb", header: t("nodes.lastSeen"), desktopOnly: true, sort: (n) => (n.last_heartbeat_at ? Date.parse(n.last_heartbeat_at) : null), cell: (n) => (n.last_heartbeat_at ? relative(n.last_heartbeat_at) : t("nodes.never")) },
-            { key: "rtt", header: t("nodes.latency"), numeric: true, desktopOnly: true, sort: (n) => latencyOf(n), cell: (n) => <Latency ms={latencyOf(n)} /> },
+            // With the fleet column the table has no room at 1280 px for latency either (the overview and the node page show it).
+            { key: "rtt", header: t("nodes.latency"), numeric: true, desktopOnly: true, className: fleetColumn ? WIDE_ONLY : undefined, sort: (n) => latencyOf(n), cell: (n) => <Latency ms={latencyOf(n)} /> },
             { key: "sys", header: t("nodes.tab.system"), desktopOnly: true, cell: (n) => <HostFigures n={n} /> },
             { key: "v", header: t("nodes.agent"), desktopOnly: true, className: WIDE_ONLY, cell: (n) => <span className="font-mono text-[12.5px]">{n.agent_version ?? "—"}</span> },
           ]}

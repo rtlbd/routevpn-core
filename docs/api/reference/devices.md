@@ -19,6 +19,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `DELETE` | `/api/v1/devices/{deviceID}` | [Revoke a device](#revoke-a-device) |
 | `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's key](#replace-the-devices-key) |
 | `GET` | `/api/v1/devices/{deviceID}/config` | [Get the device's complete configuration](#get-the-devices-complete-configuration) |
+| `GET` | `/api/v1/devices/{deviceID}/network` | [Get the device's fleet network profile](#get-the-devices-fleet-network-profile) |
 
 ## List the caller's devices
 
@@ -479,7 +480,10 @@ ADR-0034): `409 config_unavailable` when the device is not connected
 (create a new configuration with `POST /api/v1/devices/{deviceID}/keys`
 without `public_key`). Another user's device is `404`. Every
 response is audited (`devices.config_viewed`) and is never cached
-(`Cache-Control: no-store`).
+(`Cache-Control: no-store`). The connection is the device's active
+session connection or, without one, its most recently used active
+fleet installation (ADR-0048): the file then names that fleet
+server only.
 
 ### Parameters
 
@@ -523,5 +527,134 @@ curl -sS -X GET "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/config
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `404 Not Found` | Resource or route not found. |
 | `409 Conflict` | `config_unavailable`: the device has no active connection, or holds its own private key. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Get the device's fleet network profile
+
+`GET /api/v1/devices/{deviceID}/network`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `getDeviceNetwork` |
+
+The device's network profile for local switching (ADR-0048 Phase 3):
+its fleet address, DNS, MTU and keepalive, and every fleet server
+the device is installed on and may use now, so that the app switches
+servers by reconfiguring its tunnel without asking the Core. **No
+private key** and no server identifiers: the app adds the device's
+own key, as for a connection.
+
+Only the device's owner gets a profile, and only while the device
+may use the fleet: the deployment's `VPN_FLEET_MODE` includes the
+account (`all`, or `staff` for an account that holds a permission),
+the account, its subscription and the device are active, the
+plan's data allowance is not used up, and the device has a key.
+Anything else, including another account's device and a device
+that holds no fleet address yet, is `404 not_found` with the same
+body: the answer does not tell whether the device exists or why it
+has no profile. Staff cannot read customers' profiles. An app that
+gets `404` falls back to `POST /api/v1/vpn/connect`.
+
+A profile request only reads. A device gets its fleet address from
+its first connect through the fleet (`POST /api/v1/vpn/connect`,
+scope absent or `fleet`), which also queues its installation on
+every fleet server; until then, and after an address unused for 30
+days was marked for reclaim, the profile is `404` and the next
+connect gives the address back. Right after that connect `servers`
+holds at most the connected server; the others follow once they
+have applied the installation (usually seconds). A server is listed when
+it is enabled (not in maintenance), healthy, serves the plan's tier
+and allowed regions, and has applied the device's installation.
+`servers` is sorted by region, country, city and endpoint.
+
+**Versioning:** the response carries a strong `ETag` that changes
+with any field of the profile, including `expires_at` (a renewal).
+Send it back in `If-None-Match`: an unchanged profile is `304` with
+no body (weak comparison, so a `W/` tag added by an intermediary
+also matches; `*` matches any profile). The answer is
+`Cache-Control: private, no-store` with `Vary: Authorization`: no
+HTTP cache, shared or private, keeps it. The app stores the profile
+itself and sends `If-None-Match` explicitly. A `304` costs the
+server as much as a `200` (the profile is rebuilt to compare tags);
+it saves the transfer.
+
+**Rate limits:** 120 requests per hour per device and 600 per hour
+per account, counted before anything else (a `304` and a `404`
+count too). `429` with `Retry-After` when exceeded, `503
+service_unavailable` when the limiter cannot decide.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `If-None-Match` | header | string | no | The `ETag` of the profile the app holds; a list of tags or `*` is accepted. |
+| `deviceID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/network" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The profile.
+
+```json
+{
+  "data": {
+    "device_id": "01933f9c-8cda-7f36-8a2d-55fefb8d778a",
+    "address": "10.200.0.2/32",
+    "address_v6": "fd00:64::2/128",
+    "dns": [
+      "1.1.1.1",
+      "1.0.0.1"
+    ],
+    "mtu": 1280,
+    "persistent_keepalive": 25,
+    "allowed_ips": [
+      "0.0.0.0/0",
+      "::/0"
+    ],
+    "expires_at": "2027-01-10T09:30:00Z",
+    "servers": [
+      {
+        "region_code": "sg",
+        "country_code": "SG",
+        "city": "Singapore",
+        "endpoint": "sg-1.vpn.example.net:51820",
+        "server_public_key": "gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=",
+        "obfuscation": [
+          {
+            "key": "Jc",
+            "value": "4"
+          }
+        ]
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `304 ` | The profile has not changed since the tag in `If-None-Match`; no body. |
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `404 Not Found` | `not_found`, the same body in every case: no such device, another account's device, or the device has no fleet profile now (fleet mode off or excluding the account, an inactive account, subscription, device or key, the data allowance used up, or no fleet address yet: connect first). |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

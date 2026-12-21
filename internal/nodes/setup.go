@@ -12,6 +12,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/provisioning"
 )
 
 // One-command node setup and the connection probe (ADR-0030,
@@ -224,11 +225,11 @@ func (s *Service) RequestProbe(ctx context.Context, actor *authctx.Principal, no
 // expressions mirror ipam.ProbeAddress and provisioning's reconciliation.
 const probePeerInstalled = `EXISTS (
 	SELECT 1 FROM vpn_probe_peers pp
-	JOIN ip_pools pp4 ON pp4.node_id = pp.node_id AND pp4.engine_id = pp.engine_id AND pp4.family = 4
-	LEFT JOIN ip_pools pp6 ON pp6.node_id = pp.node_id AND pp6.engine_id = pp.engine_id AND pp6.family = 6
-	WHERE pp.node_id = n.id AND pp.engine_id = 'default' AND pp.installed_at IS NOT NULL
-	  AND pp.address = set_masklen(broadcast(pp4.cidr) - 1, 32)
-	  AND pp.address_v6 IS NOT DISTINCT FROM CASE WHEN pp6.cidr IS NULL THEN NULL ELSE set_masklen(broadcast(pp6.cidr), 128) END)`
+	CROSS JOIN LATERAL (SELECT pp.node_id, pp.engine_id) pr
+	LEFT JOIN LATERAL ` + provisioning.ProbeRanges + ` r ON true
+	WHERE pp.node_id = n.id AND pp.engine_id = 'default' AND pp.installed_at IS NOT NULL AND r.r4 IS NOT NULL
+	  AND pp.address = set_masklen(broadcast(r.r4) - 1, 32)
+	  AND pp.address_v6 IS NOT DISTINCT FROM CASE WHEN r.r6 IS NULL THEN NULL ELSE set_masklen(broadcast(r.r6), 128) END)`
 
 // ProbeTarget is a node due for a connection probe.
 type ProbeTarget struct {
@@ -238,8 +239,13 @@ type ProbeTarget struct {
 	// Engine is the node's default engine (nil if it has not reported it).
 	Engine *Engine
 	// Pool4 and Pool6 are the default engine's pools (Pool6 invalid
-	// without one; Pool4 invalid if the node has none).
+	// without one; Pool4 invalid if the node has none), or on a fleet
+	// engine the fleet ranges (provisioning.ProbeRanges).
 	Pool4, Pool6 netip.Prefix
+	// Fleet: the default engine is a fleet engine without a pool (its
+	// subnet is the IPv4 fleet range); Pool4 and Pool6 are the fleet
+	// ranges, so the probe peer gets the fleet probe address.
+	Fleet bool
 	// ProbeAddressTaken is set when a peer holds the probe address (a pool
 	// from before ADR-0030 that a peer filled up to its last address).
 	ProbeAddressTaken bool
@@ -269,14 +275,14 @@ const ProbeFailingAfter = 2
 func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness, every time.Duration) ([]*ProbeTarget, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT n.id, n.public_host, n.vpn_port, n.auto_enable, s.probe_requested_at IS NOT NULL,
-		       s.probe_requested_at IS NULL AND n.admin_state = 'enabled', p4.cidr, p6.cidr,
+		       s.probe_requested_at IS NULL AND n.admin_state = 'enabled', r.r4, r.r6, COALESCE(r.fleet, false),
 		       EXISTS (SELECT 1 FROM vpn_peers v WHERE v.node_id = n.id AND v.status IN ('provisioning', 'active', 'revoking')
-		               AND (v.address = set_masklen(broadcast(p4.cidr) - 1, 32)
-		                    OR (p6.cidr IS NOT NULL AND v.address_v6 = set_masklen(broadcast(p6.cidr), 128))))
+		               AND (v.address = set_masklen(broadcast(r.r4) - 1, 32)
+		                    OR (r.r6 IS NOT NULL AND v.address_v6 = set_masklen(broadcast(r.r6), 128))))
 		FROM vpn_nodes n
 		JOIN vpn_node_status s ON s.node_id = n.id
-		LEFT JOIN ip_pools p4 ON p4.node_id = n.id AND p4.engine_id = 'default' AND p4.family = 4
-		LEFT JOIN ip_pools p6 ON p6.node_id = n.id AND p6.engine_id = 'default' AND p6.family = 6
+		CROSS JOIN LATERAL (SELECT n.id AS node_id, 'default'::text AS engine_id) pr
+		LEFT JOIN LATERAL `+provisioning.ProbeRanges+` r ON true
 		WHERE n.enrolment_status = 'enrolled' AND n.decommissioned_at IS NULL AND (
 		      s.probe_requested_at IS NOT NULL
 		   OR (s.health = 'healthy'
@@ -297,7 +303,8 @@ func (s *Service) ProbeTargets(ctx context.Context, limit int, streamFreshness, 
 	for rows.Next() {
 		var t ProbeTarget
 		var p4, p6 *netip.Prefix
-		if err := rows.Scan(&t.NodeID, &t.PublicHost, &t.VPNPort, &t.AutoEnable, &t.Requested, &t.Routine, &p4, &p6, &t.ProbeAddressTaken); err != nil {
+		if err := rows.Scan(&t.NodeID, &t.PublicHost, &t.VPNPort, &t.AutoEnable, &t.Requested, &t.Routine, &p4, &p6, &t.Fleet,
+			&t.ProbeAddressTaken); err != nil {
 			rows.Close()
 			return nil, err
 		}

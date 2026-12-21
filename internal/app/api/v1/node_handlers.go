@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
 )
 
@@ -180,6 +181,9 @@ type nodeView struct {
 	// connection probe (ADR-0030).
 	AutoEnable bool          `json:"auto_enable"`
 	Probe      nodeProbeView `json:"probe"`
+	// FleetEnabled: an operator opted the node into the fleet (ADR-0048,
+	// PUT /admin/nodes/{nodeID}/fleet); in every node answer.
+	FleetEnabled bool `json:"fleet_enabled"`
 	// DecommissionedAt is set once the node was retired for good, with the
 	// administrator and the reason.
 	DecommissionedAt   *time.Time `json:"decommissioned_at"`
@@ -188,6 +192,46 @@ type nodeView struct {
 	CreatedBy          *uuid.UUID `json:"created_by"`
 	CreatedAt          time.Time  `json:"created_at"`
 	UpdatedAt          time.Time  `json:"updated_at"`
+	// Fleet is the node's fleet state (ADR-0048 Phase 3), in the GET
+	// answers while the fleet mode is on or the node still holds live
+	// fleet installations; absent otherwise.
+	Fleet *nodeFleetView `json:"fleet,omitempty"`
+}
+
+// nodeFleetView is a node's fleet state.
+type nodeFleetView struct {
+	Eligible      bool    `json:"eligible"`
+	Reason        *string `json:"reason"`
+	Installations int64   `json:"installations"`
+	Provisioning  int64   `json:"provisioning"`
+	Revoking      int64   `json:"revoking"`
+	Failed        int64   `json:"failed"`
+}
+
+// withFleet adds the nodes' fleet state to their views (nodes:read).
+func (h *handlers) withFleet(r *http.Request, p *authctx.Principal, views []nodeView) error {
+	ids := make([]uuid.UUID, len(views))
+	for i, v := range views {
+		ids[i] = v.ID
+	}
+	states, err := h.VPN.AdminNodeFleet(r.Context(), p, ids)
+	if err != nil {
+		return err
+	}
+	for i := range views {
+		st, ok := states[views[i].ID]
+		if !ok {
+			continue
+		}
+		fv := &nodeFleetView{Eligible: st.Eligible, Installations: st.Active, Provisioning: st.Provisioning, Revoking: st.Revoking,
+			Failed: st.Failed}
+		if st.Reason != "" {
+			reason := st.Reason
+			fv.Reason = &reason
+		}
+		views[i].Fleet = fv
+	}
+	return nil
 }
 
 // nodeProbeView is the state of the node's connection probe.
@@ -228,7 +272,7 @@ func newNodeView(n *nodes.Node) nodeView {
 		ConsecutiveOKHeartbeats: n.Status.ConsecutiveOK, LastHeartbeatAt: n.Status.LastHeartbeatAt,
 		AgentVersion: n.Status.AgentVersion, Capabilities: regions(n.Status.Capabilities),
 		Latitude: n.Latitude, Longitude: n.Longitude,
-		AutoEnable: n.AutoEnable, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
+		AutoEnable: n.AutoEnable, FleetEnabled: n.FleetEnabled, Probe: newNodeProbeView(n), System: newNodeSystemView(n.Status.System), Sync: newNodeSyncView(n.Sync),
 		DecommissionedAt: n.DecommissionedAt, DecommissionedBy: n.DecommissionedBy, DecommissionReason: n.DecommissionReason,
 		CreatedBy: n.CreatedBy, CreatedAt: n.CreatedAt, UpdatedAt: n.UpdatedAt}
 	if n.Latest != nil {
@@ -432,6 +476,9 @@ func (h *handlers) adminListNodes(w http.ResponseWriter, r *http.Request) error 
 	for i, n := range list {
 		out[i] = newNodeView(n)
 	}
+	if err := h.withFleet(r, p, out); err != nil {
+		return err
+	}
 	return writeData(w, r, http.StatusOK, out)
 }
 
@@ -468,7 +515,11 @@ func (h *handlers) adminGetNode(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newNodeView(n))
+	out := []nodeView{newNodeView(n)}
+	if err := h.withFleet(r, p, out); err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, out[0])
 }
 
 func (h *handlers) adminUpdateNode(w http.ResponseWriter, r *http.Request) error {
@@ -536,6 +587,33 @@ func (h *handlers) adminNodeState(state nodes.AdminState) func(http.ResponseWrit
 		}
 		return writeData(w, r, http.StatusOK, newNodeView(n))
 	}
+}
+
+// adminSetNodeFleet opts a node into the fleet or out of it
+// (nodes.Service.SetFleetEnabled; ADR-0048, security review S1).
+func (h *handlers) adminSetNodeFleet(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "nodeID", "node ID")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.Enabled == nil {
+		return httpx.ErrValidation(httpx.FieldError{Field: "enabled", Reason: "is required"})
+	}
+	n, err := h.Nodes.SetFleetEnabled(r.Context(), p, id, *req.Enabled)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newNodeView(n))
 }
 
 // adminDeleteNode removes a node no customer ever used (nodes.Service.Delete).

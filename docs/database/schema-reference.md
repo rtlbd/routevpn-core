@@ -1283,8 +1283,8 @@ Indexes:
 | `vpn_peers_live_address_uq` | UNIQUE `(pool_id, address) WHERE status IN ('provisioning', 'active', 'revoking')` | no duplicate addresses on a node |
 | `vpn_peers_node_live_idx` | `(node_id, status)` over live statuses | scheduler capacity counts, reconcile snapshots, session checks |
 | `vpn_peers_pool_released_idx` | `(pool_id, address) WHERE status IN ('revoked', 'failed')` | IPAM quarantine |
-| `vpn_peers_user_idx`, `vpn_peers_device_idx`, `vpn_peers_node_idx` | `(…, created_at DESC)` | listings, revocation fan-out |
-| `vpn_peers_device_key_idx` | `(device_key_id)` | key-level fan-out, FK |
+| `vpn_peers_user_idx`, `vpn_peers_device_idx`, `vpn_peers_node_idx` | `(…, created_at DESC)` | listings, revocation fan-out; `vpn_peers_device_idx` (with `vpn_peers_device_key_idx`) also serves the fleet probes by device and key below |
+| `vpn_peers_device_key_idx` | `(device_key_id)` | key-level fan-out, FK; the fleet coverage count (`vpn_fleet_health`) and the fleet renewal batches probe a device's installations by device and key, once per device (ADR-0048 decision 50 and the Phase 3 load-test fixes) |
 
 ### `vpn_peer_events`
 
@@ -3052,3 +3052,397 @@ neither reads nor writes it (it measures the limit from `last_full_at`
 only) and runs against the schema unchanged. **Down** drops the column;
 the limit then falls back to `last_full_at` (a leave and a join again get
 one free snapshot, as before).
+
+## 00050_fleet_addresses
+
+File: `migrations/00050_fleet_addresses.sql`. Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+(decisions 7, 15, 19; Phase 3 owner decisions D1, D2, D5); module:
+[ipam](../modules/ipam.md#fleet-addresses).
+
+A device with fleet installations has one tunnel address per family that
+is the same on every fleet node. It comes from a fleet pool (option B of
+the plan, decision 15), not from a node's `ip_pools` row, so the 3x-ui
+path's per-node IPAM is untouched.
+
+### `vpn_fleet_pools`
+
+One row per address family.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | `gen_random_uuid()` | PK |
+| `family` | smallint | no | | 4 or 6; unique (`vpn_fleet_pools_family_uq`) |
+| `cidr` | cidr | no | | IPv4: always `10.200.0.0/16` (seeded by the migration). IPv6: the deployment's ULA `/64` (`VPN_FLEET_IPV6_CIDR`), inserted once by the API at start |
+| `created_at` | timestamptz | no | `now()` | |
+| `last_allocated_at` | timestamptz | yes | | when the allocator last handed out an address of the pool |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_fleet_pools_family_valid` | `family IN (4, 6)` |
+| `vpn_fleet_pools_family_matches` | `family(cidr) = family` |
+| `vpn_fleet_pools_ipv4_fixed` | an IPv4 pool is `10.200.0.0/16` (the Agent hard-codes it) |
+| `vpn_fleet_pools_ipv6_ula` | an IPv6 pool is a `/64` inside `fd00::/8` |
+
+**Privileges.** `routevpn_app` may SELECT and INSERT; table-level UPDATE
+and DELETE are revoked, and UPDATE is granted on `last_allocated_at` only:
+`SELECT … FOR UPDATE`, the allocator's pool lock, needs UPDATE on at least
+one column. A range therefore never moves and a pool is never removed by
+the application (`TestAppRolePrivileges`).
+
+### `device_addresses`
+
+A device's fleet address of one family. Kept for the device's lifetime and
+re-used when the device needs an address again.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `device_id` | uuid | no | | FK → `devices(id)` ON DELETE RESTRICT; PK with `family` |
+| `family` | smallint | no | | 4 or 6 |
+| `pool_id` | uuid | no | | FK → `vpn_fleet_pools(id)` ON DELETE RESTRICT |
+| `address` | inet | no | | `/32` (IPv4) or `/128` (IPv6) of the family |
+| `allocated_at` | timestamptz | no | `now()` | when the device got the current address |
+| `released_at` | timestamptz | yes | | NULL while the device holds the address |
+| `quarantine_until` | timestamptz | yes | | set with `released_at` (24 h later, `ipam.Quarantine`): no other device gets the address before then |
+| `updated_at` | timestamptz | no | `now()` | trigger `device_addresses_set_updated_at` |
+
+| Constraint | Rule |
+|---|---|
+| `device_addresses_pkey` | PK `(device_id, family)` |
+| `device_addresses_family_valid` | `family IN (4, 6)` |
+| `device_addresses_address_host` | the address is of the row's family and a host address (`/32`, `/128`) |
+| `device_addresses_release_consistency` | `released_at` and `quarantine_until` both NULL or both set; the quarantine ends at or after the release |
+| `device_addresses_release_order` | released at or after the allocation |
+
+| Index | Definition | Serves |
+|---|---|---|
+| `device_addresses_live_address_uq` | UNIQUE `(address) WHERE released_at IS NULL` | one live holder per address |
+| `device_addresses_quarantine_idx` | `(address, quarantine_until) WHERE released_at IS NOT NULL` | the allocator skipping quarantined addresses |
+| `device_addresses_live_allocated_idx` | `(allocated_at) WHERE released_at IS NULL` | the 30-day reclaim sweep |
+| `device_addresses_pool_idx` | `(pool_id)` | the pool's foreign key; usage counts |
+
+**Privileges.** SELECT, INSERT and UPDATE; DELETE is revoked
+(`TestAppRolePrivileges`).
+
+Nothing writes `device_addresses` before Phase 3D turns fleet mode on. The
+previous release neither reads nor writes either table and runs against
+the schema unchanged. **Down** refuses (`migration 00050 down: …`) while
+`device_addresses` has any row or the IPv6 fleet range is stored
+(security review L2: a device's fleet address is what every fleet node
+knows it by, and the ULA `/64` never changes, decision 33); remove them as
+the owner first. It then drops both tables. Test:
+`TestFleetMigrationDown`.
+
+## 00051_fleet_peers
+
+File: `migrations/00051_fleet_peers.sql`. Decision: ADR-0048 Phase 3
+(plan section 5.3 "expand"; owner decisions D3, D9, D11).
+
+### `vpn_peers` (changed)
+
+A row stays one device key on one node's engine. Rows of scope `fleet` are
+fleet installations: one per (device, eligible fleet node, engine), with
+the device's fleet address and a fleet pool instead of a per-node pool.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `scope` | text | no | `'session'` | `session` (every existing row: today's one live peer per device on a per-node pool) or `fleet` |
+| `pool_id` | uuid | **yes** (was no) | | NULL exactly for fleet rows (`vpn_peers_scope_pools_valid`) |
+| `fleet_pool_id` | uuid | yes | | FK → `vpn_fleet_pools(id)` ON DELETE RESTRICT; the fleet IPv4 pool of a fleet row |
+| `fleet_pool_v6_id` | uuid | yes | | FK → `vpn_fleet_pools(id)` ON DELETE RESTRICT; the fleet IPv6 pool of a fleet row with an IPv6 address |
+| `not_after` | timestamptz | yes | | when the node stops accepting the peer on its own (`Peer.not_after`); for fleet rows the exact `subscriptions.ends_at` (D9), written from Phase 3D. NULL: no local expiry |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_peers_scope_valid` | `scope IN ('session', 'fleet')` |
+| `vpn_peers_scope_pools_valid` | `session`: `pool_id` set, both fleet pools NULL. `fleet`: `pool_id` and `pool_v6_id` NULL, `fleet_pool_id` set, and `fleet_pool_v6_id` only with an `address_v6` |
+| `vpn_peers_live_v6_has_any_pool` | replaces `vpn_peers_live_v6_has_pool` (00023, dropped): a live peer's IPv6 address belongs to `pool_v6_id` or `fleet_pool_v6_id` |
+| `vpn_peers_fleet_pool_id_fkey`, `vpn_peers_fleet_pool_v6_id_fkey` | the fleet pool foreign keys |
+| `vpn_peers_revoke_reason_valid` | adds `node_drained` (the node left the fleet: drained or disabled) and `fleet_disabled` (`VPN_FLEET_MODE` turned off) |
+
+Every constraint above is added `NOT VALID` (new writes are checked at
+once) and validated by 00056. The new columns are nullable or have a
+constant default and `DROP NOT NULL` changes only the catalogue, so no row
+is rewritten. `max_peers` and its CHECK are unchanged: fleet installations
+do not count against it (D3).
+
+### `vpn_peer_events` (changed)
+
+| Constraint | Rule |
+|---|---|
+| `vpn_peer_events_event_valid` | adds `renewed` (`not_after` moved by a renewal, Phase 3D); `NOT VALID`, validated by 00056 |
+
+The previous release neither reads nor writes the new columns and runs
+against the schema unchanged while every row is a session row; it cannot
+read a fleet row (it scans `pool_id` as non-null), so `VPN_FLEET_MODE`
+stays `off` until every replica runs the release that reads them.
+**Down** refuses while any fleet row, a peer revoked as `node_drained` or
+`fleet_disabled`, or a `renewed` event exists; otherwise it restores the
+old CHECKs, sets `pool_id` NOT NULL again and drops the columns.
+
+## 00052_peers_live_session_index
+
+File: `migrations/00052_peers_live_session_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_one_live_session_per_device_uq` | UNIQUE `(device_id) WHERE scope = 'session' AND status IN ('provisioning', 'active')` | one live session peer per device: the replacement of `vpn_peers_one_live_per_device_uq` for session rows |
+
+Built `CONCURRENTLY`. **Down** drops it (`CONCURRENTLY`).
+
+## 00053_peers_live_fleet_index
+
+File: `migrations/00053_peers_live_fleet_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_one_live_per_device_node_engine_uq` | UNIQUE `(device_id, node_id, engine_id) WHERE scope = 'fleet' AND status IN ('provisioning', 'active')` | one live fleet installation per device, node and engine |
+
+Built `CONCURRENTLY`. **Down** drops it.
+
+## 00054_peers_session_live_index
+
+File: `migrations/00054_peers_session_live_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_session_live_idx` | `(node_id, engine_id) WHERE scope = 'session' AND status IN ('provisioning', 'active', 'revoking')` | the scheduler's per-node and per-engine capacity counts once they count session rows only (Phase 3C); `vpn_peers_node_live_idx` and `vpn_peers_engine_live_idx` would also cover every fleet row |
+
+Built `CONCURRENTLY`. **Down** drops it.
+
+## 00055_drop_peers_one_live_per_device
+
+File: `migrations/00055_drop_peers_one_live_per_device.sql` (`NO TRANSACTION`).
+
+Drops `vpn_peers_one_live_per_device_uq` (00013), `CONCURRENTLY`: a device
+with fleet installations on several nodes has several live rows. Session
+rows stay exactly as constrained, by `vpn_peers_one_live_session_per_device_uq`
+(00052). **Down** refuses while any fleet row exists, then builds the old
+index again `CONCURRENTLY`.
+
+## 00056_validate_fleet_peer_constraints
+
+File: `migrations/00056_validate_fleet_peer_constraints.sql`.
+
+`VALIDATE CONSTRAINT` for the seven constraints 00051 added `NOT VALID`
+(`vpn_peers_fleet_pool_id_fkey`, `vpn_peers_fleet_pool_v6_id_fkey`,
+`vpn_peers_scope_valid`, `vpn_peers_scope_pools_valid`,
+`vpn_peers_live_v6_has_any_pool`, `vpn_peers_revoke_reason_valid`,
+`vpn_peer_events_event_valid`). Validation scans the rows holding a
+`SHARE UPDATE EXCLUSIVE` lock, so reads and writes continue. **Down** does
+nothing (a validated constraint enforces what the `NOT VALID` one did for
+new writes; 00051's Down drops them). Tests:
+`TestFleetSchemaConstraints`, `TestFleetMigrationDown` (`migrations/`).
+
+## 00057_node_fleet_capability
+
+File: `migrations/00057_node_fleet_capability.sql`. Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+Phase 3 (step 3C, capability flapping); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-nodes).
+
+### `vpn_node_status` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `fleet_capable_since` | timestamptz | yes | | the heartbeat (database clock) that started the node's current `fleet_address.v1` period; kept while the capability is reported and when it comes back within the hysteresis; NULL: never reported |
+| `fleet_capable_lost_at` | timestamptz | yes | | the first heartbeat without `fleet_address.v1` since it was last reported; NULL while it is reported |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_node_status_fleet_capability_valid` | `fleet_capable_lost_at IS NULL OR fleet_capable_since IS NOT NULL` (a loss needs a period); validated at once (one row per node) |
+
+Written only by the heartbeat (`nodes.Service.Heartbeat`). A node holds the
+capability while `fleet_capable_since` is set and `fleet_capable_lost_at`
+is NULL or less than `provisioning.FleetCapabilityHysteresis` (10 minutes)
+ago (`provisioning.FleetNodeStates`): an Agent restart or a quick rollback
+does not remove up to 65,532 installations. Nullable columns without a
+default rewrite no row; no new grant (`routevpn_app` already updates the
+table). The previous release neither reads nor writes them and runs
+against the schema unchanged (its heartbeats leave them as they are).
+**Down** drops the constraint and the columns. Tests:
+`TestFleetScopeSchema`, `TestFleetScopeMigrationDown` (`migrations/`),
+`TestHeartbeatTracksFleetCapability` (`internal/nodes`),
+`TestFleetNodeEligibility` (`internal/provisioning`).
+
+## 00058_peers_fleet_address_index
+
+File: `migrations/00058_peers_fleet_address_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_fleet_live_address_uq` | UNIQUE `(node_id, engine_id, address) WHERE scope = 'fleet' AND status IN ('provisioning', 'active')` | one live fleet installation per address on a node's engine: the per-pool guard `vpn_peers_live_address_uq` (00013) does not see fleet rows (`pool_id` is NULL), and an engine would silently move a duplicate address to the newest peer (ADR-0048 decision 9) |
+
+Revoking rows are not covered, as in 00053: a device whose key is rotated
+gets its new installation, with the same fleet address, while the old one
+is being removed. Addresses of different devices cannot meet while fleet
+IPAM holds (an address is released only when no installation of its
+device is live, revoking included, and then quarantined). Built
+`CONCURRENTLY` after `DROP INDEX CONCURRENTLY IF EXISTS`, so a re-run after
+a failed build starts again; empty until Phase 3D creates fleet rows.
+**Down** drops it (`CONCURRENTLY`). Tests: `TestFleetScopeSchema`,
+`TestFleetScopeMigrationDown` (`migrations/`).
+
+## 00059_peers_session_idle_index
+
+File: `migrations/00059_peers_session_idle_index.sql` (`NO TRANSACTION`).
+Decision:
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+Phase 3 (step 3D).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_session_active_last_used_idx` | `(last_used_at) WHERE status = 'active' AND scope = 'session'` | the idle peer sweep (`provisioning.SweepIdlePeers`, every 5 minutes), which only revokes session peers: with `vpn_peers_active_last_used_idx` (00024, every active row) it would walk up to 65,532 active fleet installations per fleet node in `last_used_at` order on every run |
+
+`vpn_peers_active_last_used_idx` stays (the previous release's sweep reads
+it); a later release may drop it. Built `CONCURRENTLY` after `DROP INDEX
+CONCURRENTLY IF EXISTS`. **Down** drops it. Tests:
+`TestIdleSweepUsesTheSessionIndex` (`internal/provisioning`, the sweep's
+plan with 2,000 active fleet rows), `TestFleetReconcileSchema`,
+`TestFleetReconcileMigrationDown` (`migrations/`).
+
+## 00060_peers_fleet_not_after_index
+
+File: `migrations/00060_peers_fleet_not_after_index.sql` (`NO TRANSACTION`).
+
+| Index | Definition | Serves |
+|---|---|---|
+| `vpn_peers_fleet_not_after_idx` | `(not_after) WHERE scope = 'fleet' AND status IN ('provisioning', 'active')` | the late-renewal gauge (`routevpn_vpn_fleet_renewal_late`, every minute): live installations whose `not_after` is less than an hour away while their subscription runs on |
+
+Built `CONCURRENTLY` after `DROP INDEX CONCURRENTLY IF EXISTS`; session
+rows (no `not_after`) are not covered. **Down** drops it. Tests:
+`TestFleetReconcileSchema`, `TestFleetReconcileMigrationDown`.
+
+## 00061_fleet_reclaim_key_share
+
+File: `migrations/00061_fleet_reclaim_key_share.sql`. Decisions 30 and 38
+of ADR-0048; module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-reconciler).
+
+### `device_addresses` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `reclaim_requested_at` | timestamptz | yes | | set by the reclaim sweep when the live address went unused for 30 days (no handshake on any node, `ipam.FleetReclaimAfter`) and the device's fleet installations were revoked (`idle`); while set, the fleet reconciler creates no installation for the device. Cleared by a handshake (`ipam.CancelFleetReclaim`), a fleet connect (`ipam.AllocateFleetCapped`; since the security review a profile request no longer does, ADR-0048 decision 53) and by the release |
+
+| Constraint | Rule |
+|---|---|
+| `device_addresses_reclaim_live` | `reclaim_requested_at IS NULL OR released_at IS NULL` (only a live address is being reclaimed); added `NOT VALID`, then validated (the column is new: every row passes) |
+
+### `vpn_key_share_suspects`
+
+One row per device whose key had handshakes on two or more nodes within
+one 3-minute window (decision 38). Written and pruned only by the worker's
+`vpn_fleet_key_share` task (`provisioning.DetectKeySharing`); detection
+only, nothing is blocked. No key material, no address.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `device_id` | uuid | no | | PK; FK `devices` ON DELETE CASCADE |
+| `user_id` | uuid | no | | FK `users` ON DELETE CASCADE (the owner, for the operator) |
+| `first_seen_at` | timestamptz | no | `now()` | start of the current streak |
+| `last_seen_at` | timestamptz | no | `now()` | the last counted window |
+| `streak` | integer | no | 1 | windows in a row; 2 or more counts as shared (`routevpn_vpn_fleet_key_shared_devices`) |
+| `nodes` | integer | no | | nodes with a handshake in the last counted window |
+| `confirmed_at` | timestamptz | yes | | when the streak first reached 2 |
+
+| Constraint / index | Rule |
+|---|---|
+| `vpn_key_share_suspects_pkey` | `(device_id)` |
+| `vpn_key_share_suspects_streak_positive` | `streak >= 1` |
+| `vpn_key_share_suspects_nodes_valid` | `nodes >= 2` |
+| `vpn_key_share_suspects_seen_order` | `last_seen_at >= first_seen_at` |
+| `vpn_key_share_suspects_user_idx` | `(user_id)` (FK) |
+| `vpn_key_share_suspects_last_seen_idx` | `(last_seen_at)` (the daily prune and the gauge) |
+
+`routevpn_app` gets SELECT, INSERT, UPDATE and DELETE through the default
+privileges (00020); rows not seen for 24 hours are deleted. The previous
+release neither reads nor writes the column or the table. **Down**
+refuses (`migration 00061 down: …`) while an address is marked for
+reclaim or a key-sharing suspect exists (security review L2: an older
+reconciler would install a marked device again, and the suspects are the
+only record of a detected sharing); it then drops the table, the
+constraint and the column. Tests: `TestFleetReconcileSchema`,
+`TestFleetReconcileMigrationDown`, `TestAppRolePrivileges` (`migrations/`),
+`TestFleetReclaimMark` (`internal/ipam`), `TestFleetAddressReclaim`,
+`TestKeySharing` (`internal/provisioning`).
+
+## 00062_node_fleet_enabled
+
+File: `migrations/00062_node_fleet_enabled.sql`. Decision 51 of
+[ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+(security review S1); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-nodes).
+
+### `vpn_nodes` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `fleet_enabled` | boolean | no | `false` | an operator opted the node into the fleet (`PUT /api/v1/admin/nodes/{nodeID}/fleet`, `nodes:write`, audited as `admin.node_fleet_changed`). Required for fleet eligibility (reason `not_enabled`); turning it off revokes the node's fleet installations (`node_drained`, throttled). An Agent cannot set it |
+
+A constant default adds the column without a table rewrite; every
+existing node starts opted out. No new grant: `routevpn_app` already
+updates `vpn_nodes`. The previous release neither reads nor writes the
+column. **Down** refuses (`migration 00062 down: …`) while any node is
+opted in, then drops the column. Tests: `TestFleetReviewSchema`,
+`TestFleetMigrationDown` (`migrations/`), `TestSetFleetEnabled`
+(`internal/nodes`), `TestFleetNodeOptOut` (`internal/provisioning`),
+`TestAdminNodeFleetHTTP` (`internal/app/api`).
+
+## 00063_peers_fleet_not_after_check
+
+File: `migrations/00063_peers_fleet_not_after_check.sql`. Decision 37 of
+ADR-0048 (security review L3).
+
+| Constraint | Rule |
+|---|---|
+| `vpn_peers_fleet_not_after_set` | `scope <> 'fleet' OR not_after IS NOT NULL`: a fleet installation always carries the time its node removes it on its own. Added `NOT VALID` (new writes are checked; no scan under the ACCESS EXCLUSIVE lock), validated by 00064 |
+
+Every writer of fleet rows sets `not_after` (`provisioning.insertFleetRows`,
+`CreateFleetPeer`), and renewals only move it. **Down** drops the
+constraint.
+
+## 00064_validate_peers_fleet_not_after
+
+File: `migrations/00064_validate_peers_fleet_not_after.sql`.
+`VALIDATE CONSTRAINT vpn_peers_fleet_not_after_set` under SHARE UPDATE
+EXCLUSIVE (reads and writes go on). It fails if a fleet row without
+`not_after` exists; set it to the subscription's `ends_at` (or revoke the
+installation) and run it again. **Down** does nothing (00063's Down drops
+the constraint). Tests: `TestFleetReviewSchema`, `TestFleetSchemaConstraints`
+(`migrations/`).
+
+## 00065_fleet_health
+
+File: `migrations/00065_fleet_health.sql`. Decision 50 of ADR-0048
+(security review B2); module:
+[vpn-provisioning](../modules/vpn-provisioning.md#fleet-health).
+
+### `vpn_fleet_health`
+
+One row: the result of the worker's last `vpn_fleet_health` run
+(`provisioning.ReadFleetHealth`, every minute). `GET /api/v1/admin/vpn/fleet`
+reads it (`provisioning.ReadStoredFleetHealth`) instead of counting
+coverage on request. Safe to lose: the next run writes it again.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | smallint | no | `1` | PK; always 1 |
+| `mode` | text | no | | the `VPN_FLEET_MODE` the counts were measured under; the API shows them only for its own mode |
+| `missing` | bigint | no | | wanted (device, eligible node) pairs without a live installation |
+| `coverage_gap` | bigint | no | | wanted pairs on healthy eligible nodes without an active installation |
+| `renewal_late` | bigint | no | | live installations whose `not_after` is within the hour while their subscription runs longer |
+| `measured_at` | timestamptz | no | `now()` | the run's database time; the API hides counts older than 10 minutes (`vpn.FleetHealthStale`) |
+
+| Constraint | Rule |
+|---|---|
+| `vpn_fleet_health_pkey` | `(id)` |
+| `vpn_fleet_health_one_row` | `id = 1` |
+| `vpn_fleet_health_mode_valid` | `mode IN ('off', 'staff', 'all')` |
+| `vpn_fleet_health_counts_valid` | `missing`, `coverage_gap`, `renewal_late` ≥ 0 |
+
+`routevpn_app` may SELECT, INSERT and UPDATE (default privileges, 00020);
+DELETE is revoked. The previous release neither reads nor writes the
+table. **Down** drops it. Tests: `TestFleetReviewSchema`,
+`TestAppRolePrivileges` (`migrations/`), `TestAdminFleetSnapshot`
+(`internal/vpn`), `TestFleetAdminHTTP` (`internal/app/api`).

@@ -874,6 +874,117 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **The connection response still has one endpoint**: a client cannot be
   offered several engines of the same node to choose from.
 
+## Fleet installations (ADR-0048 Phase 3D and 3E)
+
+- **The profile discloses fleet endpoints and server keys.** Since step 3E,
+  `GET /api/v1/devices/{deviceID}/network` gives every eligible customer
+  the host, port, public key and AmneziaWG parameters of every fleet node
+  that serves the plan (threat T68), where a session configuration shows
+  one node. A paying account can map the fleet and its obfuscation
+  parameters, and a blocklist can be built from one account. Mitigations
+  are partial: owner only, `404` for everyone else and for ineligible
+  devices, rate limits (120/hour/device, 600/hour/account), a metric of
+  outcomes, no node IDs. Rotating a leaked endpoint means moving the node.
+- **A `304` costs as much as a `200`.** The profile is rebuilt to compute
+  its tag (about eight statements, independent of the node count); the
+  tag is not cached.
+- **The app is not using it yet.** The Android app's local switching is
+  Phase 4; `features.local_switching` in `GET /app/config` is `true` only
+  with `VPN_FLEET_MODE=all`.
+- **Fleet overview coverage is up to a few minutes old, or missing.**
+  `GET /admin/vpn/fleet` shows the worker's last `vpn_fleet_health`
+  snapshot (every minute) with `coverage_measured_at`, and `null` for
+  `missing` and `coverage_gap` before the first run, after a mode change
+  until the next run, or when the snapshot is older than 10 minutes (the
+  task is failing; `RouteVPNPeriodicTaskOverdue`).
+- **IPv4 only.** No IPv6 fleet installation is made (decision 33), and a
+  fleet node whose engine has an IPv6 subnet is not eligible.
+- **65,532 fleet devices per deployment.** The IPv4 fleet range is a fixed
+  /16; beyond it new devices take session peers (alerts
+  `RouteVPNFleetAddressesLow`, `RouteVPNFleetAddressesExhausted`).
+- **Renewals touch every node of a device.** A renewal sends each fleet
+  node an upsert at a new generation. The Agent must update the expiry
+  without recreating the engine peer (Agent requirement A2); an Agent that
+  recreates it resets sessions there.
+- **Key sharing is detected, not prevented.** A key copied to another
+  device works on every fleet node; the Core only raises an alert. A
+  device switching nodes back and forth within about six minutes can be
+  counted as sharing.
+- **Fleet health takes about 16 s at full scale.** `vpn_fleet_health`
+  counts coverage in one statement, every minute with a 2-minute timeout.
+  Since the fix of ADR-0048 decision 50 (amended 2026-12-21) the statement
+  is linear: one probe of `vpn_peers` per eligible device's key. The load
+  test measured 16.2–16.6 s at 65,000 devices on 20 nodes (33–39 s before
+  the fix), in a container with default PostgreSQL settings. The cost
+  grows with devices × nodes (the installations it counts). A run past
+  the timeout leaves the gauges and the overview at the last snapshot,
+  and `RouteVPNPeriodicTaskOverdue` fires.
+- **A mass renewal by the sweep takes about 4 minutes.** Renewing every
+  subscription at once (1,279,800 installations, 65,000 devices × 20
+  nodes) took the sweep 250 s in one run, within its 10-minute limit
+  (before the fix: about 65 minutes over five runs, four cancelled). A
+  sweep reads the due devices once per run and renews them in 4,096-row
+  batches that read only their own devices, soonest expiry first, so an
+  installation close to its old `not_after` is renewed first. An
+  installation that falls due after a run started waits for its device
+  job or the next run (up to 15 minutes). Renewals through
+  `subscriptions.Extend` and `Fulfil` also queue device jobs.
+- **Device jobs that create still serialise per node.** A
+  `vpn.fleet_reconcile_device` job takes a node's creation lock only
+  where one of its devices misses an installation, one short transaction
+  per node. Renewal jobs ran at 62 jobs/s at concurrency 8 at 65,000 × 20
+  (about 6 jobs/s before the fix), and took no creation lock. Jobs that
+  do create still serialise per node on the creation lock (decision 54);
+  their throughput was not measured at full scale. A job's installations on several nodes are no
+  longer created all at once: a failure on one node leaves the others
+  created, and the job retries.
+- **Fleet probes read a key's whole peer history.** The coverage count
+  and the renewal batches read each device's installations by device and
+  key. That returns every `vpn_peers` row ever made with the key, on
+  every node: session rows and revoked rows too, which are never deleted.
+  The cost per device therefore grows with the key's history. The
+  connect rate limits bound how fast it grows, and a key rotation starts
+  it again from nothing.
+- **Throttled nodes still take device jobs' creation locks.** A device
+  job skips a node's creation lock only when its devices miss nothing
+  there. A node at its pending limit (4,096 provisioning rows) still
+  counts as missing in the job's unlocked read. While it is throttled,
+  such jobs take its lock in turn, only to find no room.
+- **Backfill and reconcile cost at full scale.** Filling an empty
+  20-node fleet for 65,000 devices takes 16 reconcile runs (the pending
+  limit lets a run create 81,920 installations), about 16 minutes in
+  production. Each run took 22–35 s against its 5-minute limit. A
+  `vpn_fleet_reconcile` run with nothing to do still takes 11–21 s every
+  minute. The database is about 2 GB after the backfill (`vpn_peers`
+  about 950 MiB, two thirds of it indexes) and grows with the change log
+  and peer events: 2.7–2.9 GB after one mass renewal.
+- **A 1,000-account revocation burst is at the objective.** Suspending
+  1,000 accounts at once (20,000 removes on 20 nodes) was measured six
+  times. The slowest account's removes were applied 13.8–15.3 s after its
+  commit, against the 15 s objective, which one run missed. Nearly all of
+  it is the `revoke_peers` outbox queue (8 jobs at a time, 1 s poll);
+  sealing and delivery took at most 0.2 s.
+- **A creator can commit after a revocation ran.** A fleet installation
+  committed by a creator that read the old entitlement (bounded to 8 s)
+  is removed by the follow-up device job 10 s after the revocation, not by
+  the revocation itself; the data limit is not locked, so this is the path
+  for `bandwidth_exceeded`. A queue backlog delays the follow-up like any
+  job.
+- **Connect may pass the pending limit.** A fleet connect creates one
+  installation without the node's creation lock, so concurrent connects
+  can put a node a little above its 4,096 provisioning rows.
+- **The address cap counts revoked devices until release.** An account
+  that revokes a device and registers a new one can be over its fleet
+  address cap until the old address is released (after its installations
+  are removed); its connects take the session path meanwhile.
+- **New and re-synced nodes wait 10 minutes.** A node gets no fleet
+  installation for 10 minutes after it joins revision sync, after every
+  leave, and only once an operator opted it in.
+- **Not run against a real Agent.** The Core side is tested with dbtest
+  and in-process doubles; the Agent's fleet support (`fleet_address.v1`,
+  `not_after`, renewals without a session reset) is verified only by the
+  Agent's own end-to-end workflow.
+
 ## Auto placement (ADR-0040)
 
 - **Distance is an estimate.** The round trip is computed from great-circle
@@ -950,7 +1061,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Load testing.** It was performed on one shared host only, with 200
   customers, 4 nodes and 3 minutes; every agreed threshold passed
   ([load-testing.md](../testing/load-testing.md)). **There are no capacity
-  claims at production scale**, and there were no soak tests.
+  claims at production scale**, and there were no soak tests. The fleet
+  load test (`tests/load/fleet`, ADR-0048 Phase 3) ran the Core's fleet
+  code at 65,000 devices on 20 in-process Agents. It ran in containers on
+  one shared host, without real Agents, engines or a network.
 - The Phase 7 stack was built locally from the unmodified Dockerfile. The
   image CVE scan (Trivy) could not run locally, because its database could
   not be downloaded; it runs in the CI `docker` workflow.

@@ -1083,6 +1083,7 @@ devices. Another account's device returns 404 `not_found`.
 | `DELETE /api/v1/devices/{deviceID}` | 204 | — | — |
 | `POST /api/v1/devices/{deviceID}/keys` | 200 device | yes | 10/hour/account |
 | `GET /api/v1/devices/{deviceID}/config` | 200 complete configuration | — | — |
+| `GET /api/v1/devices/{deviceID}/network` | 200 fleet network profile with `ETag`; 304 | — | 120/hour/device, 600/hour/account |
 
 **Device object**: `id`, `name`, `platform` (`android`, `ios`, `windows`,
 `macos`, `linux`), `app_version` (string or `null`), `status` (`active`,
@@ -1314,6 +1315,58 @@ Content-Type: application/json; charset=utf-8
 Cache-Control: no-store
 
 {"data":{"device_id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","connection_id":"0193b8c9-5d1e-7f20-8a4b-1c2d3e4f5a6b","text":"[Interface]\nPrivateKey = <the device's private key>\nAddress = 10.8.0.2/32\n..."},"meta":{"request_id":"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"}}
+```
+
+The connection is the device's active session connection or, without one,
+its most recently used active fleet installation (ADR-0048 decision 36).
+
+#### `GET /api/v1/devices/{deviceID}/network` — the fleet network profile
+
+The device's network profile for local switching
+([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)):
+its fleet address, DNS, MTU, keepalive, routes, `expires_at` (the active
+subscription's end) and every fleet server it may use now (`servers`:
+region, country, city, endpoint, server public key, AmneziaWG parameters).
+No private key, no server ID. Only for the caller's own device while the
+deployment's `VPN_FLEET_MODE` includes the account and the account,
+subscription and device are active; anything else (another account's
+device, an excluded account, a revoked device, a device without a fleet
+address yet or with its address being reclaimed) is `404 not_found` with
+the same body. The profile never allocates anything: the device's first
+fleet connect (`POST /api/v1/vpn/connect`) allocates its fleet address,
+within the account's cap. `servers` stays empty until the servers have
+applied the device's installation. On `404` the app uses
+`POST /api/v1/vpn/connect`.
+
+Send the `ETag` back as `If-None-Match`: `304` with no body while nothing
+changed (weak comparison; `*` and lists accepted). 200 and 304 are
+`Cache-Control: private, no-store` with `Vary: Authorization`: the app
+keeps the profile itself. Rate limits: 120 per hour per device and 600 per
+hour per account, counted first (`304` and `404` included). Errors: 400 (not a UUID), 401, 404, 429, 503
+(`service_unavailable`: the limiter cannot decide).
+
+```http
+GET /api/v1/devices/0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e/network HTTP/1.1
+Authorization: Bearer <access token>
+
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: private, no-store
+Vary: Authorization
+ETag: "9f2c4e1a7b3d5f6081a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708"
+
+{"data":{"device_id":"0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e","address":"10.200.0.2/32","address_v6":null,"dns":["1.1.1.1","1.0.0.1"],"mtu":1280,"persistent_keepalive":25,"allowed_ips":["0.0.0.0/0","::/0"],"expires_at":"2027-01-19T08:00:00Z","servers":[{"region_code":"sg","country_code":"SG","city":"Singapore","endpoint":"sg-1.vpn.example.net:51820","server_public_key":"gN65BkIKy1eCE9pP1wdc8ROUtkHLF2PfAqYdyYBz6EA=","obfuscation":[{"key":"Jc","value":"4"},{"key":"Jmin","value":"40"}]}]},"meta":{"request_id":"7c1e5a9b3d2f4e6a8b0c1d2e3f4a5b6c"}}
+```
+
+```http
+GET /api/v1/devices/0193b8c2-2f4a-7b32-9d5e-3f4a5b6c7d8e/network HTTP/1.1
+Authorization: Bearer <access token>
+If-None-Match: "9f2c4e1a7b3d5f6081a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708"
+
+HTTP/1.1 304 Not Modified
+Cache-Control: private, no-store
+Vary: Authorization
+ETag: "9f2c4e1a7b3d5f6081a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708"
 ```
 #### Plans
 
@@ -1608,6 +1661,7 @@ its first client certificate (`RegisterNode`); the node is then
 | `POST /api/v1/admin/nodes/{nodeID}/maintenance` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/drain` | `nodes:write` | 200 node | — |
 | `POST /api/v1/admin/nodes/{nodeID}/decommission` | `nodes:write` (and `nodes:enrol`, checked by the service) | 200 node | — (naturally idempotent) |
+| `PUT /api/v1/admin/nodes/{nodeID}/fleet` | `nodes:write` | 200 node | — (naturally idempotent) |
 | `DELETE /api/v1/admin/nodes/{nodeID}` | `nodes:write` (and `nodes:enrol`, checked by the service) | 204; `409` unless the node never enrolled or is decommissioned, and never had a peer, session or usage | — |
 | `POST /api/v1/admin/nodes/{nodeID}/enrolment-token` | `nodes:enrol` | 201 enrolment token | **no** (response holds a secret) |
 | `GET /api/v1/admin/nodes/{nodeID}/certificates` | `nodes:read` | 200 certificate list | — |
@@ -1874,6 +1928,42 @@ Content-Type: application/json; charset=utf-8
 {"error":{"code":"conflict","message":"the node must complete enrolment before it can be enabled","request_id":"7d9f1b3c5e6a8c0e2f4a6c8e0b1d3f5a"}}
 ```
 
+#### `PUT /api/v1/admin/nodes/{nodeID}/fleet` — opt a node in or out of the fleet
+
+Sets whether the node may hold fleet installations
+([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+decision 51). Body (required, JSON): `{"enabled": true}` or
+`{"enabled": false}`; `enabled` is required and unknown fields are refused.
+Needs `nodes:write` (and, as every admin route, enrolled 2FA). New nodes
+are opted out: an Agent that reports the fleet capability does not make
+its node a fleet node until an operator opts it in. Opting a node out
+makes it ineligible (`fleet.reason` `not_enabled`), and the worker revokes
+its fleet installations, at most 4,096 per minute. A change is audited
+(`admin.node_fleet_changed`, with `from` and `to`); setting the current
+value again changes nothing and is not audited.
+
+Success: 200 node (with `fleet_enabled`). Errors: 400 (not a UUID,
+malformed JSON), 401, 403 (no `nodes:write`, or 2FA not enrolled), 404,
+409 `conflict` (the node is decommissioned), 415, 422 (missing or
+non-boolean `enabled`, unknown fields).
+
+```http
+PUT /api/v1/admin/nodes/0193c4e0-0000-7000-8000-000000000001/fleet HTTP/1.1
+Host: api.routevpn.example
+Authorization: Bearer eyJhbGciOiJFZERTQSIs...
+Content-Type: application/json
+
+{"enabled":true}
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-store
+
+{"data":{"id":"0193c4e0-0000-7000-8000-000000000001","name":"sg-sin-01","country_code":"SG","city":"Singapore","region_code":"sg","public_host":"sg-sin-01.vpn.routevpn.example","vpn_port":51820,"max_peers":750,"bandwidth_mbps":2500,"enrolment_status":"enrolled","enrolled_at":"2026-11-27T12:14:52.380117Z","admin_state":"enabled","admin_state_reason":null,"admin_state_changed_at":"2026-11-27T12:20:00.000000Z","health":"healthy","health_reason":null,"health_changed_at":"2026-12-20T07:58:05.118734Z","consecutive_ok_heartbeats":12,"last_heartbeat_at":"2026-12-20T08:00:20.903452Z","agent_version":"1.4.0","capabilities":["peers.v1","peersync.v1","fleet_address.v1"],"latest_heartbeat":null,"tiers":["standard"],"engine":null,"engines":[],"auto_enable":false,"fleet_enabled":true,"probe":{"requested_at":null,"next_at":null,"consecutive_failures":0,"last":null},"decommissioned_at":null,"decommissioned_by":null,"decommission_reason":null,"created_by":"0193b7d0-1a2b-7c3d-8e4f-5a6b7c8d9e0f","created_at":"2026-11-27T12:00:03.118204Z","updated_at":"2026-12-20T08:00:21.000000Z"},"meta":{"request_id":"3d5f7a9c1e2b4d6f8a0c2e4b6d8f0a1c"}}
+```
+
 #### `POST /api/v1/admin/nodes/{nodeID}/decommission` — decommission a node
 
 Retires a node that will not come back
@@ -2127,6 +2217,16 @@ Body:
 - `region_code` (optional): `^[a-z]{2}(-[a-z0-9]{1,16})?$`, case-insensitive.
   Absent, empty or `auto` (any case) means auto: the Core chooses the
   server (ADR-0040).
+- `scope` (optional, ADR-0048): `session` or `fleet`. Absent: the device's
+  fleet installation when `VPN_FLEET_MODE` includes the account and a usable
+  fleet server exists (in the region, if one is given), else a session
+  connection. `session`: never the fleet. `fleet`: never a session
+  connection; `503 no_server_available` when the fleet cannot serve the
+  request. Any other value (also `""`): 422.
+
+A fleet answer has the same shape: the installation on one server
+(existing `200`, new `201`); the device's session connection is left in
+place.
 
 Every call checks all of the following again:
 - the account is active;
@@ -2305,7 +2405,8 @@ Errors: 401, 403, 404.
 #### `GET /api/v1/admin/peers` — list peers
 
 Filters: `user_id`, `device_id`, `node_id` (UUIDs), `status` (`live` or
-`all`, default `all`), `limit`. Newest first. Errors: 401, 403, 422.
+`all`, default `all`), `scope` (`session` or `fleet`; absent: both),
+`limit`. Newest first. Each peer has `scope`. Errors: 401, 403, 422.
 
 #### `POST /api/v1/admin/peers/{peerID}/revoke` — revoke a peer
 
@@ -2772,8 +2873,31 @@ managed when its Agent advertises `engine_settings.v1`.
 | Method and path | Permission | Success | Idempotency-Key |
 |---|---|---|---|
 | `GET /api/v1/admin/vpn/settings` | `nodes:read` | 200 overview | — |
+| `GET /api/v1/admin/vpn/fleet` | `nodes:read` | 200 fleet overview (ADR-0048) | — (read only) |
 | `POST /api/v1/admin/vpn/settings/preview` | `nodes:read` | 200 impact | — (writes nothing) |
 | `PUT /api/v1/admin/vpn/settings` | `nodes:write` | 200 overview | — (naturally idempotent) |
+
+**Fleet overview** (`GET /admin/vpn/fleet`, read only): `mode` (`off`,
+`staff`, `all`), `pools` (per family: `family`, `cidr`, `capacity`,
+`live`, `quarantined`; IPv6 only when configured), `eligible_nodes`,
+`installations` (`provisioning`, `active`, `revoking`), `missing` and
+`coverage_gap`, `coverage_measured_at`, `renewal_late`,
+`key_shared_devices`. The coverage counts are not computed on request:
+they come from the worker's last fleet health measurement (every minute),
+taken at `coverage_measured_at` (`null` before the first). They are 0
+while the mode is off, and `null` before the first measurement, when it
+was taken under another mode, or when it is older than 10 minutes. The
+node views (`GET /admin/nodes`, `GET /admin/nodes/{nodeID}`) carry
+`fleet_enabled` (the operator's opt-in, always present) and add `fleet`
+{`eligible`, `reason`, `installations` (active), `provisioning`,
+`revoking`, `failed`} while the mode is on or the node holds live fleet
+installations.
+
+```json
+{"data":{"mode":"all","pools":[{"family":4,"cidr":"10.200.0.0/16","capacity":65532,"live":1200,"quarantined":3}],
+ "eligible_nodes":4,"installations":{"provisioning":12,"active":4788,"revoking":0},"missing":12,"coverage_gap":12,
+ "coverage_measured_at":"2026-12-20T08:00:00Z","renewal_late":0,"key_shared_devices":0},"meta":{"request_id":"01J..."}}
+```
 
 **Overview**:
 - `settings`: `params` (as below), `generation`, `updated_at` and
@@ -2876,6 +3000,11 @@ with the version fields and `links` and `about` themselves `null` ("not
 available now", so the app keeps the values it stored earlier); the error
 is logged as a warning without any stored value.
 
+`features.local_switching` is `true` only with `VPN_FLEET_MODE=all`
+(ADR-0048): the answer is public and the same for everyone, so it is
+`false` in `staff` mode even for staff, whose app learns it from a `200`
+of `GET /api/v1/devices/{deviceID}/network`.
+
 ```http
 GET /api/v1/app/config?platform=android HTTP/1.1
 ```
@@ -2886,7 +3015,8 @@ GET /api/v1/app/config?platform=android HTTP/1.1
  "links":{"renew":"https://routevpn.example/renew","support":"https://routevpn.example/support",
           "faq":null,"privacy":"https://routevpn.example/privacy","terms":null,"website":"https://routevpn.example/"},
  "about":{"tagline":{"en":"Fast and private internet, wherever you are","bn":"যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"},
-          "company":"Route Technologies"}},
+          "company":"Route Technologies"},
+ "features":{"local_switching":false}},
  "meta":{"request_id":"01J..."}}
 ```
 

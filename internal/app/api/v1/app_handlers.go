@@ -28,6 +28,16 @@ type appConfigView struct {
 	// null member inside them instead.
 	Links *appLinksView `json:"links"`
 	About *appAboutView `json:"about"`
+	// Features are this deployment's optional capabilities.
+	Features appFeaturesView `json:"features"`
+}
+
+// appFeaturesView: the answer is public and the same for every caller, so
+// LocalSwitching is true only when every account may use the fleet
+// profile (VPN_FLEET_MODE=all); with the mode staff, staff apps learn it
+// from the profile itself (ADR-0048).
+type appFeaturesView struct {
+	LocalSwitching bool `json:"local_switching"`
 }
 
 // appInfoReadTimeout bounds the read of the links and texts in
@@ -53,6 +63,7 @@ func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 		Platform:          platform,
 		MinVersionCode:    h.AppRelease.AndroidMinVersionCode,
 		LatestVersionCode: h.AppRelease.AndroidLatestVersionCode,
+		Features:          appFeaturesView{LocalSwitching: h.VPN != nil && h.VPN.LocalSwitchingForAll()},
 	}
 	if u := h.AppRelease.AndroidUpdateURL; u != "" {
 		v.UpdateURL = &u

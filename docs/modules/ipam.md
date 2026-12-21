@@ -3,7 +3,9 @@
 - **Status:** Implemented in `internal/ipam`. IPv4 since Phase 5; IPv6
   pools and per-engine pools since Phase 8
   ([ADR-0025](../architecture/architecture-decisions/0025-multi-engine-nodes-ipv6-and-tiers.md)).
-- **Purpose:** Give every peer unique tunnel addresses on its node.
+- **Purpose:** Give every peer unique tunnel addresses on its node, and
+  every device with fleet installations one stable fleet address
+  ([Fleet addresses](#fleet-addresses), ADR-0048 Phase 3).
 
 ## Pools
 
@@ -135,6 +137,93 @@ address until the device is placed again.
   application does.
 - `vpn_peers_live_v6_has_pool`: a live peer with an IPv6 address always
   references its IPv6 pool, so that pool cannot be deleted under it.
+  Since migration 00051 the rule is `vpn_peers_live_v6_has_any_pool`: the
+  pool is the node's IPv6 pool for a `session` peer, the IPv6 fleet pool
+  for a `fleet` installation.
+
+## Fleet addresses
+
+Fleet installations (ADR-0048 Phase 3, `vpn_peers.scope = 'fleet'`) do
+not use per-node pools. A device has one fleet address per family that is
+the same on every fleet node, across key rotations and renewals
+(`internal/ipam/fleet.go`, migration 00050).
+
+**Fleet pools** (`vpn_fleet_pools`, one row per family):
+- IPv4 is fixed at `10.200.0.0/16` (`ipam.FleetIPv4`; the Agent
+  hard-codes it), seeded by the migration. Offsets 0 (network), 1 (the
+  fleet engines' own address `10.200.0.1`), the probe address
+  `10.200.255.254` and broadcast are never handed out: **65,532** usable
+  addresses (`ipam.PoolSize`), which fit on one engine interface (ADR-0048
+  decision 19).
+- IPv6 is the deployment's unique local `/64` (`VPN_FLEET_IPV6_CIDR`,
+  generated once with `admin fleet-ula`). The API inserts it at start
+  (`EnsureFleetPools`) and refuses to start if the configured value later
+  differs. IPv6 addresses are allocated only while it is configured; nodes
+  do not install them before the Debian 13 verification.
+- The application may read and insert pools, never change a range or
+  delete one; its only column grant is `last_allocated_at`, which also lets
+  the allocator lock the row.
+
+**Allocation** (`AllocateFleetCapped` from a device's fleet connect, the
+only caller in production since the security review, ADR-0048 decision 53;
+`AllocateFleet` is the uncapped form):
+1. It locks the family's fleet pool row (`FOR UPDATE`): allocations are
+   serialised per family. Lock order: the caller's rows (for example the
+   device), the IPv4 fleet pool, the IPv6 fleet pool, the device's
+   `device_addresses` rows.
+2. A device that holds a live address gets it back (idempotent; a reclaim
+   mark on it ends).
+3. With a cap (`maxPerUser > 0`), an account that holds that many live
+   addresses of the family (on any of its devices, revoked ones until
+   released) gets `ErrFleetAddressLimit`. The count is taken under the
+   pool lock, so concurrent allocations of one account cannot pass it.
+4. A device whose address was released gets the same address back if no
+   other device holds it and no other account's device has it in
+   quarantine.
+5. Otherwise an address another device of the **same account** released
+   less than 24 h ago (the lowest first), if no device holds it and no
+   other account's device has it in quarantine: a user who replaces a
+   device reuses its address instead of taking a new one.
+6. Otherwise the lowest offset from 2 upward that is neither live nor in
+   quarantine (`quarantine_until` in the future). Only offset 2 and the
+   offsets just above taken ones are candidates, as for IPv6 pools.
+7. An exhausted pool returns a `*FleetExhaustedError` (matches
+   `ErrFleetExhausted`), a family without a pool `ErrNoFleetPool`, a
+   revoked device `ErrDeviceInactive`.
+
+**Release and reclaim.** A released address goes into quarantine for
+**24 h** (`released_at`, `quarantine_until`), never to another account's
+device before then. The row is kept (the application cannot delete it) and
+re-used by the same device, or the address by another device of the same
+account.
+- `ReleaseFleetAddresses` releases the addresses of a **revoked** device
+  (`ErrDeviceNotRevoked` otherwise) only while **none of its fleet
+  installations is live**, in particular `revoking`
+  (`ErrFleetAddressInUse`): a node may accept the old address until its
+  removal is confirmed.
+- `IdleFleetAddresses` lists devices without a handshake on any node for
+  `FleetReclaimAfter` (**30 days**; counted from the allocation for a
+  device that never had one). The reclaim sweep (Phase 3D) revokes their
+  fleet installations and then calls `ReclaimFleetAddresses`, which checks
+  again that the device is still idle and that no installation is live.
+- `FleetUsage` counts live and quarantined addresses of a pool.
+
+**Database guarantees.** `device_addresses_live_address_uq` (unique
+`address` among live rows) and the primary key (device, family) make two
+holders of a live address, or two live addresses of one family per device,
+impossible. Quarantine is enforced by the allocator under the pool lock.
+
+**Overlap with per-node pools** (owner decision D1). A fleet range may not
+overlap `NODE_SETUP_POOL_SUPERNET` or the pool of a 3x-ui node; the API
+checks this at start (`CheckFleetOverlap`, which names the conflicting
+pools). Pools of awg nodes are ignored: their engine subnets lie inside
+the IPv4 fleet range by design, and pools with history cannot be deleted.
+`Set` refuses a pool that overlaps a fleet range on any node other than an
+awg node (`ErrFleetOverlap`), and any pool on a fleet node, one that
+reports `fleet_address.v1` with the `awg` backend (`ErrFleetNodePool`);
+both also match `ErrInvalidPrefix`, so the admin API answers them as
+validation errors. `AutoPrefix` refuses a supernet that overlaps a fleet
+range.
 
 ## Tests
 
@@ -152,6 +241,17 @@ address until the device is placed again.
   (`TestIPv6PoolsEnginesOverlapAndDeletion`);
 - the database refusing to delete the IPv6 pool of a live peer
   (`TestLiveIPv6AddressNeedsItsPool`).
+
+`internal/ipam/fleet_test.go` covers fleet addresses: lowest-free order
+from `10.200.0.2`, idempotence and the database's uniqueness
+(`TestFleetAllocateLowestFreeIdempotentAndUnique`); the release guard and
+quarantine (`TestFleetReleaseGuardAndQuarantine`); the 30-day reclaim and
+a returning device getting its own address
+(`TestFleetReclaimIdleAndReuseOwnAddress`); exhaustion with a narrowed
+range and at the real bounds, `10.200.255.253` being the last of 65,532
+(`TestFleetExhaustion`); waiting allocations under the pool lock
+(`TestFleetConcurrentAllocations`); the IPv6 pool
+(`TestFleetIPv6Pool`); the overlap checks (`TestFleetOverlapChecks`).
 
 `internal/vpn/engines_test.go` (`TestIPv6AllocationIsUniqueUnderConcurrencyAndQuarantined`)
 runs 24 concurrent connects on a dual-stack engine: every IPv4 and IPv6

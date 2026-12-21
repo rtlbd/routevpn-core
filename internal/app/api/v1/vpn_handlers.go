@@ -91,6 +91,50 @@ func newConnectionDetailView(c *vpn.Connection) connectionView {
 	return v
 }
 
+// networkProfileView is a device's fleet network profile (ADR-0048): no
+// private key, no node ID.
+type networkProfileView struct {
+	DeviceID            uuid.UUID           `json:"device_id"`
+	Address             string              `json:"address"`
+	AddressV6           *string             `json:"address_v6"`
+	DNS                 []string            `json:"dns"`
+	MTU                 int                 `json:"mtu"`
+	PersistentKeepalive int                 `json:"persistent_keepalive"`
+	AllowedIPs          []string            `json:"allowed_ips"`
+	ExpiresAt           time.Time           `json:"expires_at"`
+	Servers             []networkServerView `json:"servers"`
+}
+
+type networkServerView struct {
+	RegionCode      string             `json:"region_code"`
+	CountryCode     string             `json:"country_code"`
+	City            string             `json:"city"`
+	Endpoint        string             `json:"endpoint"`
+	ServerPublicKey string             `json:"server_public_key"`
+	Obfuscation     []obfuscationParam `json:"obfuscation"`
+}
+
+func newNetworkProfileView(deviceID uuid.UUID, p *vpn.Profile) networkProfileView {
+	v := networkProfileView{DeviceID: deviceID, Address: p.Address, DNS: p.DNS, MTU: p.MTU, PersistentKeepalive: p.PersistentKeepalive,
+		AllowedIPs: p.AllowedIPs, ExpiresAt: p.ExpiresAt, Servers: make([]networkServerView, len(p.Nodes))}
+	if p.AddressV6 != "" {
+		a := p.AddressV6
+		v.AddressV6 = &a
+	}
+	if v.DNS == nil {
+		v.DNS = []string{}
+	}
+	for i, n := range p.Nodes {
+		ob := make([]obfuscationParam, len(n.Obfuscation))
+		for j, o := range n.Obfuscation {
+			ob[j] = obfuscationParam{o.Key, o.Value}
+		}
+		v.Servers[i] = networkServerView{RegionCode: n.RegionCode, CountryCode: n.CountryCode, City: n.City, Endpoint: n.Endpoint,
+			ServerPublicKey: n.ServerPublicKey, Obfuscation: ob}
+	}
+	return v
+}
+
 type adminPeerView struct {
 	ID                uuid.UUID               `json:"id"`
 	UserID            uuid.UUID               `json:"user_id"`
@@ -98,6 +142,7 @@ type adminPeerView struct {
 	DeviceKeyID       uuid.UUID               `json:"device_key_id"`
 	NodeID            uuid.UUID               `json:"node_id"`
 	EngineID          string                  `json:"engine_id"`
+	Scope             string                  `json:"scope"`
 	Address           string                  `json:"address"`
 	AddressV6         *string                 `json:"address_v6"`
 	Status            provisioning.PeerStatus `json:"status"`
@@ -114,7 +159,7 @@ type adminPeerView struct {
 
 func newAdminPeerView(p *provisioning.Peer) adminPeerView {
 	return adminPeerView{ID: p.ID, UserID: p.UserID, DeviceID: p.DeviceID, DeviceKeyID: p.DeviceKeyID, NodeID: p.NodeID,
-		EngineID: p.EngineID, Address: p.Address.String(), AddressV6: addressV6(p), Status: p.Status, Generation: p.Generation, AppliedGeneration: p.AppliedGeneration,
+		EngineID: p.EngineID, Scope: p.Scope, Address: p.Address.String(), AddressV6: addressV6(p), Status: p.Status, Generation: p.Generation, AppliedGeneration: p.AppliedGeneration,
 		RevokeReason: p.RevokeReason, LastError: p.LastError, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 		ActivatedAt: p.ActivatedAt, RevokeRequestedAt: p.RevokeRequestedAt, RevokedAt: p.RevokedAt}
 }
@@ -177,8 +222,9 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var req struct {
-		DeviceID   string `json:"device_id"`
-		RegionCode string `json:"region_code"`
+		DeviceID   string  `json:"device_id"`
+		RegionCode string  `json:"region_code"`
+		Scope      *string `json:"scope"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -190,11 +236,18 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 	if len(req.RegionCode) > 64 {
 		return validation("region_code", "is too long")
 	}
+	scope := vpn.ConnectAuto
+	if req.Scope != nil {
+		if *req.Scope != vpn.ConnectSession && *req.Scope != vpn.ConnectFleet {
+			return validation("scope", "must be session or fleet")
+		}
+		scope = *req.Scope
+	}
 	// The client's approximate location from Cloudflare's headers steers an
 	// auto placement (ADR-0040 §2). It lives in this request's context only:
 	// never log or store it.
 	ctx := geo.WithClient(r.Context(), geo.FromHeaders(r.Header))
-	peer, created, err := h.VPN.Connect(ctx, p, deviceID, req.RegionCode)
+	peer, created, err := h.VPN.ConnectScope(ctx, p, deviceID, req.RegionCode, scope)
 	if err != nil {
 		return err
 	}
@@ -208,6 +261,35 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 	}
 	w.Header().Set("Location", "/api/v1/vpn/connections/"+peer.ID.String())
 	return writeData(w, r, status, newConnectionDetailView(conn))
+}
+
+// getDeviceNetwork answers GET /devices/{deviceID}/network: the caller's
+// device's fleet profile with its ETag, or 304 when If-None-Match matches.
+// No cache may keep it (Cache-Control: private, no-store; it differs per
+// account: Vary: Authorization): the app stores the profile itself and
+// revalidates it explicitly. Nothing of it is logged.
+func (h *handlers) getDeviceNetwork(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "deviceID", "device ID")
+	if err != nil {
+		return err
+	}
+	inm := r.Header.Get("If-None-Match")
+	prof, notModified, err := h.VPN.RequestProfile(r.Context(), p, id, func(tag string) bool { return httpx.ETagMatches(inm, tag) })
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", prof.ETag)
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Add("Vary", "Authorization")
+	if notModified {
+		w.WriteHeader(http.StatusNotModified)
+		return nil
+	}
+	return writeData(w, r, http.StatusOK, newNetworkProfileView(id, prof))
 }
 
 func (h *handlers) vpnDisconnect(w http.ResponseWriter, r *http.Request) error {
@@ -354,6 +436,13 @@ func (h *handlers) adminListPeers(w http.ResponseWriter, r *http.Request) error 
 		f.LiveOnly = true
 	default:
 		fc = append(fc, httpx.FieldError{Field: "status", Reason: "must be live or all"})
+	}
+	switch sc := r.URL.Query().Get("scope"); sc {
+	case "":
+	case provisioning.ScopeSession, provisioning.ScopeFleet:
+		f.Scope = sc
+	default:
+		fc = append(fc, httpx.FieldError{Field: "scope", Reason: "must be session or fleet"})
 	}
 	if err := fc.err(); err != nil {
 		return err
@@ -584,4 +673,50 @@ func (h *handlers) adminReconcileNode(w http.ResponseWriter, r *http.Request) er
 		NodeID uuid.UUID `json:"node_id"`
 		Queued bool      `json:"queued"`
 	}{id, true})
+}
+
+type fleetPoolView struct {
+	Family      int    `json:"family"`
+	CIDR        string `json:"cidr"`
+	Capacity    int64  `json:"capacity"`
+	Live        int64  `json:"live"`
+	Quarantined int64  `json:"quarantined"`
+}
+
+type fleetInstallationsView struct {
+	Provisioning int64 `json:"provisioning"`
+	Active       int64 `json:"active"`
+	Revoking     int64 `json:"revoking"`
+}
+
+type fleetOverviewView struct {
+	Mode             string                 `json:"mode"`
+	Pools            []fleetPoolView        `json:"pools"`
+	EligibleNodes    int                    `json:"eligible_nodes"`
+	Installations    fleetInstallationsView `json:"installations"`
+	Missing          *int64                 `json:"missing"`
+	CoverageGap      *int64                 `json:"coverage_gap"`
+	CoverageAt       *time.Time             `json:"coverage_measured_at"`
+	RenewalLate      int64                  `json:"renewal_late"`
+	KeySharedDevices int                    `json:"key_shared_devices"`
+}
+
+func (h *handlers) adminGetVPNFleet(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	o, err := h.VPN.AdminFleet(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	v := fleetOverviewView{Mode: o.Mode, Pools: make([]fleetPoolView, len(o.Pools)), EligibleNodes: o.EligibleNodes,
+		Installations: fleetInstallationsView{Provisioning: o.Installations[provisioning.PeerProvisioning],
+			Active: o.Installations[provisioning.PeerActive], Revoking: o.Installations[provisioning.PeerRevoking]},
+		Missing: o.Missing, CoverageGap: o.CoverageGap, CoverageAt: o.CoverageMeasuredAt, RenewalLate: o.RenewalLate, KeySharedDevices: o.KeySharedDevices}
+	for i, pl := range o.Pools {
+		v.Pools[i] = fleetPoolView{Family: pl.Family, CIDR: pl.Prefix.String(), Capacity: pl.Capacity, Live: pl.Live,
+			Quarantined: pl.Quarantined}
+	}
+	return writeData(w, r, http.StatusOK, v)
 }

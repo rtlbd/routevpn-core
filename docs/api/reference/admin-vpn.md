@@ -177,6 +177,7 @@ Permission: `peers:read`. Newest first, at most `limit` (default and maximum 500
 | `device_id` | query | string (uuid) | no |  |
 | `node_id` | query | string (uuid) | no |  |
 | `status` | query | enum: `all`, `live` | no |  |
+| `scope` | query | enum: `session`, `fleet` | no | Only session peers or only fleet installations (ADR-0048); absent: both. |
 | `limit` | query | integer | no |  |
 
 ### Example request
@@ -200,6 +201,7 @@ curl -sS -X GET "$API/api/v1/admin/peers" \
       "device_key_id": "01937017-1195-73d7-8d9f-93f26e629017",
       "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
       "engine_id": "awg0",
+      "scope": "session",
       "address": "10.64.0.2/32",
       "address_v6": "fd00:64::2/128",
       "status": "provisioning",
@@ -272,6 +274,7 @@ curl -sS -X GET "$API/api/v1/admin/peers/01938ba3-92e8-7ccb-86bf-53f658b9bc51" \
     "device_key_id": "01937017-1195-73d7-8d9f-93f26e629017",
     "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
     "engine_id": "awg0",
+    "scope": "session",
     "address": "10.64.0.2/32",
     "address_v6": "fd00:64::2/128",
     "status": "provisioning",
@@ -357,6 +360,7 @@ curl -sS -X POST "$API/api/v1/admin/peers/01938ba3-92e8-7ccb-86bf-53f658b9bc51/r
     "device_key_id": "01937017-1195-73d7-8d9f-93f26e629017",
     "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
     "engine_id": "awg0",
+    "scope": "session",
     "address": "10.64.0.2/32",
     "address_v6": "fd00:64::2/128",
     "status": "provisioning",

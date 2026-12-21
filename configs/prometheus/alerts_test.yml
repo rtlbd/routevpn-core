@@ -507,6 +507,131 @@ tests:
             exp_annotations:
               summary: "A mailbox node has not removed a revoked peer for over 15 minutes; the revoked key may still work there (see the revocation jobs, the node and vpn_peers.last_error)"
 
+  # Fleet addresses: 91% in use for 15 minutes fires; 85% does not; the
+  # IPv6 pool without capacity never does.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_vpn_fleet_addresses{instance="worker-a",family="4",state="live"}'
+        values: '55000x5 59000x30'
+      - series: 'routevpn_vpn_fleet_addresses{instance="worker-a",family="4",state="quarantined"}'
+        values: '700x40'
+      - series: 'routevpn_vpn_fleet_address_capacity{instance="worker-a",family="4"}'
+        values: '65532x40'
+      - series: 'routevpn_vpn_fleet_addresses{instance="worker-a",family="6",state="live"}'
+        values: '0x40'
+      - series: 'routevpn_vpn_fleet_addresses{instance="worker-a",family="6",state="quarantined"}'
+        values: '0x40'
+      - series: 'routevpn_vpn_fleet_address_capacity{instance="worker-a",family="6"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RouteVPNFleetAddressesLow
+        exp_alerts: []
+      - eval_time: 19m
+        alertname: RouteVPNFleetAddressesLow
+        exp_alerts: []
+      - eval_time: 21m
+        alertname: RouteVPNFleetAddressesLow
+        exp_alerts:
+          - exp_labels: { severity: warning, family: "4" }
+            exp_annotations:
+              summary: "Over 90% of the IPv4 fleet addresses are in use or in quarantine"
+
+  # A refused fleet address fires at once; none does not.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_vpn_fleet_address_exhausted_total{instance="api-a",family="4"}'
+        values: '0x5 1x10'
+      - series: 'routevpn_vpn_fleet_address_exhausted_total{instance="api-a",family="6"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RouteVPNFleetAddressesExhausted
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: RouteVPNFleetAddressesExhausted
+        exp_alerts:
+          - exp_labels: { severity: critical, family: "4" }
+            exp_annotations:
+              summary: "The IPv4 fleet address pool is exhausted; new devices get no fleet address (session path)"
+
+  # A late renewal for 10 minutes pages; a short one does not.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_vpn_fleet_renewal_late{instance="worker-a"}'
+        values: '0x2 3x5 0x5 2x15'
+      - series: 'routevpn_vpn_fleet_renewal_late{instance="worker-b"}'
+        values: '0x2 3x5 0x5 2x15'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RouteVPNFleetRenewalLate
+        exp_alerts: []
+      - eval_time: 24m
+        alertname: RouteVPNFleetRenewalLate
+        exp_alerts: []
+      - eval_time: 26m
+        alertname: RouteVPNFleetRenewalLate
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "2 fleet installations expire on their node within an hour although their subscription continues (see the worker log, vpn_fleet_renewal_sweep)"
+
+  # A coverage gap for an hour; a backfill that closes within the hour
+  # fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_vpn_fleet_coverage_gap{instance="worker-a"}'
+        values: '4000x40 0x5 12x65'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: RouteVPNFleetCoverageGap
+        exp_alerts: []
+      - eval_time: 105m
+        alertname: RouteVPNFleetCoverageGap
+        exp_alerts: []
+      - eval_time: 107m
+        alertname: RouteVPNFleetCoverageGap
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "12 fleet installations have been missing or inactive on healthy fleet nodes for an hour (see routevpn_vpn_fleet_nodes and the worker log)"
+
+  # A renewal backlog for 45 minutes; a create backlog (a backfill) never.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_vpn_fleet_reconcile_backlog{instance="worker-a",kind="renew"}'
+        values: '5x50'
+      - series: 'routevpn_vpn_fleet_reconcile_backlog{instance="worker-a",kind="revoke"}'
+        values: '0x50'
+      - series: 'routevpn_vpn_fleet_reconcile_backlog{instance="worker-a",kind="create"}'
+        values: '60000x50'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: RouteVPNFleetReconcileBacklog
+        exp_alerts: []
+      - eval_time: 46m
+        alertname: RouteVPNFleetReconcileBacklog
+        exp_alerts:
+          - exp_labels: { severity: warning, kind: renew }
+            exp_annotations:
+              summary: "The fleet reconciler has a renew backlog of 5 installations (see the worker log)"
+
+  # A shared key for 5 minutes.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_vpn_fleet_key_shared_devices{instance="worker-a"}'
+        values: '0x3 1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RouteVPNFleetKeyShared
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: RouteVPNFleetKeyShared
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "1 device keys are used on several nodes at once (see vpn_key_share_suspects)"
+
   # A reconnecting node's short backlog and the normal sealing delay fire
   # nothing.
   - interval: 1m
@@ -626,3 +751,62 @@ tests:
           - exp_labels: { severity: info }
             exp_annotations:
               summary: "1 enabled VPN node(s) have a load above their CPU count"
+
+  # A periodic task whose last success is older than its overdue limit
+  # fires after 5 minutes; one that keeps succeeding does not. Two worker
+  # replicas: the newest success counts.
+  - interval: 1m
+    input_series:
+      - series: 'routevpn_periodic_last_success_timestamp_seconds{task="vpn_fleet_health", instance="worker-a"}'
+        values: '0x40'
+      - series: 'routevpn_periodic_last_success_timestamp_seconds{task="vpn_fleet_health", instance="worker-b"}'
+        values: '0x40'
+      - series: 'routevpn_periodic_overdue_after_seconds{task="vpn_fleet_health", instance="worker-a"}'
+        values: '360x40'
+      - series: 'routevpn_periodic_overdue_after_seconds{task="vpn_fleet_health", instance="worker-b"}'
+        values: '360x40'
+      - series: 'routevpn_periodic_last_success_timestamp_seconds{task="vpn_fleet_reconcile", instance="worker-a"}'
+        values: '0+60x40'
+      - series: 'routevpn_periodic_last_success_timestamp_seconds{task="vpn_fleet_reconcile", instance="worker-b"}'
+        values: '0x40'
+      - series: 'routevpn_periodic_overdue_after_seconds{task="vpn_fleet_reconcile", instance="worker-a"}'
+        values: '720x40'
+      - series: 'routevpn_periodic_overdue_after_seconds{task="vpn_fleet_reconcile", instance="worker-b"}'
+        values: '720x40'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RouteVPNPeriodicTaskOverdue
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: RouteVPNPeriodicTaskOverdue
+        exp_alerts:
+          - exp_labels: { severity: warning, task: vpn_fleet_health }
+            exp_annotations:
+              summary: "Periodic task vpn_fleet_health has not completed successfully for too long (see the worker log)"
+      - eval_time: 30m
+        alertname: RouteVPNPeriodicTaskOverdue
+        exp_alerts:
+          - exp_labels: { severity: warning, task: vpn_fleet_health }
+            exp_annotations:
+              summary: "Periodic task vpn_fleet_health has not completed successfully for too long (see the worker log)"
+
+  # Fleet nodes leaving revision sync four times within an hour fire; two
+  # standard-node leaves an hour, summed over two gateways, do not.
+  - interval: 5m
+    input_series:
+      - series: 'routevpn_nodegw_sync_cycles_total{class="fleet", instance="gw-a"}'
+        values: '0x2 1 2 3 3 4 4x10'
+      - series: 'routevpn_nodegw_sync_cycles_total{class="standard", instance="gw-a"}'
+        values: '0x5 1x6 2x6'
+      - series: 'routevpn_nodegw_sync_cycles_total{class="standard", instance="gw-b"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RouteVPNNodeSyncCycling
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: RouteVPNNodeSyncCycling
+        exp_alerts:
+          - exp_labels: { severity: warning, class: fleet }
+            exp_annotations:
+              summary: "fleet nodes left revision sync 4 times in the last hour (see the gateway log)"
