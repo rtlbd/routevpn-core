@@ -891,6 +891,13 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **The app is not using it yet.** The Android app's local switching is
   Phase 4; `features.local_switching` in `GET /app/config` is `true` only
   with `VPN_FLEET_MODE=all`.
+- **The server list shows fleet regions with less detail.** Since Phase 4,
+  `GET /vpn/servers` also lists the regions of usable fleet nodes when the
+  fleet mode includes the caller. A region served only by fleet nodes
+  always reports `load: low`, because the load counts session capacity
+  only (decision 31). Fleet regions are not listed for an account without
+  an active subscription, which still sees the session regions with
+  `allowed: false`.
 - **Fleet overview coverage is up to a few minutes old, or missing.**
   `GET /admin/vpn/fleet` shows the worker's last `vpn_fleet_health`
   snapshot (every minute) with `coverage_measured_at`, and `null` for

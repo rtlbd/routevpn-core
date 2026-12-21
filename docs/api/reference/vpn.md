@@ -30,6 +30,14 @@ Regions that currently have at least one eligible server (enrolled,
 enabled, healthy, connected, below capacity). No addresses or node
 identities are returned. `allowed` tells whether the caller's active
 subscription includes the region (false without a subscription).
+When the fleet mode includes the caller and the caller has an
+active subscription, the list also includes the regions of the
+fleet servers that a connect could use for the caller (enabled,
+healthy, in sync, serving the plan's tier). There is one entry per
+region, with the cities of both kinds of server. `allowed` is
+computed the same way for these regions, and `load` counts only
+non-fleet capacity (`low` for a region served only by fleet
+servers).
 
 ### Example request
 

@@ -1091,6 +1091,45 @@ that one node.
 everyone, staff included, because the answer is the same for every
 caller; a staff app learns it from a `200` profile.
 
+### Server list (ADR-0048 Phase 4)
+
+`GET /api/v1/vpn/servers` (`vpn.Service.Servers`) is where the app builds
+its region list. The scheduler never offers a fleet node (decision 39), so
+before Phase 4 a region served only by fleet nodes was missing. The list
+now also has the regions of the fleet nodes that a fleet connect could
+use for the caller:
+
+- **Same rule as connect and profile.** The fleet regions are added only
+  when `VPN_FLEET_MODE` includes the account (`FleetIncludes`: `all`, or
+  `staff` and the account holds a role with a permission) and the account
+  has an active subscription. The nodes are those of
+  `provisioning.FleetUsableNodes` on the plan's tier: fleet-eligible
+  (opted in, capable, in revision sync), `enabled`, `healthy`, past
+  `FleetSyncHold` and with a first snapshot. An account that the fleet
+  does not serve never sees a region that only the fleet serves. Without
+  a subscription no fleet region is listed, because a fleet node is chosen
+  by the plan's tier. Session regions are still listed for such an
+  account, with `allowed: false`, as before.
+- **Merged per region.** A region served by session and fleet nodes is one
+  entry, and its cities are the union of both, without duplicates. Entries
+  stay sorted by region code and cities by name. `country_code` comes from
+  the session nodes when the region has any, otherwise from the first
+  usable fleet node by ID.
+- **`allowed`** works as for session regions. Plan regions are not used to
+  filter fleet nodes here (the list is called with no region restriction).
+  A fleet region outside the plan's regions is listed with
+  `allowed: false`, in the same way as a session region.
+- **`load`** counts session nodes only. Fleet installations never make a
+  node look full (decision 31), so a fleet node adds no use and no
+  capacity. A region served only by fleet nodes is therefore `low`.
+- **Cost.** Mode `off` and accounts without a subscription cost nothing
+  extra. Otherwise there are two extra statements, plus one for `staff`
+  (the role check). They are `FleetEligibleNodes` (one query over the
+  nodes) and one filter query using `vpn_nodes_pkey` and
+  `vpn_node_sync_pkey` lookups over `id = ANY(...)`. Both are bounded by
+  the node count, and neither runs a query per node. The response shape
+  is unchanged.
+
 ### Fleet administration (step 3E)
 
 - `GET /admin/nodes` and `GET /admin/nodes/{nodeID}` (`nodes:read`) add a
