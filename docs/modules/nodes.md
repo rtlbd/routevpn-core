@@ -318,14 +318,14 @@ history. Earlier audit entries keep the node's ID.
 | `POST /api/v1/admin/nodes/{id}/enable` \| `disable` \| `maintenance` \| `drain` (optional `reason`) | `nodes:write` |
 | `POST /api/v1/admin/nodes/{id}/decommission` (`reason` required) | `nodes:write` and `nodes:enrol` |
 | `DELETE /api/v1/admin/nodes/{id}` (only a node no customer used; 204) | `nodes:write` and `nodes:enrol` |
-| `POST /api/v1/admin/nodes/{id}/enrolment-token` | `nodes:enrol` |
+| `POST /api/v1/admin/nodes/{id}/enrolment-token` | `nodes:enrol` (and `nodes:write` for a `fleet` setup still waiting for its automatic enable) |
 | `GET /api/v1/admin/nodes/{id}/certificates` | `nodes:read` |
 | `POST /api/v1/admin/nodes/{id}/certificates/{certificateID}/revoke` | `nodes:enrol` |
 | `GET /api/v1/admin/nodes/{id}/heartbeats?limit=` (1–500, default 100) | `nodes:read` |
 | `GET /api/v1/admin/nodes/{id}/metrics?range=` (`1h`, `24h` default, `7d`; [charts](#host-details-and-charts)) | `nodes:read` |
 | `GET /api/v1/admin/nodes/{id}/ip-pools`; `PUT`, `DELETE /api/v1/admin/nodes/{id}/engines/{engineID}/ip-pools/{family}` (Phase 8, [ipam.md](ipam.md)) | `nodes:read` / `nodes:write` |
 | `POST /api/v1/admin/nodes/setup` (one-command setup) | `nodes:write` and `nodes:enrol` |
-| `POST /api/v1/admin/nodes/{id}/setup-command` | `nodes:enrol` |
+| `POST /api/v1/admin/nodes/{id}/setup-command` | `nodes:enrol` (and `nodes:write` for a `fleet` setup still waiting for its automatic enable) |
 | `POST /api/v1/admin/nodes/{id}/probe` | `nodes:write` |
 
 `support` holds `nodes:read`; `admin` and `superadmin` hold all three.
@@ -364,14 +364,23 @@ times and counts only, never peer keys or apply error texts.
 [ADR-0030](../architecture/architecture-decisions/0030-one-command-node-setup.md).
 Operator guide: [node-setup.md](../operations/node-setup.md).
 
-1. `POST /admin/nodes/setup` (`Service.Setup`) takes the node's fields. The
-   port, `max_peers` and bandwidth default to 443 (UDP), 1000 and 1000 Mbit/s,
-   and `auto_enable` defaults to true. In one transaction it:
-   - creates the node;
-   - picks an IPv4 /16 for its `default` engine with
+1. `POST /admin/nodes/setup` (`Service.Setup`, `nodes:write` and
+   `nodes:enrol`) takes the node's fields and `kind` (`standard`, the
+   default, or `fleet`; `SetupOptions.Kind`). The port, `max_peers` and
+   bandwidth default to 443 (UDP), 1000 and 1000 Mbit/s, and `auto_enable`
+   defaults to true. In one transaction it:
+   - creates the node, with `setup_kind` (migration 00066);
+   - for `standard`, picks an IPv4 /16 for its `default` engine with
      `ipam.AutoPrefix` inside `NODE_SETUP_POOL_SUPERNET`, under an advisory
-     lock ([ipam.md](ipam.md#automatic-pools));
+     lock ([ipam.md](ipam.md#automatic-pools)); for `fleet`, nothing: the
+     engine uses the IPv4 fleet range `10.200.0.0/16`, which the answer's
+     `ipv4_pool` shows;
    - issues an enrolment token.
+   For `fleet` ([ADR-0048](../architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md)
+   decision 55), `max_peers` is refused (422, fleet nodes add no session
+   capacity; the node stores 1000) and so is port 51820, and the endpoint
+   answers 503 unless the Agent release holds the AmneziaWG files and,
+   when it has a `VERSION`, is v0.3.1 or later (`NodeSetup.fleetReady`).
    The answer holds the token (shown once) and the command twice:
    `command` (`curl -fsSL <PUBLIC_URL>/api/v1/node-setup/script | sudo sh -s -- <token>`)
    and `root_command`, the same without `sudo` for a root shell on a server
@@ -383,20 +392,42 @@ Operator guide: [node-setup.md](../operations/node-setup.md).
    | Endpoint | Answers |
    |---|---|
    | `GET /api/v1/node-setup/script` | The setup script (no token: it holds only public data) |
-   | `GET /api/v1/node-setup/manifest` | `NODE_ID`, `VPN_PORT`, `IPV4_POOL`, `EXPIRES_AT` lines |
-   | `GET /api/v1/node-setup/files/{name}` | `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64` from `NODE_SETUP_AGENT_DIR` |
+   | `GET /api/v1/node-setup/manifest` | `NODE_ID`, `KIND`, `VPN_PORT`, `IPV4_POOL` (`standard`) or `FLEET_SUBNET=10.200.0.0/16` (`fleet`), `EXPIRES_AT` lines |
+   | `GET /api/v1/node-setup/files/{name}` | `SHA256SUMS`, `install.sh`, `routevpn-agent.service`, `routevpn-agent-linux-amd64`, `routevpn-agent-linux-arm64` and, for fleet setups, `amneziawg-go-linux-amd64`, `amneziawg-go-linux-arm64`, `routevpn-awg@.service`, `routevpn-netbase.service`, `routevpn-awg-helper.sh`, `routevpn-awg.tmpfiles.conf` from `NODE_SETUP_AGENT_DIR` |
 
    An unknown, used or expired token gets 401 `invalid_token`. Missing
    configuration gets 503, naming what is missing; so does a gateway
    certificate (`NODE_SETUP_GATEWAY_CERT_FILE`) that does not hold the name
-   Agents check it against, or is outside its validity.
-3. The release's `install.sh` installs 3x-ui and creates the AmneziaWG
-   inbound with the node's port and pool, then enrols and starts the Agent.
-4. The worker probes the node and enables it (below).
+   Agents check it against, or is outside its validity. A missing
+   AmneziaWG file gets 503 (not 500), and so does a fleet node's manifest
+   while fleet setups are not available. A node without a kind is served
+   as `standard` (it needs its pool, 409 otherwise).
+3. For `standard`, the release's `install.sh` installs 3x-ui and creates
+   the AmneziaWG inbound with the node's port and pool, then enrols and
+   starts the Agent. For `fleet`, the script first checks the manifest
+   (`FLEET_SUBNET` exactly `10.200.0.0/16`, not port 51820) and Debian 13,
+   installs `nftables`, `iproute2` and `kmod` with `apt-get` if `nft`, `ip`
+   or `modprobe` is missing, then runs `install.sh --engine awg --awg
+   rvawg0:PORT:10.200.0.0/16` (no 3x-ui, no host-firewall option).
+4. The worker probes the node and enables it (below); a `fleet` node is
+   opted into the fleet in the same step.
 
-`POST /admin/nodes/{id}/setup-command` (`Service.SetupToken`) issues a new
-token for a node that has its default IPv4 pool (409 otherwise); the
-earlier token stops working.
+`POST /admin/nodes/{id}/setup-command` (`Service.SetupToken`, `nodes:enrol`)
+issues a new token for a node that has its default IPv4 pool (409
+otherwise) or was set up as `fleet` (no pool needed); the earlier token
+stops working. Readiness (`fleetReady` for a fleet node) is checked inside
+the transaction before the token is issued, so a 503 leaves the earlier
+token valid. While a `fleet` node still waits for its automatic enable,
+this and `POST /admin/nodes/{id}/enrolment-token` also need `nodes:write`,
+as the setup did, because the next successful probe opts the node into the
+fleet (threat model T71); the token's audit record carries `kind` and
+`fleet_opt_in_pending`. Once an operator changed the node's state or fleet
+setting (which cancels the automatic enable), `nodes:enrol` is enough again.
+
+`vpn_nodes.setup_kind` is shown as `setup_kind` in every admin node view
+(`null` for nodes created with `POST /admin/nodes` or before migration
+00066). It is fixed at setup. IPAM refuses a per-node pool for a `fleet`
+node ([ipam.md](ipam.md#fleet-addresses)).
 
 ### Connection probe
 
@@ -465,7 +496,20 @@ For each node, the probe:
 `Service.RecordProbe` stores the outcome:
 
 - A success on an `auto_enable` node enables it and clears `auto_enable`
-  (audited as the system).
+  (audited as the system). On a node set up as `fleet` the same update
+  also sets `fleet_enabled`, after the transaction checked again that the
+  default engine is reported, not withdrawn and on the fleet range
+  (`provisioning.ProbeRanges`' `fleet`); otherwise nothing changes. It is
+  audited as `system.node_auto_enabled` with `fleet_enabled: true` and
+  `system.node_fleet_auto_enabled` (`requested_by` = `vpn_nodes.created_by`,
+  recorded even if that administrator has lost their roles since, `null`
+  if the account was deleted; `from: false`, `to: true`) and counted as
+  `fleet_auto_enabled`. A node of another kind never gets `fleet_enabled`
+  from a probe. The probe's check fails a `fleet` target whose engine is
+  not on the fleet range (`ProbeTarget.FleetSetup` without `Fleet`), so it
+  backs off like any failure. `SetAdminState` and, on a waiting `fleet`
+  node, `SetFleetEnabled` (even with the current value) cancel
+  `auto_enable`, audited with `auto_enable_cancelled`.
 - A failure on such a node, or on an enabled node, schedules a retry:
   30 s, doubling up to 10 min.
 - Two failures in a row (`nodes.ProbeFailingAfter`) on an enabled node mark
@@ -525,14 +569,16 @@ Audit: `admin.node_created`, `admin.node_updated`, `admin.node_state_changed`,
 `admin.node_enrolment_token_issued`, `admin.node_certificate_revoked`,
 `nodes.enrolled`, `nodes.enrolment_rejected`, `nodes.certificate_renewed`,
 `nodes.identity_mismatch`, `admin.node_probe_requested`,
-`system.node_auto_enabled`, `admin.node_decommissioned`, `admin.node_deleted`. A setup's `admin.node_created` carries `setup`,
-`ipv4_pool` and `auto_enable`; a manual state change that cancels
-auto-enable carries `auto_enable_cancelled`. Heartbeats and health transitions are not audited
+`system.node_auto_enabled`, `system.node_fleet_auto_enabled`, `admin.node_fleet_changed`,
+`admin.node_decommissioned`, `admin.node_deleted`. A setup's `admin.node_created` carries `setup`,
+`kind`, `auto_enable` and, for `standard`, `ipv4_pool`; a manual state change (or, on a waiting
+`fleet` node, a fleet setting) that cancels auto-enable carries `auto_enable_cancelled`;
+`system.node_fleet_auto_enabled` carries `requested_by`, `from` and `to`. Heartbeats and health transitions are not audited
 (logs and metrics instead).
 
 Metrics: `routevpn_nodes{health,admin_state}` (enrolled nodes that are not
 decommissioned), `routevpn_node_events_total{event}` (including
-`probe_succeeded`, `probe_failed`, `tunnel_failing`, `auto_enabled`, `decommissioned`, `deleted` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
+`probe_succeeded`, `probe_failed`, `tunnel_failing`, `auto_enabled`, `fleet_auto_enabled`, `decommissioned`, `deleted` and `idle_clocks_restarted`), `routevpn_node_health_transitions_total{health,reason}`,
 `routevpn_nodes_tunnel_failing`, `routevpn_nodes_latency_high`, `routevpn_nodes_disk_high` and `routevpn_nodes_load_high` (refreshed by the health sweep),
 gateway metrics in [monitoring.md](monitoring.md).
 
@@ -554,6 +600,19 @@ gateway metrics in [monitoring.md](monitoring.md).
   TLS 1.2 refused, foreign CA and server certificates refused as client
   certificates, rate limiting, server certificate reload, process start and
   stop.
+- `internal/nodes/setup_fleet_test.go`: fleet setups (ADR-0048 decision
+  55) — permissions (`nodes:enrol` without `nodes:write` refused), the
+  `max_peers`, port 51820 and unknown-kind refusals, no pool and the
+  audit, IPAM's refusal, `SetupToken` readiness before revocation,
+  `InstallTarget`, the automatic opt-in with both audits and
+  `requested_by` (also after the creator lost their roles), and the
+  negatives (standard nodes, an engine off the fleet range, no
+  `auto_enable`, `SetAdminState` and `SetFleetEnabled` cancelling).
+  `internal/app/api/node_setup_integration_test.go` covers the endpoints
+  over HTTP (401, 403 incl. MFA and a role without `nodes:write`, 422,
+  201, the manifest and files with the token, 503 for a missing
+  AmneziaWG file); `internal/app/api/v1/node_setup_fleet_test.go` runs the
+  served script on stand-ins for both kinds.
 - `internal/app/api/node_integration_test.go`: the admin API end to end;
   `TestNodePositionHTTP` covers setting, keeping and removing a position
   and the 422 answers (one coordinate, out of range, not a number).

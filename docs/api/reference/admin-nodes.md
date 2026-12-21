@@ -248,6 +248,7 @@ curl -sS -X GET "$API/api/v1/admin/nodes" \
         }
       ],
       "auto_enable": false,
+      "setup_kind": "standard",
       "probe": {
         "requested_at": "2026-12-11T09:30:00Z",
         "next_at": "2027-01-10T09:30:00Z",
@@ -538,6 +539,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes" \
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -794,6 +796,7 @@ curl -sS -X GET "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659" \
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -1080,6 +1083,7 @@ curl -sS -X PATCH "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659"
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -1405,6 +1409,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/e
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -1673,6 +1678,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -1940,6 +1946,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/m
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -2207,6 +2214,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -2278,9 +2286,13 @@ or maintenance `awg` node in revision sync that reports
 `fleet.reason`); its Agent cannot opt it in. Turning it off makes
 the worker revoke the node's fleet installations (`node_drained`, at
 most 4,096 per minute), as disabling or draining the node does.
-Setting the current value again changes nothing. Audited as
-`admin.node_fleet_changed`. A decommissioned node is `409
-conflict`.
+Setting the current value again changes nothing, except on a node
+created by the one-command setup as a fleet node (`setup_kind`
+`fleet`) that is still waiting for its automatic enable: there
+any call also cancels the pending automatic enable (and so the
+automatic opt-in), and the audit entry records
+`auto_enable_cancelled`. Audited as `admin.node_fleet_changed`. A
+decommissioned node is `409 conflict`.
 
 ### Parameters
 
@@ -2483,6 +2495,7 @@ curl -sS -X PUT "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/fl
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -2773,6 +2786,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/d
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",
@@ -2843,8 +2857,11 @@ certificate (`RegisterNode`). The token is shown only in this response
 and stored only as a SHA-256 hash. Issuing a new token invalidates the
 node's previous unused token. For an enrolled node this allows
 re-enrolment: the node's existing certificates are revoked when the new
-enrolment completes. Does not accept `Idempotency-Key` (the response
-holds a secret). No request body.
+enrolment completes. A node set up as `fleet` (`setup_kind`) that
+still waits for its automatic enable also needs `nodes:write`, as
+its setup did: its next successful probe opts it into the fleet.
+Does not accept `Idempotency-Key` (the response holds a secret). No
+request body.
 
 ### Parameters
 
@@ -2908,10 +2925,20 @@ is one), issues an enrolment token, and returns the command to run on the
 server. The command installs 3x-ui and the Agent, creates the AmneziaWG
 inbound with the pool's subnet, opens the port, and enrols the node. With
 `auto_enable` (the default) the worker then probes the node with a real
-connection and enables it when the probe succeeds. Answers 503 while the
-setup is not configured (`PUBLIC_URL`, `NODE_SETUP_CA_FILE`,
-`NODE_SETUP_AGENT_DIR`). Does not accept `Idempotency-Key` (the response
-holds a secret).
+connection and enables it when the probe succeeds.
+
+With `kind: fleet` (ADR-0048 decision 55) the Core chooses no pool: the
+command installs only the Agent (Debian 13) with one AmneziaWG engine
+`default` (`rvawg0`) on the IPv4 fleet range `10.200.0.0/16`, and
+`max_peers` is refused (`422`). With `auto_enable`, the successful probe
+also opts the node into the fleet (`fleet_enabled`). The node's
+`setup_kind` records the kind.
+
+Answers 503 while the setup is not configured (`PUBLIC_URL`,
+`NODE_SETUP_CA_FILE`, `NODE_SETUP_AGENT_DIR`), and for `fleet` when the
+Agent release in `NODE_SETUP_AGENT_DIR` has no AmneziaWG files (fleet
+setups need Agent v0.3.1 or later). Does not accept `Idempotency-Key`
+(the response holds a secret).
 
 ### Request body
 
@@ -2922,13 +2949,14 @@ holds a secret).
 | `city` | string | yes |  |
 | `region_code` | string | yes |  |
 | `public_host` | string | yes | The address customers' clients dial (public IP or DNS name). |
-| `vpn_port` | integer | no | The UDP port of the AmneziaWG inbound. |
-| `max_peers` | integer | no |  |
+| `kind` | enum: `standard`, `fleet` | no | What the setup installs. `standard` installs 3x-ui and the Agent, with an IPv4 pool the Core chooses for the `default` engine (as before). `fleet` (ADR-0048 decision 55) installs the Agent with one AmneziaWG engine `default` (interface `rvawg0`) on the IPv4 fleet range `10.200.0.0/16` and no pool; Debian 13 only. The Core never opts a node into the fleet unless its setup asked for `fleet`. Another value is `422 validation_failed`. |
+| `vpn_port` | integer | no | The UDP port of the AmneziaWG inbound (`standard`) or engine (`fleet`). For `fleet`, port 51820 is refused (`422`). |
+| `max_peers` | integer | no | The node's session capacity; 1000 when omitted for `standard`. Refused (`422`, does not apply to a fleet node) when `kind` is `fleet`: fleet nodes add no session capacity (ADR-0048 decision 31). |
 | `bandwidth_mbps` | integer | no |  |
 | `tiers` | array of string | no |  |
 | `latitude` | number, nullable | no | The node's position in degrees, given together with `longitude` (both numbers or both `null`). Optional. |
 | `longitude` | number, nullable | no | The node's position in degrees, with `latitude`. Optional. |
-| `auto_enable` | boolean | no | Enable the node after a successful connection probe. |
+| `auto_enable` | boolean | no | Enable the node after a successful connection probe. For `fleet`, the same success also opts the node into the fleet (`fleet_enabled`), audited with the administrator who created the setup. |
 
 ### Example request
 
@@ -2942,8 +2970,9 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
   "city": "Singapore",
   "region_code": "sg",
   "public_host": "sg1.vpn.example.net",
+  "kind": "fleet",
   "vpn_port": 443,
-  "max_peers": 1000,
+  "max_peers": 250,
   "bandwidth_mbps": 1000,
   "tiers": [
     "standard"
@@ -3133,6 +3162,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/setup" \
         }
       ],
       "auto_enable": false,
+      "setup_kind": "standard",
       "probe": {
         "requested_at": "2026-12-11T09:30:00Z",
         "next_at": "2027-01-10T09:30:00Z",
@@ -3203,10 +3233,15 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Operation ID | `adminNodeSetupCommand` |
 
 Permission: `nodes:enrol`. A new enrolment token and setup command for a
-node whose `default` engine has an IPv4 pool, for example after the
-earlier token expired, or to set up a replacement server (re-enrolment).
-The node's earlier unused token stops working. No request body; not
-idempotent (the response holds a secret).
+node whose `default` engine has an IPv4 pool, or a node set up as `fleet`
+(`setup_kind`), which needs no pool, for example after the earlier token
+expired, or to set up a replacement server (re-enrolment). The node's
+earlier unused token stops working. A `fleet` node that still waits
+for its automatic enable (`auto_enable`) also needs `nodes:write`, as
+its setup did: its next successful probe opts it into the fleet.
+Answers 503 while the setup is not configured, and for a `fleet` node
+when the Agent release has no AmneziaWG files. No request body; not idempotent (the response holds a
+secret).
 
 ### Parameters
 
@@ -3400,6 +3435,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/s
         }
       ],
       "auto_enable": false,
+      "setup_kind": "standard",
       "probe": {
         "requested_at": "2026-12-11T09:30:00Z",
         "next_at": "2027-01-10T09:30:00Z",
@@ -3667,6 +3703,7 @@ curl -sS -X POST "$API/api/v1/admin/nodes/01936668-1b0e-77eb-8f1a-e331d4ad0659/p
       }
     ],
     "auto_enable": false,
+    "setup_kind": "standard",
     "probe": {
       "requested_at": "2026-12-11T09:30:00Z",
       "next_at": "2027-01-10T09:30:00Z",

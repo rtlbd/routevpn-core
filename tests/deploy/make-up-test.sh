@@ -49,12 +49,23 @@ exit 0
 SHIM
 chmod +x "$work/bin/docker"
 
-release() { # version: a release-files image's content
+awg_files="amneziawg-go-linux-amd64 amneziawg-go-linux-arm64 routevpn-awg@.service routevpn-netbase.service routevpn-awg-helper.sh routevpn-awg.tmpfiles.conf"
+
+release() { # version [awg]: a release-files image's content, with the AmneziaWG files if "awg"
+  local f listed=''
   printf '#!/bin/sh\necho install %s\n' "$1" >"$work/fixture/install.sh"
   printf '[Unit]\nDescription=agent %s\n' "$1" >"$work/fixture/routevpn-agent.service"
   printf 'amd64 %s' "$1" >"$work/fixture/routevpn-agent-linux-amd64"
   printf 'arm64 %s' "$1" >"$work/fixture/routevpn-agent-linux-arm64"
-  (cd "$work/fixture" && sha256sum routevpn-agent-linux-amd64 routevpn-agent-linux-arm64 install.sh routevpn-agent.service >SHA256SUMS)
+  for f in $awg_files; do
+    rm -f "$work/fixture/$f"
+    if [ "${2:-}" = awg ]; then
+      printf '%s %s' "$f" "$1" >"$work/fixture/$f"
+      listed="$listed $f"
+    fi
+  done
+  # shellcheck disable=SC2086 # a list of file names
+  (cd "$work/fixture" && sha256sum routevpn-agent-linux-amd64 routevpn-agent-linux-arm64 install.sh routevpn-agent.service $listed >SHA256SUMS)
   printf '%s\n' "$1" >"$work/fixture/VERSION"
 }
 
@@ -122,6 +133,61 @@ check "make up fails" [ "$rc" != 0 ]
 check "names the mismatch" grep -q "do not match its SHA256SUMS" "$work/out"
 check "agent-release/install.sh is unchanged" cmp -s "$work/install.before" "$ar/install.sh"
 check "no migration, no up" bash -c "! grep -qE 'compose.* (run|up) ' '$work/docker.log'"
+release v0.1.3
+
+echo "== a release with the AmneziaWG files (fleet setups): copied and checked too"
+release v0.3.1 awg
+run agent-release "$work/env1" && rc=0 || rc=$?
+check "make agent-release succeeds" [ "$rc" = 0 ]
+for f in $awg_files SHA256SUMS VERSION; do
+  check "agent-release/$f is the image's" cmp -s "$work/fixture/$f" "$ar/$f"
+done
+check "the AmneziaWG files are 0644" [ "$(stat -c %a "$ar/routevpn-awg@.service")" = 644 ]
+check "the folder is still the same one" [ "$(stat -c %i "$ar")" = "$inode" ]
+
+echo "== an AmneziaWG file that does not match SHA256SUMS: nothing changes"
+cp "$ar/SHA256SUMS" "$work/sums.before"
+release v0.3.2 awg
+echo tampered >>"$work/fixture/routevpn-awg-helper.sh"
+run agent-release "$work/env1" && rc=0 || rc=$?
+check "make agent-release fails" [ "$rc" != 0 ]
+check "names the mismatch" grep -q "do not match its SHA256SUMS" "$work/out"
+check "agent-release/SHA256SUMS is unchanged" cmp -s "$work/sums.before" "$ar/SHA256SUMS"
+
+echo "== SHA256SUMS lists some AmneziaWG files only: refused"
+release v0.3.2 awg
+grep -v 'routevpn-netbase.service$' "$work/fixture/SHA256SUMS" >"$work/sums" && mv "$work/sums" "$work/fixture/SHA256SUMS"
+run agent-release "$work/env1" && rc=0 || rc=$?
+check "make agent-release fails" [ "$rc" != 0 ]
+check "says not all six" grep -q "lists some AmneziaWG files but not all six" "$work/out"
+check "agent-release/SHA256SUMS is unchanged" cmp -s "$work/sums.before" "$ar/SHA256SUMS"
+
+echo "== SHA256SUMS lists one AmneziaWG file twice and another not: refused"
+release v0.3.2 awg
+grep -v 'routevpn-awg-helper.sh$' "$work/fixture/SHA256SUMS" >"$work/sums"
+grep 'routevpn-netbase.service$' "$work/fixture/SHA256SUMS" >>"$work/sums"
+mv "$work/sums" "$work/fixture/SHA256SUMS"
+run agent-release "$work/env1" && rc=0 || rc=$?
+check "make agent-release fails" [ "$rc" != 0 ]
+check "names the duplicate" grep -q "lists routevpn-netbase.service more than once" "$work/out"
+check "agent-release/SHA256SUMS is unchanged" cmp -s "$work/sums.before" "$ar/SHA256SUMS"
+
+echo "== SHA256SUMS lists an AmneziaWG file the image lacks: refused"
+release v0.3.2 awg
+rm -f "$work/fixture/routevpn-awg.tmpfiles.conf"
+run agent-release "$work/env1" && rc=0 || rc=$?
+check "make agent-release fails" [ "$rc" != 0 ]
+check "names the file" grep -q "has no routevpn-awg.tmpfiles.conf" "$work/out"
+
+echo "== a later release without them: the stale AmneziaWG files go"
+release v0.3.3
+run agent-release "$work/env1" && rc=0 || rc=$?
+check "make agent-release succeeds" [ "$rc" = 0 ]
+for f in $awg_files; do
+  check "agent-release/$f is removed" [ ! -e "$ar/$f" ]
+done
+check "VERSION is v0.3.3" [ "$(cat "$ar/VERSION")" = v0.3.3 ]
+check "SHA256SUMS is the image's" cmp -s "$work/fixture/SHA256SUMS" "$ar/SHA256SUMS"
 release v0.1.3
 
 echo "== GHCR_TOKEN without GHCR_USER"

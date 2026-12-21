@@ -3,6 +3,7 @@ package ipam_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -737,5 +738,44 @@ func TestFleetReclaimMark(t *testing.T) {
 	if _, err := f.pool.Exec(f.ctx, `UPDATE device_addresses SET reclaim_requested_at = now() WHERE device_id = $1`, fresh); err == nil ||
 		!strings.Contains(err.Error(), "device_addresses_reclaim_live") {
 		t.Fatalf("mark on a released address: %v", err)
+	}
+}
+
+// TestFleetSetupBlocksNodePool: a node the one-command setup installed as
+// a fleet node (vpn_nodes.setup_kind fleet, migration 00066) gets no
+// per-node pool, before its Agent has reported anything; a standard setup
+// and a node without a kind can get one.
+func TestFleetSetupBlocksNodePool(t *testing.T) {
+	f := newFleetFixture(t)
+	set := func(node uuid.UUID, cidr string) error {
+		return pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+			_, _, err := ipam.Set(f.ctx, tx, node, "default", netip.MustParsePrefix(cidr), f.userID)
+			return err
+		})
+	}
+	nodes := map[string]uuid.UUID{}
+	for i, kind := range []string{"fleet", "standard", ""} {
+		var id uuid.UUID
+		f.row(`INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers, bandwidth_mbps, setup_kind)
+			VALUES ($1, 'DE', 'Frankfurt', 'eu', $1 || '.example.net', 443, 1000, 1000, NULLIF($2, '')) RETURNING id`, &id,
+			fmt.Sprintf("kind-%d", i), kind)
+		nodes[kind] = id
+	}
+	for _, cidr := range []string{"10.66.0.0/16", "fd00:66::/64"} {
+		err := set(nodes["fleet"], cidr)
+		if !errors.Is(err, ipam.ErrFleetNodePool) || !errors.Is(err, ipam.ErrInvalidPrefix) || !strings.Contains(err.Error(), "set up as a fleet node") {
+			t.Fatalf("fleet setup, %s: %v", cidr, err)
+		}
+	}
+	if err := set(nodes["standard"], "10.66.0.0/16"); err != nil {
+		t.Fatalf("standard setup: %v", err)
+	}
+	if err := set(nodes[""], "10.67.0.0/16"); err != nil {
+		t.Fatalf("node without a kind: %v", err)
+	}
+	var pools int
+	f.row(`SELECT count(*) FROM ip_pools WHERE node_id = $1`, &pools, nodes["fleet"])
+	if pools != 0 {
+		t.Fatalf("the fleet node has %d pools", pools)
 	}
 }

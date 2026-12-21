@@ -167,7 +167,11 @@ type Node struct {
 	// FleetEnabled: an operator opted the node into the fleet (ADR-0048,
 	// migration 00062); fleet eligibility requires it.
 	FleetEnabled bool
-	Status       Status
+	// SetupKind is how the one-command setup installs the node's server
+	// (migration 00066): nil for a node created with Create or before setup
+	// kinds existed. Fixed at setup.
+	SetupKind *SetupKind
+	Status    Status
 	// DecommissionedAt is set once the node was retired for good
 	// (Decommission); DecommissionedBy and DecommissionReason with it.
 	DecommissionedAt   *time.Time
@@ -357,7 +361,7 @@ func NewService(pool *pgxpool.Pool, o Options) (*Service, error) {
 	s := &Service{pool: pool, ca: o.CA, certTTL: o.CertificateTTL, minAgent: minV, log: o.Log}
 	s.events = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "events_total",
-		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, tunnel_failing, auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
+		Help: "Node lifecycle events (created, enrolled, enrolment_rejected, certificate_renewed, certificate_revoked, authentication_failed, probe_succeeded, probe_failed, tunnel_failing, auto_enabled, fleet_auto_enabled, decommissioned, deleted, idle_clocks_restarted).",
 	}, []string{"event"})
 	s.transition = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "routevpn", Subsystem: "node", Name: "health_transitions_total",
@@ -618,7 +622,7 @@ const nodeColumns = `
 	n.tiers,
 	e.kind, e.server_public_key, e.listen_port, e.ipv4_subnet, e.ipv6_subnet, e.params, e.reported_at, e.withdrawn_at,
 	n.decommissioned_at, n.decommissioned_by, n.decommission_reason,
-	n.latitude, n.longitude, n.fleet_enabled`
+	n.latitude, n.longitude, n.fleet_enabled, n.setup_kind`
 
 const nodeFrom = `
 	FROM vpn_nodes n
@@ -663,7 +667,7 @@ func scanNode(row pgx.Row) (*Node, error) {
 		&n.Tiers,
 		&engKind, &engKey, &engPort, &engSubnet, &engSubnet6, &engParams, &engAt, &engWithdrawn,
 		&n.DecommissionedAt, &n.DecommissionedBy, &n.DecommissionReason,
-		&n.Latitude, &n.Longitude, &n.FleetEnabled)
+		&n.Latitude, &n.Longitude, &n.FleetEnabled, &n.SetupKind)
 	if err != nil {
 		return nil, err
 	}
@@ -849,7 +853,7 @@ func (s *Service) Create(ctx context.Context, actor *authctx.Principal, f Fields
 	}
 	var out *Node
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		id, err := insertNode(ctx, tx, actor, f, false)
+		id, err := insertNode(ctx, tx, actor, f, false, nil)
 		if err != nil {
 			return err
 		}
@@ -891,18 +895,19 @@ func (f *Fields) checkCreate() error {
 	return f.normalise()
 }
 
-// insertNode adds the node and its status row (checked fields).
-func insertNode(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, f Fields, autoEnable bool) (uuid.UUID, error) {
+// insertNode adds the node and its status row (checked fields); kind is
+// its setup kind (nil for a node created without the one-command setup).
+func insertNode(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, f Fields, autoEnable bool, kind *SetupKind) (uuid.UUID, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return uuid.Nil, err
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO vpn_nodes (id, name, country_code, city, region_code, public_host, vpn_port, max_peers,
-		                       bandwidth_mbps, created_by, tiers, auto_enable, latitude, longitude)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		                       bandwidth_mbps, created_by, tiers, auto_enable, latitude, longitude, setup_kind)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 		id, *f.Name, *f.CountryCode, *f.City, *f.RegionCode, *f.PublicHost, *f.VPNPort, *f.MaxPeers,
-		*f.BandwidthMbps, actor.UserID, *f.Tiers, autoEnable, f.Latitude, f.Longitude); err != nil {
+		*f.BandwidthMbps, actor.UserID, *f.Tiers, autoEnable, f.Latitude, f.Longitude, kind); err != nil {
 		return uuid.Nil, mapNameTaken(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO vpn_node_status (node_id) VALUES ($1)`, id); err != nil {
@@ -1051,6 +1056,12 @@ func (s *Service) SetAdminState(ctx context.Context, actor *authctx.Principal, i
 // 4,096 per node and minute), as for a disabled or draining node. Setting
 // the current value again changes nothing and writes no audit record. A
 // decommissioned node is refused (ErrDecommissioned).
+//
+// On a node set up as SetupFleet that waits to be enabled (auto_enable),
+// the operator takes over, as with SetAdminState: the pending automatic
+// enable, and with it the automatic fleet opt-in, is cancelled and audited
+// (auto_enable_cancelled), even when the value does not change, so an
+// explicit "not in the fleet" before the probe is never overridden.
 func (s *Service) SetFleetEnabled(ctx context.Context, actor *authctx.Principal, id uuid.UUID, enabled bool) (*Node, error) {
 	if !actor.Has(PermWrite) {
 		return nil, ErrForbidden
@@ -1064,18 +1075,25 @@ func (s *Service) SetFleetEnabled(ctx context.Context, actor *authctx.Principal,
 		if cur.DecommissionedAt != nil {
 			return ErrDecommissioned
 		}
-		if cur.FleetEnabled == enabled {
+		cancel := cur.AutoEnable && cur.IsFleetSetup()
+		if cur.FleetEnabled == enabled && !cancel {
 			out = cur
 			return attachSync(ctx, tx, out)
 		}
-		if _, err := tx.Exec(ctx, `UPDATE vpn_nodes SET fleet_enabled = $2 WHERE id = $1`, id, enabled); err != nil {
+		if _, err := tx.Exec(ctx, `
+			UPDATE vpn_nodes SET fleet_enabled = $2, auto_enable = CASE WHEN $3 THEN false ELSE auto_enable END
+			WHERE id = $1`, id, enabled, cancel); err != nil {
 			return err
 		}
 		if out, err = getAdmin(ctx, tx, id); err != nil {
 			return err
 		}
-		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.node_fleet_changed").Target("vpn_node", id.String()).
-			With("from", cur.FleetEnabled).With("to", enabled))
+		ev := audit.User(actor.UserID, "admin.node_fleet_changed").Target("vpn_node", id.String()).
+			With("from", cur.FleetEnabled).With("to", enabled)
+		if cancel {
+			ev = ev.With("auto_enable_cancelled", true)
+		}
+		return audit.Record(ctx, tx, ev)
 	})
 	return out, err
 }

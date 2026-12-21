@@ -329,7 +329,17 @@ publishes `ghcr.io/rtlbd/routevpn-agent-release:vX.Y.Z`) with
 - updated in place, file by file, only where a file changed: the API's
   read-only bind mount keeps seeing the folder, so a running API serves the
   new release at once. Nodes set up afterwards get it; running nodes keep
-  theirs.
+  theirs;
+- the six AmneziaWG files that fleet setups need (`amneziawg-go-linux-amd64`,
+  `amneziawg-go-linux-arm64`, `routevpn-awg@.service`,
+  `routevpn-netbase.service`, `routevpn-awg-helper.sh`,
+  `routevpn-awg.tmpfiles.conf`) are checked and copied too when the image's
+  `SHA256SUMS` lists them (all six, or it stops), before `SHA256SUMS` and
+  `VERSION`; when it lists none, the ones an earlier release left are
+  removed first. Fleet setups need Agent v0.3.1 or later
+  ([node-setup.md](node-setup.md#fleet-nodes-amneziawg));
+  `scripts/fetch-agent-release.sh` does the same and also verifies the
+  `amneziawg-go` binaries' build attestations.
 
 A relative `AGENT_RELEASE_DIR` is relative to the directory make uses (the
 checkout, or `PROD_RELEASE_LINK`). Without `AGENT_RELEASE_IMAGE`, `make up`

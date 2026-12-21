@@ -165,6 +165,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// shows the same reason when an administrator adds a node.
 	if err := identity.NodeSetup.Problem(); err != nil {
 		log.WarnContext(ctx, "node setup is unavailable", slog.String("reason", err.Error()))
+	} else if err := identity.NodeSetup.FleetProblem(); err != nil {
+		// Standard setups work; fleet ones need a newer Agent release.
+		log.InfoContext(ctx, "fleet node setup is unavailable", slog.String("reason", err.Error()))
 	}
 
 	// The System page's process row (ADR-0044); stops with ctx, before the

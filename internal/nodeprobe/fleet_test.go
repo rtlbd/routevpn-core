@@ -64,3 +64,38 @@ func TestProbeOnFleetNode(t *testing.T) {
 		t.Fatalf("ordinary target: %+v", r)
 	}
 }
+
+// TestProbeOfFleetSetup: a node set up as a fleet node (ADR-0048 decision
+// 55) is probed only while its default engine is a fleet engine (on the
+// IPv4 fleet range, without a pool); otherwise the check fails before the
+// node is touched, so the node backs off and is never enabled or opted
+// into the fleet.
+func TestProbeOfFleetSetup(t *testing.T) {
+	keys, err := SealerFor(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &Prober{Commands: &recorder{}, Peers: &memPeers{rows: map[uuid.UUID]*provisioning.ProbePeer{}}, Keys: keys, URL: "https://core.example.net"}
+	ok := &nodes.ProbeTarget{NodeID: uuid.New(), FleetSetup: true, Fleet: true, Pool4: ipam.FleetIPv4, AutoEnable: true,
+		Engine: &nodes.Engine{IPv4Subnet: ipam.FleetIPv4}}
+	if r := p.check(ok); r != nil {
+		t.Fatalf("fleet setup on a fleet engine refused: %+v", r)
+	}
+	other := netip.MustParsePrefix("10.80.0.0/16")
+	for name, tg := range map[string]*nodes.ProbeTarget{
+		"engine elsewhere, no pool": {NodeID: uuid.New(), FleetSetup: true, AutoEnable: true, Engine: &nodes.Engine{IPv4Subnet: other}},
+		"engine on its pool":        {NodeID: uuid.New(), FleetSetup: true, AutoEnable: true, Pool4: other, Engine: &nodes.Engine{IPv4Subnet: other}},
+	} {
+		r := p.check(tg)
+		if r == nil || r.OK || r.Stage != StagePrepare || !strings.Contains(r.Error, "set up as a fleet node") ||
+			!strings.Contains(r.Error, "10.80.0.0/16") || !strings.Contains(r.Error, "10.200.0.0/16") {
+			t.Fatalf("%s: %+v", name, r)
+		}
+	}
+	// The same engine on a node not set up as a fleet node is probed as
+	// before.
+	plain := &nodes.ProbeTarget{NodeID: uuid.New(), Pool4: other, Engine: &nodes.Engine{IPv4Subnet: other}}
+	if r := p.check(plain); r != nil {
+		t.Fatalf("standard target: %+v", r)
+	}
+}
