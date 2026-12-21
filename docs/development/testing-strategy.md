@@ -13,7 +13,7 @@ passed.
 | Migration | `internal/platform/database`, `cmd/migrate` | PostgreSQL | CI `test` + `migrations` jobs |
 | Contract | `internal/app/api` (OpenAPI ↔ router, error enum, docs copy) | spec files | always |
 | End-to-end | `tests/e2e` (`-tags e2e`) | running compose stack | `make e2e`, CI `e2e` job |
-| Load | `tests/load` (k6 and a Go harness, Phase 7) | compose stack or staging | manual (`tests/load/run.sh`) |
+| Load | `tests/load` (k6 and a Go harness, Phase 7); `tests/load/fleet` (Go, tag `load`, ADR-0048 Phase 3) | compose stack or staging; the fleet test needs only PostgreSQL | manual (`tests/load/run.sh`; `go test -tags load ./tests/load/fleet`) |
 | Security | [security-testing.md](../testing/security-testing.md) | — | CI + periodic |
 
 ## Platform coverage map

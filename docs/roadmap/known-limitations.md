@@ -955,6 +955,20 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   there. A node at its pending limit (4,096 provisioning rows) still
   counts as missing in the job's unlocked read. While it is throttled,
   such jobs take its lock in turn, only to find no room.
+- **Backfill and reconcile cost at full scale.** Filling an empty
+  20-node fleet for 65,000 devices takes 16 reconcile runs (the pending
+  limit lets a run create 81,920 installations), about 16 minutes in
+  production. Each run took 23–35 s against its 5-minute limit. A
+  `vpn_fleet_reconcile` run with nothing to do still takes 11–21 s every
+  minute. The database is about 2 GB after the backfill (`vpn_peers`
+  about 950 MiB, two thirds of it indexes) and grows with the change log
+  and peer events: 2.7 GB after one mass renewal.
+- **A 1,000-account revocation burst is at the objective.** Suspending
+  1,000 accounts at once (20,000 removes on 20 nodes) was measured five
+  times. The slowest account's removes were applied 14.0–15.3 s after its
+  commit, against the 15 s objective, which one run missed. Nearly all of
+  it is the `revoke_peers` outbox queue (8 jobs at a time, 1 s poll);
+  sealing and delivery took at most 0.2 s.
 - **A creator can commit after a revocation ran.** A fleet installation
   committed by a creator that read the old entitlement (bounded to 8 s)
   is removed by the follow-up device job 10 s after the revocation, not by
@@ -1052,7 +1066,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Load testing.** It was performed on one shared host only, with 200
   customers, 4 nodes and 3 minutes; every agreed threshold passed
   ([load-testing.md](../testing/load-testing.md)). **There are no capacity
-  claims at production scale**, and there were no soak tests.
+  claims at production scale**, and there were no soak tests. The fleet
+  load test (`tests/load/fleet`, ADR-0048 Phase 3) ran the Core's fleet
+  code at 65,000 devices on 20 in-process Agents. It ran in containers on
+  one shared host, without real Agents, engines or a network.
 - The Phase 7 stack was built locally from the unmodified Dockerfile. The
   image CVE scan (Trivy) could not run locally, because its database could
   not be downloaded; it runs in the CI `docker` workflow.
