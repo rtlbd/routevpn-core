@@ -15,7 +15,7 @@ import (
 
 func allDays() config.RetentionConfig {
 	return config.RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30, VPNSessionsDays: 180, PeerEventsDays: 180,
-		NodeChangesDays: 7, SystemSamplesDays: 30}
+		NodeChangesDays: 7, SystemSamplesDays: 30, DeviceConnectionsDays: 180}
 }
 
 // Tables the package documents as never pruned (ADR-0023): the audit log,
@@ -50,12 +50,31 @@ func TestRulesNeverTouchProtectedTables(t *testing.T) {
 			}
 			continue
 		}
+		// ADR-0049: a device's last address and location are cleared, the
+		// device row stays; the connect history's rule also clears the
+		// last address its deleted rows set.
+		if r.table == "devices" {
+			if r.counted || !strings.HasPrefix(r.query, "UPDATE devices d SET ") || strings.Contains(r.query, "DELETE") ||
+				!strings.Contains(r.query, "WHERE last_location_at < $1 ORDER BY last_location_at LIMIT $2") ||
+				!strings.Contains(r.query, "AND d.last_location_at < $1") {
+				t.Errorf("rule devices: %s", r.query)
+			}
+			continue
+		}
+		if r.table == "device_connections" {
+			if !r.counted || !strings.Contains(r.query, "DELETE FROM device_connections WHERE id IN (SELECT id FROM device_connections") ||
+				!strings.Contains(r.query, "LIMIT $2") || !strings.Contains(r.query, "UPDATE devices d SET last_ip = NULL, last_via_node = NULL") ||
+				!strings.Contains(r.query, "c.connected_at >= $1") {
+				t.Errorf("rule device_connections: %s", r.query)
+			}
+			continue
+		}
 		if r.counted || !strings.HasPrefix(r.query, "DELETE FROM "+r.table+" ") || !strings.Contains(r.query, "LIMIT $2") {
 			t.Errorf("rule %s: %s", r.table, r.query)
 		}
 	}
 	for _, want := range []string{"usage_ledger", "notifications", "payment_events", "vpn_sessions", "vpn_peer_events", "vpn_node_changes",
-		"core_host_samples"} {
+		"core_host_samples", "devices", "device_connections"} {
 		if !seen[want] {
 			t.Errorf("no rule for %s", want)
 		}
@@ -96,13 +115,13 @@ func TestRulesNeverTouchProtectedTables(t *testing.T) {
 // Each configured window feeds its own rule; 0 disables it.
 func TestWindowsComeFromConfig(t *testing.T) {
 	cfg := config.RetentionConfig{UsageLedgerDays: 91, NotificationsDays: 7, PaymentEventsDays: 8, VPNSessionsDays: 9, PeerEventsDays: 0,
-		NodeChangesDays: 2, SystemSamplesDays: 10}
+		NodeChangesDays: 2, SystemSamplesDays: 10, DeviceConnectionsDays: 11}
 	s, err := New(nil, cfg, logger.Discard(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]int{"usage_ledger": 91, "notifications": 7, "payment_events": 8, "vpn_sessions": 9, "vpn_peer_events": 0,
-		"vpn_node_changes": 2, "core_host_samples": 10}
+		"vpn_node_changes": 2, "core_host_samples": 10, "devices": 11, "device_connections": 11}
 	for _, r := range s.rules {
 		if r.days != want[r.table] {
 			t.Errorf("%s: %d days, want %d", r.table, r.days, want[r.table])
@@ -157,7 +176,7 @@ func TestMetricsPreinitialised(t *testing.T) {
 			}
 		}
 	}
-	if len(tables) != 7 {
+	if len(tables) != 9 {
 		t.Fatalf("series: %v", tables)
 	}
 	for table, v := range tables {

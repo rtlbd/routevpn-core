@@ -685,6 +685,99 @@ func (h *handlers) getDeviceConfig(w http.ResponseWriter, r *http.Request) error
 	return writeData(w, r, http.StatusOK, deviceConfigView{DeviceID: id, ConnectionID: c.Connection.Peer.ID, Text: c.Text})
 }
 
+// connectionCursor is the cursor of a device's connect history.
+type connectionCursor struct {
+	BeforeID int64 `json:"before_id"`
+}
+
+// connectionPage reads the cursor and limit of a connect history request.
+func connectionPage(r *http.Request) (devices.ConnectionPage, error) {
+	limit, herr := httpx.ParseLimit(r, 20, 100)
+	if herr != nil {
+		return devices.ConnectionPage{}, herr
+	}
+	page := devices.ConnectionPage{Limit: limit}
+	if c := r.URL.Query().Get("cursor"); c != "" {
+		var cur connectionCursor
+		if herr := httpx.DecodeCursor(c, &cur); herr != nil {
+			return page, herr
+		}
+		if cur.BeforeID <= 0 {
+			return page, validation("cursor", "is not a valid cursor")
+		}
+		page.BeforeID = cur.BeforeID
+	}
+	return page, nil
+}
+
+func connectionMeta(limit int, next int64) (*httpx.Meta, error) {
+	if next == 0 {
+		return paginationMeta(limit, nil)
+	}
+	return paginationMeta(limit, connectionCursor{BeforeID: next})
+}
+
+// listDeviceConnections is GET /devices/{deviceID}/connections: the
+// caller's own device's connects, newest first (ADR-0049). Another user's
+// device is 404.
+func (h *handlers) listDeviceConnections(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "deviceID", "device ID")
+	if err != nil {
+		return err
+	}
+	page, err := connectionPage(r)
+	if err != nil {
+		return err
+	}
+	list, next, err := h.Devices.Connections(r.Context(), p, id, page)
+	if err != nil {
+		return err
+	}
+	out := make([]deviceConnectionView, len(list))
+	for i, c := range list {
+		out[i] = newDeviceConnectionView(c)
+	}
+	meta, err := connectionMeta(page.Limit, next)
+	if err != nil {
+		return err
+	}
+	return httpx.WriteData(w, r, http.StatusOK, out, meta)
+}
+
+// adminListDeviceConnections is GET /admin/devices/{deviceID}/connections
+// (devices:read): any device's connects with the node that answered.
+func (h *handlers) adminListDeviceConnections(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "deviceID", "device ID")
+	if err != nil {
+		return err
+	}
+	page, err := connectionPage(r)
+	if err != nil {
+		return err
+	}
+	list, next, err := h.Devices.AdminConnections(r.Context(), p, id, page)
+	if err != nil {
+		return err
+	}
+	out := make([]adminDeviceConnectionView, len(list))
+	for i, c := range list {
+		out[i] = adminDeviceConnectionView{deviceConnectionView: newDeviceConnectionView(c), NodeID: c.NodeID, NodeName: c.NodeName}
+	}
+	meta, err := connectionMeta(page.Limit, next)
+	if err != nil {
+		return err
+	}
+	return httpx.WriteData(w, r, http.StatusOK, out, meta)
+}
+
 func (h *handlers) adminListUserDevices(w http.ResponseWriter, r *http.Request) error {
 	p, err := principal(r)
 	if err != nil {

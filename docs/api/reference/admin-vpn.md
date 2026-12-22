@@ -9,6 +9,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/v1/admin/devices/{deviceID}` | [Get a device](#get-a-device) |
+| `GET` | `/api/v1/admin/devices/{deviceID}/connections` | [List a device's recent connects](#list-a-devices-recent-connects) |
 | `POST` | `/api/v1/admin/devices/{deviceID}/revoke` | [Revoke a user's device](#revoke-a-users-device) |
 | `GET` | `/api/v1/admin/peers` | [List VPN peers](#list-vpn-peers) |
 | `GET` | `/api/v1/admin/peers/{peerID}` | [A VPN peer with its history](#a-vpn-peer-with-its-history) |
@@ -25,7 +26,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Permission | `devices:read` |
 | Operation ID | `adminGetDevice` |
 
-Permission: `devices:read`.
+Permission: `devices:read`. When the owner holds a permission the
+caller lacks, `last_ip`, `last_via_node`, `last_country`,
+`last_city` and `last_location_at` are null (ADR-0049).
 
 ### Parameters
 
@@ -57,6 +60,11 @@ curl -sS -X GET "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a"
     "key_created_at": "2026-12-11T09:30:00Z",
     "private_key_stored": false,
     "last_seen_at": "2026-12-11T09:28:41Z",
+    "last_ip": "example last ip",
+    "last_via_node": false,
+    "last_country": "BD",
+    "last_city": "Dhaka",
+    "last_location_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": null,
     "created_at": "2026-12-11T09:30:00Z",
@@ -82,6 +90,82 @@ curl -sS -X GET "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a"
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## List a device's recent connects
+
+`GET /api/v1/admin/devices/{deviceID}/connections`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `devices:read` |
+| Operation ID | `adminListDeviceConnections` |
+
+Permission: `devices:read`. A device's successful connects, newest
+first, cursor-paginated, with the client address, the location
+Cloudflare reported and the node that answered (ADR-0049). Kept
+for `RETENTION_DEVICE_CONNECTIONS_DAYS`. Not available to
+resellers. The device of an account that holds a permission the
+caller lacks is not found (404), as for an unknown device; the
+caller's own devices are listed.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cursor` | query | string | no | Opaque pagination cursor returned as `meta.pagination.next_cursor`. |
+| `limit` | query | integer | no | Page size. |
+| `deviceID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/connections" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): One page of connects.
+
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "connected_at": "2026-12-11T09:30:00Z",
+      "client_ip": "203.0.113.24",
+      "via_node": false,
+      "country": "BD",
+      "city": "Singapore",
+      "requested_region": "example requested region",
+      "region_code": "sg",
+      "scope": "session",
+      "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+      "node_name": "Example"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -129,6 +213,11 @@ curl -sS -X POST "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a
     "key_created_at": "2026-12-11T09:30:00Z",
     "private_key_stored": false,
     "last_seen_at": "2026-12-11T09:28:41Z",
+    "last_ip": "example last ip",
+    "last_via_node": false,
+    "last_country": "BD",
+    "last_city": "Dhaka",
+    "last_location_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": null,
     "created_at": "2026-12-11T09:30:00Z",

@@ -1031,11 +1031,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   use their country's centroid too.
 - **Node-address detection covers `public_host` only.** A device that calls
   the API through its tunnel is recognised when Cloudflare sees one of the
-  addresses `public_host` resolves to (cached 5 minutes). A node whose
-  egress address differs from that (NAT, a separate egress IP, IPv6 egress
-  with an IPv4-only `public_host`) is not recognised, and the connect is
-  placed for the node's location. Spoofed headers only affect the sender's
-  own placement.
+  addresses `public_host` resolves to (reloaded every 5 minutes in the
+  background). A node whose egress address differs from that (NAT, a
+  separate egress IP, IPv6 egress with an IPv4-only `public_host`) is not
+  recognised: the connect is placed for the node's location **and, since
+  ADR-0049, that location is recorded** as the customer's (see "Client
+  location records" below).
 - **Moves happen on connect only.** A device on a node that became
   overloaded or failing stays there until its next `POST vpn/connect`;
   nothing migrates peers in the background, by design (each move resets two
@@ -1046,12 +1047,13 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   start after a restart does not apply to it.
 - **No alert** on `routevpn_scheduler_limits_relaxed_total` or on the move
   rate yet; no Grafana panel.
-- **Fleet Auto with the tunnel up keeps the node** (ADR-0048 decision 56).
-  The Android app's own API calls go through the tunnel, so a connect
-  made while it is up comes from a node's address and has no location;
-  the device keeps the installation it used last. A connect with the
-  tunnel down is placed by location. Remembering a device's last known
-  location is a follow-up.
+- **Auto with the tunnel up uses the device's last known location**
+  (ADR-0049). The Android app's own API calls go through the tunnel, so a
+  connect made while it is up comes from a node's address and has no
+  location of its own; placement uses the device's last recorded point or
+  country when it is at most 7 days old, and otherwise keeps the
+  installation used last (ADR-0048 decision 56). A device that has only
+  ever connected with the tunnel up has no location to fall back on.
 - **Fleet Auto ranks the near band by load, not by distance.** Regions
   within `SCHEDULER_NEAR_BAND_MS` count as equally near (as for session
   peers), so a device can be answered from a slightly farther region of
@@ -1069,6 +1071,40 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **On Auto, Android does not fall back to another fleet node** when the
   chosen one does not complete a handshake; it reports the failure. Local
   switching applies to an explicit location only.
+
+## Client location records (ADR-0049)
+
+- **The location is Cloudflare's estimate**, by IP address, and can be
+  wrong (mobile carriers, CGNAT, corporate proxies, other VPNs). It is
+  shown as "as reported by Cloudflare".
+- **Spoofable outside Cloudflare.** Production accepts only Cloudflare's
+  connections, and Cloudflare sets the location headers. A development
+  or test stack without Cloudflare stores whatever `cf-ipcountry` and
+  `cf-ipcity` a client sends (bounded and validated, but not true).
+- **A node's egress address that is not its `public_host`** is not
+  recognised as a node, so a connect or sign-in through such a node is
+  recorded with the node's location (see "Node-address detection" above).
+  Before the API has loaded the node addresses once after start, every
+  request's location is dropped (recorded as unknown, not as through a
+  node).
+- **Audit records keep their location forever** (the audit log is never
+  pruned and survives account deletion); sessions, devices and the connect
+  history are pruned or erased.
+- **Audit records carry no location until `AUDIT_RECORD_LOCATION=true`.**
+  The switch is off by default so a rollback to an earlier release keeps
+  verifying the audit chain. Once it is on, rolling back to a release from
+  before ADR-0049 makes that release report the chain broken at the first
+  version-2 record (`RouteVPNAuditChainBroken`) and stop verifying after
+  it, until the newer release is back.
+- **A card number shows the card account's locations.** Whoever holds the
+  number signs the account in (A19) and sees its sign-in and connect
+  locations and connect history, like the customer does.
+- **Failed connects are not recorded** in the connect history.
+- **Customers cannot open the history of a removed device** (the device
+  menu is shown for active devices only); staff can.
+- **Retention may drop a fresh `last_ip`.** A connect committing while the
+  retention rule runs can lose the address it just wrote on the device
+  (the history row stays); the next connect writes it again.
 
 ## High availability (Phase 8)
 

@@ -1,8 +1,15 @@
 // Package audit records an attributable, append-only, hash-chained audit
 // trail of security-relevant actions. Design: docs/modules/audit-logs.md.
 //
-// Each record's hash is SHA-256(prev_hash || canonical record). Records are
-// written inside the caller's transaction, after a transaction-scoped
+// Each record's hash is SHA-256(prev_hash || canonical record). The
+// canonical form has versions (audit_logs.hash_version, ADR-0049 §4):
+// version 1 covers the record as before migration 00069; version 2 also
+// covers client_country and client_city. New records are version 2 only
+// when the process enabled it (AUDIT_RECORD_LOCATION, carried in ctx by
+// WithLocation); otherwise they are version 1 without a location, which a
+// release before ADR-0049 still verifies. The verifier picks the form by
+// the stored version. Records are written inside
+// the caller's transaction, after a transaction-scoped
 // advisory lock that serialises audit writes so the chain is linear. Write
 // the audit record as the last statement before commit to keep the lock short.
 package audit
@@ -23,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
@@ -85,8 +93,26 @@ var (
 // ErrInvalidEvent reports an event that violates the audit schema.
 var ErrInvalidEvent = errors.New("audit: invalid event")
 
+// locationKey is the context key of WithLocation.
+type locationKey struct{}
+
+// WithLocation returns a copy of ctx in which Record writes version-2
+// records with the client's country and city when on is true
+// (AUDIT_RECORD_LOCATION). Each process sets it once on its root or
+// request context. Without it Record writes version 1, the safe default.
+func WithLocation(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, locationKey{}, on)
+}
+
+func recordsLocation(ctx context.Context) bool {
+	on, _ := ctx.Value(locationKey{}).(bool)
+	return on
+}
+
 // Record writes e inside tx. Request metadata (request and correlation IDs,
-// client IP, user agent) is taken from ctx.
+// client IP, user agent, and, when WithLocation enabled it, the country and
+// city Cloudflare reported when the request did not come through a node:
+// origin.From) is taken from ctx.
 func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 	if err := validate(e); err != nil {
 		return err
@@ -105,6 +131,13 @@ func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 		CorrelationID: reqctx.CorrelationID(ctx),
 		UserAgent:     reqctx.UserAgent(ctx),
 		Metadata:      meta,
+		Version:       1,
+	}
+	if recordsLocation(ctx) {
+		r.Version = hashVersion
+		if o := origin.From(ctx); !o.ViaNode {
+			r.ClientCountry, r.ClientCity = o.Country, o.City
+		}
 	}
 	if e.ActorType == ActorUser {
 		r.ActorID = e.ActorID.String()
@@ -131,11 +164,12 @@ func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO audit_logs (occurred_at, actor_type, actor_id, action, target_type, target_id,
-		                        request_id, correlation_id, client_ip, user_agent, metadata, prev_hash, hash)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11::jsonb, $12, $13)`,
+		                        request_id, correlation_id, client_ip, client_country, client_city, user_agent, metadata,
+		                        hash_version, prev_hash, hash)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::inet, $10, $11, $12, $13::jsonb, $14, $15, $16)`,
 		r.OccurredAt, r.ActorType, nullStr(r.ActorID), r.Action, nullStr(r.TargetType), nullStr(r.TargetID),
-		nullStr(r.RequestID), nullStr(r.CorrelationID), nullStr(r.ClientIP), nullStr(r.UserAgent),
-		string(r.Metadata), prev, hash)
+		nullStr(r.RequestID), nullStr(r.CorrelationID), nullStr(r.ClientIP), nullStr(r.ClientCountry), nullStr(r.ClientCity),
+		nullStr(r.UserAgent), string(r.Metadata), r.Version, prev, hash)
 	if err != nil {
 		return fmt.Errorf("audit: insert: %w", err)
 	}
@@ -167,6 +201,10 @@ func validate(e Event) error {
 	return nil
 }
 
+// hashVersion is the canonical form new records use when the location is
+// recorded (ADR-0049 §4).
+const hashVersion = 2
+
 // row is the canonical content covered by the hash.
 type row struct {
 	OccurredAt    time.Time
@@ -178,27 +216,62 @@ type row struct {
 	RequestID     string
 	CorrelationID string
 	ClientIP      string
+	// ClientCountry and ClientCity are covered from version 2 on.
+	ClientCountry string
+	ClientCity    string
 	UserAgent     string
 	Metadata      json.RawMessage
+	// Version is the canonical form (1 or 2).
+	Version int
 }
 
+// errUnknownVersion: a stored hash_version this code has no form for.
+var errUnknownVersion = errors.New("audit: unknown hash version")
+
 func (r row) hash(prev []byte) ([]byte, error) {
-	// Field order is fixed by the struct; encoding/json emits it as declared.
-	c := struct {
-		V             int             `json:"v"`
-		OccurredAt    string          `json:"occurred_at"`
-		ActorType     string          `json:"actor_type"`
-		ActorID       string          `json:"actor_id"`
-		Action        string          `json:"action"`
-		TargetType    string          `json:"target_type"`
-		TargetID      string          `json:"target_id"`
-		RequestID     string          `json:"request_id"`
-		CorrelationID string          `json:"correlation_id"`
-		ClientIP      string          `json:"client_ip"`
-		UserAgent     string          `json:"user_agent"`
-		Metadata      json.RawMessage `json:"metadata"`
-	}{1, r.OccurredAt.UTC().Format("2006-01-02T15:04:05.000000Z"), r.ActorType, r.ActorID, r.Action,
-		r.TargetType, r.TargetID, r.RequestID, r.CorrelationID, r.ClientIP, r.UserAgent, r.Metadata}
+	occurred := r.OccurredAt.UTC().Format("2006-01-02T15:04:05.000000Z")
+	// Field order is fixed by the structs; encoding/json emits it as
+	// declared. Never change a released form: stored hashes depend on it.
+	var c any
+	switch r.Version {
+	case 1:
+		c = struct {
+			V             int             `json:"v"`
+			OccurredAt    string          `json:"occurred_at"`
+			ActorType     string          `json:"actor_type"`
+			ActorID       string          `json:"actor_id"`
+			Action        string          `json:"action"`
+			TargetType    string          `json:"target_type"`
+			TargetID      string          `json:"target_id"`
+			RequestID     string          `json:"request_id"`
+			CorrelationID string          `json:"correlation_id"`
+			ClientIP      string          `json:"client_ip"`
+			UserAgent     string          `json:"user_agent"`
+			Metadata      json.RawMessage `json:"metadata"`
+		}{1, occurred, r.ActorType, r.ActorID, r.Action,
+			r.TargetType, r.TargetID, r.RequestID, r.CorrelationID, r.ClientIP, r.UserAgent, r.Metadata}
+	case 2:
+		c = struct {
+			V             int             `json:"v"`
+			OccurredAt    string          `json:"occurred_at"`
+			ActorType     string          `json:"actor_type"`
+			ActorID       string          `json:"actor_id"`
+			Action        string          `json:"action"`
+			TargetType    string          `json:"target_type"`
+			TargetID      string          `json:"target_id"`
+			RequestID     string          `json:"request_id"`
+			CorrelationID string          `json:"correlation_id"`
+			ClientIP      string          `json:"client_ip"`
+			ClientCountry string          `json:"client_country"`
+			ClientCity    string          `json:"client_city"`
+			UserAgent     string          `json:"user_agent"`
+			Metadata      json.RawMessage `json:"metadata"`
+		}{2, occurred, r.ActorType, r.ActorID, r.Action,
+			r.TargetType, r.TargetID, r.RequestID, r.CorrelationID, r.ClientIP, r.ClientCountry, r.ClientCity,
+			r.UserAgent, r.Metadata}
+	default:
+		return nil, fmt.Errorf("%w %d", errUnknownVersion, r.Version)
+	}
 	b, err := json.Marshal(c)
 	if err != nil {
 		return nil, fmt.Errorf("audit: canonicalise: %w", err)
@@ -315,6 +388,11 @@ type Entry struct {
 	RequestID     string
 	CorrelationID string
 	ClientIP      string
+	// ClientCountry and ClientCity are as Cloudflare reported them
+	// (ADR-0049); "" when unknown, through a node, or recorded before
+	// they were.
+	ClientCountry string
+	ClientCity    string
 	UserAgent     string
 	Metadata      json.RawMessage
 }
@@ -371,7 +449,7 @@ func List(ctx context.Context, db Querier, f Filter) ([]Entry, int64, error) {
 	}
 	q := `SELECT id, occurred_at, actor_type, actor_id, action, COALESCE(target_type, ''), COALESCE(target_id, ''),
 	             COALESCE(request_id, ''), COALESCE(correlation_id, ''), COALESCE(host(client_ip), ''),
-	             COALESCE(user_agent, ''), metadata::text
+	             COALESCE(client_country, ''), COALESCE(client_city, ''), COALESCE(user_agent, ''), metadata::text
 	      FROM audit_logs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -386,7 +464,7 @@ func List(ctx context.Context, db Querier, f Filter) ([]Entry, int64, error) {
 		var e Entry
 		var meta string
 		err := row.Scan(&e.ID, &e.OccurredAt, &e.ActorType, &e.ActorID, &e.Action, &e.TargetType, &e.TargetID,
-			&e.RequestID, &e.CorrelationID, &e.ClientIP, &e.UserAgent, &meta)
+			&e.RequestID, &e.CorrelationID, &e.ClientIP, &e.ClientCountry, &e.ClientCity, &e.UserAgent, &meta)
 		e.Metadata = json.RawMessage(meta)
 		return e, err
 	})
@@ -441,7 +519,8 @@ func verifyFrom(ctx context.Context, db Querier, after int64, prev *[]byte, res 
 	rows, err := db.Query(ctx, `
 		SELECT id, occurred_at, actor_type, COALESCE(actor_id::text, ''), action, COALESCE(target_type, ''),
 		       COALESCE(target_id, ''), COALESCE(request_id, ''), COALESCE(correlation_id, ''),
-		       COALESCE(host(client_ip), ''), COALESCE(user_agent, ''), metadata::text, prev_hash, hash
+		       COALESCE(host(client_ip), ''), COALESCE(client_country, ''), COALESCE(client_city, ''),
+		       COALESCE(user_agent, ''), metadata::text, hash_version, prev_hash, hash
 		FROM audit_logs WHERE id > $1 ORDER BY id LIMIT $2`, after, verifyBatch)
 	if err != nil {
 		return 0, false, fmt.Errorf("audit: verify: %w", err)
@@ -453,8 +532,10 @@ func verifyFrom(ctx context.Context, db Querier, after int64, prev *[]byte, res 
 		var id int64
 		var meta string
 		var storedPrev, storedHash []byte
+		var version int16
 		if err := rows.Scan(&id, &r.OccurredAt, &r.ActorType, &r.ActorID, &r.Action, &r.TargetType, &r.TargetID,
-			&r.RequestID, &r.CorrelationID, &r.ClientIP, &r.UserAgent, &meta, &storedPrev, &storedHash); err != nil {
+			&r.RequestID, &r.CorrelationID, &r.ClientIP, &r.ClientCountry, &r.ClientCity, &r.UserAgent, &meta,
+			&version, &storedPrev, &storedHash); err != nil {
 			return n, false, fmt.Errorf("audit: verify scan: %w", err)
 		}
 		n++
@@ -470,7 +551,18 @@ func verifyFrom(ctx context.Context, db Querier, after int64, prev *[]byte, res 
 			return n, true, nil
 		}
 		r.Metadata = canon
+		r.Version = int(version)
+		if r.Version == 1 && (r.ClientCountry != "" || r.ClientCity != "") {
+			// Version 1 does not cover the location: a record that has
+			// one was changed after it was written.
+			res.BrokenAt, res.Reason = id, "hash does not match the record content (record modified)"
+			return n, true, nil
+		}
 		want, err := r.hash(*prev)
+		if errors.Is(err, errUnknownVersion) {
+			res.BrokenAt, res.Reason = id, "unknown hash_version (record modified)"
+			return n, true, nil
+		}
 		if err != nil {
 			return n, false, err
 		}

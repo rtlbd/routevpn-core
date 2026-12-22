@@ -1,5 +1,4 @@
 import { getRouteApi } from "@tanstack/react-router";
-import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
@@ -7,15 +6,11 @@ import { dateTime } from "@/lib/format";
 import { useCursorPages } from "@/lib/paging";
 import { AUDIT_ACTION_MAX, AUDIT_TARGET_MAX, useDebouncedParam, validateAuditSearch } from "@/lib/search";
 import { DataTable, Dialog, Empty, Input, LoadMore, PageHeader, Panel } from "@/ui";
+import { LocationNote, Origin } from "../location";
+import { AuditDetail } from "./AuditDetail";
 import { Filters } from "./common";
 
-/** "admin.reseller_wallet_credit" → "Admin · reseller wallet credit". */
-export function auditLabel(t: TFunction, action: string): string {
-  const [scope, ...rest] = action.split(".");
-  const key = `audit.scope.${scope}`;
-  const s = t(key, { defaultValue: scope });
-  return `${s} · ${rest.join(" ").replace(/_/g, " ")}`;
-}
+export { auditLabel } from "./AuditDetail";
 
 const route = getRouteApi("/authed/admin/audit");
 
@@ -56,14 +51,19 @@ export default function Audit() {
             { key: "when", header: t("common.date"), cell: (e) => dateTime(e.occurred_at) },
             { key: "actor", header: t("audit.actor"), cell: (e) => (e.actor_id ? <span className="font-mono text-[12.5px]">{e.actor_id.slice(0, 8)}</span> : t(`audit.actorType.${e.actor_type}`)) },
             { key: "target", header: t("audit.target"), cell: (e) => (e.target_type ? `${e.target_type} ${e.target_id?.slice(0, 8) ?? ""}` : "—") },
-            { key: "ip", header: "IP", desktopOnly: true, cell: (e) => <span className="font-mono text-[12.5px]">{e.client_ip ?? "—"}</span> },
+            { key: "from", header: t("audit.from"), cell: (e) => <Origin ip={e.client_ip} country={e.client_country} city={e.client_city} /> },
           ]}
           empty={<Empty title={t("audit.none")} />}
-          footer={<LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />}
+          footer={
+            <>
+              <LocationNote />
+              <LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />
+            </>
+          }
         />
       </Panel>
       <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)} title={open?.action ?? ""} wide>
-        {open && <pre className="max-h-[60vh] overflow-auto rounded-[var(--radius)] bg-surface-2 p-3 font-mono text-[12px] leading-relaxed">{JSON.stringify(open, null, 2)}</pre>}
+        {open && <AuditDetail entry={open} />}
       </Dialog>
     </>
   );

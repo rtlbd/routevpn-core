@@ -2,7 +2,6 @@ package geo
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"log/slog"
 	"math"
@@ -225,26 +224,73 @@ func TestEstimatedRTT(t *testing.T) {
 	}
 }
 
-func TestContextRoundTrip(t *testing.T) {
-	if got := ClientFrom(context.Background()); got != (Client{}) {
-		t.Fatal("empty context did not give the zero Client")
+func TestCityFromHeaders(t *testing.T) {
+	long := strings.Repeat("ঢ", MaxCityLen)
+	tests := []struct {
+		name string
+		h    http.Header
+		want string
+	}{
+		{"none", http.Header{}, ""},
+		{"ascii", headers("cf-ipcity", "Dhaka"), "Dhaka"},
+		{"header name in any case", headers("CF-IPCity", "Dhaka"), "Dhaka"},
+		{"trimmed", headers("cf-ipcity", "  Chittagong \t"), "Chittagong"},
+		{"UTF-8", headers("cf-ipcity", "São Paulo"), "São Paulo"},
+		{"Bangla", headers("cf-ipcity", "ঢাকা"), "ঢাকা"},
+		{"100 characters", headers("cf-ipcity", long), long},
+		{"101 characters", headers("cf-ipcity", long+"a"), ""},
+		{"only spaces", headers("cf-ipcity", "   "), ""},
+		{"invalid UTF-8", headers("cf-ipcity", "S\xe3o Paulo"), ""},
+		{"replacement character", headers("cf-ipcity", "S\uFFFDo"), ""},
+		{"control character", headers("cf-ipcity", "Dha\x01ka"), ""},
+		{"C1 control", headers("cf-ipcity", "Dha\u0085ka"), ""},
+		{"bidi override", headers("cf-ipcity", "Dha\u202eka"), ""},
+		{"zero width space", headers("cf-ipcity", "Dha\u200bka"), ""},
+		{"line separator", headers("cf-ipcity", "Dha\u2028ka"), ""},
+		{"private use", headers("cf-ipcity", "Dha\ue000ka"), ""},
 	}
-	c := Client{Country: "SG", Point: singapore, Known: true, Precise: true}
-	ctx := WithClient(context.Background(), c)
-	if got := ClientFrom(ctx); got != c {
-		t.Fatal("ClientFrom did not return the stored Client")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := FromHeaders(tt.h).City; got != tt.want {
+				t.Fatalf("City = %q, want %q", got, tt.want)
+			}
+		})
 	}
-	// A value of another type under a different key is not mistaken for it.
-	type otherKey struct{}
-	if got := ClientFrom(context.WithValue(context.Background(), otherKey{}, c)); got.Known {
-		t.Fatal("ClientFrom read a value stored under another key")
+	// The city is kept beside the country and the point, never makes a
+	// location known on its own, and goes with a Tor exit.
+	if c := FromHeaders(headers("CF-IPCountry", "BD", "cf-ipcity", "Dhaka")); c.City != "Dhaka" || !c.Known || c.Country != "BD" {
+		t.Fatalf("with country: %+v", c.City)
+	}
+	if c := FromHeaders(headers("cf-ipcity", "Dhaka")); c.City != "Dhaka" || c.Known || c.Country != "" {
+		t.Fatalf("city alone: known=%v", c.Known)
+	}
+	if c := FromHeaders(headers("CF-IPCountry", "XX", "cf-ipcity", "Dhaka")); c.City != "Dhaka" || c.Known {
+		t.Fatalf("XX: known=%v", c.Known)
+	}
+	if c := FromHeaders(headers("CF-IPCountry", "T1", "cf-ipcity", "Berlin")); c != (Client{}) {
+		t.Fatal("a Tor exit kept its city")
+	}
+}
+
+func TestRoundPoint(t *testing.T) {
+	for in, want := range map[Point]Point{
+		{23.8103, 90.4125}:  {23.8, 90.4},
+		{23.85, 90.45}:      {23.9, 90.5},
+		{-33.8688, 151.209}: {-33.9, 151.2},
+		{-0.04, -0.06}:      {-0, -0.1},
+		{89.97, 179.96}:     {90, 180},
+		{-90, -180}:         {-90, -180},
+	} {
+		if got := RoundPoint(in); got != want || !ValidPoint(got) {
+			t.Errorf("RoundPoint(%+v) = %+v, want %+v", in, got, want)
+		}
 	}
 }
 
 // TestClientIsRedacted guards the privacy rule: a Client formatted or
 // logged by mistake shows no country or position.
 func TestClientIsRedacted(t *testing.T) {
-	c := Client{Country: "BD", Point: Point{Lat: 23.8103, Lon: 90.4125}, Known: true, Precise: true}
+	c := Client{Country: "BD", City: "Dhaka", Point: Point{Lat: 23.8103, Lon: 90.4125}, Known: true, Precise: true}
 	var buf bytes.Buffer
 	slog.New(slog.NewTextHandler(&buf, nil)).Info("connect", slog.Any("client", c))
 	outputs := []string{
@@ -252,7 +298,7 @@ func TestClientIsRedacted(t *testing.T) {
 		fmt.Sprintf("%v", c), fmt.Sprintf("%+v", c), fmt.Sprintf("%#v", c), fmt.Sprint(c),
 	}
 	for _, out := range outputs {
-		for _, leak := range []string{"BD", "23.8", "90.4"} {
+		for _, leak := range []string{"BD", "Dhaka", "23.8", "90.4"} {
 			if strings.Contains(out, leak) {
 				t.Errorf("output %q contains %q", out, leak)
 			}

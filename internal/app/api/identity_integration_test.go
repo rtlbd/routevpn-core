@@ -34,6 +34,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
 // TestAdminRoutesDeclarePermissions: every route under /api/v1/admin comes
@@ -102,6 +103,9 @@ type stack struct {
 	ip     string
 	suffix string
 	pool   *pgxpool.Pool
+	// nodes are the node addresses the origin middleware checks; tests
+	// that give a node an address Refresh them.
+	nodes *vpn.NodeAddresses
 }
 
 func randomHex(n int) string {
@@ -145,8 +149,14 @@ func newStack(t *testing.T, extraEnv ...map[string]string) *stack {
 		t.Fatal(err)
 	}
 	ready := health.NewReadiness(time.Second, logger.Discard(), reg)
+	// The node addresses as the API process loads them; loaded once here
+	// (the test's nodes get IP literals, set after this).
+	nodeAddrs := vpn.NewNodeAddresses(vpn.NodeAddressOptions{Hosts: vpn.NodeHosts(pool)})
+	if err := nodeAddrs.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
 	h := NewRouter(RouterDeps{Log: logger.Discard(), HTTP: config.HTTPConfig{MaxBodyBytes: 1 << 20, RequestTimeout: 30 * time.Second},
-		Metrics: telemetry.NewHTTPMetrics(reg, "public"), Readiness: ready, V1: deps})
+		Metrics: telemetry.NewHTTPMetrics(reg, "public"), Readiness: ready, Nodes: nodeAddrs, AuditLocation: cfg.Audit.RecordLocation, V1: deps})
 
 	sender := &captureSender{}
 	mailer, err := auth.NewMailer(pool, sender, "https://app.example.com", logger.Discard())
@@ -170,7 +180,8 @@ func newStack(t *testing.T, extraEnv ...map[string]string) *stack {
 
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
-	return &stack{t: t, h: h, sender: sender, ip: fmt.Sprintf("10.%d.%d.%d", b[0], b[1], b[2]), suffix: randomHex(4), pool: pool}
+	return &stack{t: t, h: h, sender: sender, ip: fmt.Sprintf("10.%d.%d.%d", b[0], b[1], b[2]), suffix: randomHex(4), pool: pool,
+		nodes: nodeAddrs}
 }
 
 func (s *stack) email(name string) string { return name + "-" + s.suffix + "@example.com" }

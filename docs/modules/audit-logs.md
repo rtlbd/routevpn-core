@@ -46,6 +46,20 @@ Later phases add subscription, device, node, provisioning and payment events.
   sorted keys and exact numbers so it can be reproduced from the stored
   `jsonb`. Writers serialise on a transaction-scoped advisory lock, so the
   chain is linear even with many API instances.
+- **Hash versions.** `hash_version` (migration 00069) says which canonical
+  form a row's hash covers. Version 1 is the form above (every row written
+  before 00069). Version 2 (every row written since) has `v: 2` and adds
+  `client_country` and `client_city` after `client_ip`; it is written only
+  while `AUDIT_RECORD_LOCATION=true` (default `false`, so a rollback to a
+  release that knows only version 1 keeps verifying). The verifier picks
+  the form by the stored version; a version-1 row that has a location, or
+  an unknown version, counts as modified.
+- **Client location** ([ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)). `client_country` and `client_city`
+  are what Cloudflare reported for the client address; they stay NULL when
+  unknown, for a request that came from one of the nodes' addresses, and
+  while `AUDIT_RECORD_LOCATION` is off.
+  Audit rows are kept forever, so this location stays with them, also
+  after the account is deleted.
 
 The chain makes modification, deletion and insertion detectable by anyone
 who can read the table; it does not prevent a database superuser from

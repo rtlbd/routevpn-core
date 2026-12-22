@@ -133,21 +133,32 @@ func newAdminUserView(u *users.User) adminUserView {
 		CreatedAt: u.CreatedAt.UTC(), UpdatedAt: u.UpdatedAt.UTC()}
 }
 
+// sessionView is a session as shown to its owner and to staff
+// (sessions:read). Country and city are as reported by Cloudflare
+// (ADR-0049).
 type sessionView struct {
-	ID         uuid.UUID `json:"id"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastSeenAt time.Time `json:"last_seen_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	UserAgent  *string   `json:"user_agent"`
-	IP         *string   `json:"ip"`
-	Current    bool      `json:"current"`
+	ID             uuid.UUID  `json:"id"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastSeenAt     time.Time  `json:"last_seen_at"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	UserAgent      *string    `json:"user_agent"`
+	IP             *string    `json:"ip"`
+	Country        *string    `json:"country"`
+	City           *string    `json:"city"`
+	LastIP         *string    `json:"last_ip"`
+	LastCountry    *string    `json:"last_country"`
+	LastCity       *string    `json:"last_city"`
+	LastLocationAt *time.Time `json:"last_location_at"`
+	Current        bool       `json:"current"`
 }
 
 func newSessionViews(list []auth.Session, current uuid.UUID) []sessionView {
 	out := make([]sessionView, len(list))
 	for i, s := range list {
 		out[i] = sessionView{ID: s.ID, CreatedAt: s.CreatedAt.UTC(), LastSeenAt: s.LastSeenAt.UTC(),
-			ExpiresAt: s.ExpiresAt.UTC(), UserAgent: strPtr(s.UserAgent), IP: strPtr(s.IP), Current: s.ID == current}
+			ExpiresAt: s.ExpiresAt.UTC(), UserAgent: strPtr(s.UserAgent), IP: strPtr(s.IP),
+			Country: strPtr(s.Country), City: strPtr(s.City), LastIP: strPtr(s.LastIP), LastCountry: strPtr(s.LastCountry),
+			LastCity: strPtr(s.LastCity), LastLocationAt: utcPtr(s.LastLocationAt), Current: s.ID == current}
 	}
 	return out
 }
@@ -210,6 +221,9 @@ type auditEntryView struct {
 	RequestID     *string         `json:"request_id"`
 	CorrelationID *string         `json:"correlation_id"`
 	ClientIP      *string         `json:"client_ip"`
+	// ClientCountry and ClientCity: as reported by Cloudflare (ADR-0049).
+	ClientCountry *string         `json:"client_country"`
+	ClientCity    *string         `json:"client_city"`
 	UserAgent     *string         `json:"user_agent"`
 	Metadata      json.RawMessage `json:"metadata"`
 }
@@ -221,7 +235,8 @@ func newAuditEntryView(e audit.Entry) auditEntryView {
 	}
 	return auditEntryView{ID: e.ID, OccurredAt: e.OccurredAt.UTC(), ActorType: e.ActorType, ActorID: e.ActorID,
 		Action: e.Action, TargetType: strPtr(e.TargetType), TargetID: strPtr(e.TargetID), RequestID: strPtr(e.RequestID),
-		CorrelationID: strPtr(e.CorrelationID), ClientIP: strPtr(e.ClientIP), UserAgent: strPtr(e.UserAgent), Metadata: md}
+		CorrelationID: strPtr(e.CorrelationID), ClientIP: strPtr(e.ClientIP), ClientCountry: strPtr(e.ClientCountry),
+		ClientCity: strPtr(e.ClientCity), UserAgent: strPtr(e.UserAgent), Metadata: md}
 }
 
 func utcPtr(t *time.Time) *time.Time {

@@ -1355,6 +1355,34 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{deviceID}/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the device's recent connects
+         * @description The caller's own device's successful connects
+         *     (`POST /api/v1/vpn/connect`), newest first, cursor-paginated: when,
+         *     from which address and the location Cloudflare reported (ADR-0049).
+         *     Kept for `RETENTION_DEVICE_CONNECTIONS_DAYS` (180 by default).
+         *     A connect made through one of our nodes (with the VPN already on)
+         *     has `via_node: true` and no location. Another user's device is
+         *     `404`.
+         */
+        get: operations["listDeviceConnections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{deviceID}/config": {
         parameters: {
             query?: never;
@@ -1711,7 +1739,10 @@ export interface paths {
         };
         /**
          * List a user's devices
-         * @description Permission: `devices:read`. Default: every status.
+         * @description Permission: `devices:read`. Default: every status. When the user
+         *     holds a permission the caller lacks, `last_ip`, `last_via_node`,
+         *     `last_country`, `last_city` and `last_location_at` are null
+         *     (ADR-0049); the caller's own devices always show them.
          */
         get: operations["adminListUserDevices"];
         put?: never;
@@ -1733,9 +1764,39 @@ export interface paths {
         };
         /**
          * Get a device
-         * @description Permission: `devices:read`.
+         * @description Permission: `devices:read`. When the owner holds a permission the
+         *     caller lacks, `last_ip`, `last_via_node`, `last_country`,
+         *     `last_city` and `last_location_at` are null (ADR-0049).
          */
         get: operations["adminGetDevice"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/devices/{deviceID}/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List a device's recent connects
+         * @description Permission: `devices:read`. A device's successful connects, newest
+         *     first, cursor-paginated, with the client address, the location
+         *     Cloudflare reported and the node that answered (ADR-0049). Kept
+         *     for `RETENTION_DEVICE_CONNECTIONS_DAYS`. Not available to
+         *     resellers. The device of an account that holds a permission the
+         *     caller lacks is not found (404), as for an unknown device; the
+         *     caller's own devices are listed.
+         */
+        get: operations["adminListDeviceConnections"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5320,7 +5381,32 @@ export interface components {
              */
             expires_at: string;
             user_agent: string | null;
+            /** @description Client address at sign-in. */
             ip: string | null;
+            /**
+             * @description Country at sign-in (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example BD
+             */
+            country: string | null;
+            /**
+             * @description City at sign-in. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example Dhaka
+             */
+            city: string | null;
+            /** @description Latest client address seen for the session, updated with `last_seen_at`. Null for a session started before this was recorded. */
+            last_ip: string | null;
+            /**
+             * @description Latest country seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example BD
+             */
+            last_country: string | null;
+            /** @description Latest city seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes. */
+            last_city: string | null;
+            /**
+             * Format: date-time
+             * @description When `last_country` and `last_city` were recorded. A request through one of our nodes updates `last_ip` but keeps the previous location.
+             */
+            last_location_at: string | null;
             /** @description True for the session of the calling access token (always false in admin listings). */
             current: boolean;
         };
@@ -5459,6 +5545,16 @@ export interface components {
             request_id: string | null;
             correlation_id: string | null;
             client_ip: string | null;
+            /**
+             * @description Country of the client (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes. Always null for entries written before it was recorded.
+             * @example BD
+             */
+            client_country: string | null;
+            /**
+             * @description City of the client. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example Dhaka
+             */
+            client_city: string | null;
             user_agent: string | null;
             metadata: Record<string, never>;
         };
@@ -5760,9 +5856,28 @@ export interface components {
             private_key_stored: boolean;
             /**
              * Format: date-time
-             * @description Not tracked yet (null until Phase 5 session telemetry).
+             * @description The device's latest VPN handshake as reported by its node (session telemetry); null before the first one.
              */
             last_seen_at: string | null;
+            /** @description Client address of the device's last successful connect (ADR-0049); null until it connects. Cleared after the retention period (`RETENTION_DEVICE_CONNECTIONS_DAYS`). */
+            last_ip: string | null;
+            /** @description The last connect came through one of our nodes (the device's own tunnel), so its location was not recorded and `last_country`/`last_city` are from an earlier connect. */
+            last_via_node: boolean | null;
+            /**
+             * @description Country of the last connect with a known location (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example BD
+             */
+            last_country: string | null;
+            /**
+             * @description City of the last connect with a known location. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example Dhaka
+             */
+            last_city: string | null;
+            /**
+             * Format: date-time
+             * @description When `last_country` and `last_city` were recorded.
+             */
+            last_location_at: string | null;
             /** Format: date-time */
             revoked_at: string | null;
             /** @enum {string|null} */
@@ -5772,6 +5887,63 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        /** @description One successful connect of a device (ADR-0049). */
+        DeviceConnection: {
+            /** @description Opaque, increasing identifier. */
+            id: number;
+            /** Format: date-time */
+            connected_at: string;
+            /** @description The address the request came from. */
+            client_ip: string | null;
+            /** @description The request came from one of our nodes' addresses (the device's own tunnel), so no location was recorded. */
+            via_node: boolean;
+            /**
+             * @description ISO 3166-1 alpha-2. Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true.
+             * @example BD
+             */
+            country: string | null;
+            /**
+             * @description Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true.
+             * @example Dhaka
+             */
+            city: string | null;
+            /** @description The region the client asked for; null for Auto. */
+            requested_region: string | null;
+            /** @description The region of the server that answered. */
+            region_code: string | null;
+            /**
+             * @description The connect's scope (ADR-0048).
+             * @enum {string}
+             */
+            scope: "session" | "fleet";
+        };
+        /** @description One successful connect of a device, for staff (ADR-0049). */
+        AdminDeviceConnection: {
+            id: number;
+            /** Format: date-time */
+            connected_at: string;
+            client_ip: string | null;
+            /** @description The request came through one of our nodes; no location was recorded. */
+            via_node: boolean;
+            /**
+             * @description Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true.
+             * @example BD
+             */
+            country: string | null;
+            /** @description Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true. */
+            city: string | null;
+            requested_region: string | null;
+            region_code: string | null;
+            /** @enum {string} */
+            scope: "session" | "fleet";
+            /**
+             * Format: uuid
+             * @description The node that answered; null once it is deleted.
+             */
+            node_id: string | null;
+            node_name: string | null;
+        };
+        /** @description A device as staff see it. The last address and location are null when its owner holds a permission the caller lacks (ADR-0049). */
         AdminDevice: {
             /** Format: uuid */
             id: string;
@@ -5789,6 +5961,25 @@ export interface components {
             private_key_stored: boolean;
             /** Format: date-time */
             last_seen_at: string | null;
+            /** @description Client address of the device's last successful connect (ADR-0049); null until it connects. Cleared after the retention period (`RETENTION_DEVICE_CONNECTIONS_DAYS`). */
+            last_ip: string | null;
+            /** @description The last connect came through one of our nodes (the device's own tunnel), so its location was not recorded and `last_country`/`last_city` are from an earlier connect. */
+            last_via_node: boolean | null;
+            /**
+             * @description Country of the last connect with a known location (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example BD
+             */
+            last_country: string | null;
+            /**
+             * @description City of the last connect with a known location. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.
+             * @example Dhaka
+             */
+            last_city: string | null;
+            /**
+             * Format: date-time
+             * @description When `last_country` and `last_city` were recorded.
+             */
+            last_location_at: string | null;
             /** Format: date-time */
             revoked_at: string | null;
             revoked_reason: string | null;
@@ -9990,6 +10181,40 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    listDeviceConnections: {
+        parameters: {
+            query?: {
+                /** @description Opaque pagination cursor returned as `meta.pagination.next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of connects. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["DeviceConnection"][];
+                        meta: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
     getDeviceConfig: {
         parameters: {
             query?: never;
@@ -10522,6 +10747,41 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    adminListDeviceConnections: {
+        parameters: {
+            query?: {
+                /** @description Opaque pagination cursor returned as `meta.pagination.next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                deviceID: components["parameters"]["DeviceID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of connects. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminDeviceConnection"][];
+                        meta: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     adminRevokeDevice: {

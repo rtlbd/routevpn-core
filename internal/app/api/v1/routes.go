@@ -135,6 +135,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 
 		{http.MethodGet, "/users/{userID}/devices", admin.PermDevicesRead, h.adminListUserDevices},
 		{http.MethodGet, "/devices/{deviceID}", admin.PermDevicesRead, h.adminGetDevice},
+		{http.MethodGet, "/devices/{deviceID}/connections", admin.PermDevicesRead, h.adminListDeviceConnections},
 		{http.MethodPost, "/devices/{deviceID}/revoke", admin.PermDevicesRevoke, h.adminRevokeDevice},
 
 		{http.MethodGet, "/nodes", admin.PermNodesRead, h.adminListNodes},
@@ -373,6 +374,7 @@ func Mount(r chi.Router, d Deps) {
 			r.Delete("/devices/{deviceID}", h.wrap(h.revokeDevice))
 			r.Method(http.MethodPost, "/devices/{deviceID}/keys", idem(http.MethodPost, "/api/v1/devices/{deviceID}/keys", h.wrap(h.rotateDeviceKey)))
 			r.Get("/devices/{deviceID}/config", h.wrap(h.getDeviceConfig))
+			r.Get("/devices/{deviceID}/connections", h.wrap(h.listDeviceConnections))
 			// The fleet network profile (ADR-0048): owner only, rate
 			// limited, ETag.
 			r.Get("/devices/{deviceID}/network", h.wrap(h.getDeviceNetwork))

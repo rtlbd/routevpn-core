@@ -49,7 +49,7 @@ connection to the origin.
 | Bot Fight Mode, challenges | Not on `API_HOST` (or at least not on `/api/v1/node-setup/*` and the payment webhooks) | the setup script is fetched with `curl` from new nodes; payment providers and API clients cannot answer a challenge |
 | Caching | Default (static assets only); never cache `/api/*` | API responses are per user |
 | Network → IP Geolocation | On | adds `CF-IPCountry`, the country auto placement falls back to (ADR-0040) |
-| Rules → Managed Transforms → "Add visitor location headers" | On | adds `cf-iplatitude` and `cf-iplongitude` (and city, region, continent, which the Core ignores) for auto placement (ADR-0040) |
+| Rules → Managed Transforms → "Add visitor location headers" | On | adds `cf-iplatitude` and `cf-iplongitude` for auto placement (ADR-0040) and `cf-ipcity`, recorded with the country (ADR-0049); region and continent are ignored |
 
 Cloudflare's shared origin-pull CA is used by every Cloudflare zone, so
 another Cloudflare customer could point a zone at this origin and pass both
@@ -74,24 +74,33 @@ Cloudflare adds with the two zone settings above:
 |---|---|---|
 | `CF-IPCountry` | IP Geolocation | the country's centroid, when there are no coordinates; `XX` (unknown) and `T1` (Tor) mean no location |
 | `cf-iplatitude`, `cf-iplongitude` | "Add visitor location headers" | the position, when both are present and in range |
+| `cf-ipcity` | "Add visitor location headers" | the city (UTF-8, 1–100 characters, no control or format characters, else dropped), recorded with the country (ADR-0049) |
 
 - **Nginx forwards them unchanged.** `proxy_pass` passes request headers by
   default, and `configs/nginx/proxy.conf` only overwrites
   `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Request-ID`, `Host` and
   `Connection`. Do not clear the `cf-ip*` headers there. They are not in
   the access log format (`configs/nginx/nginx.conf`), and must not be
-  added: the location is used for one decision and never logged or stored
-  (ADR-0040 §2), by the edge or the API.
+  added: the location is never logged, by the edge or the API. Since
+  [ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)
+  the API records the country and city (not the position, except a
+  device's rounded last point for placement) on audit records, sessions,
+  devices and the connect history.
 - **Without the settings** (or in development, without Cloudflare) the
   location is unknown: auto placement cannot prefer nearby regions. Nothing
   fails.
-- **Spoofing is harmless.** A client can send these headers itself, and
-  Cloudflare does not promise to overwrite all of them; but they only steer
-  that client's own placement among the nodes its plan allows.
+- **Spoofing.** A client can send these headers itself, and Cloudflare
+  does not promise to overwrite all of them. For placement that is
+  harmless (it only steers the client's own placement among the nodes its
+  plan allows), but a spoofed value is recorded as that client's location
+  (ADR-0049), so it is shown as "as reported by Cloudflare" and is not
+  evidence.
 - **A device connected to the VPN** calls the API through its node, so
   Cloudflare geolocates the node. The API treats a request from one of the
-  nodes' public addresses (`public_host`, resolved and cached for
-  5 minutes) as having no location.
+  nodes' public addresses (`public_host`, reloaded every 5 minutes in the
+  background by `internal/origin`'s node set) as having no location: the
+  address is recorded, the location is not. Until the set has loaded once
+  after start, every request is treated that way.
 
 ## Internal PKI for Core ↔ Agent mTLS (implemented, Phase 4)
 

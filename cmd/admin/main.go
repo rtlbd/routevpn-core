@@ -104,6 +104,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	ctx = audit.WithLocation(ctx, cfg.Audit.RecordLocation)
 
 	pool, err := database.Connect(ctx, cfg, serviceName, log)
 	if err != nil {

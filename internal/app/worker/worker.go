@@ -123,6 +123,7 @@ func RunnerConfig(cfg config.WorkerConfig) queue.RunnerConfig {
 
 // Run starts the worker and blocks until ctx is cancelled and shutdown completes.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	ctx = audit.WithLocation(ctx, cfg.Audit.RecordLocation)
 	info := buildinfo.Get()
 	reg := telemetry.NewRegistry("worker", info)
 

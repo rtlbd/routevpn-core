@@ -20,6 +20,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/admin"
 	v1 "github.com/rtlbd/routevpn-core/internal/app/api/v1"
 	"github.com/rtlbd/routevpn-core/internal/appinfo"
+	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/backups"
 	"github.com/rtlbd/routevpn-core/internal/cards"
@@ -27,6 +28,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/engines"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
@@ -62,6 +64,13 @@ type RouterDeps struct {
 	HTTP      config.HTTPConfig
 	Metrics   *telemetry.HTTPMetrics
 	Readiness *health.Readiness
+	// Nodes are the nodes' public addresses, which tell a request through
+	// a node apart (internal/origin, ADR-0049). nil: no request has a
+	// location.
+	Nodes origin.NodeSet
+	// AuditLocation is AUDIT_RECORD_LOCATION: whether audit records carry
+	// the client's location (hash version 2) or not (version 1).
+	AuditLocation bool
 	// V1 are the services behind /api/v1. Routes are always registered;
 	// tests that only inspect routing may leave the services nil.
 	V1 v1.Deps
@@ -74,6 +83,10 @@ func NewRouter(d RouterDeps) http.Handler {
 	r.Use(
 		middleware.RequestID,
 		middleware.ClientIP(d.HTTP.TrustedProxies),
+		// The request's origin, once, before any handler or transaction
+		// (ADR-0049 §1). Never logged.
+		origin.Middleware(d.Nodes),
+		auditLocation(d.AuditLocation),
 		middleware.Observe(d.Log, d.Metrics),
 		middleware.Recover(d.Log),
 		middleware.SecurityHeaders(d.HTTP.HSTS),
@@ -102,6 +115,7 @@ func NewRouter(d RouterDeps) http.Handler {
 
 // Run starts the API and blocks until ctx is cancelled and shutdown completes.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	ctx = audit.WithLocation(ctx, cfg.Audit.RecordLocation)
 	info := buildinfo.Get()
 	reg := telemetry.NewRegistry("api", info)
 
@@ -137,11 +151,20 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 
+	// The nodes' public addresses, reloaded in the background for the
+	// process's lifetime so that no request waits on DNS (ADR-0049 §1).
+	// The loop stops with ctx, before the pool closes.
+	nodeAddrs := vpn.NewNodeAddresses(vpn.NodeAddressOptions{Hosts: vpn.NodeHosts(pool)})
+	addrsCtx, stopAddrs := context.WithCancel(ctx)
+	addrsDone := make(chan struct{})
+	go func() { defer close(addrsDone); nodeAddrs.Run(addrsCtx, log) }()
+	defer func() { stopAddrs(); <-addrsDone }()
+
 	public, err := server.Listen(server.Options{
 		Name: "public",
 		Addr: cfg.HTTP.Addr,
 		Handler: NewRouter(RouterDeps{Log: log, HTTP: cfg.HTTP, Metrics: telemetry.NewHTTPMetrics(reg, "public"),
-			Readiness: ready, V1: identity}),
+			Readiness: ready, Nodes: nodeAddrs, AuditLocation: cfg.Audit.RecordLocation, V1: identity}),
 		ReadTimeout:       cfg.HTTP.ReadTimeout,
 		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
 		WriteTimeout:      cfg.HTTP.WriteTimeout,
@@ -406,4 +429,14 @@ func runServers(ctx context.Context, log *slog.Logger, ready *health.Readiness, 
 		log.Info("routevpn api stopped cleanly")
 	}
 	return runErr
+}
+
+// auditLocation sets AUDIT_RECORD_LOCATION on every request's context
+// (audit.WithLocation): request contexts do not derive from Run's.
+func auditLocation(on bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(audit.WithLocation(r.Context(), on)))
+		})
+	}
 }

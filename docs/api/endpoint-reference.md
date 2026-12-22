@@ -524,9 +524,12 @@ missing code with two-factor enabled), 401 `unauthenticated`, 422, 429,
 
 Returns at most 100 sessions, newest first: `id`, `created_at`,
 `last_seen_at` (updated at most every 5 minutes), `expires_at` (absolute
-expiry; refreshing does not extend it), `user_agent`, `ip` (string or
-`null`), `current` (true for the session of the calling token). No
-pagination. Errors: 401.
+expiry; refreshing does not extend it), `user_agent`, `ip` (address at
+sign-in, string or `null`), `country` and `city` (at sign-in), `last_ip`,
+`last_country`, `last_city` and `last_location_at` (the latest seen,
+updated with `last_seen_at`; a request through one of our nodes updates
+`last_ip` and keeps the location), `current` (true for the session of the
+calling token). Country and city are as reported by Cloudflare ([ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)) and `null` when unknown or when the request came through one of our nodes. No pagination. Errors: 401.
 
 #### `DELETE /api/v1/profile/sessions/{sessionID}` — sign out one session
 
@@ -847,8 +850,9 @@ Query parameters (all optional): `actor_id` (UUID), `action` (e.g.
 paginated like `GET /users`. Entry fields: `id`, `occurred_at`,
 `actor_type` (`user`, `system`, `anonymous`), `actor_id`, `action`,
 `target_type`, `target_id`, `request_id`, `correlation_id`, `client_ip`,
-`user_agent`, `metadata` (object; sensitive keys are redacted when
-written). Errors: 401, 403, 422.
+`client_country`, `client_city` (recorded while `AUDIT_RECORD_LOCATION` is on; country and city are as reported by Cloudflare ([ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)), `null` when unknown or when the request came through one of our nodes Entries written before this was
+recorded have `null`), `user_agent`, `metadata` (object; sensitive keys
+are redacted when written). Errors: 401, 403, 422.
 
 ### Phase 2 error example
 
@@ -1084,6 +1088,7 @@ devices. Another account's device returns 404 `not_found`.
 | `POST /api/v1/devices/{deviceID}/keys` | 200 device | yes | 10/hour/account |
 | `GET /api/v1/devices/{deviceID}/config` | 200 complete configuration | — | — |
 | `GET /api/v1/devices/{deviceID}/network` | 200 fleet network profile with `ETag`; 304 | — | 120/hour/device, 600/hour/account |
+| `GET /api/v1/devices/{deviceID}/connections` | 200 connect history (cursor) | — | — |
 
 **Device object**: `id`, `name`, `platform` (`android`, `ios`, `windows`,
 `macos`, `linux`), `app_version` (string or `null`), `status` (`active`,
@@ -1091,8 +1096,12 @@ devices. Another account's device returns 404 `not_found`.
 is revoked), `key_id` and `key_created_at` (the current key; `null` once
 revoked), `private_key_stored` (`true` when the Core generated the current
 key and holds its private key, so the configuration can be shown again),
-`last_seen_at` (always `null` until Phase 5 session telemetry),
-`revoked_at`, `revoked_reason` (`user`, `admin`, `account_deleted`, or
+`last_seen_at` (the device's latest VPN handshake reported by its node;
+`null` before the first), `last_ip`, `last_via_node`, `last_country`,
+`last_city`, `last_location_at` (the last successful connect's address
+and, from the last connect with a known location, its country and city;
+`last_via_node` is true when the last connect came through one of our
+nodes; cleared after `RETENTION_DEVICE_CONNECTIONS_DAYS`), `revoked_at`, `revoked_reason` (`user`, `admin`, `account_deleted`, or
 `null`), `created_at`, `updated_at`.
 
 #### `GET /api/v1/devices` — the caller's devices
@@ -1295,6 +1304,22 @@ need only the permission. Of these endpoints, `POST /plans`, `POST
 
 **Admin device object**: the device object plus `user_id` and `revoked_by`.
 
+
+#### `GET /api/v1/devices/{deviceID}/connections` — the device's connect history
+
+The caller's own device's successful connects (`POST /vpn/connect`),
+newest first, cursor-paginated (`limit` 1–100, default 20; `cursor`):
+`id`, `connected_at`, `client_ip`, `via_node` (the request came through
+one of our nodes, so no location was recorded), `country`, `city`,
+`requested_region` (`null` for Auto), `region_code` (the answering
+server's region), `scope` (`session` or `fleet`). Kept for
+`RETENTION_DEVICE_CONNECTIONS_DAYS` (default 180). Failed connects are not
+recorded. Errors: 401, 404 (another user's or an unknown device), 422.
+The staff equivalent is `GET /api/v1/admin/devices/{deviceID}/connections`
+(`devices:read`), which adds `node_id` and `node_name` and applies the
+privilege hierarchy of the session endpoints (`404` for a device of an
+account holding permissions the caller lacks; the admin device views then
+carry `null` address and location fields); resellers cannot reach either.
 
 #### `GET /api/v1/devices/{deviceID}/config` — the complete configuration
 
@@ -2252,9 +2277,11 @@ and any previous one is revoked (`moved`).
 - `geo`: the Core uses the approximate location of the caller's IP address
   from Cloudflare (`CF-IPCountry`, `cf-iplatitude`, `cf-iplongitude`) to
   prefer the nearest regions, then healthy, lightly loaded nodes. The
-  location is used for this one decision and never stored or logged; a
-  request from one of the fleet's own addresses (a device calling through
-  its tunnel) counts as having no location. A device's existing connection
+  location is never logged; since ADR-0049 it is recorded on the device
+  and in its connect history. A request from one of the fleet's own
+  addresses (a device calling through its tunnel) has no location of its
+  own: Auto then uses the device's last known location when it is at most
+  7 days old. A device's existing connection
   is also replaced (`201`, old one revoked `moved`) when its node has gone
   over a load limit, fails its routine probe, or (auto, location known) is
   more than `SCHEDULER_MOVE_RTT_MS` farther than the best region, provided

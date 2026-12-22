@@ -136,8 +136,9 @@ func (s *Service) fleetAddress(ctx context.Context, tx pgx.Tx, deviceID uuid.UUI
 
 // connectFleet is Connect's fleet branch, in Connect's transaction (the
 // account, subscription and device are locked and checked). ok is false
-// when the device is to take the session path. client is the request's
-// client location (unknown in legacy mode or with a region): an Auto
+// when the device is to take the session path. client is the placement
+// location: the request's, else the device's last known one (ADR-0049
+// §7); unknown in legacy mode or with a region. An Auto
 // connect in geo mode chooses the installation by distance and load
 // (scheduler.PlaceFleet, ADR-0048 decision 56); otherwise, and when
 // PlaceFleet does not choose, the installation used last answers and a

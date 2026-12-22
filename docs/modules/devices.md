@@ -69,7 +69,29 @@ Hooks called by the users module in its transaction:
 - **Account deleted:** every device is revoked (`account_deleted`), its name
   is replaced with `deleted device` and its app version cleared; public keys
   are kept so they can never be reused; a user-level revocation job is
-  queued.
+  queued. The devices' last address and location (`last_*`) are cleared and
+  the account's connect history (`device_connections`) is deleted
+  ([ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)).
+
+## Connect history and last location
+
+Every successful `POST /api/v1/vpn/connect` records, in its own
+transaction after the device lock (`devices.RecordConnect`):
+
+- on the device: `last_ip`, `last_via_node`, and, only when the request
+  has a recordable location, `last_country`, `last_city`, `last_lat` /
+  `last_lon` (rounded to 0.1°, only from Cloudflare's coordinates) and
+  `last_location_at`;
+- one `device_connections` row: address, `via_node`, country, city, the
+  requested region (NULL for Auto), scope, the answering node and region.
+
+A failed connect records nothing. A request from one of the nodes'
+addresses (the device's own tunnel) keeps the IP and drops the location;
+Auto placement then falls back to the device's last known point or
+country when it is at most 7 days old. Retention
+(`RETENTION_DEVICE_CONNECTIONS_DAYS`, default 180) deletes old history and
+clears the device's last address and location once nothing newer
+remains.
 
 ## Revocation outbox
 
@@ -103,10 +125,17 @@ done at once.
 | `POST /api/v1/devices/{id}/keys` (Idempotency-Key) | owner |
 | `GET /api/v1/admin/users/{userID}/devices`, `GET /api/v1/admin/devices/{id}` | `devices:read` |
 | `POST /api/v1/admin/devices/{id}/revoke` | `devices:revoke` |
+| `GET /api/v1/devices/{id}/connections` (cursor) | owner |
+| `GET /api/v1/admin/devices/{id}/connections` (cursor) | `devices:read` |
 
 `last_seen_at` is the latest handshake reported for any of the device's
 peers (session telemetry, [sessions.md](sessions.md)). It stays null until
-the device first connects.
+the device first connects. The device views also carry `last_ip`,
+`last_via_node`, `last_country`, `last_city` and `last_location_at`;
+`last_lat` / `last_lon` are never returned. Resellers see none of this.
+Staff follow the session hierarchy: for an account holding permissions
+the reader lacks, the admin device views carry no address or location and
+the admin connect history answers `404`.
 
 ## Audit and metrics
 

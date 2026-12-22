@@ -118,11 +118,24 @@ type Device struct {
 	// PrivateKeyStored reports that the Core holds the current key's private
 	// key (a Core-generated key, ADR-0034).
 	PrivateKeyStored bool
+	// LastIP and LastViaNode: the address of the last successful connect
+	// and whether it came through a node (ADR-0049). LastCountry, LastCity
+	// and LastLocationAt: the last connect that had a location. The last
+	// point (last_lat, last_lon) steers placement only and is not read
+	// here.
+	LastIP         *string
+	LastViaNode    *bool
+	LastCountry    *string
+	LastCity       *string
+	LastLocationAt *time.Time
 }
 
 // Manager authorises administrative actions (implemented by *users.Service).
 type Manager interface {
 	CheckManage(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*users.User, error)
+	// CheckRead is CheckManage's read-only form (no lock, self allowed),
+	// for what is recorded about where a user's devices connect from.
+	CheckRead(ctx context.Context, db database.DBTX, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*users.User, error)
 }
 
 // Service implements device use cases.
@@ -151,7 +164,7 @@ func NewService(pool *pgxpool.Pool, manager Manager, limiter ratelimit.Hitter, r
 
 const deviceColumns = `d.id, d.user_id, d.name, d.platform, d.app_version, d.status, d.revoked_at, d.revoked_reason,
 	d.revoked_by, d.last_seen_at, d.created_at, d.updated_at, k.id, k.public_key, k.created_at,
-	k.private_key_sealed IS NOT NULL`
+	k.private_key_sealed IS NOT NULL, host(d.last_ip), d.last_via_node, d.last_country, d.last_city, d.last_location_at`
 
 const deviceFrom = ` FROM devices d LEFT JOIN device_keys k ON k.device_id = d.id AND k.revoked_at IS NULL`
 
@@ -159,7 +172,8 @@ func scanDevice(row pgx.Row) (*Device, error) {
 	var d Device
 	var platform, status string
 	err := row.Scan(&d.ID, &d.UserID, &d.Name, &platform, &d.AppVersion, &status, &d.RevokedAt, &d.RevokedReason,
-		&d.RevokedBy, &d.LastSeenAt, &d.CreatedAt, &d.UpdatedAt, &d.KeyID, &d.PublicKey, &d.KeyCreatedAt, &d.PrivateKeyStored)
+		&d.RevokedBy, &d.LastSeenAt, &d.CreatedAt, &d.UpdatedAt, &d.KeyID, &d.PublicKey, &d.KeyCreatedAt, &d.PrivateKeyStored,
+		&d.LastIP, &d.LastViaNode, &d.LastCountry, &d.LastCity, &d.LastLocationAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -602,23 +616,68 @@ func (s *Service) Revoke(ctx context.Context, p *authctx.Principal, id uuid.UUID
 	return err
 }
 
-// AdminList returns a user's devices (status "" = all).
+// AdminList returns a user's devices (status "" = all). When the user is
+// more privileged than the actor (users.Service.CheckRead) the devices are
+// listed without their last address and location (ADR-0049).
 func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, userID uuid.UUID, status Status) ([]*Device, error) {
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
 	}
-	if _, err := users.GetByID(ctx, s.pool, userID); err != nil {
+	sees, err := s.seesWhereabouts(ctx, actor, userID)
+	if err != nil {
 		return nil, err
 	}
-	return list(ctx, s.pool, userID, status)
+	out, err := list(ctx, s.pool, userID, status)
+	if err != nil {
+		return nil, err
+	}
+	if !sees {
+		for _, d := range out {
+			d.hideWhereabouts()
+		}
+	}
+	return out, nil
 }
 
-// AdminGet returns one device.
+// AdminGet returns one device, without its last address and location when
+// its owner is more privileged than the actor (as AdminList).
 func (s *Service) AdminGet(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Device, error) {
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
 	}
-	return get(ctx, s.pool, id)
+	d, err := get(ctx, s.pool, id)
+	if err != nil {
+		return nil, err
+	}
+	sees, err := s.seesWhereabouts(ctx, actor, d.UserID)
+	if err != nil {
+		return nil, err
+	}
+	if !sees {
+		d.hideWhereabouts()
+	}
+	return d, nil
+}
+
+// seesWhereabouts reports whether actor, who holds PermRead, may see where
+// owner's devices connected from: the read-only privilege hierarchy
+// (Manager.CheckRead), so support staff never learn where a superadmin is.
+// Their own devices are always shown. users.ErrNotFound: no such account.
+func (s *Service) seesWhereabouts(ctx context.Context, actor *authctx.Principal, owner uuid.UUID) (bool, error) {
+	_, err := s.manager.CheckRead(ctx, s.pool, actor, owner, PermRead)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, users.ErrForbidden):
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// hideWhereabouts clears the last address and location (ADR-0049).
+func (d *Device) hideWhereabouts() {
+	d.LastIP, d.LastViaNode, d.LastCountry, d.LastCity, d.LastLocationAt = nil, nil, nil, nil, nil
 }
 
 // AdminRevoke revokes another user's device, subject to the privilege
@@ -682,8 +741,9 @@ func (s *Service) AccountSuspended(ctx context.Context, tx pgx.Tx, userID uuid.U
 }
 
 // AccountDeleted implements users.LifecycleHook: every device is revoked and
-// its name and app version are erased; public keys are kept so they can never
-// be registered again.
+// its name, app version and last address and location are erased, and its
+// connect history is deleted (ADR-0049 §6); public keys are kept so they can
+// never be registered again.
 func (s *Service) AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE device_keys SET revoked_at = now(), revoked_reason = 'device_revoked'
@@ -695,8 +755,14 @@ func (s *Service) AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUI
 		WHERE user_id = $1 AND status = 'active'`, userID); err != nil {
 		return fmt.Errorf("devices: revoke devices: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE devices SET name = 'deleted device', app_version = NULL WHERE user_id = $1`, userID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE devices SET name = 'deleted device', app_version = NULL,
+		last_ip = NULL, last_via_node = NULL, last_country = NULL, last_city = NULL, last_lat = NULL, last_lon = NULL,
+		last_location_at = NULL
+		WHERE user_id = $1`, userID); err != nil {
 		return fmt.Errorf("devices: anonymise: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM device_connections WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("devices: delete connect history: %w", err)
 	}
 	return provisioning.EnqueueRevokePeers(ctx, tx, provisioning.RevokePeers{UserID: &userID, Reason: provisioning.ReasonAccountDeleted})
 }

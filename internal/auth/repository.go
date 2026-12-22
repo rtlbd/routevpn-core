@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 )
 
@@ -44,6 +45,16 @@ type Session struct {
 	RevokedReason string
 	UserAgent     string
 	IP            string
+	// Country and City: the sign-in location as reported by Cloudflare
+	// (ADR-0049); "" when unknown or through a node.
+	Country string
+	City    string
+	// LastIP, LastCountry, LastCity and LastLocationAt: the latest seen
+	// address and location, refreshed with LastSeenAt (touchSession).
+	LastIP         string
+	LastCountry    string
+	LastCity       string
+	LastLocationAt *time.Time
 }
 
 // Repository implements auth persistence. It satisfies users.AccountRevoker.
@@ -64,26 +75,32 @@ func strArg(s string) *string {
 	return &s
 }
 
-// CreateSession starts a session that ends at most maxAge from now.
+// CreateSession starts a session that ends at most maxAge from now. The
+// sign-in location is the request's origin in ctx (origin.From).
 func (r Repository) CreateSession(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr, maxAge time.Duration) (*Session, error) {
-	return r.createSession(ctx, db, userID, userAgent, ip, maxAge, nil)
+	return r.createSession(ctx, db, userID, userAgent, ip, origin.From(ctx), maxAge, nil)
 }
 
 // createSession is CreateSession for a session started with a passkey
 // (passkeyID not nil), which counts as two-factor authentication while the
-// passkey exists (ADR-0043).
-func (Repository) createSession(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr, maxAge time.Duration,
-	passkeyID *uuid.UUID) (*Session, error) {
+// passkey exists (ADR-0043). from is the request's origin: its country and
+// city are the sign-in location and the first latest-seen values
+// (ADR-0049).
+func (Repository) createSession(ctx context.Context, db database.DBTX, userID uuid.UUID, userAgent string, ip netip.Addr,
+	from origin.Origin, maxAge time.Duration, passkeyID *uuid.UUID) (*Session, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return nil, err
 	}
 	var s Session
 	err = db.QueryRow(ctx, `
-		INSERT INTO user_sessions (id, user_id, expires_at, user_agent, ip, passkey_id)
-		VALUES ($1, $2, now() + make_interval(secs => $3::float8), $4, $5::inet, $6)
+		INSERT INTO user_sessions (id, user_id, expires_at, user_agent, ip, passkey_id, country, city,
+		                           last_ip, last_country, last_city, last_location_at)
+		VALUES ($1, $2, now() + make_interval(secs => $3::float8), $4, $5::inet, $6, $7, $8,
+		        $5::inet, $7, $8, CASE WHEN $9 THEN now() END)
 		RETURNING id, user_id, created_at, last_seen_at, expires_at`,
-		id, userID, maxAge.Seconds(), strArg(userAgent), ipArg(ip), passkeyID,
+		id, userID, maxAge.Seconds(), strArg(userAgent), ipArg(ip), passkeyID, from.CountryArg(), from.CityArg(),
+		from.HasLocation(),
 	).Scan(&s.ID, &s.UserID, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt)
 	if err != nil {
 		return nil, fmt.Errorf("auth: create session: %w", err)
@@ -234,6 +251,21 @@ func revokeSessions(ctx context.Context, db database.DBTX, userID, keep uuid.UUI
 	return tag.RowsAffected(), nil
 }
 
+// ForgetSessionLocations erases what the account's sessions recorded about
+// where it was (users.AccountRevoker, ADR-0049): the sign-in country and
+// city and the latest address and location. Used when an account is
+// deleted; the sessions' ip and user_agent are kept as before.
+func (Repository) ForgetSessionLocations(ctx context.Context, db database.DBTX, userID uuid.UUID) error {
+	if _, err := db.Exec(ctx, `
+		UPDATE user_sessions SET country = NULL, city = NULL, last_ip = NULL, last_country = NULL, last_city = NULL,
+			last_location_at = NULL
+		WHERE user_id = $1 AND (country IS NOT NULL OR city IS NOT NULL OR last_ip IS NOT NULL OR last_country IS NOT NULL
+			OR last_city IS NOT NULL OR last_location_at IS NOT NULL)`, userID); err != nil {
+		return fmt.Errorf("auth: forget session locations: %w", err)
+	}
+	return nil
+}
+
 // PurgeCredentials removes 2FA material and pending single-use tokens
 // (users.AccountRevoker), used when an account is deleted.
 func (Repository) PurgeCredentials(ctx context.Context, db database.DBTX, userID uuid.UUID) error {
@@ -261,7 +293,9 @@ func (Repository) PurgePasskeys(ctx context.Context, db database.DBTX, userID uu
 // ListActiveSessions returns a user's active sessions, newest first.
 func (Repository) ListActiveSessions(ctx context.Context, db database.DBTX, userID uuid.UUID) ([]Session, error) {
 	rows, err := db.Query(ctx, `
-		SELECT id, user_id, created_at, last_seen_at, expires_at, COALESCE(user_agent, ''), COALESCE(host(ip), '')
+		SELECT id, user_id, created_at, last_seen_at, expires_at, COALESCE(user_agent, ''), COALESCE(host(ip), ''),
+		       COALESCE(country, ''), COALESCE(city, ''), COALESCE(host(last_ip), ''), COALESCE(last_country, ''),
+		       COALESCE(last_city, ''), last_location_at
 		FROM user_sessions
 		WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
 		ORDER BY created_at DESC LIMIT 100`, userID)
@@ -270,7 +304,8 @@ func (Repository) ListActiveSessions(ctx context.Context, db database.DBTX, user
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (Session, error) {
 		var s Session
-		err := r.Scan(&s.ID, &s.UserID, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt, &s.UserAgent, &s.IP)
+		err := r.Scan(&s.ID, &s.UserID, &s.CreatedAt, &s.LastSeenAt, &s.ExpiresAt, &s.UserAgent, &s.IP,
+			&s.Country, &s.City, &s.LastIP, &s.LastCountry, &s.LastCity, &s.LastLocationAt)
 		return s, err
 	})
 }
@@ -304,11 +339,19 @@ func (Repository) loadPrincipal(ctx context.Context, db database.DBTX, userID, s
 }
 
 // touchSession updates last_seen_at at most every five minutes so that an
-// authenticated request does not always cause a write.
-func (Repository) touchSession(ctx context.Context, db database.DBTX, sessionID uuid.UUID) error {
+// authenticated request does not always cause a write. The same update
+// records the request's origin as the latest seen: the address always (when
+// known), the country and city only when the request had a location, so a
+// request through a node keeps the previous location (ADR-0049 §3).
+func (Repository) touchSession(ctx context.Context, db database.DBTX, sessionID uuid.UUID, from origin.Origin) error {
 	_, err := db.Exec(ctx, `
-		UPDATE user_sessions SET last_seen_at = now()
-		WHERE id = $1 AND last_seen_at < now() - interval '5 minutes'`, sessionID)
+		UPDATE user_sessions SET last_seen_at = now(),
+		       last_ip          = COALESCE($2::inet, last_ip),
+		       last_country     = CASE WHEN $3 THEN $4 ELSE last_country END,
+		       last_city        = CASE WHEN $3 THEN $5 ELSE last_city END,
+		       last_location_at = CASE WHEN $3 THEN now() ELSE last_location_at END
+		WHERE id = $1 AND last_seen_at < now() - interval '5 minutes'`,
+		sessionID, from.IPArg(), from.HasLocation(), from.CountryArg(), from.CityArg())
 	return err
 }
 

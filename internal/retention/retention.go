@@ -1,6 +1,10 @@
 // Package retention deletes detail rows that are no longer needed, in small
 // batches, from a periodic worker task (ADR-0023).
 //
+// Where devices connect from (ADR-0049 §6) is pruned too: the connect
+// history (device_connections) and the devices' last address and location,
+// which are cleared rather than deleted.
+//
 // Never pruned: the audit log, subscription history, the money and wallet
 // ledgers, invoices and payments, and the usage totals (usage_daily,
 // usage_terms), which are the roll-up of the usage ledger. Other prunes live
@@ -33,8 +37,8 @@ const maxBatchesPerRun = 200
 type rule struct {
 	table string
 	days  int
-	// query deletes at most $2 rows older than $1 and returns nothing, or
-	// (for the usage ledger) the number deleted.
+	// query deletes (for devices: clears) at most $2 rows older than $1
+	// and returns nothing, or, when counted, the number deleted.
 	query string
 	// counted is true when the query returns the number of rows deleted.
 	counted bool
@@ -52,7 +56,7 @@ type Service struct {
 func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg prometheus.Registerer) (*Service, error) {
 	s := &Service{pool: pool, log: log,
 		deleted: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "retention", Name: "deleted_total",
-			Help: "Rows deleted by the data retention task, by table."}, []string{"table"}),
+			Help: "Rows deleted by the data retention task, by table (for devices: devices whose last address and location were cleared)."}, []string{"table"}),
 		rules: []rule{
 			// Only prune_usage_ledger may delete ledger rows (migration 00021).
 			{table: "usage_ledger", days: cfg.UsageLedgerDays, counted: true,
@@ -106,6 +110,44 @@ func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg p
 			{table: "core_host_samples", days: cfg.SystemSamplesDays,
 				query: `DELETE FROM core_host_samples WHERE sampled_at IN (SELECT sampled_at FROM core_host_samples
 					WHERE sampled_at < $1 ORDER BY sampled_at LIMIT $2)`},
+			// Where devices connect from (ADR-0049 §6), personal data.
+			// A device's last known location is cleared once it is older
+			// than the window (devices_last_location_idx); its last
+			// address too, unless a connect within the window (a row
+			// kept below) set it. The outer condition is checked again
+			// on a row a connect changed meanwhile, so a fresh location
+			// stays; a fresh address may be cleared in that race, which
+			// only ever drops data.
+			{table: "devices", days: cfg.DeviceConnectionsDays,
+				query: `UPDATE devices d SET last_country = NULL, last_city = NULL, last_lat = NULL, last_lon = NULL,
+					       last_location_at = NULL,
+					       last_ip = CASE WHEN recent.id IS NULL THEN NULL ELSE d.last_ip END,
+					       last_via_node = CASE WHEN recent.id IS NULL THEN NULL ELSE d.last_via_node END
+					FROM (SELECT id FROM devices WHERE last_location_at < $1 ORDER BY last_location_at LIMIT $2) old
+					LEFT JOIN LATERAL (SELECT c.id FROM device_connections c
+					                   WHERE c.device_id = old.id AND c.connected_at >= $1 LIMIT 1) recent ON true
+					WHERE d.id = old.id AND d.last_location_at < $1`},
+			// The connect history. Deleting a device's last row older
+			// than the window also clears the device's last address,
+			// which that connect set: every connect writes a row, so a
+			// device without a row within the window has not connected
+			// within it (one that only ever came through a node has no
+			// last_location_at for the rule above to find). Counted by
+			// the rows deleted.
+			{table: "device_connections", days: cfg.DeviceConnectionsDays, counted: true,
+				query: `WITH gone AS (
+					    DELETE FROM device_connections WHERE id IN (SELECT id FROM device_connections
+					        WHERE connected_at < $1 ORDER BY connected_at LIMIT $2)
+					    RETURNING device_id
+					), cleared AS (
+					    UPDATE devices d SET last_ip = NULL, last_via_node = NULL
+					    WHERE d.id IN (SELECT device_id FROM gone)
+					      AND (d.last_ip IS NOT NULL OR d.last_via_node IS NOT NULL)
+					      AND NOT EXISTS (SELECT 1 FROM device_connections c
+					                      WHERE c.device_id = d.id AND c.connected_at >= $1)
+					    RETURNING 1
+					)
+					SELECT count(*) FROM gone`},
 		},
 	}
 	if reg != nil {

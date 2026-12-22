@@ -359,6 +359,12 @@ curl -sS -X GET "$API/api/v1/profile/sessions" \
       "expires_at": "2027-01-10T09:30:00Z",
       "user_agent": "RouteVPN/1.4.2 (Android 15)",
       "ip": "203.0.113.24",
+      "country": "BD",
+      "city": "Dhaka",
+      "last_ip": "example last ip",
+      "last_country": "BD",
+      "last_city": "example last city",
+      "last_location_at": "2026-12-11T09:28:41Z",
       "current": false
     }
   ],

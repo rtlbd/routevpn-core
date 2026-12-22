@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/rtlbd/routevpn-core/internal/geo"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
@@ -243,11 +242,12 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 		}
 		scope = *req.Scope
 	}
-	// The client's approximate location from Cloudflare's headers steers an
-	// auto placement (ADR-0040 §2). It lives in this request's context only:
-	// never log or store it.
-	ctx := geo.WithClient(r.Context(), geo.FromHeaders(r.Header))
-	peer, created, err := h.VPN.ConnectScope(ctx, p, deviceID, req.RegionCode, scope)
+	// The request's origin (address, through a node or not, and the
+	// location Cloudflare reported) is in the context (internal/origin,
+	// resolved by the API's middleware): it steers an auto placement
+	// (ADR-0040) and is recorded on the device and in its connect history
+	// (ADR-0049). Never log it.
+	peer, created, err := h.VPN.ConnectScope(r.Context(), p, deviceID, req.RegionCode, scope)
 	if err != nil {
 		return err
 	}
