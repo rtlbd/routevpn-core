@@ -9,6 +9,44 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.2 (2026-12-22)
+
+Changes since v0.3.1: 3.
+
+### Features
+
+- feat(vpn): place Auto fleet connects by distance and load (ADR-0048 decision 56) ([#131](https://github.com/rtlbd/routevpn-core/pull/131))
+- feat: record where accounts sign in and devices connect from (ADR-0049) ([#132](https://github.com/rtlbd/routevpn-core/pull/132))
+
+### Fixes
+
+- fix(nodes): let a new node reuse a decommissioned node's name ([#126](https://github.com/rtlbd/routevpn-core/pull/126))
+
+### Before upgrading
+
+- **Database migrations** (4), applied by `make up` and the CI deploy before the services start:
+  - `00067_node_name_active_unique.sql`
+  - `00068_drop_node_name_unique.sql`
+  - `00069_client_location.sql`
+  - `00070_client_location_validate.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/admin/devices/{deviceID}/connections`
+  - Added: `GET /api/v1/devices/{deviceID}/connections`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings** (`.env.example`; see `docs/operations/configuration.md`):
+  - New: `AUDIT_RECORD_LOCATION`
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0040: "Auto" places a device on a nearby, healthy node (`docs/architecture/architecture-decisions/0040-location-and-health-aware-auto.md`)
+- Changed: ADR-0048: Instant Connect — node revision sync, fleet-wide peers and local switching (`docs/architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md`)
+- New: ADR-0049: Recording where a customer signs in and connects from (`docs/architecture/architecture-decisions/0049-client-ip-and-location-records.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.3.1...v0.3.2
+
 ## v0.3.1 (2026-12-21)
 
 Changes since v0.3.0: 1.
