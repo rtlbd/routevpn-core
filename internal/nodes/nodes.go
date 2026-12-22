@@ -834,9 +834,15 @@ func (s *Service) AdminGet(ctx context.Context, actor *authctx.Principal, id uui
 
 // --- admin writes -----------------------------------------------------------
 
+// mapNameTaken maps a duplicate node name to ErrNameTaken: a name is
+// unique among the nodes that are not decommissioned
+// (vpn_nodes_name_active_uq, migration 00067), so a new node may reuse a
+// decommissioned node's name. vpn_nodes_name_uq is the all-time index
+// before 00068, which a rollback of 00068 builds again.
 func mapNameTaken(err error) error {
 	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "vpn_nodes_name_uq" {
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" &&
+		(pgErr.ConstraintName == "vpn_nodes_name_active_uq" || pgErr.ConstraintName == "vpn_nodes_name_uq") {
 		return ErrNameTaken
 	}
 	return err

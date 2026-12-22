@@ -1813,7 +1813,7 @@ is taken:
 HTTP/1.1 409 Conflict
 Content-Type: application/json; charset=utf-8
 
-{"error":{"code":"conflict","message":"a node with this name already exists","request_id":"3f5b7d9e1a2c4e6a8b0d2f3a5c7e9b1d"}}
+{"error":{"code":"conflict","message":"a node with this name already exists (names of decommissioned nodes may be reused)","request_id":"3f5b7d9e1a2c4e6a8b0d2f3a5c7e9b1d"}}
 ```
 
 Missing and invalid fields:

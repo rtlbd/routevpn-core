@@ -5911,7 +5911,7 @@ export interface components {
          */
         NodeHealth: "unknown" | "healthy" | "unhealthy";
         NodeWritable: {
-            /** @description Unique; trimmed and lower-cased before validation. */
+            /** @description Unique among the nodes that are not decommissioned (a new node may reuse a decommissioned node's name; 409 `conflict` otherwise); trimmed and lower-cased before validation. */
             name?: string;
             /** @description ISO 3166-1 alpha-2 format (only the format is checked); upper-cased. */
             country_code?: string;
@@ -6650,6 +6650,7 @@ export interface components {
             duration_ms: number;
         };
         NodeSetupRequest: {
+            /** @description Unique among the nodes that are not decommissioned, as in `NodeWritable` (409 `conflict` otherwise). */
             name: string;
             country_code: string;
             city: string;

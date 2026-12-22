@@ -944,7 +944,7 @@ Indexes:
 | Name | Definition | Serves |
 |---|---|---|
 | `vpn_nodes_pkey` | `(id)` | lookups, `FOR NO KEY UPDATE` locking of the node row |
-| `vpn_nodes_name_uq` | UNIQUE `(name)` | uniqueness (violation mapped to `nodes.ErrNameTaken`); admin listing `ORDER BY name` |
+| `vpn_nodes_name_active_uq` | UNIQUE `(name) WHERE decommissioned_at IS NULL` (00067) | a name is unique among the nodes that are not decommissioned (violation mapped to `nodes.ErrNameTaken`); a decommissioned node keeps its name and a new node may reuse it. 00068 dropped the all-time `vpn_nodes_name_uq` (00011); the admin listing's `ORDER BY name` sorts the small table without an index |
 | `vpn_nodes_region_idx` | `(region_code)` | admin listing filtered by region |
 | `vpn_nodes_created_by_idx` | `(created_by) WHERE created_by IS NOT NULL` | FK `ON DELETE SET NULL` |
 
