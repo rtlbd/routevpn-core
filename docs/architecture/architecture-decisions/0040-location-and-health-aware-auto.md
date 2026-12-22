@@ -190,6 +190,18 @@ Small differences never move a device, so the 15 s resets stay rare.
 The thresholds above are configuration with the listed defaults, documented
 in `docs/operations/configuration.md`.
 
+### Amendment (2026-12-22): fleet installations on Auto
+
+ADR-0048 gives every eligible device an installation on every usable
+fleet node, so placing a fleet device means choosing which installation
+a connect returns. Since [ADR-0048 decision 56](0048-instant-connect-fleet-wide-peers.md#owner-decisions-2026-12-20),
+`SCHEDULER_AUTO_MODE` also applies to Auto fleet connects
+(`scheduler.PlaceFleet`): the limits and probe rule of §5, the near band
+of §5 stage A, the move rule of §6 (the same code as for session peers),
+and, in the band, the highest load factor (fleet nodes have no slot
+share), ties in the device's rendezvous order. `shadow` records only
+aggregates, as in §7. A fleet node still never receives a session peer.
+
 ## Consequences
 
 **Better:**

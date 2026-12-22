@@ -13,6 +13,10 @@ type metrics struct {
 	rttSaved  prometheus.Histogram
 	relaxed   prometheus.Counter
 	moves     *prometheus.CounterVec
+	// The fleet placement on Auto (PlaceFleet).
+	fleet         *prometheus.CounterVec
+	fleetShadow   *prometheus.CounterVec
+	fleetRTTSaved prometheus.Histogram
 }
 
 func newMetrics() *metrics {
@@ -38,6 +42,20 @@ func newMetrics() *metrics {
 			Namespace: "routevpn", Subsystem: "scheduler", Name: "moves_total",
 			Help: "Connects that moved a device off its live node, by reason (ineligible, limits, probe, distance).",
 		}, []string{"reason"}),
+		fleet: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "routevpn", Subsystem: "scheduler", Name: "fleet_placements_total",
+			Help: "Geo mode: Auto fleet connects by outcome (kept, nearest, moved_limits, moved_probe, moved_distance, " +
+				"no_location and relaxed: the installation used last answered as in legacy mode).",
+		}, []string{"outcome"}),
+		fleetShadow: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: "routevpn", Subsystem: "scheduler", Name: "fleet_shadow_total",
+			Help: "Shadow mode: Auto fleet connects with a known client location, by whether the geo choice is in the region of the legacy choice.",
+		}, []string{"agree"}),
+		fleetRTTSaved: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Namespace: "routevpn", Subsystem: "scheduler", Name: "fleet_shadow_rtt_saved_ms",
+			Help:    "Shadow mode: estimated round trip (ms) the geo fleet choice would save over the legacy one (0 when it saves none).",
+			Buckets: []float64{1, 5, 10, 20, 30, 50, 80, 120, 160, 240, 320},
+		}),
 	}
 }
 
@@ -50,10 +68,16 @@ func (m *metrics) register(reg prometheus.Registerer, mode Mode) error {
 	for _, reason := range []string{MoveIneligible, MoveLimits, MoveProbe, MoveDistance} {
 		m.moves.WithLabelValues(reason)
 	}
+	for _, o := range fleetOutcomes {
+		m.fleet.WithLabelValues(o)
+	}
+	m.fleetShadow.WithLabelValues("true")
+	m.fleetShadow.WithLabelValues("false")
 	if reg == nil {
 		return nil
 	}
-	for _, c := range []prometheus.Collector{m.decisions, m.shadow, m.rttSaved, m.relaxed, m.moves} {
+	for _, c := range []prometheus.Collector{m.decisions, m.shadow, m.rttSaved, m.relaxed, m.moves,
+		m.fleet, m.fleetShadow, m.fleetRTTSaved} {
 		if err := reg.Register(c); err != nil {
 			return err
 		}

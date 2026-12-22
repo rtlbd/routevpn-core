@@ -210,7 +210,7 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 	// DNS (bounded), which must not happen while rows are locked. Legacy
 	// mode ignores the location, so it does not look.
 	var client geo.Client
-	if region == "" && scope != ConnectFleet && s.sched.Mode() != scheduler.ModeLegacy {
+	if region == "" && s.sched.Mode() != scheduler.ModeLegacy {
 		client = s.clientLocation(ctx)
 	}
 	var out *provisioning.Peer
@@ -263,7 +263,7 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		// The fleet first (ADR-0048 Phase 3): with the mode on and a
 		// usable fleet node, the device's fleet installation answers.
 		if scope != ConnectSession && s.fleet.On() {
-			peer, made, ok, err := s.connectFleet(ctx, tx, p.UserID, deviceID, *keyID, sub, region)
+			peer, made, ok, err := s.connectFleet(ctx, tx, p.UserID, deviceID, *keyID, sub, region, client)
 			if err != nil {
 				return err
 			}

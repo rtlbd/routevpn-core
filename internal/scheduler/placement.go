@@ -360,10 +360,19 @@ func shouldMove(cands []Candidate, current Placement, r Request, l Limits) (bool
 			targets = append(targets, c)
 		}
 	}
+	return moveFrom(*cur, targets, r, l)
+}
+
+// moveFrom is shouldMove once the device's node cur is known to still be
+// eligible: targets are the other nodes that could take the device
+// (eligible, within the limits and passing their probe). The fleet
+// placement (PlaceFleet) decides with it too, so a fleet device and a
+// session device move for the same reasons.
+func moveFrom(cur Candidate, targets []Candidate, r Request, l Limits) (bool, string) {
 	switch {
 	case len(targets) == 0:
 		return false, ""
-	case !withinLimits(*cur, l):
+	case !withinLimits(cur, l):
 		return true, MoveLimits
 	case cur.ProbeFailing:
 		return true, MoveProbe
@@ -374,7 +383,7 @@ func shouldMove(cands []Candidate, current Placement, r Request, l Limits) (bool
 	if len(best) == 0 {
 		return false, ""
 	}
-	own := []Candidate{*cur}
+	own := []Candidate{cur}
 	for _, c := range targets {
 		if c.RegionCode == cur.RegionCode {
 			own = append(own, c)

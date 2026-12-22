@@ -1017,6 +1017,25 @@ or with the account at its address cap
 session path as before. A connect is the only place that allocates a
 fleet address or ends a reclaim mark (decision 53).
 
+**Auto in geo mode** (decision 56). With `SCHEDULER_AUTO_MODE=geo`, a
+connect without a region and with a known client location asks
+`scheduler.PlaceFleet` for the order of the usable nodes
+([scheduler.md](scheduler.md#fleet-installations-on-auto-adr-0048-decision-56)):
+the node used last unless the device is moved (distance, limits, probe),
+else the least loaded node of the near band. It answers with the
+device's active installation on the first node of that order that has
+one, else a provisioning one in the same order; it creates a row only
+when the device has none on a usable node (first use), on the first node
+of the order, and queues the device job. It reads the installations
+without a lock and locks and re-checks only the row it returns, so a
+connect never holds two peer rows (decision 42). `scope=fleet` is placed
+the same way. With an unknown location, a region, in `legacy` or
+`shadow`, or when every node is over a limit, it answers as above: the
+installation used last, read again under its lock (so a row being
+revoked is waited for and skipped). A row of the device's previous key,
+left until a key rotation's revocation job runs, never answers, also
+when the new key's insert on that node conflicts with it.
+
 **Address cap** (security review S3). An account holds at most
 `VPN_FLEET_ADDRESSES_PER_USER` live fleet addresses per family (0, the
 default: its plan's device limit), counted under the fleet pool lock
@@ -1493,7 +1512,8 @@ Alerts: [monitoring.md](../operations/monitoring.md).
   - `internal/vpn/fleetconnect_test.go`: the Connect fleet branch and its
     fallbacks, the profile and its ETag, and a race of the reconciler,
     device jobs and connects against Decommission (no deadlock, nothing
-    live left on the node); `rendezvous_test.go`: the node order.
+    live left on the node); `rendezvous_test.go`: the node order;
+    `fleetauto_test.go`: Auto in geo mode (decision 56).
   - `internal/ipam/fleet_test.go`: the reclaim mark, a node pool refused
     while fleet rows live; `internal/engines/fleet_impact_test.go`: a
     device's installations count once; `internal/subscriptions/fleet_renewal_test.go`:

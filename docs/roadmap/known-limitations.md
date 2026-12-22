@@ -1046,6 +1046,29 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   start after a restart does not apply to it.
 - **No alert** on `routevpn_scheduler_limits_relaxed_total` or on the move
   rate yet; no Grafana panel.
+- **Fleet Auto with the tunnel up keeps the node** (ADR-0048 decision 56).
+  The Android app's own API calls go through the tunnel, so a connect
+  made while it is up comes from a node's address and has no location;
+  the device keeps the installation it used last. A connect with the
+  tunnel down is placed by location. Remembering a device's last known
+  location is a follow-up.
+- **Fleet Auto ranks the near band by load, not by distance.** Regions
+  within `SCHEDULER_NEAR_BAND_MS` count as equally near (as for session
+  peers), so a device can be answered from a slightly farther region of
+  the band whose node is less loaded or ranks first for it.
+- **A fleet move waits for the new installation to be active.** A device
+  whose installation on the nearer node is still provisioning (a node just
+  added, or the device job not run yet) keeps an active one elsewhere
+  until then; the connect never creates a second row for a device that
+  already has one.
+- **Fleet connects during a key rotation.** Until the rotation's
+  revocation job runs, a node that still holds the previous key's row
+  cannot take a row of the new key; a device with no row of its new key
+  on any usable node takes the session path then (`scope=fleet`: 503),
+  instead of getting the old key's row, which would not work.
+- **On Auto, Android does not fall back to another fleet node** when the
+  chosen one does not complete a handshake; it reports the failure. Local
+  switching applies to an explicit location only.
 
 ## High availability (Phase 8)
 

@@ -160,6 +160,37 @@ other node could take the peer is not counted.
 `…_limits_relaxed_total`, `…_moves_total{reason}`
 ([monitoring.md](monitoring.md#scheduler-auto-placement)).
 
+### Fleet installations on Auto (ADR-0048 decision 56)
+
+Fleet nodes are never candidates for a session peer (`Eligible` refuses
+`FleetNode`), and every eligible device already has an installation on
+every usable fleet node, so `Pick` does not place fleet devices.
+`Scheduler.PlaceFleet(cands, nodes, current, client)` orders the usable
+fleet nodes for an Auto connect instead; `internal/vpn` returns the
+device's active installation on the first node of that order that has
+one, else a provisioning one, and creates a row (on the first node) only
+when the device has none
+([vpn-provisioning.md](vpn-provisioning.md#connect-fleet-branch)). `nodes` comes
+in the device's rendezvous order; `current` is the node of the
+installation used last; a usable node without a candidate row counts as
+one of unknown position and load.
+
+| Mode | `PlaceFleet` |
+|---|---|
+| `legacy` | `nil`: the installation used last, else the rendezvous node |
+| `shadow` | `nil`, after recording `…_fleet_shadow_total{agree}` and `…_fleet_shadow_rtt_saved_ms` (the legacy choice is the node used last, else the first by preference) |
+| `geo` | the order below; `nil` when the location is unknown (`no_location`) or every node is over a limit (`relaxed`) |
+
+In `geo`: the near band of the placeable nodes (`nearBand`: limits, then
+probe, then regions within `SCHEDULER_NEAR_BAND_MS`); the device's node
+first unless `moveFrom` (shared with `ShouldMove`) moves it for limits,
+probe or distance; otherwise the band by load factor, highest first, ties
+in preference order, then the other nodes in preference order. A node the
+device moves off for distance comes right after the band (it is still
+sound, and nearer than a node outside the band may be); one it moves off
+for limits or probe comes last. Each outcome counts in
+`routevpn_scheduler_fleet_placements_total{outcome}`.
+
 ## Tests
 
 - `internal/scheduler/scheduler_test.go`:
@@ -184,6 +215,21 @@ other node could take the peer is not counted.
   (no move back and forth between two failing nodes); a property test over
   random fleets checks that a fresh geo placement is never moved at the
   next connect.
+- `internal/scheduler/fleetplace_test.go`: `PlaceFleet` in each mode,
+  the band, load and limits, probe failures, keeping and moving off the
+  node used last (distance, limits, probe), nodes without a candidate row,
+  shadow aggregates, and that every order is a permutation of the nodes.
+- `internal/vpn/fleetauto_test.go`: through `Connect` and the database,
+  Auto from Dhaka lands on the Mumbai fleet node whatever rendezvous
+  prefers; a device that used Frankfurt moves back once its Mumbai
+  installation is active (an active row wins over a provisioning one, and
+  nothing is created beside existing installations); an explicit region,
+  no location, a request through a node's address, `legacy` and `shadow`
+  answer as before; `scope=fleet` places the same way; a node over its CPU
+  limit is passed over. `TestConnectFleetAutoRevokedMeanwhile`: without a
+  location and in shadow mode, a row a revoker holds is waited for and
+  skipped. `TestConnectFleetAutoKeyRotation`: a row of the previous key
+  never answers.
 - `internal/vpn/geo_test.go`: through `Connect` and the database, auto
   (`auto`, any case, or empty) lands in the nearest region; distance and
   probe moves; no move without a location or from a node's address; shadow

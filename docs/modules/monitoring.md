@@ -210,6 +210,9 @@ or node.
 | `routevpn_scheduler_shadow_total` | counter | agree (`true`, `false`) | `shadow` mode: placement decisions for auto connects with a known location (counted like `decisions_total`), by whether the `geo` choice is in the region `legacy` chose. |
 | `routevpn_scheduler_shadow_rtt_saved_ms` | histogram (1–320 ms) | — | `shadow` mode: estimated round trip the `geo` choice would save over the `legacy` one (0 when it saves none). |
 | `routevpn_scheduler_limits_relaxed_total` | counter | — | `geo` mode: placements where the CPU, memory and uplink limits excluded every eligible node, so the legacy placement was used. |
+| `routevpn_scheduler_fleet_placements_total` | counter | outcome (`kept`, `nearest`, `moved_limits`, `moved_probe`, `moved_distance`, `no_location`, `relaxed`) | `geo` mode: Auto fleet connects (ADR-0048 decision 56), by how the node was chosen. `no_location` and `relaxed`: the installation used last (else the rendezvous node) answered, as in `legacy`. Counted when the choice is made. |
+| `routevpn_scheduler_fleet_shadow_total` | counter | agree (`true`, `false`) | `shadow` mode: Auto fleet connects with a known location, by whether the `geo` choice is in the region of the `legacy` one (the installation used last, else the rendezvous node). |
+| `routevpn_scheduler_fleet_shadow_rtt_saved_ms` | histogram (1–320 ms) | — | `shadow` mode: estimated round trip the `geo` fleet choice would save over the `legacy` one (0 when it saves none). |
 | `routevpn_scheduler_moves_total` | counter | reason (`ineligible`, `limits`, `probe`, `distance`) | `geo` mode: connects that moved a device off its live node (counted once the connect has committed). `ineligible` also counts a device that asked for another region. A move that was rolled back because no other node could take the peer (the device keeps its peer) is not counted. |
 
 Reading them: in `shadow`, a high share of `agree="false"` with a large
@@ -217,6 +220,11 @@ Reading them: in `shadow`, a high share of `agree="false"` with a large
 `limits_relaxed_total` means every eligible node is over a load limit (add
 capacity, or check the limits); `moves_total` should stay a small share of
 connects, since each move resets two inbounds for about 15 s (ADR-0028).
+For the fleet, `fleet_shadow_total{agree="false"}` with a large
+`fleet_shadow_rtt_saved_ms` is the same case; a fleet move costs no reset
+(the device's installation on the other node is already there). A high
+share of `fleet_placements_total{outcome="no_location"}` in `geo` means
+connects arrive without a Cloudflare location or through a node.
 No alert is defined yet.
 
 Dashboards are provisioned from `configs/grafana/dashboards` into Grafana,
