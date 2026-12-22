@@ -362,7 +362,7 @@ curl -sS -X GET "$API/api/v1/profile/sessions" \
       "country": "BD",
       "city": "Dhaka",
       "last_ip": "example last ip",
-      "last_country": "example last country",
+      "last_country": "BD",
       "last_city": "example last city",
       "last_location_at": "2026-12-11T09:28:41Z",
       "current": false

@@ -289,7 +289,7 @@ item.
 | Method | Path | Summary | Access |
 |---|---|---|---|
 | `GET` | `/api/v1/admin/devices/{deviceID}` | [Get a device](admin-vpn.md#get-a-device) | `devices:read` |
-| `GET` | `/api/v1/admin/devices/{deviceID}/connections` | [List a device's recent connects](admin-vpn.md#list-a-devices-recent-connects) | signed in |
+| `GET` | `/api/v1/admin/devices/{deviceID}/connections` | [List a device's recent connects](admin-vpn.md#list-a-devices-recent-connects) | `devices:read` |
 | `POST` | `/api/v1/admin/devices/{deviceID}/revoke` | [Revoke a user's device](admin-vpn.md#revoke-a-users-device) | `devices:revoke` |
 | `GET` | `/api/v1/admin/peers` | [List VPN peers](admin-vpn.md#list-vpn-peers) | `peers:read` |
 | `GET` | `/api/v1/admin/peers/{peerID}` | [A VPN peer with its history](admin-vpn.md#a-vpn-peer-with-its-history) | `peers:read` |

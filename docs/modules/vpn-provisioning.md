@@ -71,12 +71,19 @@ Peers created before Phase 8 are on engine `default` and IPv4 only.
 
 `region_code` absent, empty or `auto` (any case) asks the Core to choose
 (`vpn.NormalizeRegion` maps `auto` to empty). Outside `legacy` mode, an auto
-connect carries the client's approximate location
-(`geo.FromHeaders`, put in the request context by the handler), unless the
-client address is one of the nodes' public addresses (a device calling
-through its tunnel): `vpn.NodeAddresses` keeps that set, resolving host
-names with a short timeout and caching them for 5 minutes, before the
-transaction begins. The location is never logged or stored.
+connect carries the client's approximate location: the request's origin
+(`origin.From`, resolved once per request by the API middleware from
+Cloudflare's headers), whose location is dropped when the client address
+is one of the nodes' public addresses (a device calling through its
+tunnel; `vpn.NodeAddresses` reloads that set every 5 minutes in the
+background, so no request waits on DNS). Without a location of its own,
+Auto uses the device's last known point, else its last known country,
+when it was recorded at most 7 days ago (read with the device lock;
+[ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)).
+Every successful connect records the address and, when known, the
+location on the device and in `device_connections`, in the same
+transaction ([devices](devices.md#connect-history-and-last-location));
+the location is never logged.
 
 One transaction, in the lock order **user → subscription → device → peer →
 node → IPv4 pool → IPv6 pool**:
@@ -1018,7 +1025,8 @@ session path as before. A connect is the only place that allocates a
 fleet address or ends a reclaim mark (decision 53).
 
 **Auto in geo mode** (decision 56). With `SCHEDULER_AUTO_MODE=geo`, a
-connect without a region and with a known client location asks
+connect without a region and with a known client location (its own, or
+the device's last known one) asks
 `scheduler.PlaceFleet` for the order of the usable nodes
 ([scheduler.md](scheduler.md#fleet-installations-on-auto-adr-0048-decision-56)):
 the node used last unless the device is moved (distance, limits, probe),

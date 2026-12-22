@@ -3475,3 +3475,94 @@ auto-enable no longer opts it in). Tests: `TestNodeSetupKindSchema`,
 `TestNodeSetupKindMigrationDown` (`migrations/`), `TestFleetSetup`,
 `TestFleetSetupAutoEnable` (`internal/nodes`), `TestFleetSetupBlocksNodePool`
 (`internal/ipam`), `TestNodeSetupFleetHTTP` (`internal/app/api`).
+
+## 00069_client_location
+
+File: `migrations/00069_client_location.sql`.
+[ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)
+(supersedes ADR-0040 §2 in part); modules: [audit logs](../modules/audit-logs.md),
+[auth](../modules/auth.md), [devices](../modules/devices.md).
+
+Country and city are what Cloudflare reported for the client address
+(`cf-ipcountry`, `cf-ipcity`); they are never recorded for a request that
+came from one of the nodes' addresses (the device's own tunnel).
+
+### `audit_logs` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `client_country` | text | yes | | ISO 3166-1 alpha-2 |
+| `client_city` | text | yes | | 1–100 characters |
+| `hash_version` | smallint | no | `1` | canonical form of `hash`: 1 = no location (every record before 00069, and every record while `AUDIT_RECORD_LOCATION` is off); 2 = also covers `client_country` and `client_city` (`internal/audit`). The verifier picks the form by this column and flags a version-1 record that has a location |
+
+### `user_sessions` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `country`, `city` | text | yes | | location at sign-in |
+| `last_ip` | inet | yes | | latest client address, updated with `last_seen_at` (at most every 5 minutes) |
+| `last_country`, `last_city` | text | yes | | latest recorded location; a request through a node updates `last_ip` only |
+| `last_location_at` | timestamptz | yes | | when the latest location was recorded |
+
+### `devices` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `last_ip` | inet | yes | | address of the last successful connect |
+| `last_via_node` | boolean | yes | | the last connect came through a node, so its location was not recorded |
+| `last_country`, `last_city` | text | yes | | location of the last connect with a known location |
+| `last_lat`, `last_lon` | numeric(4,1) | yes | | rounded to 0.1° (about 11 km); only when Cloudflare sent coordinates. Auto placement only, never returned by the API |
+| `last_location_at` | timestamptz | yes | | when the location columns were written |
+
+Auto placement uses `last_lat`/`last_lon` (else the centroid of
+`last_country`) when the connect itself has no location and
+`last_location_at` is at most 7 days old.
+
+### `device_connections` (new)
+
+One row per successful `POST /api/v1/vpn/connect`. Append-only for the
+application (UPDATE revoked); rows are deleted by retention
+(`RETENTION_DEVICE_CONNECTIONS_DAYS`, default 180) and with the account.
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | bigint identity | no | | keyset cursor of the history endpoints |
+| `device_id` | uuid | no | | FK `devices` ON DELETE CASCADE |
+| `user_id` | uuid | no | | FK `users` ON DELETE CASCADE |
+| `connected_at` | timestamptz | no | `now()` | |
+| `client_ip` | inet | yes | | |
+| `via_node` | boolean | no | `false` | |
+| `country`, `city` | text | yes | | always NULL when `via_node` |
+| `requested_region` | text | yes | | NULL for Auto |
+| `scope` | text | no | | `session` or `fleet` |
+| `node_id` | uuid | yes | | FK `vpn_nodes` ON DELETE SET NULL |
+| `region_code` | text | yes | | region of the answering node |
+
+| Constraint / index | Rule |
+|---|---|
+| `device_connections_country_valid` | `country ~ '^[A-Z]{2}$'` (NULL passes) |
+| `device_connections_city_length` | 1–100 characters |
+| `device_connections_no_location_via_node` | `NOT via_node OR (country IS NULL AND city IS NULL)` |
+| `device_connections_scope_valid` | `scope IN ('session', 'fleet')` |
+| `device_connections_device_idx` | `(device_id, id DESC)`: the history pages |
+| `device_connections_user_idx` | `(user_id)`: account deletion |
+| `device_connections_connected_at_idx` | `(connected_at)`: retention |
+
+The CHECK constraints on the existing tables are added `NOT VALID` (they
+hold for every new row) and validated by 00070. Nullable columns and a
+constant default rewrite no table and fire no trigger. **Down** drops the
+new table and columns, but refuses while version-2 audit records exist
+(their hash covers the columns it would drop). Tests:
+`TestAppRolePrivileges` (`migrations/`), `internal/audit`,
+`internal/auth` (`location_test.go`), `internal/devices`
+(`connections_test.go`), `internal/vpn` (`location_test.go`),
+`internal/retention`, `internal/app/api` (`location_integration_test.go`).
+
+## 00070_client_location_validate
+
+File: `migrations/00070_client_location_validate.sql` (no transaction).
+Validates the ten CHECK constraints 00069 added `NOT VALID` (a SHARE UPDATE
+EXCLUSIVE lock: writes go on) and builds `devices_last_location_idx` on
+`devices (last_location_at) WHERE last_location_at IS NOT NULL`
+`CONCURRENTLY`, for the retention rule that clears a device's location.
+**Down** drops the index; the constraints stay validated.

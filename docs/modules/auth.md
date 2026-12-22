@@ -165,7 +165,16 @@ the token's subject, and the account must be `active` or
 request. Consequence: logout, revocation, suspension, deletion and role
 changes take effect **immediately**, not when the access token expires
 ([ADR-0011](../architecture/architecture-decisions/0011-per-request-session-validation.md)).
-`last_seen_at` is updated at most every 5 minutes.
+`last_seen_at` is updated at most every 5 minutes; the same update sets
+`last_ip` and, when the request has a recordable location, `last_country`,
+`last_city` and `last_location_at` ([ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md)). A session also keeps
+its sign-in location (`country`, `city`) next to `ip`. The location is
+Cloudflare's, resolved once per request by `internal/origin`, and never
+recorded for a request from one of the nodes' addresses. Sign-in notice
+e-mails carry the address only, never the location. Deleting an account
+clears its sessions' location and `last_ip` (`ForgetSessionLocations`, in
+the deletion transaction); `ip` and `user_agent` stay until the sessions
+are pruned.
 
 ### E-mail verification, password reset, invitation
 

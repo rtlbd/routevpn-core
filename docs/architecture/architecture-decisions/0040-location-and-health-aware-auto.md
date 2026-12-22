@@ -1,6 +1,9 @@
 # ADR-0040: "Auto" places a device on a nearby, healthy node
 
-- **Status:** Proposed
+- **Status:** Proposed. §2's "never stored or logged" is superseded in part by
+  [ADR-0049](0049-client-ip-and-location-records.md) (the location is now
+  recorded on sessions, devices, the connect history and audit records; it
+  is still never logged).
 - **Date:** 2026-12-16
 
 ## Context

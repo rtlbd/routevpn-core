@@ -646,7 +646,13 @@ while the release that knows the switch is still running.
 - Application: redeploy the previous image digests (Core and edge). This is safe because
   migrations are backward compatible. If revision sync was enabled, first
   disable it ([Revision sync rollout](#revision-sync-rollout)) and let the
-  nodes reconnect.
+  nodes reconnect. If `AUDIT_RECORD_LOCATION` was turned on, a release
+  from before ADR-0049 reports the audit chain broken at the first
+  version-2 record and stops verifying after it
+  ([audit-logs.md](../modules/audit-logs.md)); turning the switch off
+  again stops new version-2 records but cannot change the ones written,
+  so roll back only to a release that knows `hash_version`, or accept the
+  alert until you roll forward.
 - Schema: prefer a roll-forward fix. If a down migration is unavoidable:
   backup, then `migrate down --confirm` (refused in production without
   `--confirm`).

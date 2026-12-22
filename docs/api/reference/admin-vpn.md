@@ -26,7 +26,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Permission | `devices:read` |
 | Operation ID | `adminGetDevice` |
 
-Permission: `devices:read`.
+Permission: `devices:read`. When the owner holds a permission the
+caller lacks, `last_ip`, `last_via_node`, `last_country`,
+`last_city` and `last_location_at` are null (ADR-0049).
 
 ### Parameters
 
@@ -98,14 +100,16 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `devices:read` |
 | Operation ID | `adminListDeviceConnections` |
 
 Permission: `devices:read`. A device's successful connects, newest
 first, cursor-paginated, with the client address, the location
 Cloudflare reported and the node that answered (ADR-0049). Kept
 for `RETENTION_DEVICE_CONNECTIONS_DAYS`. Not available to
-resellers.
+resellers. The device of an account that holds a permission the
+caller lacks is not found (404), as for an unknown device; the
+caller's own devices are listed.
 
 ### Parameters
 
@@ -134,7 +138,7 @@ curl -sS -X GET "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/
       "connected_at": "2026-12-11T09:30:00Z",
       "client_ip": "203.0.113.24",
       "via_node": false,
-      "country": "example country",
+      "country": "BD",
       "city": "Singapore",
       "requested_region": "example requested region",
       "region_code": "sg",

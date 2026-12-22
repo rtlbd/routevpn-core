@@ -43,7 +43,9 @@ Facts this rests on (verified in the code and Cloudflare's documentation):
    uses only the address set already loaded: a background loop owned by
    the API process reloads it (`NodeAddressTTL`), so the check never waits
    on DNS. Until the first load completes the origin's location is
-   dropped (treated as through a node), never guessed.
+   dropped, never guessed; the request is not marked as through a node
+   (only a confirmed node address is), so the record says "location
+   unknown", not "through VPN".
 2. **What is recorded.** The address is recorded as before. Country, city
    and point are recorded only when the origin is not through a node.
    A Tor exit (`T1`), `XX`, a malformed value, or a city that is not valid
@@ -51,7 +53,8 @@ Facts this rests on (verified in the code and Cloudflare's documentation):
    dropped (the field is `NULL`). Values are labelled "as reported by
    Cloudflare" wherever they are shown.
 3. **Where.**
-   - `audit_logs`: `client_country`, `client_city` on every new record.
+   - `audit_logs`: `client_country`, `client_city` on every new record
+     once `AUDIT_RECORD_LOCATION` is on (decision 4).
    - `user_sessions`: the sign-in location, and the latest address and
      location, refreshed with `last_seen_at` (at most every 5 minutes). A
      request through a node updates `last_ip` and keeps the location.
@@ -63,16 +66,33 @@ Facts this rests on (verified in the code and Cloudflare's documentation):
      region that answered). Failed connects are not recorded.
 4. **Audit chain.** `audit_logs.hash_version` says which canonical form a
    record's hash covers. Existing records are version 1 and are verified
-   as before. Records written from this release on are version 2, whose
-   canonical form adds `client_country` and `client_city`. The verifier
-   chooses the form by the stored version. Migration 00069's Down refuses
-   while version-2 records exist.
+   as before. Records written with `AUDIT_RECORD_LOCATION=true` are
+   version 2, whose canonical form adds `client_country` and
+   `client_city`. The verifier chooses the form by the stored version.
+   Migration 00069's Down refuses while version-2 records exist.
+   The switch is off by default (security review, 2026-12-22): a release
+   from before this ADR verifies every record as version 1, so once a
+   version-2 record exists, rolling back to such a release reports the
+   chain broken at that record and stops verifying after it. While the
+   switch is off, audit records keep the previous form (address only) and
+   a rollback stays safe; the operator turns it on once the release is
+   settled. Sessions, devices and the connect history record the location
+   regardless.
 5. **Who sees it.**
    - Staff: the audit log (`audit:read`), a user's sessions
      (`sessions:read`), devices and connect history (`devices:read`).
+     Device addresses, locations and connect history follow the same
+     privilege hierarchy as sessions: for an account holding permissions
+     the reader lacks, the history answers `404` and the device views
+     carry no address or location (security review, 2026-12-22).
    - The customer: their own sessions, devices and connect history.
-   - Resellers: nothing. No reseller response embeds a device, session or
-     connect view; negative tests keep it so.
+   - Resellers: nothing through the reseller API. No reseller response
+     embeds a device, session or connect view; negative tests keep it so.
+     A card number signs its card account in like a password (ADR-0031,
+     threat model A19), so whoever holds the number (also a seller that
+     kept it) sees what the account holder sees, now including these
+     locations. Accepted (owner decision, 2026-12-22): knowing the number
+     is owning the account.
    - The point is never returned by the API; it only steers placement.
    - Sign-in notice e-mails keep the address only; no city is added.
 6. **Retention.** `device_connections` rows and a device's last address
@@ -80,10 +100,12 @@ Facts this rests on (verified in the code and Cloudflare's documentation):
    (default 180, minimum 7). Sessions keep their current rule (pruned 30
    days after they end). Audit records are kept, as every audit record is;
    their country and city stay with them. Deleting an account removes its
-   connect history and clears its devices' address and location; its
-   audit records stay (append-only).
-7. **Auto with the tunnel up.** When an Auto connect has no recordable
-   location (the request came through a node), placement uses the
+   connect history, clears its devices' address and location and its
+   sessions' location and latest address; its audit records stay
+   (append-only).
+7. **Auto with the tunnel up.** When an Auto connect has no location of
+   its own (it came through a node, or Cloudflare sent none, or a Tor
+   exit), placement uses the
    device's last known point when it is at most 7 days old, else its last
    known country's centroid when that is at most 7 days old, else no
    location (ADR-0040 as before). This applies to session and fleet
@@ -103,8 +125,13 @@ Facts this rests on (verified in the code and Cloudflare's documentation):
   above, kept for a bounded time (except in the audit log), and erased
   with the account (except in the audit log).
 - Spoofed location headers would be stored. Production accepts only
-  Cloudflare's connections and Cloudflare sets these headers; a
-  development stack without Cloudflare accepts whatever a client sends.
+  Cloudflare's connections, and with "Add visitor location headers" on
+  (required, [certificate-management.md](../../security/certificate-management.md))
+  Cloudflare sets these headers. Cloudflare's documentation does not say
+  whether a client's own `cf-ipcity` reaches the origin when that
+  transform is off; a development stack without Cloudflare accepts
+  whatever a client sends. Values are therefore shown as reported, not as
+  evidence.
 - Writes: one more row per connect and a slightly wider session update;
   no extra query on an ordinary API request.
 

@@ -46,7 +46,7 @@ ADR-NNNN*.
 | [0037](0037-ci-deploy-over-ssh.md) | A release deploys the Core to production over SSH | Accepted |
 | [0038](0038-app-info-for-mobile-apps.md) | The links and texts the mobile apps show are stored in the Core | Accepted |
 | [0039](0039-permanent-probe-peer.md) | The connection probe keeps its own peer on the node, so enabled nodes are probed routinely | Accepted |
-| [0040](0040-location-and-health-aware-auto.md) | "Auto" places a device on a nearby, healthy node | Proposed |
+| [0040](0040-location-and-health-aware-auto.md) | "Auto" places a device on a nearby, healthy node | Proposed; §2 (location never stored) superseded in part by 0049 |
 | [0041](0041-administrators-control-each-card.md) | Administrators see each card's number, suspend one card, and a superadmin's batches need no second approver | Accepted |
 | [0042](0042-backups-from-the-dashboard.md) | Backups and restores from the dashboard, carried out by a runner on the database host | Accepted |
 | [0043](0043-passkeys.md) | Passkeys for every account, and a passkey session counts as two-factor | Accepted |

@@ -807,7 +807,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/se
       "country": "BD",
       "city": "Dhaka",
       "last_ip": "example last ip",
-      "last_country": "example last country",
+      "last_country": "BD",
       "last_city": "example last city",
       "last_location_at": "2026-12-11T09:28:41Z",
       "current": false
@@ -1346,7 +1346,10 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `devices:read` |
 | Operation ID | `adminListUserDevices` |
 
-Permission: `devices:read`. Default: every status.
+Permission: `devices:read`. Default: every status. When the user
+holds a permission the caller lacks, `last_ip`, `last_via_node`,
+`last_country`, `last_city` and `last_location_at` are null
+(ADR-0049); the caller's own devices always show them.
 
 ### Parameters
 
