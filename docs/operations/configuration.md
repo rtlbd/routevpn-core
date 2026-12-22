@@ -39,6 +39,21 @@ change as any variable.**
 | `OPS_ADDR` | `:9091` | `[host]:port` | Internal listener: `/healthz`, `/readyz`, `/metrics`. Never expose publicly. Also used by the `healthcheck` subcommand. Must differ from `HTTP_ADDR` (api) and `NODEGW_GRPC_ADDR` (node gateway). |
 | `READINESS_CHECK_TIMEOUT` | `2s` | 100ms–1m | Overall deadline for readiness checks |
 
+## Audit log
+
+| Variable | Default | Range / values | Applies to | Description |
+|---|---|---|---|---|
+| `AUDIT_RECORD_LOCATION` | `false` | bool | A W G C | [ADR-0049](../architecture/architecture-decisions/0049-client-ip-and-location-records.md) §4. `false`: new audit records are written in hash version 1 with `client_country` and `client_city` NULL, exactly the form of the release before ADR-0049, so rolling back to such a release keeps its chain verifier working. `true`: new records are hash version 2 and carry the country and city Cloudflare reported (never for a request through a node). The verifier of this release understands both versions, and the setting can be turned off again at any time (new records go back to version 1). Sessions, devices and the connect history record the location whatever the value. Set the **same value on every API, worker and node gateway replica and for the admin CLI**; Compose passes it from `.env` to all of them. Test: `TestRecordLocationFlag` (`internal/audit`), `TestAuditRecordLocation` (`internal/platform/config`). |
+
+Turn it on only once the release with ADR-0049 is deployed everywhere and
+stable, that is, once a rollback to an earlier release is no longer
+expected. After that, a release before ADR-0049 does not know hash
+version 2: its `admin audit-verify` (and the `routevpn_audit_chain_intact` metric)
+reports the chain **broken at the first version-2 record**. The records are
+not damaged; the chain verifies again with this release or a later one.
+To roll back anyway, set it to `false` first and accept that the older
+release reports the existing version-2 records as broken.
+
 ## API (`cmd/api`)
 
 | Variable | Default | Range | Description |
@@ -315,6 +330,7 @@ and usage totals are never pruned.
 | `RETENTION_PEER_EVENTS_DAYS` | `180` | 0 or 7–3650 | peer state history |
 | `RETENTION_NODE_CHANGES_DAYS` | `7` | 1–3650 (never forever) | the node change log (`vpn_node_changes`, ADR-0048). It is also the active-node window: a sealed change a node has not durably stored is kept while the node sent a heartbeat within it, and a pending change of a sync node is never pruned. A node away longer gets a full snapshot when it returns. Hard cap: a sealed change older than four windows (28 days by default) is deleted whatever the node; that node gets a full snapshot (`cursor_pruned`). `0` is refused: the window must be finite. |
 | `SYSTEM_SAMPLES_DAYS` | `30` | 1–365 (never forever) | the worker's per-minute samples of the Core server for the System page (`core_host_samples`, ADR-0044). The page's longest chart covers 30 days; with fewer days it starts later. |
+| `RETENTION_DEVICE_CONNECTIONS_DAYS` | `180` | 7–3650 (never forever) | where devices connect from (ADR-0049): the connect history (`device_connections`) and each device's last address and last known location (country, city and rounded point; the location is cleared once it is older than the window, the address once the device's last connect is). Personal data, so it cannot be kept forever. Audit records keep their country and city, as every audit record is kept; sessions follow the session cleanup. |
 
 ### System page (worker, ADR-0044)
 

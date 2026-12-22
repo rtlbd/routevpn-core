@@ -3,6 +3,7 @@ package vpn
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -10,27 +11,7 @@ import (
 	"time"
 
 	"github.com/rtlbd/routevpn-core/internal/geo"
-	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
-	"github.com/rtlbd/routevpn-core/internal/scheduler"
 )
-
-// fakeClock is a settable clock.
-type fakeClock struct {
-	mu sync.Mutex
-	t  time.Time
-}
-
-func (c *fakeClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.t
-}
-
-func (c *fakeClock) add(d time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.t = c.t.Add(d)
-}
 
 // fakeDNS answers from a table and counts lookups; a missing name fails.
 type fakeDNS struct {
@@ -89,16 +70,25 @@ func (h *fakeHosts) list(context.Context) ([]string, error) {
 
 func addr(s string) netip.Addr { return netip.MustParseAddr(s) }
 
-func TestNodeAddressesContains(t *testing.T) {
+func TestNodeAddressesLookup(t *testing.T) {
 	ctx := context.Background()
-	clock := &fakeClock{t: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)}
 	dns := &fakeDNS{}
 	hosts := &fakeHosts{}
 	dns.set("sg-1.example.net", "198.51.100.1", "2001:db8::1")
 	dns.set("us-1.example.net", "198.51.100.2")
 	hosts.set(nil, "203.0.113.7", "SG-1.Example.NET", "us-1.example.net", "2001:db8::77", "gone.example.net")
-	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: dns.resolve, Now: clock.now})
+	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: dns.resolve})
 
+	// Nothing is known before the first load, and nothing loads by itself.
+	if member, loaded := n.Lookup(addr("203.0.113.7")); member || loaded {
+		t.Fatal("answered before the first load")
+	}
+	if hosts.calls.Load() != 0 {
+		t.Fatal("Lookup loaded the set")
+	}
+	if err := n.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
 	for ip, want := range map[string]bool{
 		"203.0.113.7":         true, // IP literal, never looked up
 		"::ffff:203.0.113.7":  true, // IPv4-mapped form of the same address
@@ -110,57 +100,50 @@ func TestNodeAddressesContains(t *testing.T) {
 		"192.0.2.1":           false,
 		"::ffff:198.51.100.9": false,
 	} {
-		if got := n.Contains(ctx, addr(ip)); got != want {
-			t.Errorf("Contains(%s) = %v, want %v", ip, got, want)
+		if member, loaded := n.Lookup(addr(ip)); member != want || !loaded {
+			t.Errorf("Lookup(%s) = %v, %v; want %v, true", ip, member, loaded, want)
 		}
 	}
-	if n.Contains(ctx, netip.Addr{}) {
-		t.Error("the zero address is contained")
+	if member, loaded := n.Lookup(netip.Addr{}); member || !loaded {
+		t.Error("the zero address is a member")
 	}
-	// One load for all of those; IP literals are not looked up.
+	// One load; IP literals are not looked up.
 	if h, l := hosts.calls.Load(), dns.lookups.Load(); h != 1 || l != 3 {
 		t.Fatalf("loads %d, lookups %d; want 1 and 3", h, l)
 	}
 
-	// Within the TTL nothing is loaded again, even if the fleet changed.
+	// The set follows the fleet: a removed node's address leaves.
 	hosts.set(nil, "203.0.113.8")
-	clock.add(NodeAddressTTL - time.Second)
-	if !n.Contains(ctx, addr("203.0.113.7")) || n.Contains(ctx, addr("203.0.113.8")) || hosts.calls.Load() != 1 {
-		t.Fatal("reloaded within the TTL")
+	if err := n.Refresh(ctx); err != nil {
+		t.Fatal(err)
 	}
-
-	// After it, the set follows the fleet: a removed node's address leaves.
-	clock.add(2 * time.Second)
-	if n.Contains(ctx, addr("203.0.113.7")) || !n.Contains(ctx, addr("203.0.113.8")) || hosts.calls.Load() != 2 {
-		t.Fatal("not reloaded after the TTL")
+	if m, _ := n.Lookup(addr("203.0.113.7")); m {
+		t.Fatal("a removed node's address stayed")
+	}
+	if m, _ := n.Lookup(addr("203.0.113.8")); !m {
+		t.Fatal("a new node's address is missing")
 	}
 
 	// A host whose lookup fails keeps the addresses it had.
 	hosts.set(nil, "sg-1.example.net", "us-1.example.net")
-	clock.add(NodeAddressTTL)
-	_ = n.Contains(ctx, addr("192.0.2.1"))
+	if err := n.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
 	dns.set("sg-1.example.net")
-	clock.add(NodeAddressTTL)
-	if !n.Contains(ctx, addr("198.51.100.1")) || !n.Contains(ctx, addr("198.51.100.2")) {
+	if err := n.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m, _ := n.Lookup(addr("198.51.100.1")); !m {
 		t.Fatal("a failed lookup dropped the host's addresses")
 	}
 
-	// A failed load keeps the previous set and is tried again soon, not
-	// after a whole TTL.
-	calls := hosts.calls.Load()
+	// A failed load keeps the previous set.
 	hosts.set(errors.New("database down"))
-	clock.add(NodeAddressTTL)
-	if !n.Contains(ctx, addr("198.51.100.2")) || hosts.calls.Load() != calls+1 {
+	if err := n.Refresh(ctx); err == nil {
+		t.Fatal("a failed load reported success")
+	}
+	if m, loaded := n.Lookup(addr("198.51.100.2")); !m || !loaded {
 		t.Fatal("a failed load dropped the set")
-	}
-	hosts.set(nil, "203.0.113.9")
-	clock.add(nodeAddressRetry - time.Second)
-	if n.Contains(ctx, addr("203.0.113.9")) {
-		t.Fatal("retried before nodeAddressRetry")
-	}
-	clock.add(2 * time.Second)
-	if !n.Contains(ctx, addr("203.0.113.9")) {
-		t.Fatal("not retried after nodeAddressRetry")
 	}
 }
 
@@ -168,91 +151,114 @@ func TestNodeAddressesFirstLoadFails(t *testing.T) {
 	hosts := &fakeHosts{}
 	hosts.set(errors.New("database down"))
 	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: (&fakeDNS{}).resolve})
-	if n.Contains(context.Background(), addr("203.0.113.7")) {
-		t.Fatal("contained without a set")
+	if err := n.Refresh(context.Background()); err == nil {
+		t.Fatal("no error")
+	}
+	if member, loaded := n.Lookup(addr("203.0.113.7")); member || loaded {
+		t.Fatal("loaded without a set")
 	}
 }
 
-// A slow resolver delays only the load, bounded by the lookup timeout, and
-// connects that arrive meanwhile use the previous set without waiting.
+// A slow resolver delays only the load, bounded by the lookup timeout;
+// Lookup answers meanwhile from the previous set without waiting.
 func TestNodeAddressesSlowDNS(t *testing.T) {
 	ctx := context.Background()
-	clock := &fakeClock{t: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)}
 	hosts := &fakeHosts{}
 	hosts.set(nil, "203.0.113.7")
-	release := make(chan struct{})
 	entered := make(chan struct{}, 1)
 	slow := func(ctx context.Context, _ string) ([]netip.Addr, error) {
 		entered <- struct{}{}
-		select {
-		case <-release:
-			return []netip.Addr{addr("198.51.100.5")}, nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+		<-ctx.Done()
+		return nil, ctx.Err()
 	}
-	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: slow, Now: clock.now})
-	n.lookupTimeout = 50 * time.Millisecond
-
-	// No host names yet: the first load needs no DNS.
-	if !n.Contains(ctx, addr("203.0.113.7")) {
-		t.Fatal("literal not contained")
+	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: slow})
+	n.lookupTimeout = 200 * time.Millisecond
+	if err := n.Refresh(ctx); err != nil {
+		t.Fatal(err)
 	}
 
-	// The next load hangs in DNS until the lookup times out.
 	hosts.set(nil, "203.0.113.7", "slow.example.net")
-	clock.add(NodeAddressTTL)
+	done := make(chan error)
 	start := time.Now()
-	done := make(chan bool)
-	go func() { done <- n.Contains(ctx, addr("198.51.100.5")) }()
+	go func() { done <- n.Refresh(ctx) }()
 	<-entered
-	// Meanwhile another connect answers at once from the previous set.
-	if !n.Contains(ctx, addr("203.0.113.7")) {
+	// Meanwhile a request answers at once from the previous set.
+	if m, loaded := n.Lookup(addr("203.0.113.7")); !m || !loaded {
 		t.Fatal("previous set not used during a load")
 	}
-	if <-done {
-		t.Fatal("a timed-out lookup produced an address")
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Fatalf("load took %v", d)
 	}
+}
 
-	// The first load waits (bounded) instead of guessing: a client that
-	// gives up stops waiting.
-	m := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: slow, Now: clock.now})
-	m.lookupTimeout = time.Hour
-	m.loadTimeout = time.Hour
-	go func() { done <- m.Contains(ctx, addr("198.51.100.5")) }()
-	<-entered
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancel()
-	if m.Contains(cctx, addr("203.0.113.7")) {
-		t.Fatal("contained before the first load finished")
+// Run loads at once, again every TTL, and retries a failed load sooner; it
+// stops when its context is cancelled.
+func TestNodeAddressesRun(t *testing.T) {
+	hosts := &fakeHosts{}
+	hosts.set(errors.New("database down"))
+	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: (&fakeDNS{}).resolve,
+		TTL: time.Hour, Retry: 10 * time.Millisecond})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); n.Run(ctx, slog.New(slog.DiscardHandler)) }()
+
+	// It keeps retrying until the database answers.
+	waitFor(t, func() bool { return hosts.calls.Load() >= 3 })
+	if _, loaded := n.Lookup(addr("203.0.113.7")); loaded {
+		t.Fatal("loaded while every load failed")
 	}
-	close(release)
-	if !<-done {
-		t.Fatal("the first load did not finish")
+	hosts.set(nil, "203.0.113.7")
+	waitFor(t, func() bool { m, _ := n.Lookup(addr("203.0.113.7")); return m })
+	// Loaded: the next load is a TTL away.
+	calls := hosts.calls.Load()
+	time.Sleep(50 * time.Millisecond) // several retry intervals
+	if hosts.calls.Load() != calls {
+		t.Fatal("reloaded before the TTL")
 	}
-	if !m.Contains(ctx, addr("203.0.113.7")) {
-		t.Fatal("the first load's set is not used")
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop")
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition not reached")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
 func TestNodeAddressesConcurrent(t *testing.T) {
 	ctx := context.Background()
-	clock := &fakeClock{t: time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)}
 	dns := &fakeDNS{}
 	dns.set("a.example.net", "198.51.100.1")
 	hosts := &fakeHosts{}
 	hosts.set(nil, "a.example.net", "203.0.113.7")
-	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: dns.resolve, Now: clock.now})
+	n := NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: dns.resolve})
+	if err := n.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	for i := range 50 {
 		wg.Go(func() {
 			if i%10 == 0 {
-				clock.add(NodeAddressTTL)
+				if err := n.Refresh(ctx); err != nil {
+					t.Error(err)
+				}
 			}
-			if !n.Contains(ctx, addr("198.51.100.1")) || n.Contains(ctx, addr("192.0.2.1")) {
+			if m, _ := n.Lookup(addr("198.51.100.1")); !m {
+				t.Error("wrong answer under concurrency")
+			}
+			if m, _ := n.Lookup(addr("192.0.2.1")); m {
 				t.Error("wrong answer under concurrency")
 			}
 		})
@@ -260,32 +266,27 @@ func TestNodeAddressesConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
-func TestClientLocation(t *testing.T) {
-	dhaka := geo.Client{Country: "BD", Point: geo.Point{Lat: 23.81, Lon: 90.41}, Known: true, Precise: true}
-	hosts := &fakeHosts{}
-	hosts.set(nil, "203.0.113.7")
-	s := &Service{sched: scheduler.New(), nodeAddrs: NewNodeAddresses(NodeAddressOptions{Hosts: hosts.list, Resolve: (&fakeDNS{}).resolve})}
-	base := context.Background()
-
+func TestLastLocation(t *testing.T) {
+	bd, _ := geo.CountryCentroid("BD")
+	cc := func(s string) *string { return &s }
+	f := func(v float64) *float64 { return &v }
 	for name, tc := range map[string]struct {
-		ctx  context.Context
-		want geo.Client
+		country  *string
+		lat, lon *float64
+		fresh    bool
+		want     geo.Client
 	}{
-		"no location":         {base, geo.Client{}},
-		"location, no ip":     {geo.WithClient(base, dhaka), dhaka},
-		"location, client ip": {reqctx.WithClientIP(geo.WithClient(base, dhaka), addr("192.0.2.1")), dhaka},
-		// A device calling through its own tunnel: Cloudflare saw the node.
-		"location, node ip":        {reqctx.WithClientIP(geo.WithClient(base, dhaka), addr("203.0.113.7")), geo.Client{}},
-		"location, mapped node ip": {reqctx.WithClientIP(geo.WithClient(base, dhaka), addr("::ffff:203.0.113.7")), geo.Client{}},
-		"unknown, node ip":         {reqctx.WithClientIP(geo.WithClient(base, geo.Client{Country: "XX"}), addr("203.0.113.7")), geo.Client{}},
+		"point":             {cc("BD"), f(23.8), f(90.4), true, geo.Client{Country: "BD", Point: geo.Point{Lat: 23.8, Lon: 90.4}, Known: true, Precise: true}},
+		"point, no country": {nil, f(1.4), f(103.8), true, geo.Client{Point: geo.Point{Lat: 1.4, Lon: 103.8}, Known: true, Precise: true}},
+		"country only":      {cc("BD"), nil, nil, true, geo.Client{Country: "BD", Point: bd, Known: true}},
+		"stale point":       {cc("BD"), f(23.8), f(90.4), false, geo.Client{}},
+		"stale country":     {cc("BD"), nil, nil, false, geo.Client{}},
+		"nothing":           {nil, nil, nil, true, geo.Client{}},
+		"unknown country":   {cc("ZZ"), nil, nil, true, geo.Client{}},
 	} {
-		if got := s.clientLocation(tc.ctx); got.Known != tc.want.Known || got.Point != tc.want.Point || got.Country != tc.want.Country {
+		if got := lastLocation(tc.country, tc.lat, tc.lon, tc.fresh); got != tc.want {
 			t.Errorf("%s: wrong location (known %v, want %v)", name, got.Known, tc.want.Known)
 		}
-	}
-	// An unknown location never needs the node addresses.
-	if hosts.calls.Load() != 1 {
-		t.Fatalf("node addresses loaded %d times", hosts.calls.Load())
 	}
 }
 

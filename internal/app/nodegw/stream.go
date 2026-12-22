@@ -19,6 +19,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
@@ -506,7 +507,7 @@ func (s *server) reconcile(ctx context.Context, nodeID uuid.UUID, reason string)
 func (s *server) streamInterceptor(srv any, ss grpc.ServerStream, info *grpc.StreamServerInfo, handler grpc.StreamHandler) (err error) {
 	start := time.Now()
 	method := shortMethod(info.FullMethod)
-	ctx := ss.Context()
+	ctx := audit.WithLocation(ss.Context(), s.auditLocation)
 	defer func() {
 		if p := recover(); p != nil {
 			s.log.ErrorContext(ctx, "panic in gRPC stream handler", slog.String("method", method), slog.Any("panic", p),

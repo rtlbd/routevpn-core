@@ -9,12 +9,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
@@ -328,5 +330,218 @@ func TestVerifyInBatchesAndTask(t *testing.T) {
 	}
 	if gauge("routevpn_audit_chain_intact") != 0 {
 		t.Fatal("broken chain not reported")
+	}
+}
+
+// located is a request from home with the location Cloudflare reported,
+// as the origin middleware resolves it.
+func located(ip, country, city string) context.Context {
+	ctx := withRequest(ip)
+	return origin.With(ctx, origin.Origin{IP: netip.MustParseAddr(ip), Country: country, City: city})
+}
+
+// insertV1 appends a version-1 record the way the release before 00069
+// wrote it (no location columns, hash_version left at its default).
+func insertV1(t *testing.T, pool *pgxpool.Pool, r row) {
+	t.Helper()
+	ctx := context.Background()
+	r.Version = 1
+	prev := genesis
+	if err := pool.QueryRow(ctx, `SELECT hash FROM audit_logs ORDER BY id DESC LIMIT 1`).Scan(&prev); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	meta, err := sanitizeMetadata(map[string]any{"v": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Metadata = meta
+	hash, err := r.hash(prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO audit_logs (occurred_at, actor_type, action, client_ip, user_agent, metadata, prev_hash, hash)
+		VALUES ($1, $2, $3, $4::inet, $5, $6::jsonb, $7, $8)`, r.OccurredAt, r.ActorType, r.Action, nullStr(r.ClientIP),
+		nullStr(r.UserAgent), string(r.Metadata), prev, hash); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHashVersions (ADR-0049 §4): records written before 00069 (version 1)
+// still verify, records written with AUDIT_RECORD_LOCATION on are version 2
+// and cover the country and city,
+// a chain mixing both verifies, and changing a version-2 location, adding
+// one to a version-1 record or downgrading a record's version breaks it.
+func TestHashVersions(t *testing.T) {
+	pool, dsn := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	at := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	insertV1(t, pool, row{OccurredAt: at, ActorType: "system", Action: "test.old_event", ClientIP: "203.0.113.4", UserAgent: "old/1"})
+	insertV1(t, pool, row{OccurredAt: at.Add(time.Second), ActorType: "anonymous", Action: "test.old_event"})
+	if res := mustVerify(t, pool); !res.OK() || res.Checked != 2 {
+		t.Fatalf("version-1 chain: %+v", res)
+	}
+
+	actor := uuid.New()
+	on := func(ctx context.Context) context.Context { return WithLocation(ctx, true) }
+	record(t, pool, on(located("192.0.2.33", "BD", "Dhaka")), User(actor, "auth.login_succeeded"))
+	// Through a node: the middleware dropped the location.
+	record(t, pool, on(origin.With(withRequest("198.51.100.20"), origin.Origin{IP: netip.MustParseAddr("198.51.100.20"), ViaNode: true})),
+		User(actor, "auth.login_succeeded"))
+	record(t, pool, on(located("2001:db8::9", "BD", "ঢাকা")), User(actor, "auth.login_succeeded"))
+	record(t, pool, on(context.Background()), Event{ActorType: ActorSystem, Action: "test.event"})
+	if res := mustVerify(t, pool); !res.OK() || res.Checked != 6 {
+		t.Fatalf("mixed chain: %+v", res)
+	}
+
+	type stored struct {
+		version       int16
+		country, city *string
+	}
+	read := func(id int) stored {
+		t.Helper()
+		var s stored
+		if err := pool.QueryRow(ctx, `SELECT hash_version, client_country, client_city FROM audit_logs WHERE id = $1`, id).
+			Scan(&s.version, &s.country, &s.city); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if s := read(1); s.version != 1 || s.country != nil {
+		t.Fatalf("old record: %+v", s)
+	}
+	if s := read(3); s.version != 2 || s.country == nil || *s.country != "BD" || s.city == nil || *s.city != "Dhaka" {
+		t.Fatalf("located record: %+v", s)
+	}
+	if s := read(4); s.version != 2 || s.country != nil || s.city != nil {
+		t.Fatalf("through a node: %+v", s)
+	}
+	if s := read(6); s.version != 2 || s.country != nil {
+		t.Fatalf("system record: %+v", s)
+	}
+
+	// List shows them.
+	entries, _, err := List(ctx, pool, Filter{ActorID: &actor, Limit: 10})
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("list: %d %v", len(entries), err)
+	}
+	if e := entries[0]; e.ClientCountry != "BD" || e.ClientCity != "ঢাকা" || e.ClientIP != "2001:db8::9" {
+		t.Fatalf("newest entry: %q %q %q", e.ClientCountry, e.ClientCity, e.ClientIP)
+	}
+	if e := entries[1]; e.ClientCountry != "" || e.ClientCity != "" || e.ClientIP != "198.51.100.20" {
+		t.Fatalf("entry through a node: %q %q", e.ClientCountry, e.ClientCity)
+	}
+
+	owner := dbtest.OwnerPool(t, dsn)
+	if _, err := owner.Exec(ctx, `ALTER TABLE audit_logs DISABLE TRIGGER audit_logs_no_update_delete`); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		tamper, restore string
+		broken          int64
+	}{
+		"version-2 country": {`UPDATE audit_logs SET client_country = 'IN' WHERE id = 3`, `UPDATE audit_logs SET client_country = 'BD' WHERE id = 3`, 3},
+		"version-2 city":    {`UPDATE audit_logs SET client_city = 'Chittagong' WHERE id = 5`, `UPDATE audit_logs SET client_city = 'ঢাকা' WHERE id = 5`, 5},
+		"location removed":  {`UPDATE audit_logs SET client_country = NULL WHERE id = 3`, `UPDATE audit_logs SET client_country = 'BD' WHERE id = 3`, 3},
+		"location added":    {`UPDATE audit_logs SET client_country = 'US' WHERE id = 4`, `UPDATE audit_logs SET client_country = NULL WHERE id = 4`, 4},
+		"location on a v1":  {`UPDATE audit_logs SET client_country = 'US' WHERE id = 1`, `UPDATE audit_logs SET client_country = NULL WHERE id = 1`, 1},
+		"version lowered":   {`UPDATE audit_logs SET hash_version = 1 WHERE id = 6`, `UPDATE audit_logs SET hash_version = 2 WHERE id = 6`, 6},
+		"version raised":    {`UPDATE audit_logs SET hash_version = 2 WHERE id = 2`, `UPDATE audit_logs SET hash_version = 1 WHERE id = 2`, 2},
+		"v1 content":        {`UPDATE audit_logs SET user_agent = 'new/2' WHERE id = 1`, `UPDATE audit_logs SET user_agent = 'old/1' WHERE id = 1`, 1},
+	} {
+		if _, err := owner.Exec(ctx, tc.tamper); err != nil {
+			t.Fatal(err)
+		}
+		if res := mustVerify(t, pool); res.OK() || res.BrokenAt != tc.broken || !strings.Contains(res.Reason, "modified") {
+			t.Errorf("%s: %+v, want broken at %d", name, res, tc.broken)
+		}
+		if _, err := owner.Exec(ctx, tc.restore); err != nil {
+			t.Fatal(err)
+		}
+		if res := mustVerify(t, pool); !res.OK() {
+			t.Fatalf("%s: restoring did not mend the chain: %+v", name, res)
+		}
+	}
+}
+
+func TestHashVersionForms(t *testing.T) {
+	r := row{OccurredAt: time.Date(2026, 12, 22, 7, 0, 0, 0, time.UTC), ActorType: "system", Action: "test.event",
+		ClientIP: "192.0.2.1", Metadata: json.RawMessage(`{}`)}
+	r.Version = 1
+	h1, err := r.hash(genesis)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Version 1 ignores the location; version 2 covers it.
+	r.ClientCountry, r.ClientCity = "BD", "Dhaka"
+	if h, _ := r.hash(genesis); string(h) != string(h1) {
+		t.Fatal("version 1 depends on the location")
+	}
+	r.Version = 2
+	h2, err := r.hash(genesis)
+	if err != nil || string(h2) == string(h1) {
+		t.Fatalf("version 2: %v", err)
+	}
+	r.ClientCity = "Chittagong"
+	if h, _ := r.hash(genesis); string(h) == string(h2) {
+		t.Fatal("version 2 ignores the city")
+	}
+	r.Version = 3
+	if _, err := r.hash(genesis); !errors.Is(err, errUnknownVersion) {
+		t.Fatalf("unknown version: %v", err)
+	}
+}
+
+// TestRecordLocationFlag (AUDIT_RECORD_LOCATION, ADR-0049 §4): off, which is
+// the default, Record writes exactly the previous release's form (version 1,
+// no country or city) even when the request has a location, so a release
+// before 00069 still verifies the chain; on, version 2 with the location.
+// Turning it off again goes back to version 1, and the chain verifies.
+func TestRecordLocationFlag(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	actor := uuid.New()
+	home := located("192.0.2.33", "BD", "Dhaka")
+
+	record(t, pool, home, User(actor, "auth.login_succeeded"))                                    // no setting: off
+	record(t, pool, WithLocation(home, false), User(actor, "auth.login_succeeded"))               // explicitly off
+	record(t, pool, WithLocation(home, true), User(actor, "auth.login_succeeded"))                // on
+	record(t, pool, WithLocation(home, false), User(actor, "auth.logout"))                        // off again
+	record(t, pool, WithLocation(ctx, true), Event{ActorType: ActorSystem, Action: "test.event"}) // on, no request
+
+	want := []struct {
+		version       int16
+		country, city string
+	}{{1, "", ""}, {1, "", ""}, {2, "BD", "Dhaka"}, {1, "", ""}, {2, "", ""}}
+	rows, err := pool.Query(ctx, `SELECT hash_version, COALESCE(client_country, ''), COALESCE(client_city, ''),
+		client_country IS NULL AND client_city IS NULL FROM audit_logs ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	i := 0
+	for rows.Next() {
+		var version int16
+		var country, city string
+		var null bool
+		if err := rows.Scan(&version, &country, &city, &null); err != nil {
+			t.Fatal(err)
+		}
+		if i >= len(want) {
+			t.Fatalf("unexpected record %d", i+1)
+		}
+		w := want[i]
+		if version != w.version || country != w.country || city != w.city || (w.version == 1 && !null) {
+			t.Errorf("record %d: version %d %q %q (null %v), want %+v", i+1, version, country, city, null, w)
+		}
+		i++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if i != len(want) {
+		t.Fatalf("%d records, want %d", i, len(want))
+	}
+	if res := mustVerify(t, pool); !res.OK() || res.Checked != int64(len(want)) {
+		t.Fatalf("chain: %+v", res)
 	}
 }

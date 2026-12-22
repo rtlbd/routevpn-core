@@ -214,8 +214,9 @@ func emails(us []*users.User) []string {
 
 // fakeRevoker records calls (internal/auth provides the real one).
 type fakeRevoker struct {
-	revoked []uuid.UUID
-	purged  []uuid.UUID
+	revoked   []uuid.UUID
+	purged    []uuid.UUID
+	forgotten []uuid.UUID
 }
 
 func (f *fakeRevoker) RevokeAllSessions(_ context.Context, _ database.DBTX, id uuid.UUID, reason string) (int64, error) {
@@ -230,6 +231,11 @@ func (f *fakeRevoker) PurgeCredentials(_ context.Context, _ database.DBTX, id uu
 
 func (f *fakeRevoker) PurgePasskeys(context.Context, database.DBTX, uuid.UUID) (int64, error) {
 	return 0, nil
+}
+
+func (f *fakeRevoker) ForgetSessionLocations(_ context.Context, _ database.DBTX, id uuid.UUID) error {
+	f.forgotten = append(f.forgotten, id)
+	return nil
 }
 
 func setup(t *testing.T) (*pgxpool.Pool, *users.Service, *fakeRevoker) {
@@ -288,6 +294,9 @@ func TestAdminOperationsEnforceHierarchy(t *testing.T) {
 	if roles, _ := (admin.Repository{}).UserRoles(ctx, pool, adm.ID); len(roles) != 0 {
 		t.Fatalf("roles survived deletion: %v", roles)
 	}
+	if len(rev.forgotten) != 1 || rev.forgotten[0] != adm.ID {
+		t.Fatalf("session locations not erased: %v", rev.forgotten)
+	}
 	if len(rev.purged) != 1 || rev.purged[0] != adm.ID {
 		t.Fatalf("credentials not purged: %v", rev.purged)
 	}
@@ -296,6 +305,39 @@ func TestAdminOperationsEnforceHierarchy(t *testing.T) {
 	}
 	if res := mustVerify(t, pool); !res.OK() {
 		t.Fatalf("audit chain broken: %+v", res)
+	}
+}
+
+// TestCheckRead: the read-only hierarchy check needs the permission and
+// every permission the target holds, allows the actor's own account, takes
+// no lock (it runs on the pool) and reports an unknown account.
+func TestCheckRead(t *testing.T) {
+	pool, svc, _ := setup(t)
+	ctx := context.Background()
+	super := newUser(t, pool, "super@example.com", admin.RoleSuperadmin)
+	adm := newUser(t, pool, "admin@example.com", admin.RoleAdmin)
+	sup := newUser(t, pool, "support@example.com", admin.RoleSupport)
+	cust := newUser(t, pool, "customer@example.com", admin.RoleCustomer)
+	superP, admP, supP, custP := principal(t, pool, super), principal(t, pool, adm), principal(t, pool, sup), principal(t, pool, cust)
+	const perm = authctx.Permission("devices:read")
+	for name, tc := range map[string]struct {
+		actor  *authctx.Principal
+		target uuid.UUID
+		want   error
+	}{
+		"support, customer":   {supP, cust.ID, nil},
+		"support, superadmin": {supP, super.ID, users.ErrForbidden},
+		"support, admin":      {supP, adm.ID, users.ErrForbidden},
+		"admin, superadmin":   {admP, super.ID, users.ErrForbidden},
+		"admin, self":         {admP, adm.ID, nil},
+		"superadmin, admin":   {superP, adm.ID, nil},
+		"customer, self":      {custP, cust.ID, users.ErrForbidden}, // lacks the permission
+		"unknown account":     {supP, uuid.New(), users.ErrNotFound},
+	} {
+		u, err := svc.CheckRead(ctx, pool, tc.actor, tc.target, perm)
+		if !errors.Is(err, tc.want) || (tc.want == nil && (u == nil || u.ID != tc.target)) {
+			t.Errorf("%s: %v %v, want %v", name, u, err, tc.want)
+		}
 	}
 }
 

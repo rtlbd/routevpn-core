@@ -15,6 +15,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
@@ -496,7 +497,7 @@ func (s *Service) startSessionWith(ctx context.Context, tx pgx.Tx, userID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	sess, err := s.repo.createSession(ctx, tx, userID, ua, ip, s.sessionMaxAge, passkeyID)
+	sess, err := s.repo.createSession(ctx, tx, userID, ua, ip, origin.From(ctx), s.sessionMaxAge, passkeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -773,7 +774,7 @@ func (s *Service) refresh(ctx context.Context, token string, retryRace bool) (*T
 		if err != nil {
 			return err
 		}
-		if err := s.repo.touchSession(ctx, tx, st.SessionID); err != nil {
+		if err := s.repo.touchSession(ctx, tx, st.SessionID, origin.From(ctx)); err != nil {
 			return err
 		}
 		if result != "race_retried" {
@@ -816,7 +817,7 @@ func (s *Service) Authenticate(ctx context.Context, accessToken string) (*authct
 	if err != nil {
 		return nil, err
 	}
-	if err := s.repo.touchSession(ctx, s.pool, sid); err != nil {
+	if err := s.repo.touchSession(ctx, s.pool, sid, origin.From(ctx)); err != nil {
 		s.log.WarnContext(ctx, "could not update session activity", slog.String("error", err.Error()))
 	}
 	return &authctx.Principal{UserID: uid, SessionID: sid, Email: row.Email, Status: row.Status,

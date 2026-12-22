@@ -495,7 +495,7 @@ func TestRetentionSettings(t *testing.T) {
 	}
 	cfg, err := load(nil)
 	if err != nil || cfg.Retention != (RetentionConfig{UsageLedgerDays: 400, NotificationsDays: 90, PaymentEventsDays: 30,
-		VPNSessionsDays: 180, PeerEventsDays: 180, NodeChangesDays: 7, SystemSamplesDays: 30}) {
+		VPNSessionsDays: 180, PeerEventsDays: 180, NodeChangesDays: 7, SystemSamplesDays: 30, DeviceConnectionsDays: 180}) {
 		t.Fatalf("defaults: %+v %v", cfg.Retention, err)
 	}
 	if cfg, err := load(map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "0", "RETENTION_NOTIFICATIONS_DAYS": "7"}); err != nil ||
@@ -513,6 +513,19 @@ func TestRetentionSettings(t *testing.T) {
 		if _, err := load(map[string]string{"RETENTION_NODE_CHANGES_DAYS": v}); err == nil ||
 			!strings.Contains(err.Error(), "RETENTION_NODE_CHANGES_DAYS: "+v+" is out of range [1, 3650]") {
 			t.Errorf("RETENTION_NODE_CHANGES_DAYS=%s: %v", v, err)
+		}
+	}
+	// The connect history and the devices' last location (ADR-0049):
+	// 7-3650 days, never forever (personal data).
+	for v, want := range map[string]int{"7": 7, "30": 30, "3650": 3650} {
+		if cfg, err := load(map[string]string{"RETENTION_DEVICE_CONNECTIONS_DAYS": v}); err != nil || cfg.Retention.DeviceConnectionsDays != want {
+			t.Errorf("RETENTION_DEVICE_CONNECTIONS_DAYS=%s: %+v %v", v, cfg.Retention, err)
+		}
+	}
+	for _, v := range []string{"0", "6", "-1", "3651", "x"} {
+		if _, err := load(map[string]string{"RETENTION_DEVICE_CONNECTIONS_DAYS": v}); err == nil ||
+			!strings.Contains(err.Error(), "RETENTION_DEVICE_CONNECTIONS_DAYS") {
+			t.Errorf("RETENTION_DEVICE_CONNECTIONS_DAYS=%s: %v", v, err)
 		}
 	}
 	for k, v := range map[string]string{"RETENTION_USAGE_LEDGER_DAYS": "89", "RETENTION_PAYMENT_EVENTS_DAYS": "6",
@@ -621,5 +634,57 @@ func TestValkeySentinelSettings(t *testing.T) {
 		} else if strings.Contains(err.Error(), "sentinel-secret-value") {
 			t.Errorf("%s: the error echoes the secret", name)
 		}
+	}
+}
+
+// TestAuditRecordLocation (ADR-0049 §4): off by default for every component
+// that writes audit records, the same switch for all of them, and a value
+// that is not a boolean is refused.
+func TestAuditRecordLocation(t *testing.T) {
+	gwFiles := map[string]string{
+		"/pki/server.crt": "cert", "/pki/server.key": "key", "/pki/root.crt": "root",
+		"/pki/issuing.crt": "issuing", "/pki/issuing.key": "issuing-key",
+	}
+	gwEnv := map[string]string{
+		"NODEGW_TLS_CERT_FILE": "/pki/server.crt", "NODEGW_TLS_KEY_FILE": "/pki/server.key",
+		"NODEGW_CLIENT_CA_FILE": "/pki/root.crt", "NODEGW_ISSUING_CA_CERT_FILE": "/pki/issuing.crt",
+		"NODEGW_ISSUING_CA_KEY_FILE": "/pki/issuing.key",
+	}
+	load := func(component Component, value string) (Config, error) {
+		env := baseEnv()
+		if value != "" {
+			env["AUDIT_RECORD_LOCATION"] = value
+		}
+		if component == ComponentNodeGateway {
+			for k, v := range gwEnv {
+				env[k] = v
+			}
+			return Load(FromMap(env, gwFiles), component)
+		}
+		return Load(testSource(t, env, nil), component)
+	}
+	for _, component := range []Component{ComponentAPI, ComponentWorker, ComponentNodeGateway, ComponentAdmin} {
+		c, err := load(component, "")
+		if err != nil {
+			t.Fatalf("component %d: %v", component, err)
+		}
+		if c.Audit.RecordLocation {
+			t.Errorf("component %d: AUDIT_RECORD_LOCATION is on by default", component)
+		}
+		c, err = load(component, "true")
+		if err != nil || !c.Audit.RecordLocation {
+			t.Errorf("component %d: AUDIT_RECORD_LOCATION=true: %v %v", component, c.Audit.RecordLocation, err)
+		}
+		c, err = load(component, "false")
+		if err != nil || c.Audit.RecordLocation {
+			t.Errorf("component %d: AUDIT_RECORD_LOCATION=false: %v %v", component, c.Audit.RecordLocation, err)
+		}
+		if _, err := load(component, "sometimes"); err == nil || !strings.Contains(err.Error(), "AUDIT_RECORD_LOCATION") {
+			t.Errorf("component %d: invalid value not reported: %v", component, err)
+		}
+	}
+	// The migrator writes no audit records and ignores it.
+	if _, err := load(ComponentMigrate, "sometimes"); err != nil {
+		t.Errorf("migrate: %v", err)
 	}
 }

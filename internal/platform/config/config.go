@@ -84,6 +84,19 @@ type Config struct {
 	System SystemConfig
 	// Prometheus is loaded for ComponentAPI only.
 	Prometheus PrometheusConfig
+	// Audit is loaded for every component that writes audit records
+	// (API, worker, node gateway, admin CLI).
+	Audit AuditConfig
+}
+
+// AuditConfig configures the audit log.
+type AuditConfig struct {
+	// RecordLocation (AUDIT_RECORD_LOCATION) writes new audit records in
+	// hash version 2 with the client's country and city (ADR-0049 §4).
+	// Off: version 1 with no location, the form a release before
+	// ADR-0049 verifies, so a rollback keeps its chain check working.
+	// Every process that writes audit records must have the same value.
+	RecordLocation bool
 }
 
 // LogConfig configures structured logging.
@@ -194,6 +207,10 @@ type RetentionConfig struct {
 	// SystemSamplesDays keeps the worker's samples of the Core server
 	// (core_host_samples, ADR-0044); 1-365, never forever.
 	SystemSamplesDays int
+	// DeviceConnectionsDays keeps the devices' connect history
+	// (device_connections) and their last address and location
+	// (ADR-0049 §6); 7-3650, never forever: it is personal data.
+	DeviceConnectionsDays int
 }
 
 // SystemConfig is where the worker's system_sample task reads the host
@@ -285,6 +302,9 @@ func Load(src Source, component Component) (Config, error) {
 		validateDatabaseURL(l, u, c.Env)
 	}
 	c.Startup.DependencyTimeout = l.duration("STARTUP_DEPENDENCY_TIMEOUT", 60*time.Second, time.Second, 30*time.Minute)
+	if component != ComponentMigrate {
+		c.Audit.RecordLocation = l.boolean("AUDIT_RECORD_LOCATION", false)
+	}
 
 	if component == ComponentAPI || component == ComponentWorker || component == ComponentNodeGateway {
 		c.Ops.Addr = l.str("OPS_ADDR", ":9091")
@@ -441,6 +461,8 @@ func loadWorker(l *loader, c *Config) {
 		PeerEventsDays:    l.retentionDays("RETENTION_PEER_EVENTS_DAYS", 180, 7),
 		NodeChangesDays:   l.intRange("RETENTION_NODE_CHANGES_DAYS", 7, 1, 3650),
 		SystemSamplesDays: l.intRange("SYSTEM_SAMPLES_DAYS", 30, 1, 365),
+		// Personal data (ADR-0049): bounded, never forever.
+		DeviceConnectionsDays: l.intRange("RETENTION_DEVICE_CONNECTIONS_DAYS", 180, 7, 3650),
 	}
 	c.System = SystemConfig{
 		OSReleasePath: l.str("SYSTEM_OS_RELEASE_PATH", "/host/os-release"),

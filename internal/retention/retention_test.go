@@ -32,7 +32,7 @@ import (
 // (internal/platform/config: 90 days for the usage ledger, 1 for the
 // System page's samples and the node change log, 7 for the rest).
 var minimum = config.RetentionConfig{UsageLedgerDays: 90, NotificationsDays: 7, PaymentEventsDays: 7, VPNSessionsDays: 7, PeerEventsDays: 7,
-	NodeChangesDays: 1, SystemSamplesDays: 1}
+	NodeChangesDays: 1, SystemSamplesDays: 1, DeviceConnectionsDays: 7}
 
 func ptr[T any](v T) *T { return &v }
 
@@ -218,7 +218,7 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	}
 	// Nothing is left to delete, and every table is reported.
 	again := f.run(minimum)
-	if len(again) != 7 {
+	if len(again) != 9 {
 		t.Fatalf("second run: %v", again)
 	}
 	for table, n := range again {
@@ -407,5 +407,83 @@ func TestNodeChangesRetentionCap(t *testing.T) {
 	// Nothing more goes on the next run.
 	if out := f.run(config.RetentionConfig{NodeChangesDays: 7}); out["vpn_node_changes"] != 0 {
 		t.Fatalf("second run: %v", out)
+	}
+}
+
+// TestDeviceConnectionsRetention (ADR-0049 §6): connect history rows older
+// than the window go; a device's last location older than it is cleared,
+// and its last address with it unless a connect within the window set it;
+// a device that only ever connected through a node loses its last address
+// with its last row; everything within the window stays.
+func TestDeviceConnectionsRetention(t *testing.T) {
+	f := newFixture(t)
+	device := func() uuid.UUID {
+		var id uuid.UUID
+		f.scan(&id, `INSERT INTO devices (user_id, name, platform) VALUES ($1, 'Phone', 'android') RETURNING id`, f.user)
+		return id
+	}
+	last := func(dev uuid.UUID, ip string, via bool, locatedDays int) {
+		f.exec(`UPDATE devices SET last_ip = $2::inet, last_via_node = $3,
+			last_country = CASE WHEN $4 > 0 THEN 'BD' END, last_city = CASE WHEN $4 > 0 THEN 'Dhaka' END,
+			last_lat = CASE WHEN $4 > 0 THEN 23.8 END, last_lon = CASE WHEN $4 > 0 THEN 90.4 END,
+			last_location_at = CASE WHEN $4 > 0 THEN now() - make_interval(days => $4) END
+			WHERE id = $1`, dev, ip, via, locatedDays)
+	}
+	connect := func(dev uuid.UUID, ip string, via bool, days int) {
+		f.exec(`INSERT INTO device_connections (device_id, user_id, connected_at, client_ip, via_node, country, city, scope, node_id, region_code)
+			VALUES ($1, $2, now() - make_interval(days => $3), $4::inet, $5, CASE WHEN NOT $5 THEN 'BD' END,
+			        CASE WHEN NOT $5 THEN 'Dhaka' END, 'session', $6, 'sg')`, dev, f.user, days, ip, via, f.node)
+	}
+	stale := f.dev // located and connected 8 days ago
+	last(stale, "192.0.2.1", false, 8)
+	connect(stale, "192.0.2.1", false, 8)
+	tunnel := device() // located 10 days ago, through the node yesterday
+	last(tunnel, "198.51.100.20", true, 10)
+	connect(tunnel, "192.0.2.2", false, 10)
+	connect(tunnel, "198.51.100.20", true, 1)
+	viaOnly := device() // only ever through the node, 8 days ago
+	last(viaOnly, "198.51.100.20", true, 0)
+	connect(viaOnly, "198.51.100.20", true, 8)
+	fresh := device() // located and connected 6 days ago
+	last(fresh, "192.0.2.4", false, 6)
+	connect(fresh, "192.0.2.4", false, 6)
+
+	out := f.run(minimum)
+	if out["device_connections"] != 3 || out["devices"] != 2 {
+		t.Fatalf("deleted %v; want 3 connect rows and 2 devices' locations", out)
+	}
+	type lastRow struct {
+		ip, country, city *string
+		via               *bool
+		lat               *float64
+		at                *string
+	}
+	read := func(dev uuid.UUID) lastRow {
+		var r lastRow
+		if err := f.owner.QueryRow(f.ctx, `SELECT host(last_ip), last_country, last_city, last_via_node, last_lat, last_location_at::text
+			FROM devices WHERE id = $1`, dev).Scan(&r.ip, &r.country, &r.city, &r.via, &r.lat, &r.at); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := read(stale); r.ip != nil || r.via != nil || r.country != nil || r.city != nil || r.lat != nil || r.at != nil {
+		t.Errorf("stale device kept data: %+v", r)
+	}
+	if r := read(tunnel); r.ip == nil || *r.ip != "198.51.100.20" || r.via == nil || !*r.via || r.country != nil || r.lat != nil || r.at != nil {
+		t.Errorf("device connected through the node yesterday: %+v", r)
+	}
+	if r := read(viaOnly); r.ip != nil || r.via != nil {
+		t.Errorf("device only through the node kept its address: %+v", r)
+	}
+	if r := read(fresh); r.ip == nil || r.country == nil || *r.country != "BD" || r.city == nil || r.lat == nil || r.at == nil {
+		t.Errorf("fresh device lost data: %+v", r)
+	}
+	for dev, n := range map[uuid.UUID]int{stale: 0, tunnel: 1, viaOnly: 0, fresh: 1} {
+		if got := f.count(`SELECT count(*) FROM device_connections WHERE device_id = $1`, dev); got != n {
+			t.Errorf("device %s: %d rows, want %d", dev, got, n)
+		}
+	}
+	if again := f.run(minimum); again["device_connections"] != 0 || again["devices"] != 0 {
+		t.Fatalf("second run: %v", again)
 	}
 }

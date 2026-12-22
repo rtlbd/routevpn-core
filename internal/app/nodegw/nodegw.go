@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc/keepalive"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/cache"
@@ -80,6 +81,9 @@ type Options struct {
 	// Off, no node joins it and a node that has a sync row is moved back
 	// to the mailbox path on its next stream.
 	SyncEnabled bool
+	// AuditLocation is AUDIT_RECORD_LOCATION: the audit hash version of
+	// the records the gateway writes (audit.WithLocation).
+	AuditLocation bool
 }
 
 // proxyHeaderTimeout bounds how long a trusted load balancer may take to
@@ -141,7 +145,7 @@ func New(o Options) (*Gateway, *metrics, error) {
 	}
 	h := newHub(o.ID, o.Pool, o.Nodes, o.Sessions, o.Usage, o.Log, m)
 	h.syncEnabled = o.SyncEnabled
-	s := &server{nodes: o.Nodes, limiter: o.Limiter, log: o.Log, metrics: m, hub: h}
+	s := &server{nodes: o.Nodes, limiter: o.Limiter, log: o.Log, metrics: m, hub: h, auditLocation: o.AuditLocation}
 	srv := grpc.NewServer(
 		grpc.Creds(credentials.NewTLS(serverTLS(reloader, o.ClientCAs))),
 		grpc.MaxRecvMsgSize(maxMessageBytes),
@@ -212,6 +216,7 @@ func (g *Gateway) Serve(ctx context.Context, shutdown time.Duration) error {
 // Run starts the node gateway and blocks until ctx is cancelled and
 // shutdown completes.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	ctx = audit.WithLocation(ctx, cfg.Audit.RecordLocation)
 	info := buildinfo.Get()
 	reg := telemetry.NewRegistry("nodegw", info)
 	gw := cfg.NodeGateway
@@ -266,6 +271,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Addr: gw.Addr, CertFile: gw.TLSCertFile, KeyFile: gw.TLSKeyFile, ClientCAs: roots,
 		Nodes: svc, Limiter: ratelimit.New(vk, reg), Log: log, Registerer: reg,
 		Pool: pool, Sessions: sess, Usage: use, ProxyProtocolFrom: gw.ProxyProtocolFrom, SyncEnabled: gw.SyncEnabled,
+		AuditLocation: cfg.Audit.RecordLocation,
 	})
 	if err != nil {
 		return err

@@ -2530,7 +2530,11 @@ paths:
       tags: [Admin]
       operationId: adminListUserDevices
       summary: List a user's devices
-      description: "Permission: `devices:read`. Default: every status."
+      description: |
+        Permission: `devices:read`. Default: every status. When the user
+        holds a permission the caller lacks, `last_ip`, `last_via_node`,
+        `last_country`, `last_city` and `last_location_at` are null
+        (ADR-0049); the caller's own devices always show them.
       parameters:
         - name: status
           in: query
@@ -2561,7 +2565,10 @@ paths:
       tags: [Admin]
       operationId: adminGetDevice
       summary: Get a device
-      description: "Permission: `devices:read`."
+      description: |
+        Permission: `devices:read`. When the owner holds a permission the
+        caller lacks, `last_ip`, `last_via_node`, `last_country`,
+        `last_city` and `last_location_at` are null (ADR-0049).
       responses:
         "200": { $ref: "#/components/responses/AdminDevice" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2581,7 +2588,9 @@ paths:
         first, cursor-paginated, with the client address, the location
         Cloudflare reported and the node that answered (ADR-0049). Kept
         for `RETENTION_DEVICE_CONNECTIONS_DAYS`. Not available to
-        resellers.
+        resellers. The device of an account that holds a permission the
+        caller lacks is not found (404), as for an unknown device; the
+        caller's own devices are listed.
       parameters:
         - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
@@ -7843,7 +7852,7 @@ components:
         last_ip:
           type: [string, "null"]
           description: Latest client address seen for the session, updated with `last_seen_at`. Null for a session started before this was recorded.
-        last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Latest country seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes." }
+        last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Latest country seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [BD] }
         last_city: { type: [string, "null"], maxLength: 100, description: "Latest city seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes." }
         last_location_at:
           type: [string, "null"]
@@ -8376,7 +8385,7 @@ components:
       description: One successful connect of a device (ADR-0049).
       required: [id, connected_at, client_ip, via_node, country, city, requested_region, region_code, scope]
       properties:
-        id: { type: integer, description: Opaque, increasing identifier. }
+        id: { type: integer, description: "Opaque, increasing identifier." }
         connected_at: { type: string, format: date-time }
         client_ip: { type: [string, "null"], description: The address the request came from. }
         via_node:
@@ -8398,7 +8407,7 @@ components:
         connected_at: { type: string, format: date-time }
         client_ip: { type: [string, "null"] }
         via_node: { type: boolean, description: The request came through one of our nodes; no location was recorded. }
-        country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true." }
+        country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true.", examples: [BD] }
         city: { type: [string, "null"], maxLength: 100, description: "Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true." }
         requested_region: { type: [string, "null"] }
         region_code: { type: [string, "null"] }
@@ -8408,6 +8417,7 @@ components:
 
     AdminDevice:
       type: object
+      description: A device as staff see it. The last address and location are null when its owner holds a permission the caller lacks (ADR-0049).
       additionalProperties: false
       required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
       properties:

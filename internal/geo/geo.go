@@ -1,32 +1,46 @@
-// Package geo holds the client location the API uses to place an "auto"
-// connect on a nearby node (ADR-0040), and the distance arithmetic behind
-// that choice.
+// Package geo holds the client location Cloudflare reports for a request,
+// which the API uses to place an "auto" connect on a nearby node
+// (ADR-0040), and the distance arithmetic behind that choice.
 //
-// Privacy rule (ADR-0040 §2): a Client describes where a customer's IP
-// address is. It lives only for one request. Never write it, or anything
-// derived from it, to the database, logs, audit entries, traces or metric
-// labels. Client redacts itself when formatted or logged as a guard against
-// accidents, but code must not rely on that.
+// Privacy rule (ADR-0049, superseding ADR-0040 §2 in part): a Client
+// describes where a customer's IP address is. Its country and city are
+// recorded only where ADR-0049 §3 says (the audit log, sessions, devices
+// and their connect history, through internal/origin), never when the
+// request came through one of our nodes, and the point only as a device's
+// rounded last position for placement. Never write a Client, or anything
+// derived from it, to logs, traces or metric labels. Client redacts itself
+// when formatted or logged as a guard against accidents, but code must not
+// rely on that.
 package geo
 
 import (
-	"context"
 	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Header names set by Cloudflare. CF-IPCountry comes with IP geolocation;
-// the latitude and longitude come with the "Add visitor location headers"
-// managed transform (ADR-0036, ADR-0040).
+// the city, latitude and longitude come with the "Add visitor location
+// headers" managed transform (ADR-0036, ADR-0040, ADR-0049).
 const (
 	HeaderCountry   = "CF-IPCountry"
+	HeaderCity      = "cf-ipcity"
 	HeaderLatitude  = "cf-iplatitude"
 	HeaderLongitude = "cf-iplongitude"
 )
+
+// MaxCityLen is the longest city name kept, in characters (the database
+// checks the same bound).
+const MaxCityLen = 100
+
+// maxCityBytes bounds a city header before it is examined: 100 characters
+// of at most 4 bytes each.
+const maxCityBytes = 4 * MaxCityLen
 
 // countryTor is the code Cloudflare sends for a Tor exit. The location
 // would be the exit relay's, so it is treated as unknown even with
@@ -50,6 +64,10 @@ type Client struct {
 	// Country is an ISO 3166-1 alpha-2 code from the centroid table, in
 	// upper case, or "" when it is not known.
 	Country string
+	// City is the city Cloudflare reported (valid UTF-8, trimmed, 1-100
+	// characters, no control or format characters), or "" when it is not
+	// known. It does not make the location Known: placement needs a point.
+	City string
 	// Point is the client's position. It is meaningful only when Known.
 	Point Point
 	// Known is false when the location is unknown.
@@ -77,25 +95,46 @@ func (c Client) GoString() string { return c.String() }
 //  3. unknown otherwise: no or malformed header, XX, or T1 (Tor, always
 //     unknown because the position would be the exit relay's).
 //
+// The city (cf-ipcity) is read on its own and dropped when it is not a
+// plausible name (see City); a Tor exit drops it too (ADR-0049 §2).
+//
 // Header names are matched case-insensitively through http.Header's
-// canonical form. Spoofed values are harmless: they only steer the
-// sender's own placement within the nodes it may use anyway.
+// canonical form. Spoofed values steer only the sender's own placement
+// within the nodes it may use anyway; ADR-0049 records them as reported.
 func FromHeaders(h http.Header) Client {
 	country := strings.ToUpper(strings.TrimSpace(h.Get(HeaderCountry)))
 	if country == countryTor {
 		return Client{}
 	}
+	city := cityFromHeader(h.Get(HeaderCity))
 	centroid, inTable := CountryCentroid(country)
 	if !inTable { // XX, malformed or unassigned codes
 		country = ""
 	}
 	if p, ok := pointFromHeaders(h); ok {
-		return Client{Country: country, Point: p, Known: true, Precise: true}
+		return Client{Country: country, City: city, Point: p, Known: true, Precise: true}
 	}
 	if inTable {
-		return Client{Country: country, Point: centroid, Known: true}
+		return Client{Country: country, City: city, Point: centroid, Known: true}
 	}
-	return Client{}
+	return Client{City: city}
+}
+
+// cityFromHeader returns the city header's value trimmed, or "" when it is
+// not valid UTF-8, empty, longer than MaxCityLen characters, or holds a
+// control, format, private-use or line/paragraph separator character
+// (ADR-0049 §2). Cloudflare sends non-ASCII names as UTF-8.
+func cityFromHeader(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" || len(v) > maxCityBytes || !utf8.ValidString(v) || utf8.RuneCountInString(v) > MaxCityLen {
+		return ""
+	}
+	for _, r := range v {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Co, unicode.Zl, unicode.Zp) || r == utf8.RuneError {
+			return ""
+		}
+	}
+	return v
 }
 
 // pointFromHeaders parses the latitude and longitude headers. Both must be
@@ -185,18 +224,8 @@ func EstimatedRTT(km float64) time.Duration {
 	return time.Duration(math.Round(ms * float64(time.Millisecond)))
 }
 
-// clientKey is the context key for a Client.
-type clientKey struct{}
-
-// WithClient returns a copy of ctx that carries c for the rest of the
-// request.
-func WithClient(ctx context.Context, c Client) context.Context {
-	return context.WithValue(ctx, clientKey{}, c)
-}
-
-// ClientFrom returns the Client stored by WithClient, or the zero Client
-// (unknown location) if there is none.
-func ClientFrom(ctx context.Context) Client {
-	c, _ := ctx.Value(clientKey{}).(Client)
-	return c
+// RoundPoint rounds p to one decimal place (about 11 km), the precision a
+// device's last position is kept at (ADR-0049 §3).
+func RoundPoint(p Point) Point {
+	return Point{Lat: math.Round(p.Lat*10) / 10, Lon: math.Round(p.Lon*10) / 10}
 }

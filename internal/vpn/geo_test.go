@@ -11,29 +11,30 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/geo"
-	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
 )
 
-// geoService is a Service whose scheduler is in mode, with node host names
-// resolved from dns instead of the network.
-func (f *fixture) geoService(mode scheduler.Mode, reg prometheus.Registerer, dns map[string]string) *vpn.Service {
+// geoService is a Service whose scheduler is in mode.
+func (f *fixture) geoService(mode scheduler.Mode, reg prometheus.Registerer) *vpn.Service {
 	f.t.Helper()
 	sched, err := scheduler.NewWithOptions(scheduler.Options{Mode: mode, Registerer: reg,
 		Rand: rand.New(rand.NewPCG(7, 7))})
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	resolve := func(_ context.Context, host string) ([]netip.Addr, error) {
-		if a, ok := dns[host]; ok {
-			return []netip.Addr{netip.MustParseAddr(a)}, nil
-		}
-		return nil, errors.New("no such host")
+	return vpn.NewService(f.pool, sched, allow{}, f.usersv, vpn.DefaultClientSettings(), f.devs)
+}
+
+// ageLocation makes the device's last known location older than the 7
+// days Auto may use it for (ADR-0049 §7).
+func (f *fixture) ageLocation(dev uuid.UUID) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(f.ctx, `UPDATE devices SET last_location_at = now() - interval '8 days' WHERE id = $1`, dev); err != nil {
+		f.t.Fatal(err)
 	}
-	return vpn.NewService(f.pool, sched, allow{}, f.usersv, vpn.DefaultClientSettings(), f.devs).
-		WithNodeAddresses(vpn.NewNodeAddresses(vpn.NodeAddressOptions{Hosts: vpn.NodeHosts(f.pool), Resolve: resolve}))
 }
 
 // place sets a node's country and position.
@@ -45,7 +46,16 @@ func (f *fixture) place(node uuid.UUID, country string, lat, lon float64) {
 	}
 }
 
-var dhaka = geo.Client{Country: "BD", Point: geo.Point{Lat: 23.81, Lon: 90.41}, Known: true, Precise: true}
+// dhaka is a request from home in Dhaka, as the origin middleware resolves
+// it.
+var dhaka = origin.Origin{IP: netip.MustParseAddr("192.0.2.33"), Country: "BD", City: "Dhaka",
+	Point: geo.Point{Lat: 23.81, Lon: 90.41}, Known: true, Precise: true}
+
+// throughNode is a request through a node's address (the device's own
+// tunnel): the middleware dropped the location.
+func throughNode(ctx context.Context, ip string) context.Context {
+	return origin.With(ctx, origin.Origin{IP: netip.MustParseAddr(ip), ViaNode: true})
+}
 
 // TestConnectGeoAuto runs ADR-0040 through Connect: auto ("auto", any case,
 // or empty) places a client on the nearest region, a connect moves a
@@ -58,8 +68,8 @@ func TestConnectGeoAuto(t *testing.T) {
 	us := f.node("us-1", nodeOpts{region: "us-east", cidr: "10.67.0.0/24"})
 	f.place(us, "US", 39.04, -77.49)
 	reg := prometheus.NewRegistry()
-	svc := f.geoService(scheduler.ModeGeo, reg, map[string]string{"us-1.example.net": "198.51.100.20", "sg-1.example.net": "198.51.100.10"})
-	near := geo.WithClient(f.ctx, dhaka)
+	svc := f.geoService(scheduler.ModeGeo, reg)
+	near := origin.With(f.ctx, dhaka)
 
 	// Auto lands in the nearest region every time (no random draw across
 	// regions), whichever way the app says auto.
@@ -81,19 +91,22 @@ func TestConnectGeoAuto(t *testing.T) {
 	if again, created, err := svc.Connect(near, cust, dev, "us-east"); err != nil || created || again.ID != onUS.ID {
 		t.Fatalf("explicit again: %v %v %v", again, created, err)
 	}
-	// Auto without a location: kept (today's sticky placement).
+	// The explicit connects recorded Dhaka on the device (ADR-0049); once
+	// that is more than 7 days old, Auto without a location keeps the
+	// peer (today's sticky placement).
+	f.ageLocation(dev)
 	if again, created, err := svc.Connect(f.ctx, cust, dev, "auto"); err != nil || created || again.ID != onUS.ID {
 		t.Fatalf("no location: %v %v %v", again, created, err)
 	}
-	// Auto from the US node's own address (the device calls through its
-	// tunnel, Cloudflare saw the node): no location, kept.
-	viaNode := reqctx.WithClientIP(near, netip.MustParseAddr("198.51.100.20"))
+	// Auto through the US node's own address (the device calls through
+	// its tunnel, Cloudflare saw the node): no location, kept.
+	viaNode := throughNode(f.ctx, "198.51.100.20")
 	if again, created, err := svc.Connect(viaNode, cust, dev, "auto"); err != nil || created || again.ID != onUS.ID {
 		t.Fatalf("via node: %v %v %v", again, created, err)
 	}
 	// Auto from Dhaka: us-east is far more than 80 ms beyond sg, so the
 	// device moves and the old connection is revoked as moved.
-	fromHome := reqctx.WithClientIP(near, netip.MustParseAddr("192.0.2.33"))
+	fromHome := near
 	moved, created, err := svc.Connect(fromHome, cust, dev, "auto")
 	if err != nil || !created || moved.NodeID != sg {
 		t.Fatalf("distance move: %v %v %v", moved, created, err)
@@ -133,8 +146,8 @@ func TestConnectShadowNeverMoves(t *testing.T) {
 	f.place(sg, "SG", 1.35, 103.82)
 	us := f.node("us-1", nodeOpts{region: "us-east", cidr: "10.67.0.0/24"})
 	f.place(us, "US", 39.04, -77.49)
-	svc := f.geoService(scheduler.ModeShadow, nil, nil)
-	near := geo.WithClient(f.ctx, dhaka)
+	svc := f.geoService(scheduler.ModeShadow, nil)
+	near := origin.With(f.ctx, dhaka)
 
 	cust, dev := f.customer(true)
 	onUS, _, err := svc.Connect(near, cust, dev, "us-east")
@@ -185,8 +198,8 @@ func TestConnectGeoMoveFallsBack(t *testing.T) {
 	my := f.node("my-1", nodeOpts{region: "my", cidr: "10.69.0.0/29"})
 	f.place(my, "MY", 3.14, 101.69)
 	reg := prometheus.NewRegistry()
-	svc := f.geoService(scheduler.ModeGeo, reg, nil)
-	near := geo.WithClient(f.ctx, dhaka)
+	svc := f.geoService(scheduler.ModeGeo, reg)
+	near := origin.With(f.ctx, dhaka)
 
 	f.agent.reject.Store(true)
 	for range 4 {
@@ -236,8 +249,8 @@ func TestConnectGeoIneligibleEngineKeepsNode(t *testing.T) {
 	us := f.node("us-1", nodeOpts{region: "us-east", cidr: "10.67.0.0/24"})
 	f.place(us, "US", 39.04, -77.49)
 	reg := prometheus.NewRegistry()
-	svc := f.geoService(scheduler.ModeGeo, reg, nil)
-	near := geo.WithClient(f.ctx, dhaka)
+	svc := f.geoService(scheduler.ModeGeo, reg)
+	near := origin.With(f.ctx, dhaka)
 	withdraw := func(id string, w bool) {
 		t.Helper()
 		if _, err := f.pool.Exec(f.ctx, `UPDATE vpn_node_engines SET withdrawn_at = CASE WHEN $3 THEN now() END WHERE node_id = $1 AND engine_id = $2`,

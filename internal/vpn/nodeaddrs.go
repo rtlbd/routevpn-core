@@ -2,38 +2,40 @@ package vpn
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/rtlbd/routevpn-core/internal/geo"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
-	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 )
 
 // A device that is connected and calls the API goes through its node, so
 // Cloudflare geolocates the node's egress address, not the customer
-// (ADR-0040 §2). The API therefore treats the location as unknown when the
-// client address is one of the fleet's public addresses. NodeAddresses
-// keeps that set in memory.
+// (ADR-0040 §2). The API's origin middleware (internal/origin) therefore
+// drops the location when the client address is one of the fleet's public
+// addresses, and records the request as through a node (ADR-0049 §1).
+// NodeAddresses keeps that set in memory; a background loop owned by the
+// API process reloads it, so a request never waits on DNS.
 
 // Defaults of NodeAddresses.
 const (
 	// NodeAddressTTL is how long a loaded set of node addresses is used
-	// before it is loaded again.
+	// before Run loads it again.
 	NodeAddressTTL = 5 * time.Minute
-	// nodeAddressRetry is how soon a load that failed is tried again; the
+	// nodeAddressRetry is how soon Run tries a load that failed again; the
 	// previous set stays in use meanwhile.
 	nodeAddressRetry = 30 * time.Second
-	// nodeAddressTimeout bounds a whole load (database and DNS), and so
-	// the longest a connect waits for it.
-	nodeAddressTimeout = 2 * time.Second
+	// nodeAddressTimeout bounds a whole load (database and DNS).
+	nodeAddressTimeout = 10 * time.Second
 	// nodeLookupTimeout bounds one host name lookup.
-	nodeLookupTimeout = time.Second
+	nodeLookupTimeout = 2 * time.Second
 	// nodeLookupConcurrency bounds the lookups running at once.
 	nodeLookupConcurrency = 8
 )
@@ -46,38 +48,40 @@ type NodeAddressOptions struct {
 	// Resolve looks up a host name (net.Resolver.LookupNetIP with "ip"
 	// when nil). IP literals are never looked up.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	// TTL is how long a loaded set is used (NodeAddressTTL when 0).
+	// TTL is how often Run reloads the set (NodeAddressTTL when 0).
 	TTL time.Duration
-	// Now is the clock (time.Now when nil; tests).
-	Now func() time.Time
+	// Retry is how soon Run retries a failed load (nodeAddressRetry when
+	// 0).
+	Retry time.Duration
 }
 
 // NodeAddresses is a cached set of the fleet's public addresses (the
 // resolved vpn_nodes.public_host values). It is safe for concurrent use.
 //
-// A connect never waits for DNS longer than nodeAddressTimeout, and only
-// the one connect that finds the set expired does: the others keep using
-// the previous set while it loads, and wait only when there is no set yet.
-// A host whose lookup fails keeps the addresses it had, so a DNS blip does
-// not drop a node from the set.
+// Lookup never blocks: it answers from the set last loaded. Refresh loads
+// the set (bounded by nodeAddressTimeout) and Run calls it every TTL. A host
+// whose lookup fails keeps the addresses it had, so a DNS blip does not
+// drop a node from the set; a load that fails keeps the previous set.
 type NodeAddresses struct {
 	hosts   func(ctx context.Context) ([]string, error)
 	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	ttl     time.Duration
-	now     func() time.Time
+	retry   time.Duration
 	// The timeouts are the package's constants; tests shorten them.
 	loadTimeout, lookupTimeout time.Duration
 
-	mu      sync.Mutex
-	addrs   map[netip.Addr]struct{} // guarded by mu; nil until the first load
-	byHost  map[string][]netip.Addr // guarded by mu; the last good lookup per host name
-	next    time.Time               // guarded by mu; when to load again
-	loading chan struct{}           // guarded by mu; closed when the running load ends, nil when none runs
+	// set is the loaded address set; nil until the first load succeeds.
+	set atomic.Pointer[map[netip.Addr]struct{}]
+
+	// loadMu serialises loads.
+	loadMu sync.Mutex
+	byHost map[string][]netip.Addr // guarded by loadMu; the last good lookup per host name
 }
 
-// NewNodeAddresses returns an empty set that loads on first use.
+// NewNodeAddresses returns an empty set: Lookup reports it as not loaded
+// until Refresh (or Run) has loaded it once.
 func NewNodeAddresses(o NodeAddressOptions) *NodeAddresses {
-	n := &NodeAddresses{hosts: o.Hosts, resolve: o.Resolve, ttl: o.TTL, now: o.Now,
+	n := &NodeAddresses{hosts: o.Hosts, resolve: o.Resolve, ttl: o.TTL, retry: o.Retry,
 		loadTimeout: nodeAddressTimeout, lookupTimeout: nodeLookupTimeout}
 	if n.resolve == nil {
 		r := &net.Resolver{}
@@ -88,8 +92,8 @@ func NewNodeAddresses(o NodeAddressOptions) *NodeAddresses {
 	if n.ttl <= 0 {
 		n.ttl = NodeAddressTTL
 	}
-	if n.now == nil {
-		n.now = time.Now
+	if n.retry <= 0 {
+		n.retry = nodeAddressRetry
 	}
 	return n
 }
@@ -106,64 +110,68 @@ func NodeHosts(db database.DBTX) func(ctx context.Context) ([]string, error) {
 	}
 }
 
-// Contains reports whether ip is one of the nodes' public addresses. It
-// loads the set when it has expired (see NodeAddresses). An invalid ip is
-// never contained.
-func (n *NodeAddresses) Contains(ctx context.Context, ip netip.Addr) bool {
+// Lookup reports whether ip is one of the nodes' public addresses, from
+// the set last loaded, and whether a set has been loaded at all. It never
+// blocks. An invalid ip is never a member. It implements origin.NodeSet.
+func (n *NodeAddresses) Lookup(ip netip.Addr) (member, loaded bool) {
+	set := n.set.Load()
+	if set == nil {
+		return false, false
+	}
 	if !ip.IsValid() {
-		return false
+		return false, true
 	}
-	ip = ip.Unmap().WithZone("")
-	n.mu.Lock()
-	if n.loading == nil && !n.now().Before(n.next) {
-		done := make(chan struct{})
-		n.loading = done
-		n.mu.Unlock()
-		n.load(ctx, done)
-		n.mu.Lock()
-	} else if n.addrs == nil && n.loading != nil {
-		// No set yet: wait for the first load rather than guess.
-		wait := n.loading
-		n.mu.Unlock()
-		select {
-		case <-wait:
-		case <-ctx.Done():
-		}
-		n.mu.Lock()
-	}
-	_, ok := n.addrs[ip]
-	n.mu.Unlock()
-	return ok
+	_, member = (*set)[ip.Unmap().WithZone("")]
+	return member, true
 }
 
-// load reads the hosts and resolves them, publishes the new set and closes
-// done. It runs with its own deadline, detached from ctx's cancellation: a
-// client that goes away must not leave a half-loaded set.
-func (n *NodeAddresses) load(ctx context.Context, done chan struct{}) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), n.loadTimeout)
+// Refresh loads the set now: it reads the hosts and resolves them, and
+// publishes the new set. On error the previous set stays in use. It runs
+// with its own deadline (nodeAddressTimeout).
+func (n *NodeAddresses) Refresh(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, n.loadTimeout)
 	defer cancel()
-
-	n.mu.Lock()
-	previous := n.byHost
-	n.mu.Unlock()
-
-	addrs, byHost, err := n.fetch(ctx, previous)
-
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	defer close(done)
-	n.loading = nil
+	n.loadMu.Lock()
+	defer n.loadMu.Unlock()
+	addrs, byHost, err := n.fetch(ctx, n.byHost)
 	if err != nil {
-		// Keep the previous set (or start with an empty one, so that
-		// waiting connects go on) and try again soon.
-		if n.addrs == nil {
-			n.addrs = map[netip.Addr]struct{}{}
-		}
-		n.next = n.now().Add(nodeAddressRetry)
-		return
+		return fmt.Errorf("vpn: load node addresses: %w", err)
 	}
-	n.addrs, n.byHost = addrs, byHost
-	n.next = n.now().Add(n.ttl)
+	n.byHost = byHost
+	n.set.Store(&addrs)
+	return nil
+}
+
+// Run loads the set at once and then every TTL (after a failure, every
+// retry interval) until ctx is cancelled. The API process runs it in one
+// goroutine for its lifetime. A failure is logged once until a load
+// succeeds again; the addresses are not logged.
+func (n *NodeAddresses) Run(ctx context.Context, log *slog.Logger) {
+	failing := false
+	for {
+		wait := n.ttl
+		if err := n.Refresh(ctx); err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			wait = n.retry
+			if !failing {
+				log.WarnContext(ctx, "could not load the node addresses; locations of requests are not recorded until they load",
+					slog.String("error", err.Error()))
+			}
+			failing = true
+		} else if failing {
+			log.InfoContext(ctx, "node addresses loaded again")
+			failing = false
+		}
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // fetch builds the address set: IP literals as they are, host names
@@ -214,20 +222,4 @@ func (n *NodeAddresses) fetch(ctx context.Context, previous map[string][]netip.A
 		}
 	}
 	return addrs, byHost, nil
-}
-
-// clientLocation is the request's client location for placement
-// (ADR-0040 §2): the location the handler put in ctx (geo.WithClient), or
-// unknown when the client address is one of the nodes' (a device calling
-// through its own tunnel). The location is used for this decision only;
-// it is never logged or stored.
-func (s *Service) clientLocation(ctx context.Context) geo.Client {
-	c := geo.ClientFrom(ctx)
-	if !c.Known {
-		return geo.Client{}
-	}
-	if ip, ok := reqctx.ClientIP(ctx); ok && s.nodeAddrs != nil && s.nodeAddrs.Contains(ctx, ip) {
-		return geo.Client{}
-	}
-	return c
 }

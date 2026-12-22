@@ -174,10 +174,17 @@ type deviceView struct {
 	// complete configuration can be shown again (ADR-0034).
 	PrivateKeyStored bool       `json:"private_key_stored"`
 	LastSeenAt       *time.Time `json:"last_seen_at"`
-	RevokedAt        *time.Time `json:"revoked_at"`
-	RevokedReason    *string    `json:"revoked_reason"`
-	CreatedAt        time.Time  `json:"created_at"`
-	UpdatedAt        time.Time  `json:"updated_at"`
+	// The last connect's address and location, as reported by Cloudflare
+	// (ADR-0049). The last point is never shown.
+	LastIP         *string    `json:"last_ip"`
+	LastViaNode    *bool      `json:"last_via_node"`
+	LastCountry    *string    `json:"last_country"`
+	LastCity       *string    `json:"last_city"`
+	LastLocationAt *time.Time `json:"last_location_at"`
+	RevokedAt      *time.Time `json:"revoked_at"`
+	RevokedReason  *string    `json:"revoked_reason"`
+	CreatedAt      time.Time  `json:"created_at"`
+	UpdatedAt      time.Time  `json:"updated_at"`
 }
 
 func newDeviceView(d *devices.Device) deviceView {
@@ -188,8 +195,9 @@ func newDeviceView(d *devices.Device) deviceView {
 	}
 	return deviceView{ID: d.ID, Name: d.Name, Platform: d.Platform, AppVersion: d.AppVersion, Status: d.Status,
 		PublicKey: pk, KeyID: d.KeyID, KeyCreatedAt: utcPtr(d.KeyCreatedAt), PrivateKeyStored: d.PrivateKeyStored,
-		LastSeenAt: utcPtr(d.LastSeenAt),
-		RevokedAt:  utcPtr(d.RevokedAt), RevokedReason: d.RevokedReason, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
+		LastSeenAt: utcPtr(d.LastSeenAt), LastIP: d.LastIP, LastViaNode: d.LastViaNode, LastCountry: d.LastCountry,
+		LastCity: d.LastCity, LastLocationAt: utcPtr(d.LastLocationAt),
+		RevokedAt: utcPtr(d.RevokedAt), RevokedReason: d.RevokedReason, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
 }
 
 // deviceConfigView is a device's complete configuration file. It contains
@@ -208,4 +216,30 @@ type adminDeviceView struct {
 
 func newAdminDeviceView(d *devices.Device) adminDeviceView {
 	return adminDeviceView{deviceView: newDeviceView(d), UserID: d.UserID, RevokedBy: d.RevokedBy}
+}
+
+// deviceConnectionView is one of the owner's device's connects
+// (ADR-0049).
+type deviceConnectionView struct {
+	ID              int64     `json:"id"`
+	ConnectedAt     time.Time `json:"connected_at"`
+	ClientIP        *string   `json:"client_ip"`
+	ViaNode         bool      `json:"via_node"`
+	Country         *string   `json:"country"`
+	City            *string   `json:"city"`
+	RequestedRegion *string   `json:"requested_region"`
+	RegionCode      *string   `json:"region_code"`
+	Scope           string    `json:"scope"`
+}
+
+func newDeviceConnectionView(c devices.Connection) deviceConnectionView {
+	return deviceConnectionView{ID: c.ID, ConnectedAt: c.ConnectedAt.UTC(), ClientIP: c.ClientIP, ViaNode: c.ViaNode,
+		Country: c.Country, City: c.City, RequestedRegion: c.RequestedRegion, RegionCode: c.RegionCode, Scope: c.Scope}
+}
+
+// adminDeviceConnectionView adds the node that answered, for staff.
+type adminDeviceConnectionView struct {
+	deviceConnectionView
+	NodeID   *uuid.UUID `json:"node_id"`
+	NodeName *string    `json:"node_name"`
 }

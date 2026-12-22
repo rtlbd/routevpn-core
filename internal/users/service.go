@@ -46,6 +46,9 @@ type AccountRevoker interface {
 	PurgeCredentials(ctx context.Context, db database.DBTX, userID uuid.UUID) error
 	// PurgePasskeys deletes the account's passkeys and reports how many.
 	PurgePasskeys(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error)
+	// ForgetSessionLocations erases where the account's sessions were
+	// signed in and last seen from (ADR-0049).
+	ForgetSessionLocations(ctx context.Context, db database.DBTX, userID uuid.UUID) error
 }
 
 // RoleRemover removes every role of a user (implemented by internal/admin).
@@ -170,6 +173,34 @@ func (s *Service) CheckManage(ctx context.Context, tx pgx.Tx, actor *authctx.Pri
 	return u, nil
 }
 
+// CheckRead is the read-only form of CheckManage, for views that show
+// what is recorded about another account's whereabouts (its devices'
+// addresses, locations and connect history, ADR-0049): the required
+// permission and the privilege hierarchy (the actor must hold every
+// permission the target holds). It takes no lock and runs on any db.
+// Reading your own account is allowed. ErrForbidden: the actor lacks perm
+// or the target is more privileged; ErrNotFound: no such account.
+func (s *Service) CheckRead(ctx context.Context, db database.DBTX, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*User, error) {
+	if !actor.Has(perm) {
+		return nil, ErrForbidden
+	}
+	u, err := GetByID(ctx, db, target)
+	if err != nil {
+		return nil, err
+	}
+	if target == actor.UserID {
+		return u, nil
+	}
+	targetPerms, err := s.perms.UserPermissions(ctx, db, target)
+	if err != nil {
+		return nil, err
+	}
+	if !actor.HasAll(targetPerms) {
+		return nil, ErrForbidden
+	}
+	return u, nil
+}
+
 // AdminUpdate edits another account's profile and/or metadata.
 func (s *Service) AdminUpdate(ctx context.Context, actor *authctx.Principal, id uuid.UUID, patch ProfilePatch, metadata map[string]any) (*User, error) {
 	if err := patch.Validate(); err != nil {
@@ -272,8 +303,9 @@ func (s *Service) AdminDelete(ctx context.Context, actor *authctx.Principal, id 
 	})
 }
 
-// DeleteAccount anonymises an account inside tx: sessions revoked,
-// credentials (passkeys too) and roles removed, personal data erased, event audited. The
+// DeleteAccount anonymises an account inside tx: sessions revoked and
+// their recorded locations erased, credentials (passkeys too) and roles
+// removed, personal data erased, event audited. The
 // caller is responsible for authorization (e.g. password confirmation for
 // self-deletion).
 func (s *Service) DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, event audit.Event) error {
@@ -282,6 +314,9 @@ func (s *Service) DeleteAccount(ctx context.Context, tx pgx.Tx, id uuid.UUID, ev
 	}
 	n, err := s.revoker.RevokeAllSessions(ctx, tx, id, "account_deleted")
 	if err != nil {
+		return err
+	}
+	if err := s.revoker.ForgetSessionLocations(ctx, tx, id); err != nil {
 		return err
 	}
 	if err := s.revoker.PurgeCredentials(ctx, tx, id); err != nil {

@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
+	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/pki"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -63,6 +64,9 @@ type server struct {
 	log     *slog.Logger
 	metrics *metrics
 	hub     *hub
+	// auditLocation is AUDIT_RECORD_LOCATION, set on every call's
+	// context: gRPC call contexts do not derive from Run's.
+	auditLocation bool
 }
 
 type metrics struct {
@@ -240,6 +244,7 @@ func shortMethod(full string) string {
 // records metrics and an access log line. It never logs request bodies:
 // they carry enrolment tokens and CSRs.
 func (s *server) unaryInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
+	ctx = audit.WithLocation(ctx, s.auditLocation)
 	start := time.Now()
 	method := shortMethod(info.FullMethod)
 	remote := peerAddr(ctx)

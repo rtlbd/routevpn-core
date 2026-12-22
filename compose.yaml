@@ -46,6 +46,9 @@ x-app-env: &app-env
   DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-20}
   STARTUP_DEPENDENCY_TIMEOUT: ${STARTUP_DEPENDENCY_TIMEOUT:-60s}
   OPS_ADDR: ":9091"
+  # Audit records with the client's location (hash version 2, ADR-0049);
+  # the same value for every process that writes audit records.
+  AUDIT_RECORD_LOCATION: ${AUDIT_RECORD_LOCATION:-false}
 
 x-argon2-env: &argon2-env
   AUTH_ARGON2_MEMORY_KIB: ${AUTH_ARGON2_MEMORY_KIB:-65536}

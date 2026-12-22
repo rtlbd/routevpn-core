@@ -18,8 +18,10 @@
 // node locks it with scheduler.Lock; one that moves releases it first (a
 // failed Lock rolls back its savepoint) or never takes it (in geo mode
 // moveIfWorse decides from unlocked candidates before Lock), and place
-// then locks only the node it tries. Waiting for DNS (the nodes'
-// addresses, ADR-0040 §2) happens before the transaction begins.
+// then locks only the node it tries. No DNS is waited for: the request's
+// origin, including whether it came through a node, is resolved by the
+// API's middleware from an address set loaded in the background
+// (internal/origin, ADR-0049).
 package vpn
 
 import (
@@ -35,9 +37,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/geo"
 	"github.com/rtlbd/routevpn-core/internal/ipam"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -112,27 +116,16 @@ type Service struct {
 	manager Manager
 	client  ClientSettings
 	keys    KeyStore
-	// nodeAddrs are the nodes' public addresses: a client calling from one
-	// has an unknown location (ADR-0040 §2).
-	nodeAddrs *NodeAddresses
 	// fleet are the fleet settings (WithFleet; off by default).
 	fleet  FleetSettings
 	fleetM *fleetMetrics
 }
 
 // NewService returns a Service. keys may be nil: DeviceConfig then reports
-// every key as not stored. The nodes' addresses are read from pool and
-// resolved with the system resolver (WithNodeAddresses replaces them).
+// every key as not stored.
 func NewService(pool *pgxpool.Pool, sched *scheduler.Scheduler, limiter ratelimit.Hitter, manager Manager, client ClientSettings, keys KeyStore) *Service {
 	return &Service{pool: pool, sched: sched, limiter: limiter, manager: manager, client: client, keys: keys,
-		nodeAddrs: NewNodeAddresses(NodeAddressOptions{Hosts: NodeHosts(pool)}), fleetM: newFleetMetrics()}
-}
-
-// WithNodeAddresses makes s use a instead of the default node address set
-// (tests use a fake resolver) and returns s. Call it before s is used.
-func (s *Service) WithNodeAddresses(a *NodeAddresses) *Service {
-	s.nodeAddrs = a
-	return s
+		fleetM: newFleetMetrics()}
 }
 
 var regionPattern = regexp.MustCompile(`^[a-z]{2}(-[a-z0-9]{1,16})?$`)
@@ -167,9 +160,12 @@ const maxPlacementAttempts = 3
 // it starts as "provisioning".
 //
 // For an auto request (region "", "auto" or absent) a scheduler in shadow
-// or geo mode also uses the client's approximate location, which the
-// handler puts in ctx (geo.WithClient). It is used for this placement only
-// and never logged or stored.
+// or geo mode also uses the client's approximate location: the request's
+// origin (origin.From(ctx), resolved by the API's middleware), or, when it
+// has none (the device calls through its tunnel), the device's last known
+// location (ADR-0049 §7). A successful connect records the origin on the
+// device and in its connect history (ADR-0049 §3); the location is never
+// logged.
 func (s *Service) Connect(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, region string) (*provisioning.Peer, bool, error) {
 	return s.ConnectScope(ctx, p, deviceID, region, ConnectAuto)
 }
@@ -206,19 +202,20 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 	if err := s.enforceConnectLimits(ctx, p.UserID, deviceID); err != nil {
 		return nil, false, err
 	}
-	// Before the transaction: finding the nodes' addresses may wait for
-	// DNS (bounded), which must not happen while rows are locked. Legacy
-	// mode ignores the location, so it does not look.
+	// The origin was resolved before any transaction (internal/origin):
+	// nothing here waits for DNS. Legacy mode ignores the location.
+	from := origin.From(ctx)
+	useLocation := region == "" && s.sched.Mode() != scheduler.ModeLegacy
 	var client geo.Client
-	if region == "" && s.sched.Mode() != scheduler.ModeLegacy {
-		client = s.clientLocation(ctx)
+	if useLocation {
+		client = from.Placement()
 	}
 	var out *provisioning.Peer
 	var created bool
 	// moveReason is set when the connect moves the device off its live
 	// peer; the move is counted only once the transaction has committed.
 	var moveReason string
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	connect := func(tx pgx.Tx) error {
 		var status string
 		if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1 FOR SHARE`, p.UserID).Scan(&status); err != nil {
 			return err
@@ -241,13 +238,24 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		} else if reached {
 			return ErrBandwidthExceeded
 		}
+		// The device's last known location is read with the lock: it
+		// stands in for a request without one (ADR-0049 §7).
 		var devStatus string
-		err = tx.QueryRow(ctx, `SELECT status FROM devices WHERE id = $1 AND user_id = $2 FOR UPDATE`, deviceID, p.UserID).Scan(&devStatus)
+		var lastCountry *string
+		var lastLat, lastLon *float64
+		var lastFresh bool
+		err = tx.QueryRow(ctx, `SELECT status, last_country, last_lat, last_lon,
+				COALESCE(last_location_at > now() - make_interval(secs => $3::float8), false)
+			FROM devices WHERE id = $1 AND user_id = $2 FOR UPDATE`, deviceID, p.UserID, lastLocationMaxAge.Seconds()).
+			Scan(&devStatus, &lastCountry, &lastLat, &lastLon, &lastFresh)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrDeviceNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if useLocation && !client.Known {
+			client = lastLocation(lastCountry, lastLat, lastLon, lastFresh)
 		}
 		// The key is read in its own statement, after the device lock: a
 		// statement that waited for the lock would see the key rows of its
@@ -337,6 +345,15 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		}
 		out, created = peer, true
 		return nil
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := connect(tx); err != nil {
+			return err
+		}
+		// Every success exit, session or fleet, under the device lock
+		// taken in connect. A failed connect records nothing.
+		return devices.RecordConnect(ctx, tx, devices.Connect{DeviceID: deviceID, UserID: p.UserID, Origin: from,
+			RequestedRegion: region, Scope: out.Scope, NodeID: out.NodeID})
 	})
 	if err != nil {
 		return nil, false, err
@@ -345,6 +362,33 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		s.sched.RecordMove(moveReason)
 	}
 	return out, created, nil
+}
+
+// lastLocationMaxAge is how old a device's last known location may be to
+// stand in for a connect without one (ADR-0049 §7).
+const lastLocationMaxAge = 7 * 24 * time.Hour
+
+// lastLocation is a device's last known location for placement, from its
+// stored columns: the rounded point, else the country's centroid, else
+// unknown; unknown too unless it was recorded within lastLocationMaxAge
+// (fresh).
+func lastLocation(country *string, lat, lon *float64, fresh bool) geo.Client {
+	if !fresh {
+		return geo.Client{}
+	}
+	cc := ""
+	if country != nil {
+		cc = *country
+	}
+	if lat != nil && lon != nil {
+		if p := (geo.Point{Lat: *lat, Lon: *lon}); geo.ValidPoint(p) {
+			return geo.Client{Country: cc, Point: p, Known: true, Precise: true}
+		}
+	}
+	if p, ok := geo.CountryCentroid(cc); ok {
+		return geo.Client{Country: cc, Point: p, Known: true}
+	}
+	return geo.Client{}
 }
 
 func contains(xs []string, x string) bool {

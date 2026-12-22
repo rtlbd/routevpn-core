@@ -9,7 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/geo"
-	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
+	"github.com/rtlbd/routevpn-core/internal/origin"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/scheduler"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
@@ -30,11 +30,11 @@ func (f *fixture) fleetGeo(name, region, country string, lat, lon float64) uuid.
 }
 
 // fleetGeoService is a vpn service in fleet mode all with its scheduler in
-// mode; the fleet nodes' hosts resolve to the addresses in dns.
-func (f *fixture) fleetGeoService(mode scheduler.Mode, reg prometheus.Registerer, dns map[string]string) *vpn.Service {
+// mode.
+func (f *fixture) fleetGeoService(mode scheduler.Mode, reg prometheus.Registerer) *vpn.Service {
 	f.t.Helper()
 	f.prov.Fleet = provisioning.FleetSettings{Mode: provisioning.FleetModeAll}
-	return f.geoService(mode, reg, dns).WithFleet(vpn.FleetSettings{FleetSettings: f.prov.Fleet}, nil)
+	return f.geoService(mode, reg).WithFleet(vpn.FleetSettings{FleetSettings: f.prov.Fleet}, nil)
 }
 
 // TestConnectFleetAutoGeo: in geo mode an Auto connect from Dhaka answers
@@ -47,10 +47,9 @@ func TestConnectFleetAutoGeo(t *testing.T) {
 	f := newFixture(t)
 	mumbai := f.fleetGeo("fleet-in", "in", "IN", 19.08, 72.88)
 	frankfurt := f.fleetGeo("fleet-de", "de", "DE", 50.11, 8.68)
-	dns := map[string]string{"fleet-in.example.net": "198.51.100.10", "fleet-de.example.net": "198.51.100.20"}
 	reg := prometheus.NewRegistry()
-	svc := f.fleetGeoService(scheduler.ModeGeo, reg, dns)
-	near := geo.WithClient(f.ctx, dhaka)
+	svc := f.fleetGeoService(scheduler.ModeGeo, reg)
+	near := origin.With(f.ctx, dhaka)
 
 	// First connects: always Mumbai, created there.
 	for range 6 {
@@ -111,8 +110,10 @@ func TestConnectFleetAutoGeo(t *testing.T) {
 		t.Fatalf("kept = %v, want 1", n)
 	}
 
-	// Back on Frankfurt by region; without a location, and through
-	// Frankfurt's own address, Auto keeps the installation used last.
+	// Back on Frankfurt by region. Through Frankfurt's own address (the
+	// tunnel is up) the request has no location, so Auto uses the
+	// device's last known one, Dhaka, recorded by the explicit connect
+	// (ADR-0049 §7): Mumbai.
 	useFrankfurt := func() {
 		t.Helper()
 		if p, _, err := svc.Connect(near, cust, dev, "de"); err != nil || p.ID != live[frankfurt].ID {
@@ -120,22 +121,29 @@ func TestConnectFleetAutoGeo(t *testing.T) {
 		}
 	}
 	useFrankfurt()
+	tunnel := throughNode(f.ctx, "198.51.100.20")
+	if p, _, err := svc.Connect(tunnel, cust, dev, ""); err != nil || p.ID != live[mumbai].ID {
+		t.Fatalf("through the node, recent location: %+v %v; want Mumbai", p, err)
+	}
+	// With the last location over 7 days old, without a location and
+	// through the node Auto keeps the installation used last.
+	useFrankfurt()
+	f.ageLocation(dev)
 	if p, _, err := svc.Connect(f.ctx, cust, dev, ""); err != nil || p.ID != live[frankfurt].ID {
 		t.Fatalf("no location: %+v %v; want Frankfurt", p, err)
 	}
-	tunnel := reqctx.WithClientIP(near, netip.MustParseAddr("198.51.100.20"))
 	if p, _, err := svc.Connect(tunnel, cust, dev, ""); err != nil || p.ID != live[frankfurt].ID {
 		t.Fatalf("through the node: %+v %v; want Frankfurt", p, err)
 	}
 
 	// Legacy mode: the installation used last, location or not.
-	legacy := f.fleetGeoService(scheduler.ModeLegacy, nil, dns)
+	legacy := f.fleetGeoService(scheduler.ModeLegacy, nil)
 	if p, _, err := legacy.Connect(near, cust, dev, ""); err != nil || p.ID != live[frankfurt].ID {
 		t.Fatalf("legacy: %+v %v; want Frankfurt", p, err)
 	}
 	// Shadow mode: the same answer, and the disagreement counted.
 	sreg := prometheus.NewRegistry()
-	shadow := f.fleetGeoService(scheduler.ModeShadow, sreg, dns)
+	shadow := f.fleetGeoService(scheduler.ModeShadow, sreg)
 	if p, _, err := shadow.Connect(near, cust, dev, ""); err != nil || p.ID != live[frankfurt].ID {
 		t.Fatalf("shadow: %+v %v; want Frankfurt", p, err)
 	}
@@ -186,7 +194,7 @@ func TestConnectFleetAutoRevokedMeanwhile(t *testing.T) {
 			f := newFixture(t)
 			mumbai := f.fleetGeo("fleet-in", "in", "IN", 19.08, 72.88)
 			frankfurt := f.fleetGeo("fleet-de", "de", "DE", 50.11, 8.68)
-			svc := f.fleetGeoService(mode, prometheus.NewRegistry(), nil)
+			svc := f.fleetGeoService(mode, prometheus.NewRegistry())
 			cust, dev := f.customer(true)
 			if _, _, err := svc.Connect(f.ctx, cust, dev, "de"); err != nil {
 				t.Fatal(err)
@@ -241,8 +249,9 @@ func TestConnectFleetAutoKeyRotation(t *testing.T) {
 	f := newFixture(t)
 	mumbai := f.fleetGeo("fleet-in", "in", "IN", 19.08, 72.88)
 	frankfurt := f.fleetGeo("fleet-de", "de", "DE", 50.11, 8.68)
-	svc := f.fleetGeoService(scheduler.ModeGeo, prometheus.NewRegistry(), nil)
-	berlin := geo.WithClient(f.ctx, geo.Client{Country: "DE", Point: geo.Point{Lat: 52.52, Lon: 13.40}, Known: true, Precise: true})
+	svc := f.fleetGeoService(scheduler.ModeGeo, prometheus.NewRegistry())
+	berlin := origin.With(f.ctx, origin.Origin{IP: netip.MustParseAddr("192.0.2.44"), Country: "DE", City: "Berlin",
+		Point: geo.Point{Lat: 52.52, Lon: 13.40}, Known: true, Precise: true})
 	cust, dev := f.customer(true)
 
 	// The previous key's row on Frankfurt only (no job run).
