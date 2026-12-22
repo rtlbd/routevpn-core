@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import i18n from "@/i18n";
-import { decimal2, regionName } from "./format";
+import { decimal2, place, regionName } from "./format";
 
 afterEach(() => {
   document.documentElement.lang = "en";
@@ -16,6 +16,32 @@ describe("regionName", () => {
 
   it("falls back to the code when it is not a region", () => {
     expect(regionName("not a code")).toBe("not a code");
+  });
+});
+
+describe("place", () => {
+  it("joins the city and the country's name", () => {
+    expect(place("BD", "Dhaka")).toBe("Dhaka, Bangladesh");
+  });
+
+  it("names the country alone when the city is unknown", () => {
+    expect(place("bd", null)).toBe("Bangladesh");
+  });
+
+  it("shows the city alone when the country is unknown", () => {
+    expect(place(null, "Dhaka")).toBe("Dhaka");
+  });
+
+  it("is null when neither is known", () => {
+    expect(place(null, null)).toBeNull();
+    expect(place(undefined, "")).toBeNull();
+  });
+
+  it("names the country in Bangla and keeps the city as reported", () => {
+    document.documentElement.lang = "bn";
+    const bd = regionName("BD");
+    expect(bd).not.toBe("Bangladesh");
+    expect(place("BD", "Dhaka")).toBe(`Dhaka, ${bd}`);
   });
 });
 

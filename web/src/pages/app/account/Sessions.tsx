@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { dateTime, relative } from "@/lib/format";
 import { Badge, Button, DataTable, Panel } from "@/ui";
+import { LocationNote, Origin } from "../../location";
 import { describeAgent } from "./agent";
 
 export function Sessions() {
@@ -33,7 +34,16 @@ export function Sessions() {
               </span>
             ),
           },
-          { key: "ip", header: t("account.ip"), cell: (s) => <span className="font-mono text-[13px]">{s.ip ?? "—"}</span> },
+          {
+            key: "from",
+            header: t("location.label"),
+            cell: (s) => (
+              <Origin
+                ip={s.last_ip ?? s.ip}
+                {...(s.last_location_at ? { country: s.last_country, city: s.last_city } : { country: s.country, city: s.city })}
+              />
+            ),
+          },
           { key: "seen", header: t("account.lastActive"), cell: (s) => <span title={dateTime(s.last_seen_at)}>{relative(s.last_seen_at)}</span> },
           { key: "since", header: t("account.signedIn"), cell: (s) => dateTime(s.created_at) },
           {
@@ -47,6 +57,7 @@ export function Sessions() {
               ),
           },
         ]}
+        footer={<LocationNote mine />}
       />
     </Panel>
   );

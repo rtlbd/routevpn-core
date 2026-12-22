@@ -7,6 +7,8 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { dateTime, regionName, relative } from "@/lib/format";
 import { Button, Checkbox, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, useToast } from "@/ui";
+import { ConnectHistory } from "../ConnectHistory";
+import { LocationNote, Origin } from "../location";
 import { Status } from "../status";
 import { ConfigFlow, ShowConfig } from "./ConfigFlow";
 import { useCurrent } from "./Overview";
@@ -25,6 +27,7 @@ export default function Devices() {
   const [showing, setShowing] = useState<Device | null>(null);
   const [renaming, setRenaming] = useState<Device | null>(null);
   const [removing, setRemoving] = useState<Device | null>(null);
+  const [history, setHistory] = useState<Device | null>(null);
   const sub = useCurrent();
   const devices = useQuery({
     queryKey: ["devices", showRevoked],
@@ -45,6 +48,7 @@ export default function Devices() {
       onShow={canShow(d) ? () => setShowing(d) : undefined}
       onConfig={() => setConfig(d)}
       onRename={() => setRenaming(d)}
+      onHistory={() => setHistory(d)}
       onRemove={() => setRemoving(d)}
       mobile={mobile}
     />
@@ -100,6 +104,16 @@ export default function Devices() {
                 return c.server ? `${regionName(c.server.country_code)} · ${c.server.city}` : <Status value={c.status} />;
               },
             },
+            {
+              key: "from",
+              header: t("devices.connectedFrom"),
+              cell: (d) =>
+                d.last_ip == null && d.last_country == null && d.last_city == null ? (
+                  <span className="text-muted">{t("location.noConnect")}</span>
+                ) : (
+                  <Origin ip={d.last_ip} country={d.last_country} city={d.last_city} viaNode={d.last_via_node} at={d.last_location_at} showIp={false} />
+                ),
+            },
             { key: "seen", header: t("devices.lastSeen"), cell: (d) => (d.last_seen_at ? <span title={dateTime(d.last_seen_at)}>{relative(d.last_seen_at)}</span> : <span className="text-muted">{t("devices.never")}</span>) },
             { key: "status", header: t("common.status"), cell: (d) => <Status value={d.status} /> },
             {
@@ -115,6 +129,7 @@ export default function Devices() {
               {t("devices.noneBody")}
             </Empty>
           }
+          footer={<LocationNote mine />}
         />
       </Panel>
 
@@ -127,6 +142,8 @@ export default function Devices() {
       <Dialog open={!!showing} onOpenChange={(o) => !o && setShowing(null)} title={t("devices.showConfigTitle", { name: showing?.name })}>
         {showing && <ShowConfig device={showing} onDone={() => setShowing(null)} />}
       </Dialog>
+
+      <ConnectHistory device={history} onClose={() => setHistory(null)} />
 
       <Rename key={renaming?.id ?? "none"} device={renaming} onClose={() => setRenaming(null)} />
 
@@ -148,12 +165,14 @@ function RowMenu({
   onShow,
   onConfig,
   onRename,
+  onHistory,
   onRemove,
   mobile,
 }: {
   onShow?: () => void;
   onConfig: () => void;
   onRename: () => void;
+  onHistory: () => void;
   onRemove: () => void;
   mobile?: boolean;
 }) {
@@ -177,6 +196,9 @@ function RowMenu({
           )}
           <Menu.Item className={item} onSelect={onConfig}>
             {t("devices.newConfig")}
+          </Menu.Item>
+          <Menu.Item className={item} onSelect={onHistory}>
+            {t("devices.history")}
           </Menu.Item>
           <Menu.Item className={item} onSelect={onRename}>
             {t("devices.rename")}

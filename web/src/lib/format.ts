@@ -78,3 +78,9 @@ export function regionName(country: string): string {
     return country;
   }
 }
+
+/** "Dhaka, Bangladesh" / "Dhaka, বাংলাদেশ"; null when neither is known. City stays as Cloudflare reports it. */
+export function place(country?: string | null, city?: string | null): string | null {
+  const c = country ? regionName(country) : null;
+  return city && c ? `${city}, ${c}` : city || c || null;
+}
