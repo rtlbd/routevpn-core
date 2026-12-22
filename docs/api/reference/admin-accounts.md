@@ -804,6 +804,12 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/se
       "expires_at": "2027-01-10T09:30:00Z",
       "user_agent": "RouteVPN/1.4.2 (Android 15)",
       "ip": "203.0.113.24",
+      "country": "BD",
+      "city": "Dhaka",
+      "last_ip": "example last ip",
+      "last_country": "example last country",
+      "last_city": "example last city",
+      "last_location_at": "2026-12-11T09:28:41Z",
       "current": false
     }
   ],
@@ -1303,6 +1309,8 @@ curl -sS -X GET "$API/api/v1/admin/audit-logs" \
       "request_id": "286a0563953b490715ac106be32fab1b",
       "correlation_id": "286a0563953b490715ac106be32fab1b",
       "client_ip": "203.0.113.24",
+      "client_country": "BD",
+      "client_city": "Dhaka",
       "user_agent": "RouteVPN/1.4.2 (Android 15)",
       "metadata": {}
     }
@@ -1372,6 +1380,11 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/de
       "key_created_at": "2026-12-11T09:30:00Z",
       "private_key_stored": false,
       "last_seen_at": "2026-12-11T09:28:41Z",
+      "last_ip": "example last ip",
+      "last_via_node": false,
+      "last_country": "BD",
+      "last_city": "Dhaka",
+      "last_location_at": "2026-12-11T09:28:41Z",
       "revoked_at": null,
       "revoked_reason": null,
       "created_at": "2026-12-11T09:30:00Z",

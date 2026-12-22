@@ -2015,6 +2015,42 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
+  /api/v1/devices/{deviceID}/connections:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    get:
+      tags: [Devices]
+      operationId: listDeviceConnections
+      summary: List the device's recent connects
+      description: |
+        The caller's own device's successful connects
+        (`POST /api/v1/vpn/connect`), newest first, cursor-paginated: when,
+        from which address and the location Cloudflare reported (ADR-0049).
+        Kept for `RETENTION_DEVICE_CONNECTIONS_DAYS` (180 by default).
+        A connect made through one of our nodes (with the VPN already on)
+        has `via_node: true` and no location. Another user's device is
+        `404`.
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: One page of connects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/DeviceConnection" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
   /api/v1/devices/{deviceID}/config:
     parameters:
       - { $ref: "#/components/parameters/DeviceID" }
@@ -2532,6 +2568,41 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/AdminForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/devices/{deviceID}/connections:
+    parameters:
+      - { $ref: "#/components/parameters/DeviceID" }
+    get:
+      tags: [Admin]
+      operationId: adminListDeviceConnections
+      summary: List a device's recent connects
+      description: |
+        Permission: `devices:read`. A device's successful connects, newest
+        first, cursor-paginated, with the client address, the location
+        Cloudflare reported and the node that answered (ADR-0049). Kept
+        for `RETENTION_DEVICE_CONNECTIONS_DAYS`. Not available to
+        resellers.
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: One page of connects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminDeviceConnection" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
 
   /api/v1/admin/devices/{deviceID}/revoke:
     parameters:
@@ -7749,7 +7820,7 @@ components:
     Session:
       type: object
       additionalProperties: false
-      required: [id, created_at, last_seen_at, expires_at, user_agent, ip, current]
+      required: [id, created_at, last_seen_at, expires_at, user_agent, ip, country, city, last_ip, last_country, last_city, last_location_at, current]
       properties:
         id: { type: string, format: uuid }
         created_at: { type: string, format: date-time }
@@ -7762,7 +7833,22 @@ components:
           format: date-time
           description: Absolute session expiry; refreshing does not extend it.
         user_agent: { type: [string, "null"] }
-        ip: { type: [string, "null"] }
+        ip: { type: [string, "null"], description: Client address at sign-in. }
+        country:
+          type: [string, "null"]
+          pattern: "^[A-Z]{2}$"
+          description: "Country at sign-in (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes."
+          examples: [BD]
+        city: { type: [string, "null"], maxLength: 100, description: "City at sign-in. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [Dhaka] }
+        last_ip:
+          type: [string, "null"]
+          description: Latest client address seen for the session, updated with `last_seen_at`. Null for a session started before this was recorded.
+        last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Latest country seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes." }
+        last_city: { type: [string, "null"], maxLength: 100, description: "Latest city seen. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes." }
+        last_location_at:
+          type: [string, "null"]
+          format: date-time
+          description: When `last_country` and `last_city` were recorded. A request through one of our nodes updates `last_ip` but keeps the previous location.
         current:
           type: boolean
           description: True for the session of the calling access token (always false in admin listings).
@@ -7908,7 +7994,7 @@ components:
     AuditEntry:
       type: object
       additionalProperties: false
-      required: [id, occurred_at, actor_type, actor_id, action, target_type, target_id, request_id, correlation_id, client_ip, user_agent, metadata]
+      required: [id, occurred_at, actor_type, actor_id, action, target_type, target_id, request_id, correlation_id, client_ip, client_country, client_city, user_agent, metadata]
       properties:
         id: { type: integer }
         occurred_at: { type: string, format: date-time }
@@ -7920,6 +8006,12 @@ components:
         request_id: { type: [string, "null"] }
         correlation_id: { type: [string, "null"] }
         client_ip: { type: [string, "null"] }
+        client_country:
+          type: [string, "null"]
+          pattern: "^[A-Z]{2}$"
+          description: "Country of the client (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes. Always null for entries written before it was recorded."
+          examples: [BD]
+        client_city: { type: [string, "null"], maxLength: 100, description: "City of the client. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [Dhaka] }
         user_agent: { type: [string, "null"] }
         metadata: { type: object }
 
@@ -8249,7 +8341,7 @@ components:
     Device:
       type: object
       additionalProperties: false
-      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, revoked_at, revoked_reason, created_at, updated_at]
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, revoked_at, revoked_reason, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -8263,16 +8355,61 @@ components:
           type: boolean
           description: "The Core generated the current key and holds its private key, so `GET /api/v1/devices/{deviceID}/config` can show the complete configuration (ADR-0034). False for a key the device generated, and once revoked."
           examples: [true]
-        last_seen_at: { type: [string, "null"], format: date-time, description: Not tracked yet (null until Phase 5 session telemetry). }
+        last_seen_at: { type: [string, "null"], format: date-time, description: The device's latest VPN handshake as reported by its node (session telemetry); null before the first one. }
+        last_ip:
+          type: [string, "null"]
+          description: Client address of the device's last successful connect (ADR-0049); null until it connects. Cleared after the retention period (`RETENTION_DEVICE_CONNECTIONS_DAYS`).
+        last_via_node:
+          type: [boolean, "null"]
+          description: The last connect came through one of our nodes (the device's own tunnel), so its location was not recorded and `last_country`/`last_city` are from an earlier connect.
+        last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of the last connect with a known location (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [BD] }
+        last_city: { type: [string, "null"], maxLength: 100, description: "City of the last connect with a known location. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [Dhaka] }
+        last_location_at: { type: [string, "null"], format: date-time, description: When `last_country` and `last_city` were recorded. }
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, card_reset, card_signin, null] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
+    DeviceConnection:
+      type: object
+      additionalProperties: false
+      description: One successful connect of a device (ADR-0049).
+      required: [id, connected_at, client_ip, via_node, country, city, requested_region, region_code, scope]
+      properties:
+        id: { type: integer, description: Opaque, increasing identifier. }
+        connected_at: { type: string, format: date-time }
+        client_ip: { type: [string, "null"], description: The address the request came from. }
+        via_node:
+          type: boolean
+          description: The request came from one of our nodes' addresses (the device's own tunnel), so no location was recorded.
+        country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "ISO 3166-1 alpha-2. Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true.", examples: [BD] }
+        city: { type: [string, "null"], maxLength: 100, description: "Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true.", examples: [Dhaka] }
+        requested_region: { type: [string, "null"], description: The region the client asked for; null for Auto. }
+        region_code: { type: [string, "null"], description: The region of the server that answered. }
+        scope: { type: string, enum: [session, fleet], description: The connect's scope (ADR-0048). }
+
+    AdminDeviceConnection:
+      type: object
+      additionalProperties: false
+      description: One successful connect of a device, for staff (ADR-0049).
+      required: [id, connected_at, client_ip, via_node, country, city, requested_region, region_code, scope, node_id, node_name]
+      properties:
+        id: { type: integer }
+        connected_at: { type: string, format: date-time }
+        client_ip: { type: [string, "null"] }
+        via_node: { type: boolean, description: The request came through one of our nodes; no location was recorded. }
+        country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true." }
+        city: { type: [string, "null"], maxLength: 100, description: "Reported by Cloudflare (ADR-0049); null when unknown or when `via_node` is true." }
+        requested_region: { type: [string, "null"] }
+        region_code: { type: [string, "null"] }
+        scope: { type: string, enum: [session, fleet] }
+        node_id: { type: [string, "null"], format: uuid, description: The node that answered; null once it is deleted. }
+        node_name: { type: [string, "null"] }
+
     AdminDevice:
       type: object
       additionalProperties: false
-      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -8284,6 +8421,15 @@ components:
         key_created_at: { type: [string, "null"], format: date-time }
         private_key_stored: { type: boolean, description: The Core holds the current key's private key (ADR-0034). Staff cannot read it. }
         last_seen_at: { type: [string, "null"], format: date-time }
+        last_ip:
+          type: [string, "null"]
+          description: Client address of the device's last successful connect (ADR-0049); null until it connects. Cleared after the retention period (`RETENTION_DEVICE_CONNECTIONS_DAYS`).
+        last_via_node:
+          type: [boolean, "null"]
+          description: The last connect came through one of our nodes (the device's own tunnel), so its location was not recorded and `last_country`/`last_city` are from an earlier connect.
+        last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of the last connect with a known location (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [BD] }
+        last_city: { type: [string, "null"], maxLength: 100, description: "City of the last connect with a known location. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [Dhaka] }
+        last_location_at: { type: [string, "null"], format: date-time, description: When `last_country` and `last_city` were recorded. }
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"] }
         created_at: { type: string, format: date-time }

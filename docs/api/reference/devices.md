@@ -18,6 +18,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `PATCH` | `/api/v1/devices/{deviceID}` | [Rename a device or update its reported app version](#rename-a-device-or-update-its-reported-app-version) |
 | `DELETE` | `/api/v1/devices/{deviceID}` | [Revoke a device](#revoke-a-device) |
 | `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's key](#replace-the-devices-key) |
+| `GET` | `/api/v1/devices/{deviceID}/connections` | [List the device's recent connects](#list-the-devices-recent-connects) |
 | `GET` | `/api/v1/devices/{deviceID}/config` | [Get the device's complete configuration](#get-the-devices-complete-configuration) |
 | `GET` | `/api/v1/devices/{deviceID}/network` | [Get the device's fleet network profile](#get-the-devices-fleet-network-profile) |
 
@@ -61,6 +62,11 @@ curl -sS -X GET "$API/api/v1/devices" \
       "key_created_at": "2026-12-11T09:30:00Z",
       "private_key_stored": true,
       "last_seen_at": "2026-12-11T09:28:41Z",
+      "last_ip": "example last ip",
+      "last_via_node": false,
+      "last_country": "BD",
+      "last_city": "Dhaka",
+      "last_location_at": "2026-12-11T09:28:41Z",
       "revoked_at": null,
       "revoked_reason": "user",
       "created_at": "2026-12-11T09:30:00Z",
@@ -158,6 +164,11 @@ curl -sS -X POST "$API/api/v1/devices" \
     "key_created_at": "2026-12-11T09:30:00Z",
     "private_key_stored": true,
     "last_seen_at": "2026-12-11T09:28:41Z",
+    "last_ip": "example last ip",
+    "last_via_node": false,
+    "last_country": "BD",
+    "last_city": "Dhaka",
+    "last_location_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": "user",
     "created_at": "2026-12-11T09:30:00Z",
@@ -227,6 +238,11 @@ curl -sS -X GET "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a" \
     "key_created_at": "2026-12-11T09:30:00Z",
     "private_key_stored": true,
     "last_seen_at": "2026-12-11T09:28:41Z",
+    "last_ip": "example last ip",
+    "last_via_node": false,
+    "last_country": "BD",
+    "last_city": "Dhaka",
+    "last_location_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": "user",
     "created_at": "2026-12-11T09:30:00Z",
@@ -305,6 +321,11 @@ curl -sS -X PATCH "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a" \
     "key_created_at": "2026-12-11T09:30:00Z",
     "private_key_stored": true,
     "last_seen_at": "2026-12-11T09:28:41Z",
+    "last_ip": "example last ip",
+    "last_via_node": false,
+    "last_country": "BD",
+    "last_city": "Dhaka",
+    "last_location_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": "user",
     "created_at": "2026-12-11T09:30:00Z",
@@ -432,6 +453,11 @@ curl -sS -X POST "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/keys"
     "key_created_at": "2026-12-11T09:30:00Z",
     "private_key_stored": true,
     "last_seen_at": "2026-12-11T09:28:41Z",
+    "last_ip": "example last ip",
+    "last_via_node": false,
+    "last_country": "BD",
+    "last_city": "Dhaka",
+    "last_location_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": "user",
     "created_at": "2026-12-11T09:30:00Z",
@@ -459,6 +485,78 @@ curl -sS -X POST "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/keys"
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `429 Too Many Requests` | Too many requests. |
 | `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## List the device's recent connects
+
+`GET /api/v1/devices/{deviceID}/connections`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `listDeviceConnections` |
+
+The caller's own device's successful connects
+(`POST /api/v1/vpn/connect`), newest first, cursor-paginated: when,
+from which address and the location Cloudflare reported (ADR-0049).
+Kept for `RETENTION_DEVICE_CONNECTIONS_DAYS` (180 by default).
+A connect made through one of our nodes (with the VPN already on)
+has `via_node: true` and no location. Another user's device is
+`404`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cursor` | query | string | no | Opaque pagination cursor returned as `meta.pagination.next_cursor`. |
+| `limit` | query | integer | no | Page size. |
+| `deviceID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a/connections" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): One page of connects.
+
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "connected_at": "2026-12-11T09:30:00Z",
+      "client_ip": "203.0.113.24",
+      "via_node": false,
+      "country": "BD",
+      "city": "Dhaka",
+      "requested_region": "example requested region",
+      "region_code": "sg",
+      "scope": "session"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `404 Not Found` | Resource or route not found. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 

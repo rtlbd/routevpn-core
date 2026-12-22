@@ -389,6 +389,11 @@ var noDelete = map[string]bool{"backup_operations": true, "device_addresses": tr
 // delete from, and update only in the named columns (no table-level
 // UPDATE): the node change log (00048), whose rows are fixed once written
 // except for the sealer's revision and sealed_at.
+// noUpdate lists the tables the application may read, insert into and
+// delete from (retention, account deletion) but never update: the connect
+// history (00069, ADR-0049).
+var noUpdate = map[string]bool{"device_connections": true}
+
 var sealedColumns = map[string][]string{"vpn_node_changes": {"revision", "sealed_at"}}
 
 // fixedColumns are the columns of the sealedColumns tables the application
@@ -443,6 +448,8 @@ func TestAppRolePrivileges(t *testing.T) {
 			want = [4]bool{true, false, true, false}
 		case noDelete[name]:
 			want = [4]bool{true, true, true, false}
+		case noUpdate[name]:
+			want = [4]bool{true, true, false, true}
 		case sealedColumns[name] != nil:
 			want = [4]bool{true, true, false, true}
 		case insertColumns[name] != nil:

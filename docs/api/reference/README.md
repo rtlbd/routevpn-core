@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (210)
+## All endpoints (212)
 
 ### [Operations](operations.md)
 
@@ -128,6 +128,7 @@ item.
 | `PATCH` | `/api/v1/devices/{deviceID}` | [Rename a device or update its reported app version](devices.md#rename-a-device-or-update-its-reported-app-version) | signed in |
 | `DELETE` | `/api/v1/devices/{deviceID}` | [Revoke a device](devices.md#revoke-a-device) | signed in |
 | `POST` | `/api/v1/devices/{deviceID}/keys` | [Replace the device's key](devices.md#replace-the-devices-key) | signed in |
+| `GET` | `/api/v1/devices/{deviceID}/connections` | [List the device's recent connects](devices.md#list-the-devices-recent-connects) | signed in |
 | `GET` | `/api/v1/devices/{deviceID}/config` | [Get the device's complete configuration](devices.md#get-the-devices-complete-configuration) | signed in |
 | `GET` | `/api/v1/devices/{deviceID}/network` | [Get the device's fleet network profile](devices.md#get-the-devices-fleet-network-profile) | signed in |
 
@@ -288,6 +289,7 @@ item.
 | Method | Path | Summary | Access |
 |---|---|---|---|
 | `GET` | `/api/v1/admin/devices/{deviceID}` | [Get a device](admin-vpn.md#get-a-device) | `devices:read` |
+| `GET` | `/api/v1/admin/devices/{deviceID}/connections` | [List a device's recent connects](admin-vpn.md#list-a-devices-recent-connects) | signed in |
 | `POST` | `/api/v1/admin/devices/{deviceID}/revoke` | [Revoke a user's device](admin-vpn.md#revoke-a-users-device) | `devices:revoke` |
 | `GET` | `/api/v1/admin/peers` | [List VPN peers](admin-vpn.md#list-vpn-peers) | `peers:read` |
 | `GET` | `/api/v1/admin/peers/{peerID}` | [A VPN peer with its history](admin-vpn.md#a-vpn-peer-with-its-history) | `peers:read` |
