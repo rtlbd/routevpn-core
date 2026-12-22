@@ -319,7 +319,9 @@ re-hashed with the current ones at the user's next successful login.
 The hourly `data_retention` task deletes rows older than these windows, in
 batches ([ADR-0023](../architecture/architecture-decisions/0023-data-retention.md)).
 `0` keeps a table forever, except where the range says otherwise. The audit log, money ledgers, invoices, payments
-and usage totals are never pruned.
+and usage totals are never pruned. `compose.yaml` passes each of these
+from `.env` to the worker, the only process that prunes, with the code's
+default when it is unset.
 
 | Variable | Default | Range | Deletes |
 |---|---|---|---|
