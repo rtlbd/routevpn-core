@@ -1758,6 +1758,9 @@ paths:
         for everyone, so it is `false` while the mode is `staff` even for
         staff accounts: an app may still request the profile, which answers
         `404` when the device has none.
+
+        `features.country_connect` is `true` when `POST /api/v1/vpn/connect`
+        accepts `country_code` (an older Core rejects the field with `422`).
       security: []
       parameters:
         - name: platform
@@ -1799,11 +1802,14 @@ paths:
                         type: object
                         additionalProperties: false
                         description: Optional capabilities of this deployment; new members may be added.
-                        required: [local_switching]
+                        required: [local_switching, country_connect]
                         properties:
                           local_switching:
                             type: boolean
                             description: Every account may use `GET /api/v1/devices/{deviceID}/network` (`VPN_FLEET_MODE=all`).
+                          country_connect:
+                            type: boolean
+                            description: "`POST /api/v1/vpn/connect` accepts `country_code` (always true from this version on)."
                   meta: { $ref: "#/components/schemas/Meta" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
@@ -3449,6 +3455,16 @@ paths:
         has become clearly worse (overloaded, failing its checks, or much
         farther than the best region): the response is then `201` with the
         new connection, and the old one is revoked.
+
+        Country (`country_code`, instead of `region_code`): any server in
+        that country, chosen as for auto (nearby and lightly loaded in the
+        location-aware modes, else the least loaded), so an app can offer
+        "the fastest server in Bangladesh". A live connection in the country
+        is kept while its server is still eligible. When the plan restricts
+        regions and none of them has a server in the country, the answer is
+        `403 forbidden`, as for a region outside the plan; a country without any server answers
+        `503 no_server_available`. Apps send `country_code` only when
+        `GET /api/v1/app/config` reports `features.country_connect`.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
       requestBody:
@@ -3468,6 +3484,13 @@ paths:
                     Optional region (lower-cased). Must be included in the plan when
                     the plan restricts regions. Absent, empty or `auto` (any case)
                     means auto: the Core chooses the server.
+                country_code:
+                  type: string
+                  pattern: "^(|[A-Za-z]{2})$"
+                  description: |
+                    Optional ISO 3166-1 alpha-2 country (upper-cased): any server
+                    in it, chosen as for auto. Not together with a `region_code`
+                    other than empty or `auto` (`422`). Empty means none.
                 scope:
                   type: string
                   enum: [session, fleet]

@@ -1194,6 +1194,9 @@ export interface paths {
          *     for everyone, so it is `false` while the mode is `staff` even for
          *     staff accounts: an app may still request the profile, which answers
          *     `404` when the device has none.
+         *
+         *     `features.country_connect` is `true` when `POST /api/v1/vpn/connect`
+         *     accepts `country_code` (an older Core rejects the field with `422`).
          */
         get: operations["appConfig"];
         put?: never;
@@ -2535,6 +2538,16 @@ export interface paths {
          *     has become clearly worse (overloaded, failing its checks, or much
          *     farther than the best region): the response is then `201` with the
          *     new connection, and the old one is revoked.
+         *
+         *     Country (`country_code`, instead of `region_code`): any server in
+         *     that country, chosen as for auto (nearby and lightly loaded in the
+         *     location-aware modes, else the least loaded), so an app can offer
+         *     "the fastest server in Bangladesh". A live connection in the country
+         *     is kept while its server is still eligible. When the plan restricts
+         *     regions and none of them has a server in the country, the answer is
+         *     `403 forbidden`, as for a region outside the plan; a country without any server answers
+         *     `503 no_server_available`. Apps send `country_code` only when
+         *     `GET /api/v1/app/config` reports `features.country_connect`.
          */
         post: operations["vpnConnect"];
         delete?: never;
@@ -9923,6 +9936,8 @@ export interface operations {
                             features?: {
                                 /** @description Every account may use `GET /api/v1/devices/{deviceID}/network` (`VPN_FLEET_MODE=all`). */
                                 local_switching: boolean;
+                                /** @description `POST /api/v1/vpn/connect` accepts `country_code` (always true from this version on). */
+                                country_connect: boolean;
                             };
                         };
                         meta?: components["schemas"]["Meta"];
@@ -11539,6 +11554,12 @@ export interface operations {
                      *     means auto: the Core chooses the server.
                      */
                     region_code?: string;
+                    /**
+                     * @description Optional ISO 3166-1 alpha-2 country (upper-cased): any server
+                     *     in it, chosen as for auto. Not together with a `region_code`
+                     *     other than empty or `auto` (`422`). Empty means none.
+                     */
+                    country_code?: string;
                     /**
                      * @description Optional kind of connection (ADR-0048). Absent: the
                      *     connection comes from the fleet when the deployment's

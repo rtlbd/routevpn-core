@@ -16,6 +16,24 @@ func good(region string, live, max int) Candidate {
 		EngineAllowed: true, HasEngine: true, SubnetMatches: true, PoolSize: 253, MaxPeers: max, LivePeers: live, EngineLivePeers: live}
 }
 
+func TestEligibleCountry(t *testing.T) {
+	c := good("bd-dhaka", 0, 10)
+	c.CountryCode = "BD"
+	for _, tc := range []struct {
+		r    Request
+		want bool
+	}{
+		{Request{Country: "BD"}, true},
+		{Request{Country: "IN"}, false},
+		{Request{Country: "BD", AllowedRegions: []string{"bd-dhaka"}}, true},
+		{Request{Country: "BD", AllowedRegions: []string{"bd-ctg"}}, false},
+	} {
+		if got := Eligible(c, tc.r); got != tc.want {
+			t.Errorf("Eligible(%+v) = %v, want %v", tc.r, got, tc.want)
+		}
+	}
+}
+
 func TestEligibleRequiresEveryCondition(t *testing.T) {
 	base := good("sg", 0, 10)
 	if !Eligible(base, Request{}) {

@@ -83,6 +83,8 @@ var (
 	ErrNoServer             = errors.New("vpn: no server is available")
 	ErrRegionNotAllowed     = errors.New("vpn: the region is not included in your plan")
 	ErrInvalidRegion        = errors.New("vpn: invalid region code")
+	ErrInvalidCountry       = errors.New("vpn: invalid country code")
+	ErrRegionAndCountry     = errors.New("vpn: a connect names a region or a country, not both")
 	ErrPeerNotFound         = errors.New("vpn: connection not found")
 	ErrForbidden            = errors.New("vpn: forbidden")
 	ErrAccountInactive      = errors.New("vpn: the account is not active")
@@ -149,6 +151,30 @@ func NormalizeRegion(s string) (string, error) {
 	return s, nil
 }
 
+var countryPattern = regexp.MustCompile(`^[A-Z]{2}$`)
+
+// NormalizeCountry upper-cases and validates an optional ISO 3166-1
+// alpha-2 country code; "" means none.
+func NormalizeCountry(s string) (string, error) {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	if s != "" && !countryPattern.MatchString(s) {
+		return "", ErrInvalidCountry
+	}
+	return s, nil
+}
+
+// Target is what a connect asks for: a region, a country, or neither
+// (auto). A country means any server in it (POST /api/v1/vpn/connect
+// country_code): the Core chooses among the country's nodes as it does
+// for auto, with the client's location in shadow and geo mode, so the
+// device gets the best server of that country.
+type Target struct {
+	// Region is a region code ("sg", "us-east"); "" or "auto" for auto.
+	Region string
+	// Country is an ISO 3166-1 alpha-2 code, any case. Not with Region.
+	Country string
+}
+
 // maxPlacementAttempts bounds retries when a chosen node fills up or its
 // pool is exhausted between selection and locking.
 const maxPlacementAttempts = 3
@@ -190,14 +216,28 @@ var ErrInvalidScope = errors.New("vpn: unknown connection scope")
 // ConnectScope is Connect for the given kind of connection (ConnectAuto,
 // ConnectSession or ConnectFleet).
 func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, region, scope string) (*provisioning.Peer, bool, error) {
+	return s.ConnectTo(ctx, p, deviceID, Target{Region: region}, scope)
+}
+
+// ConnectTo is ConnectScope for a Target: a region, a country or auto. A
+// country connect keeps the device's live peer while its node is in the
+// country and still eligible, as a region connect does for the region.
+func (s *Service) ConnectTo(ctx context.Context, p *authctx.Principal, deviceID uuid.UUID, t Target, scope string) (*provisioning.Peer, bool, error) {
 	switch scope {
 	case ConnectAuto, ConnectSession, ConnectFleet:
 	default:
 		return nil, false, ErrInvalidScope
 	}
-	region, err := NormalizeRegion(region)
+	region, err := NormalizeRegion(t.Region)
 	if err != nil {
 		return nil, false, err
+	}
+	country, err := NormalizeCountry(t.Country)
+	if err != nil {
+		return nil, false, err
+	}
+	if region != "" && country != "" {
+		return nil, false, ErrRegionAndCountry
 	}
 	if err := s.enforceConnectLimits(ctx, p.UserID, deviceID); err != nil {
 		return nil, false, err
@@ -232,6 +272,13 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		}
 		if region != "" && len(sub.AllowedRegions) > 0 && !contains(sub.AllowedRegions, region) {
 			return ErrRegionNotAllowed
+		}
+		if country != "" && len(sub.AllowedRegions) > 0 {
+			if allowed, err := countryAllowed(ctx, tx, country, sub.AllowedRegions); err != nil {
+				return err
+			} else if !allowed {
+				return ErrRegionNotAllowed
+			}
 		}
 		if reached, err := usage.LimitReached(ctx, tx, sub.ID); err != nil {
 			return err
@@ -271,7 +318,7 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		// The fleet first (ADR-0048 Phase 3): with the mode on and a
 		// usable fleet node, the device's fleet installation answers.
 		if scope != ConnectSession && s.fleet.On() {
-			peer, made, ok, err := s.connectFleet(ctx, tx, p.UserID, deviceID, *keyID, sub, region, client)
+			peer, made, ok, err := s.connectFleet(ctx, tx, p.UserID, deviceID, *keyID, sub, region, country, client)
 			if err != nil {
 				return err
 			}
@@ -283,7 +330,7 @@ func (s *Service) ConnectScope(ctx context.Context, p *authctx.Principal, device
 		if scope == ConnectFleet {
 			return ErrNoServer
 		}
-		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Tier: sub.Tier, Client: client}
+		req := scheduler.Request{AllowedRegions: sub.AllowedRegions, Region: region, Country: country, Tier: sub.Tier, Client: client}
 		newPeer := provisioning.NewPeer{UserID: p.UserID, DeviceID: deviceID, DeviceKeyID: *keyID}
 
 		// The session peer only: fleet installations (ADR-0048 Phase 3)
@@ -389,6 +436,19 @@ func lastLocation(country *string, lat, lon *float64, fresh bool) geo.Client {
 		return geo.Client{Country: cc, Point: p, Known: true}
 	}
 	return geo.Client{}
+}
+
+// countryAllowed reports whether a plan restricted to allowed includes a
+// region with a node in country. A country with no node at all counts as
+// allowed: the placement then answers ErrNoServer, as for an empty region.
+func countryAllowed(ctx context.Context, tx pgx.Tx, country string, allowed []string) (bool, error) {
+	var exists, inPlan bool
+	err := tx.QueryRow(ctx, `SELECT count(*) > 0, COALESCE(bool_or(region_code = ANY($2)), false)
+		FROM vpn_nodes WHERE country_code = $1 AND decommissioned_at IS NULL`, country, allowed).Scan(&exists, &inPlan)
+	if err != nil {
+		return false, fmt.Errorf("vpn: read the regions of a country: %w", err)
+	}
+	return !exists || inPlan, nil
 }
 
 func contains(xs []string, x string) bool {

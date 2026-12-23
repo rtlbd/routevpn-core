@@ -196,7 +196,7 @@ func TestFleetNetworkProfileHTTP(t *testing.T) {
 	// App configuration: every account may switch locally.
 	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
 	s.expect(r, 200, "")
-	if f, _ := r.data()["features"].(map[string]any); f == nil || f["local_switching"] != true || len(f) != 1 {
+	if f, _ := r.data()["features"].(map[string]any); f == nil || f["local_switching"] != true || f["country_connect"] != true || len(f) != 2 {
 		t.Fatalf("app config: %s", r.raw)
 	}
 

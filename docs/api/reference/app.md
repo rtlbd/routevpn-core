@@ -44,6 +44,9 @@ for everyone, so it is `false` while the mode is `staff` even for
 staff accounts: an app may still request the profile, which answers
 `404` when the device has none.
 
+`features.country_connect` is `true` when `POST /api/v1/vpn/connect`
+accepts `country_code` (an older Core rejects the field with `422`).
+
 ### Parameters
 
 | Name | In | Type | Required | Description |
@@ -83,7 +86,8 @@ curl -sS -X GET "$API/api/v1/app/config?platform=android"
       "company": "Route Technologies"
     },
     "features": {
-      "local_switching": false
+      "local_switching": false,
+      "country_connect": false
     }
   },
   "meta": {

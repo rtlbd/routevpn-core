@@ -70,7 +70,13 @@ Peers created before Phase 8 are on engine `default` and IPv4 only.
 ### Connect (`POST /api/v1/vpn/connect`, Idempotency-Key)
 
 `region_code` absent, empty or `auto` (any case) asks the Core to choose
-(`vpn.NormalizeRegion` maps `auto` to empty). Outside `legacy` mode, an auto
+(`vpn.NormalizeRegion` maps `auto` to empty). `country_code` (ISO 3166-1
+alpha-2, `vpn.NormalizeCountry` upper-cases it; not with a region) asks
+for any node in that country (`scheduler.Request.Country`, matched against
+`vpn_nodes.country_code`), chosen as for auto; the fleet branch keeps only
+the country's usable nodes. With a plan that restricts regions, the
+country must have a node in one of them (`403` otherwise); a country with
+no node at all answers `503 no_server_available`. Outside `legacy` mode, an auto
 connect carries the client's approximate location: the request's origin
 (`origin.From`, resolved once per request by the API middleware from
 Cloudflare's headers), whose location is dropped when the client address

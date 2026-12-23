@@ -126,6 +126,16 @@ has become clearly worse (overloaded, failing its checks, or much
 farther than the best region): the response is then `201` with the
 new connection, and the old one is revoked.
 
+Country (`country_code`, instead of `region_code`): any server in
+that country, chosen as for auto (nearby and lightly loaded in the
+location-aware modes, else the least loaded), so an app can offer
+"the fastest server in Bangladesh". A live connection in the country
+is kept while its server is still eligible. When the plan restricts
+regions and none of them has a server in the country, the answer is
+`403 forbidden`, as for a region outside the plan; a country without any server answers
+`503 no_server_available`. Apps send `country_code` only when
+`GET /api/v1/app/config` reports `features.country_connect`.
+
 ### Parameters
 
 | Name | In | Type | Required | Description |
@@ -138,6 +148,7 @@ new connection, and the old one is revoked.
 |---|---|---|---|
 | `device_id` | string (uuid) | yes |  |
 | `region_code` | string | no | Optional region (lower-cased). Must be included in the plan when the plan restricts regions. Absent, empty or `auto` (any case) means auto: the Core chooses the server. |
+| `country_code` | string | no | Optional ISO 3166-1 alpha-2 country (upper-cased): any server in it, chosen as for auto. Not together with a `region_code` other than empty or `auto` (`422`). Empty means none. |
 | `scope` | enum: `session`, `fleet` | no | Optional kind of connection (ADR-0048). Absent: the connection comes from the fleet when the deployment's `VPN_FLEET_MODE` includes the account and a usable fleet server exists (in the requested region, if any), else a session connection as before. `session`: always a session connection (the fleet is not used). `fleet`: only a fleet installation; `503 no_server_available` when the fleet cannot serve the request now (no usable fleet server, the address pool is exhausted, the account holds its maximum of fleet addresses, or the mode does not include the account). |
 
 ### Example request
@@ -150,6 +161,7 @@ curl -sS -X POST "$API/api/v1/vpn/connect" \
   -d '{
   "device_id": "01933f9c-8cda-7f36-8a2d-55fefb8d778a",
   "region_code": "sg",
+  "country_code": "SG",
   "scope": "session"
 }'
 ```

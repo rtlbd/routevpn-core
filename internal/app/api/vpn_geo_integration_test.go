@@ -8,7 +8,8 @@ import (
 )
 
 // TestVPNConnectAutoHTTP: region_code "auto" is accepted, and in geo mode
-// the Cloudflare location headers steer the placement (ADR-0040).
+// the Cloudflare location headers steer the placement (ADR-0040);
+// country_code keeps the placement in that country.
 func TestVPNConnectAutoHTTP(t *testing.T) {
 	s := newStack(t, map[string]string{"SCHEDULER_AUTO_MODE": "geo"})
 	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
@@ -63,6 +64,31 @@ func TestVPNConnectAutoHTTP(t *testing.T) {
 		if got := r.data()["server"].(map[string]any)["region_code"]; got != tc.want {
 			t.Fatalf("region %q, headers %v: placed in %v, want %s", tc.region, tc.headers, got, tc.want)
 		}
+	}
+	// A country: its servers only, whatever the location says. One device
+	// (registrations are rate limited): the second country moves it.
+	byCountry := device()
+	for _, tc := range []struct {
+		country string
+		headers map[string]string
+		want    string
+	}{
+		{"US", map[string]string{"CF-IPCountry": "BD"}, "us-east"},
+		{"sg", map[string]string{"CF-IPCountry": "US"}, "sg"},
+	} {
+		r := s.doH("POST", "/api/v1/vpn/connect", cust, map[string]string{"device_id": byCountry, "country_code": tc.country}, tc.headers)
+		s.expect(r, 201, "")
+		if got := r.data()["server"].(map[string]any)["region_code"]; got != tc.want {
+			t.Fatalf("country %q, headers %v: placed in %v, want %s", tc.country, tc.headers, got, tc.want)
+		}
+	}
+	for body, want := range map[[2]string][2]any{
+		{"FR", ""}:   {503, "no_server_available"},
+		{"USA", ""}:  {422, "validation_failed"},
+		{"US", "sg"}: {422, "validation_failed"},
+	} {
+		r := s.do("POST", "/api/v1/vpn/connect", cust, map[string]string{"device_id": byCountry, "country_code": body[0], "region_code": body[1]})
+		s.expect(r, want[0].(int), want[1].(string))
 	}
 	s.expect(s.do("POST", "/api/v1/vpn/connect", cust, map[string]string{"device_id": device(), "region_code": "automatic"}), 422, "validation_failed")
 	s.expect(s.do("POST", "/api/v1/vpn/connect", "", map[string]string{"device_id": device(), "region_code": "auto"}), 401, "unauthenticated")
