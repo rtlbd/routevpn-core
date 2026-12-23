@@ -9,6 +9,35 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.3 (2026-12-23)
+
+Changes since v0.3.2: 2.
+
+### Features
+
+- feat(vpn): connect to the best server in a country ([#135](https://github.com/rtlbd/routevpn-core/pull/135))
+
+### Fixes
+
+- fix(compose): pass the data retention settings to the worker ([#134](https://github.com/rtlbd/routevpn-core/pull/134))
+
+### Before upgrading
+
+- **Database migrations:** none.
+- **REST API:** no operation added or removed; the specification changed (fields, descriptions or errors).
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings** (`.env.example`; see `docs/operations/configuration.md`):
+  - New: `RETENTION_DEVICE_CONNECTIONS_DAYS`
+  - New: `RETENTION_NODE_CHANGES_DAYS`
+  - New: `RETENTION_NOTIFICATIONS_DAYS`
+  - New: `RETENTION_PAYMENT_EVENTS_DAYS`
+  - New: `RETENTION_PEER_EVENTS_DAYS`
+  - New: `RETENTION_USAGE_LEDGER_DAYS`
+  - New: `RETENTION_VPN_SESSIONS_DAYS`
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.3.2...v0.3.3
+
 ## v0.3.2 (2026-12-22)
 
 Changes since v0.3.1: 3.
