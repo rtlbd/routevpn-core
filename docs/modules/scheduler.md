@@ -35,6 +35,7 @@ may receive a new peer. **Every** condition is required:
 | The node serves the subscription's tier (`vpn_nodes.tiers`) | entitlement snapshot |
 | The region is in the subscription's `allowed_regions` (if any) | entitlement snapshot |
 | The region equals the requested region (if any) | request |
+| The node's country equals the requested country (if any; a country connect has no region) | request |
 
 Notes:
 - **`engines.v1`.** An Agent without it knows only one inbound and ignores
@@ -121,7 +122,9 @@ nodes out makes that hold across regions too, and matches the moves below.
 Probe-failing nodes are used only when every node within the limits fails
 its probe (the penalty then weighs them equally).
 
-**Stage A: regions** (only for auto with a known location). Each region's
+**Stage A: regions** (only for auto with a known location; a country
+connect counts as auto, over that country's regions, but is left out of
+the shadow measurement). Each region's
 round trip is estimated from its nearest placeable node with a position:
 `2 × km / 100 + 10` ms. A node over a limit or failing its probe does not
 make its region look near. Stage B sees the regions within

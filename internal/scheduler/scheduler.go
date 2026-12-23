@@ -173,6 +173,9 @@ type Request struct {
 	AllowedRegions []string
 	// Region is an optional explicit choice by the client.
 	Region string
+	// Country is an optional ISO 3166-1 alpha-2 code (upper case): any
+	// node in that country, chosen as for auto. Never set with Region.
+	Country string
 	// Tier is the subscription's tier; the node must serve it. Empty (the
 	// server list, which shows what exists) matches every node.
 	Tier string
@@ -209,6 +212,8 @@ func Eligible(c Candidate, r Request) bool {
 	case len(r.AllowedRegions) > 0 && !slices.Contains(r.AllowedRegions, c.RegionCode):
 		return false
 	case r.Region != "" && c.RegionCode != r.Region:
+		return false
+	case r.Country != "" && c.CountryCode != r.Country:
 		return false
 	}
 	return true

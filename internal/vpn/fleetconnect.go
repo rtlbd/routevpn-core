@@ -138,20 +138,27 @@ func (s *Service) fleetAddress(ctx context.Context, tx pgx.Tx, deviceID uuid.UUI
 // account, subscription and device are locked and checked). ok is false
 // when the device is to take the session path. client is the placement
 // location: the request's, else the device's last known one (ADR-0049
-// §7); unknown in legacy mode or with a region. An Auto
+// §7); unknown in legacy mode or with a region. A country keeps only the
+// usable nodes in it, and the connect is then chosen as an Auto one. An Auto
 // connect in geo mode chooses the installation by distance and load
 // (scheduler.PlaceFleet, ADR-0048 decision 56); otherwise, and when
 // PlaceFleet does not choose, the installation used last answers and a
 // first one goes to the rendezvous node.
 func (s *Service) connectFleet(ctx context.Context, tx pgx.Tx, userID, deviceID, keyID uuid.UUID, sub *subscriptions.Subscription,
-	region string, client geo.Client,
+	region, country string, client geo.Client,
 ) (peer *provisioning.Peer, created, ok bool, err error) {
 	if in, err := provisioning.FleetIncludes(ctx, tx, s.fleet.FleetSettings, userID); err != nil || !in {
 		return nil, false, false, err
 	}
 	usable, err := provisioning.FleetUsableNodes(ctx, tx, sub.Tier, sub.AllowedRegions, region)
-	if err != nil || len(usable) == 0 {
+	if err != nil {
 		return nil, false, false, err
+	}
+	if country != "" {
+		usable = slices.DeleteFunc(usable, func(n provisioning.FleetConnectNode) bool { return n.CountryCode != country })
+	}
+	if len(usable) == 0 {
+		return nil, false, false, nil
 	}
 	ids := make([]uuid.UUID, len(usable))
 	for i, n := range usable {

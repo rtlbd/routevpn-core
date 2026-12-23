@@ -263,6 +263,10 @@ func apiError(err error) error {
 		return forbidden("the region is not included in your plan")
 	case errors.Is(err, vpn.ErrInvalidRegion):
 		return validation("region_code", "must look like 'sg' or 'us-east'")
+	case errors.Is(err, vpn.ErrInvalidCountry):
+		return validation("country_code", "must be a two-letter country code such as 'BD'")
+	case errors.Is(err, vpn.ErrRegionAndCountry):
+		return validation("country_code", "cannot be combined with region_code")
 	case errors.Is(err, vpn.ErrNoServer):
 		e := httpx.NewError(http.StatusServiceUnavailable, httpx.CodeNoServerAvailable, "no VPN server is available right now; retry later")
 		e.RetryAfter = "30"

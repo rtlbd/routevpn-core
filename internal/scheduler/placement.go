@@ -397,7 +397,8 @@ func moveFrom(cur Candidate, targets []Candidate, r Request, l Limits) (bool, st
 }
 
 // shadow records how the geo choice would differ from the legacy
-// placement pl, for an auto request with a known client location:
+// placement pl, for an auto request (no region, no country) with a known
+// client location:
 // whether it lands in the same region, and the estimated round trip it
 // would save. Within a region both algorithms draw at random among the
 // best nodes, so agreement is counted per region; node-level agreement
@@ -405,7 +406,7 @@ func moveFrom(cur Candidate, targets []Candidate, r Request, l Limits) (bool, st
 // random source but never changes pl, and does not count towards
 // limits_relaxed_total (nothing was relaxed for a real placement).
 func (s *Scheduler) shadow(cands []Candidate, r Request, pl Placement) {
-	if r.Region != "" || !clientKnown(r.Client) {
+	if r.Region != "" || r.Country != "" || !clientKnown(r.Client) {
 		return
 	}
 	alt, _, err := pickGeo(cands, r, s.limits, s.rnd)

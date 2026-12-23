@@ -221,9 +221,10 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var req struct {
-		DeviceID   string  `json:"device_id"`
-		RegionCode string  `json:"region_code"`
-		Scope      *string `json:"scope"`
+		DeviceID    string  `json:"device_id"`
+		RegionCode  string  `json:"region_code"`
+		CountryCode string  `json:"country_code"`
+		Scope       *string `json:"scope"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -234,6 +235,9 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 	}
 	if len(req.RegionCode) > 64 {
 		return validation("region_code", "is too long")
+	}
+	if len(req.CountryCode) > 8 {
+		return validation("country_code", "is too long")
 	}
 	scope := vpn.ConnectAuto
 	if req.Scope != nil {
@@ -247,7 +251,8 @@ func (h *handlers) vpnConnect(w http.ResponseWriter, r *http.Request) error {
 	// resolved by the API's middleware): it steers an auto placement
 	// (ADR-0040) and is recorded on the device and in its connect history
 	// (ADR-0049). Never log it.
-	peer, created, err := h.VPN.ConnectScope(r.Context(), p, deviceID, req.RegionCode, scope)
+	target := vpn.Target{Region: req.RegionCode, Country: req.CountryCode}
+	peer, created, err := h.VPN.ConnectTo(r.Context(), p, deviceID, target, scope)
 	if err != nil {
 		return err
 	}

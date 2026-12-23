@@ -35,9 +35,12 @@ type appConfigView struct {
 // appFeaturesView: the answer is public and the same for every caller, so
 // LocalSwitching is true only when every account may use the fleet
 // profile (VPN_FLEET_MODE=all); with the mode staff, staff apps learn it
-// from the profile itself (ADR-0048).
+// from the profile itself (ADR-0048). CountryConnect is always true: this
+// Core accepts POST /api/v1/vpn/connect country_code (an older one rejects
+// the unknown field, so apps send it only when they see this).
 type appFeaturesView struct {
 	LocalSwitching bool `json:"local_switching"`
+	CountryConnect bool `json:"country_connect"`
 }
 
 // appInfoReadTimeout bounds the read of the links and texts in
@@ -63,7 +66,7 @@ func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 		Platform:          platform,
 		MinVersionCode:    h.AppRelease.AndroidMinVersionCode,
 		LatestVersionCode: h.AppRelease.AndroidLatestVersionCode,
-		Features:          appFeaturesView{LocalSwitching: h.VPN != nil && h.VPN.LocalSwitchingForAll()},
+		Features:          appFeaturesView{LocalSwitching: h.VPN != nil && h.VPN.LocalSwitchingForAll(), CountryConnect: true},
 	}
 	if u := h.AppRelease.AndroidUpdateURL; u != "" {
 		v.UpdateURL = &u

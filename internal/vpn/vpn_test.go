@@ -279,6 +279,7 @@ func (f *fixture) device(p *authctx.Principal) uuid.UUID {
 
 type nodeOpts struct {
 	region   string
+	country  string
 	maxPeers int
 	cidr     string
 }
@@ -296,11 +297,14 @@ func (f *fixture) node(name string, o nodeOpts) uuid.UUID {
 	if o.cidr == "" {
 		o.cidr = "10.66.0.0/24"
 	}
+	if o.country == "" {
+		o.country = "SG"
+	}
 	var id uuid.UUID
 	if err := f.pool.QueryRow(f.ctx, `INSERT INTO vpn_nodes (name, country_code, city, region_code, public_host, vpn_port, max_peers,
 		bandwidth_mbps, enrolment_status, enrolled_at, admin_state)
-		VALUES ($1, 'SG', 'Singapore', $2, $1 || '.example.net', 51820, $3, 1000, 'enrolled', now(), 'enabled') RETURNING id`,
-		name, o.region, o.maxPeers).Scan(&id); err != nil {
+		VALUES ($1, $4, 'Singapore', $2, $1 || '.example.net', 51820, $3, 1000, 'enrolled', now(), 'enabled') RETURNING id`,
+		name, o.region, o.maxPeers, o.country).Scan(&id); err != nil {
 		f.t.Fatal(err)
 	}
 	if _, err := f.pool.Exec(f.ctx, `INSERT INTO vpn_node_status (node_id, health, stream_gateway, stream_seen_at, capabilities, last_heartbeat_at)

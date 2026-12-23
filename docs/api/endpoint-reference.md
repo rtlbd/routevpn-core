@@ -2247,6 +2247,11 @@ Body:
 - `region_code` (optional): `^[a-z]{2}(-[a-z0-9]{1,16})?$`, case-insensitive.
   Absent, empty or `auto` (any case) means auto: the Core chooses the
   server (ADR-0040).
+- `country_code` (optional): an ISO 3166-1 alpha-2 country, any case: any
+  server in that country, chosen as for auto (below), so the app can offer
+  "the fastest server in a country". Not together with a region (422,
+  `details[0].field` `country_code`); empty means none. Apps send it only
+  when `GET /api/v1/app/config` reports `features.country_connect`.
 - `scope` (optional, ADR-0048): `session` or `fleet`. Absent: the device's
   fleet installation when `VPN_FLEET_MODE` includes the account and a usable
   fleet server exists (in the region, if one is given), else a session
@@ -2261,15 +2266,17 @@ place.
 Every call checks all of the following again:
 - the account is active;
 - there is an active subscription, and the region is in its
-  `allowed_regions`;
+  `allowed_regions` (for a country: at least one allowed region has a
+  server in it);
 - the device is active and has a current key.
 
 **An existing connection is returned (`200`)** if the device has a live one
 with its current key, on a node that can still serve it, in the requested
-region. Otherwise a new connection is created (`201`) in `provisioning`,
+region or country. Otherwise a new connection is created (`201`) in `provisioning`,
 and any previous one is revoked (`moved`).
 
-**Auto placement** depends on `SCHEDULER_AUTO_MODE`
+**Auto placement** (also used within the country of a `country_code`
+connect) depends on `SCHEDULER_AUTO_MODE`
 ([configuration](../operations/configuration.md#auto-placement-api-adr-0040)):
 - `legacy` (default): eligible nodes only, then one of the least loaded.
 - `shadow`: the same placement; the Core only measures what `geo` would
@@ -2297,13 +2304,15 @@ Errors:
 - 403:
   - `subscription_required`: no active subscription;
   - `account_suspended`: the account is not active;
-  - `forbidden`: the region is not in the plan;
+  - `forbidden`: the region is not in the plan (for a country: none of the
+    plan's regions has a server in it);
 - 404: the device is not the caller's;
 - 409 `conflict`: the device is revoked or has no active key, or the
   Idempotency-Key was reused;
 - 415;
-- 422: `device_id` is not a UUID, or `region_code` is malformed (neither a
-  region code nor `auto`);
+- 422: `device_id` is not a UUID, `region_code` is malformed (neither a
+  region code nor `auto`), or `country_code` is not two letters or comes
+  with a region;
 - 429;
 - 503 `no_server_available` with `Retry-After: 30`: no node can take the
   peer now.
@@ -3063,7 +3072,9 @@ is logged as a warning without any stored value.
 `features.local_switching` is `true` only with `VPN_FLEET_MODE=all`
 (ADR-0048): the answer is public and the same for everyone, so it is
 `false` in `staff` mode even for staff, whose app learns it from a `200`
-of `GET /api/v1/devices/{deviceID}/network`.
+of `GET /api/v1/devices/{deviceID}/network`. `features.country_connect` is
+`true`: `POST /api/v1/vpn/connect` accepts `country_code` (an older Core
+answers 422 to the unknown field).
 
 ```http
 GET /api/v1/app/config?platform=android HTTP/1.1
@@ -3076,7 +3087,7 @@ GET /api/v1/app/config?platform=android HTTP/1.1
           "faq":null,"privacy":"https://routevpn.example/privacy","terms":null,"website":"https://routevpn.example/"},
  "about":{"tagline":{"en":"Fast and private internet, wherever you are","bn":"যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"},
           "company":"Route Technologies"},
- "features":{"local_switching":false}},
+ "features":{"local_switching":false,"country_connect":true}},
  "meta":{"request_id":"01J..."}}
 ```
 
