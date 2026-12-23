@@ -284,6 +284,15 @@ services:
       AUTH_TOTP_ENCRYPTION_KEY_FILE: /run/secrets/totp_encryption_key
       # Days the System page's samples of the server are kept (ADR-0044).
       SYSTEM_SAMPLES_DAYS: ${SYSTEM_SAMPLES_DAYS:-30}
+      # Data retention (ADR-0023, ADR-0049; the defaults of the code,
+      # docs/operations/configuration.md#data-retention-worker-phase-7).
+      RETENTION_USAGE_LEDGER_DAYS: ${RETENTION_USAGE_LEDGER_DAYS:-400}
+      RETENTION_NOTIFICATIONS_DAYS: ${RETENTION_NOTIFICATIONS_DAYS:-90}
+      RETENTION_PAYMENT_EVENTS_DAYS: ${RETENTION_PAYMENT_EVENTS_DAYS:-30}
+      RETENTION_VPN_SESSIONS_DAYS: ${RETENTION_VPN_SESSIONS_DAYS:-180}
+      RETENTION_PEER_EVENTS_DAYS: ${RETENTION_PEER_EVENTS_DAYS:-180}
+      RETENTION_NODE_CHANGES_DAYS: ${RETENTION_NODE_CHANGES_DAYS:-7}
+      RETENTION_DEVICE_CONNECTIONS_DAYS: ${RETENTION_DEVICE_CONNECTIONS_DAYS:-180}
     secrets: [totp_encryption_key]
     # The System page (ADR-0044): the host's os-release (its name only;
     # SYSTEM_OS_RELEASE_PATH) and an empty volume, whose filesystem
