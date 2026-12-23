@@ -56,5 +56,6 @@ ADR-NNNN*.
 | [0047](0047-application-metrics-without-grafana.md) | The System page shows the application's metrics from Prometheus, and Grafana is optional | Accepted |
 | [0048](0048-instant-connect-fleet-wide-peers.md) | Instant Connect: node revision sync, fleet-wide peers and local switching | Accepted |
 | [0049](0049-client-ip-and-location-records.md) | Recording where a customer signs in and connects from (supersedes 0040 §2 in part) | Accepted |
+| [0050](0050-login-screen-notice-and-banner.md) | A notice and a banner on the apps' login screen | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

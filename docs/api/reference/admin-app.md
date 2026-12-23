@@ -54,6 +54,31 @@ curl -sS -X GET "$API/api/v1/admin/app-info" \
       },
       "company": "Route Technologies"
     },
+    "login": {
+      "notice": {
+        "text": {
+          "en": "Maintenance tonight, 2–3 AM",
+          "bn": "আজ রাত ২টা–৩টা মেইনটেন্যান্স"
+        },
+        "url": null,
+        "ends_at": "2026-12-24T21:00:00Z"
+      },
+      "banner": {
+        "style": "offer",
+        "icon": "moon",
+        "country_code": null,
+        "title": {
+          "en": "Eid offer",
+          "bn": "ঈদ অফার"
+        },
+        "text": {
+          "en": "20% off all plans",
+          "bn": "সব প্ল্যানে ২০% ছাড়"
+        },
+        "url": "https://routevpn.example/eid",
+        "ends_at": "2027-03-21T18:00:00Z"
+      }
+    },
     "generation": 3,
     "updated_at": "2026-12-11T09:30:00Z",
     "updated_by": "019348eb-d0f3-7b77-8316-a4a1330328f6"
@@ -106,8 +131,17 @@ Values are trimmed, then checked:
   joiner and non-joiner (U+200D, U+200C) that Bengali needs.
   Characters are Unicode code points.
 
+`login` is the notice (one line at the top, for maintenance or an
+outage) and the banner (above the version, for an offer or news) of
+the app's login screen (ADR-0050). It is optional: left out, the
+stored ones stay. When it is sent, both members are required, `null`
+for none. A notice needs its text and a banner its title in at least
+one language; texts follow the rules above, at most 60 characters
+(30 for a banner's title). From `ends_at` on, the apps no longer show
+it; a time in the past is accepted.
+
 Failures answer `422` with one entry in `details` per field
-(`links.privacy`, `about.tagline.bn`, ...).
+(`links.privacy`, `about.tagline.bn`, `login.banner.title`, ...).
 
 `base_generation` is the `generation` the edit started from: if
 someone saved in the meantime, `409` and nothing is written. Saving
@@ -122,6 +156,7 @@ generation and the names of the changed fields.
 | `base_generation` | integer (int64) | yes | The `generation` of the values the edit started from (as `GET` returned it). |
 | `links` | AppLinks | yes | Links the mobile apps open. Each is an absolute `https://` URL (printable ASCII, at most 2048 bytes, no user name or password), or `null` when not set: the app then hides the entry. Every key is always present. |
 | `about` | AppAbout | yes | Texts the mobile apps show about the service. Every key is always present. |
+| `login` | AppLoginInput | no | The notice and the banner to store; `null` removes one. |
 
 ### Example request
 
@@ -145,6 +180,31 @@ curl -sS -X PUT "$API/api/v1/admin/app-info" \
       "bn": "যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"
     },
     "company": "Route Technologies"
+  },
+  "login": {
+    "notice": {
+      "text": {
+        "en": "Maintenance tonight, 2–3 AM",
+        "bn": "আজ রাত ২টা–৩টা মেইনটেন্যান্স"
+      },
+      "url": null,
+      "ends_at": "2026-12-24T21:00:00Z"
+    },
+    "banner": {
+      "style": "offer",
+      "icon": "moon",
+      "country_code": null,
+      "title": {
+        "en": "Eid offer",
+        "bn": "ঈদ অফার"
+      },
+      "text": {
+        "en": "20% off all plans",
+        "bn": "সব প্ল্যানে ২০% ছাড়"
+      },
+      "url": "https://routevpn.example/eid",
+      "ends_at": "2027-03-21T18:00:00Z"
+    }
   }
 }'
 ```
@@ -170,6 +230,31 @@ curl -sS -X PUT "$API/api/v1/admin/app-info" \
         "bn": "যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"
       },
       "company": "Route Technologies"
+    },
+    "login": {
+      "notice": {
+        "text": {
+          "en": "Maintenance tonight, 2–3 AM",
+          "bn": "আজ রাত ২টা–৩টা মেইনটেন্যান্স"
+        },
+        "url": null,
+        "ends_at": "2026-12-24T21:00:00Z"
+      },
+      "banner": {
+        "style": "offer",
+        "icon": "moon",
+        "country_code": null,
+        "title": {
+          "en": "Eid offer",
+          "bn": "ঈদ অফার"
+        },
+        "text": {
+          "en": "20% off all plans",
+          "bn": "সব প্ল্যানে ২০% ছাড়"
+        },
+        "url": "https://routevpn.example/eid",
+        "ends_at": "2027-03-21T18:00:00Z"
+      }
     },
     "generation": 3,
     "updated_at": "2026-12-11T09:30:00Z",

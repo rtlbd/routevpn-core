@@ -3566,3 +3566,37 @@ EXCLUSIVE lock: writes go on) and builds `devices_last_location_idx` on
 `devices (last_location_at) WHERE last_location_at IS NOT NULL`
 `CONCURRENTLY`, for the retention rule that clears a device's location.
 **Down** drops the index; the constraints stay validated.
+
+## 00071_app_login_notices
+
+File: `migrations/00071_app_login_notices.sql`. Design:
+[app-info.md](../modules/app-info.md#the-login-screens-notice-and-banner),
+[ADR-0050](../architecture/architecture-decisions/0050-login-screen-notice-and-banner.md).
+
+New nullable columns on `app_info` (00037). There is a notice when
+`notice_en` or `notice_bn` is set, a banner when `banner_style` is set.
+
+| Column | Type | Notes |
+|---|---|---|
+| `notice_en`, `notice_bn` | text | the notice, one line per language |
+| `notice_url`, `banner_url` | text | what a tap opens |
+| `notice_ends_at`, `banner_ends_at` | timestamptz | from when it is no longer shown; NULL for no end |
+| `banner_style` | text | `offer` (green) or `news` (blue) |
+| `banner_icon` | text | `tag`, `moon`, `flag`, or NULL for none |
+| `banner_country` | text | ISO 3166-1 alpha-2 country of the flag |
+| `banner_title_en`, `banner_title_bn` | text | the title per language |
+| `banner_text_en`, `banner_text_bn` | text | the line below the title per language |
+
+| Constraint | Rule |
+|---|---|
+| `app_info_notice_en_valid`, `app_info_notice_bn_valid`, `app_info_banner_text_en_valid`, `app_info_banner_text_bn_valid` | NULL, or 1–60 characters without C0/C1 control characters, U+2028 or U+2029 |
+| `app_info_banner_title_en_valid`, `app_info_banner_title_bn_valid` | NULL, or 1–30 characters, same characters |
+| `app_info_notice_url_valid`, `app_info_banner_url_valid` | as `app_info_renew_url_valid` (00037) |
+| `app_info_notice_complete` | a link or an end only with a text |
+| `app_info_banner_style_valid`, `app_info_banner_icon_valid` | one of the values above |
+| `app_info_banner_country_valid`, `app_info_banner_flag_country` | two upper-case letters; set exactly when the icon is `flag` |
+| `app_info_banner_complete` | a style needs a title in at least one language; nothing else without a style |
+
+The table has one row, so the CHECKs are validated at once. **Down** drops
+the columns. Tests: `TestAppInfoLoginConstraints` (`migrations/`),
+`TestSaveLogin` (`internal/appinfo`).

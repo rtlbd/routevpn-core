@@ -18,6 +18,7 @@ vi.mock("@/api/client", async (importOriginal) => {
 const record = (generation: number, over: Partial<AppInfo["links"]> = {}): AppInfo => ({
   links: { renew: "https://routevpn.example/renew", support: null, faq: null, privacy: "https://routevpn.example/privacy", terms: null, website: null, ...over },
   about: { tagline: { en: "Fast and private", bn: "যেখানেই থাকুন" }, company: "Route Technologies" },
+  login: { notice: null, banner: null },
   generation,
   updated_at: generation > 1 ? "2026-12-01T10:00:00Z" : null,
   updated_by: generation > 1 ? "8f0c2a4e-1b2c-4d5e-8f90-123456789abc" : null,
@@ -62,6 +63,7 @@ describe("App info page", () => {
     expect(screen.getByText(/needs the app:write permission/)).toBeTruthy();
     expect(screen.getByText("Generation 1. Not changed since setup.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edit login screen" })).toBeNull();
   });
 
   it("shows a 422 under the field it names", async () => {
@@ -79,6 +81,8 @@ describe("App info page", () => {
     expect(m.PUT).toHaveBeenCalledWith("/api/v1/admin/app-info", {
       body: expect.objectContaining({ base_generation: 2, links: expect.objectContaining({ privacy: "http://routevpn.example/privacy", support: null }) }),
     });
+    // The Core keeps the notice and the banner of a body without them.
+    expect(m.PUT.mock.calls[0]![1].body).not.toHaveProperty("login");
   });
 
   it("loads the newer values after a 409 and saves on top of them", async () => {
@@ -103,5 +107,29 @@ describe("App info page", () => {
     expect(await screen.findByText("Saved. The app shows the new values the next time it checks.")).toBeTruthy();
     await waitFor(() => expect(screen.queryByLabelText("FAQ")).toBeNull());
     expect(screen.getByRole("link", { name: "https://routevpn.example/faq" })).toBeTruthy();
+  });
+
+  it("saves the login screen's notice with the links and texts as they were", async () => {
+    m.perms.add("app:read").add("app:write");
+    const base = record(2);
+    const notice = { text: { en: "Maintenance tonight", bn: null }, url: null, ends_at: null };
+    m.GET.mockImplementation(() => ok(base));
+    m.PUT.mockImplementationOnce(() => fail(422, "validation_failed", [{ field: "login.banner.title", reason: "is required in at least one language" }]))
+      .mockImplementation(() => ok({ ...record(3), login: { notice, banner: null } }));
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Edit login screen" }));
+    expect((saveButton() as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Text (English)"), { target: { value: "Maintenance tonight" } });
+    fireEvent.change(screen.getByLabelText("Line below (English)"), { target: { value: "20% off" } });
+    fireEvent.click(saveButton());
+    expect(await screen.findByText("is required in at least one language")).toBeTruthy();
+    expect(screen.getByLabelText("Title (English)").getAttribute("aria-invalid")).toBe("true");
+
+    fireEvent.change(screen.getByLabelText("Line below (English)"), { target: { value: "" } });
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(m.PUT).toHaveBeenCalledTimes(2));
+    expect(m.PUT.mock.calls[1]![1].body).toEqual({ base_generation: 2, links: base.links, about: base.about, login: { notice, banner: null } });
+    expect(await screen.findByText("Maintenance tonight")).toBeTruthy();
+    expect(screen.getByText("Showing")).toBeTruthy();
   });
 });

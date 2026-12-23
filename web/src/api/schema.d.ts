@@ -1188,6 +1188,11 @@ export interface paths {
          *     are `null`: "not available now", not "not set", so an app keeps
          *     the values it stored from an earlier answer.
          *
+         *     `login` is the notice and the banner of the app's login screen
+         *     (ADR-0050), set with the same endpoint; `null` as a whole means "not
+         *     available now", as for `links`. A notice or banner that has ended is
+         *     `null`. An older Core does not send `login`.
+         *
          *     `features.local_switching` is `true` when every account may switch
          *     servers locally with `GET /api/v1/devices/{deviceID}/network`
          *     (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -4474,8 +4479,17 @@ export interface paths {
          *       joiner and non-joiner (U+200D, U+200C) that Bengali needs.
          *       Characters are Unicode code points.
          *
+         *     `login` is the notice (one line at the top, for maintenance or an
+         *     outage) and the banner (above the version, for an offer or news) of
+         *     the app's login screen (ADR-0050). It is optional: left out, the
+         *     stored ones stay. When it is sent, both members are required, `null`
+         *     for none. A notice needs its text and a banner its title in at least
+         *     one language; texts follow the rules above, at most 60 characters
+         *     (30 for a banner's title). From `ends_at` on, the apps no longer show
+         *     it; a time in the past is accepted.
+         *
          *     Failures answer `422` with one entry in `details` per field
-         *     (`links.privacy`, `about.tagline.bn`, ...).
+         *     (`links.privacy`, `about.tagline.bn`, `login.banner.title`, ...).
          *
          *     `base_generation` is the `generation` the edit started from: if
          *     someone saved in the meantime, `409` and nothing is written. Saving
@@ -7123,9 +7137,158 @@ export interface components {
              */
             company: string | null;
         };
+        /** @description What the app's login screen shows besides the form; `null` for nothing. */
+        AppLogin: {
+            notice: components["schemas"]["AppNotice"] | null;
+            banner: components["schemas"]["AppBanner"] | null;
+        };
+        /** @description One line at the top of the login screen. */
+        AppNotice: {
+            text: components["schemas"]["AppNoticeText"];
+            /**
+             * @description What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+             * @example null
+             */
+            url: string | null;
+            /**
+             * Format: date-time
+             * @description From when it is no longer shown, to the second; null for no end.
+             * @example 2026-12-24T21:00:00Z
+             */
+            ends_at: string | null;
+        };
+        /** @description One line in each language the apps ship; the app shows the other language when its own is `null`. */
+        AppNoticeText: {
+            /** @example Maintenance tonight, 2–3 AM */
+            en: string | null;
+            /** @example আজ রাত ২টা–৩টা মেইনটেন্যান্স */
+            bn: string | null;
+        };
+        /** @description A card above the version on the login screen. */
+        AppBanner: {
+            /**
+             * @description The colour: `offer` is green, `news` blue. More may be added; an app shows one it does not know as `news`.
+             * @example offer
+             * @enum {string}
+             */
+            style: "offer" | "news";
+            /**
+             * @description A picture the app draws itself; `flag` is the flag of `country_code`. More may be added; an app shows none for one it does not know.
+             * @example moon
+             * @enum {string|null}
+             */
+            icon: "tag" | "moon" | "flag" | null;
+            /**
+             * @description ISO 3166-1 alpha-2, upper case; set exactly when `icon` is `flag`.
+             * @example null
+             */
+            country_code: string | null;
+            title: components["schemas"]["AppBannerTitle"];
+            text: components["schemas"]["AppBannerText"];
+            /**
+             * @description What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+             * @example https://routevpn.example/eid
+             */
+            url: string | null;
+            /**
+             * Format: date-time
+             * @description From when it is no longer shown, to the second; null for no end.
+             * @example 2027-03-21T18:00:00Z
+             */
+            ends_at: string | null;
+        };
+        /** @description One line in each language the apps ship; the app shows the other language when its own is `null`. */
+        AppBannerTitle: {
+            /** @example Eid offer */
+            en: string | null;
+            /** @example ঈদ অফার */
+            bn: string | null;
+        };
+        /** @description One line in each language the apps ship; the app shows the other language when its own is `null`. */
+        AppBannerText: {
+            /** @example 20% off all plans */
+            en: string | null;
+            /** @example সব প্ল্যানে ২০% ছাড় */
+            bn: string | null;
+        };
+        /** @description The notice and the banner to store; `null` removes one. */
+        AppLoginInput: {
+            notice: components["schemas"]["AppNoticeInput"] | null;
+            banner: components["schemas"]["AppBannerInput"] | null;
+        };
+        /** @description A member left out is not set. */
+        AppNoticeInput: {
+            text: components["schemas"]["AppNoticeTextInput"];
+            /**
+             * @description What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+             * @example null
+             */
+            url?: string | null;
+            /**
+             * Format: date-time
+             * @description From when it is no longer shown, to the second; null for no end.
+             * @example 2026-12-24T21:00:00Z
+             */
+            ends_at?: string | null;
+        };
+        /** @description One line in each language the apps ship; a language left out is not set. */
+        AppNoticeTextInput: {
+            /** @example Maintenance tonight, 2–3 AM */
+            en?: string | null;
+            /** @example আজ রাত ২টা–৩টা মেইনটেন্যান্স */
+            bn?: string | null;
+        };
+        /** @description A member left out is not set. */
+        AppBannerInput: {
+            /**
+             * @description The colour: `offer` is green, `news` blue. More may be added; an app shows one it does not know as `news`.
+             * @example offer
+             * @enum {string}
+             */
+            style: "offer" | "news";
+            /**
+             * @description A picture the app draws itself; `flag` is the flag of `country_code`. More may be added; an app shows none for one it does not know.
+             * @example moon
+             * @enum {string|null}
+             */
+            icon?: "tag" | "moon" | "flag" | null;
+            /**
+             * @description ISO 3166-1 alpha-2, upper case; set exactly when `icon` is `flag`.
+             * @example null
+             */
+            country_code?: string | null;
+            title: components["schemas"]["AppBannerTitleInput"];
+            text?: components["schemas"]["AppBannerTextInput"];
+            /**
+             * @description What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+             * @example https://routevpn.example/eid
+             */
+            url?: string | null;
+            /**
+             * Format: date-time
+             * @description From when it is no longer shown, to the second; null for no end.
+             * @example 2027-03-21T18:00:00Z
+             */
+            ends_at?: string | null;
+        };
+        /** @description One line in each language the apps ship; a language left out is not set. */
+        AppBannerTitleInput: {
+            /** @example Eid offer */
+            en?: string | null;
+            /** @example ঈদ অফার */
+            bn?: string | null;
+        };
+        /** @description One line in each language the apps ship; a language left out is not set. */
+        AppBannerTextInput: {
+            /** @example 20% off all plans */
+            en?: string | null;
+            /** @example সব প্ল্যানে ২০% ছাড় */
+            bn?: string | null;
+        };
         AppInfo: {
             links: components["schemas"]["AppLinks"];
             about: components["schemas"]["AppAbout"];
+            login: components["schemas"]["AppLogin"];
             /**
              * Format: int64
              * @description Grows by one with every change.
@@ -9932,6 +10095,8 @@ export interface operations {
                             links: components["schemas"]["AppLinks"] | null;
                             /** @description Null when the stored values could not be read. */
                             about: components["schemas"]["AppAbout"] | null;
+                            /** @description Null when the stored values could not be read. */
+                            login?: components["schemas"]["AppLogin"] | null;
                             /** @description Optional capabilities of this deployment; new members may be added. */
                             features?: {
                                 /** @description Every account may use `GET /api/v1/devices/{deviceID}/network` (`VPN_FLEET_MODE=all`). */
@@ -14809,6 +14974,7 @@ export interface operations {
                     base_generation: number;
                     links: components["schemas"]["AppLinks"];
                     about: components["schemas"]["AppAbout"];
+                    login?: components["schemas"]["AppLoginInput"];
                 };
             };
         };

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -239,5 +240,62 @@ func TestMissingRecord(t *testing.T) {
 	}
 	if _, err := f.svc.Save(ctx, f.editor, SaveRequest{BaseGeneration: 1}); !errors.Is(err, ErrMissing) {
 		t.Fatalf("save: %v", err)
+	}
+}
+
+// TestSaveLogin: the notice and the banner are stored and read back,
+// audited by name, kept by a save that does not carry them, and not
+// served once they have ended.
+func TestSaveLogin(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	end := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	login := fullLogin()
+	login.Notice.EndsAt, login.Banner.EndsAt = &end, nil
+	login.Banner.Icon, login.Banner.Country = ptr(IconFlag), ptr("jp")
+	company := About{Company: ptr("Route Technologies")}
+
+	r, err := f.svc.Save(ctx, f.editor, SaveRequest{BaseGeneration: 1, Content: Content{About: company, Login: login}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	login.Banner.Country = ptr("JP")
+	stored, err := Load(ctx, f.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := append(r.Login.changed(login), stored.Login.changed(login)...); r.Generation != 2 || len(d) != 0 {
+		t.Fatalf("generation %d, differs in %v: %+v %+v", r.Generation, d, stored.Login.Notice, stored.Login.Banner)
+	}
+	var fields []string
+	if err := f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT jsonb_array_elements_text(metadata::jsonb -> 'fields'))
+		FROM audit_logs WHERE action = 'admin.app_info_changed'`).Scan(&fields); err != nil || !slices.Equal(fields, []string{"login.notice", "login.banner"}) {
+		t.Fatalf("audit: %v %v", fields, err)
+	}
+
+	// Without them in the request (an older client): kept.
+	r, err = f.svc.Save(ctx, f.editor, SaveRequest{BaseGeneration: 2, KeepLogin: true})
+	if err != nil || r.Generation != 3 || r.About.Company != nil || len(r.Login.changed(login)) != 0 {
+		t.Fatalf("kept: %+v %v", r, err)
+	}
+	// Served now; not once ended.
+	if c, err := f.svc.Public(ctx); err != nil || c.Login.Notice == nil || c.Login.Banner == nil {
+		t.Fatalf("public: %+v %v", c, err)
+	}
+	past := time.Now().Add(-time.Minute)
+	login.Notice.EndsAt = &past
+	if _, err := f.svc.Save(ctx, f.editor, SaveRequest{BaseGeneration: 3, Content: Content{Login: login}}); err != nil {
+		t.Fatal(err)
+	}
+	if c, err := f.svc.Public(ctx); err != nil || c.Login.Notice != nil || c.Login.Banner == nil {
+		t.Fatalf("public after the end: %+v %v", c, err)
+	}
+	if r, err := f.svc.Get(ctx, f.editor); err != nil || r.Login.Notice == nil {
+		t.Fatalf("staff still see what ended: %+v %v", r, err)
+	}
+	// Removed.
+	r, err = f.svc.Save(ctx, f.editor, SaveRequest{BaseGeneration: 4})
+	if err != nil || r.Generation != 5 || r.Login.Notice != nil || r.Login.Banner != nil {
+		t.Fatalf("removed: %+v %v", r, err)
 	}
 }

@@ -1,6 +1,7 @@
 package appinfo
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -34,7 +35,8 @@ type field struct {
 	value **string
 }
 
-// fields lists every value of c, in API order.
+// fields lists every link and text of c, in API order. The login screen's
+// notice and banner have their own rules (NormalizeLogin).
 func (c *Content) fields() []field {
 	return []field{
 		{"links.renew", kindLink, &c.Links.Renew},
@@ -60,13 +62,15 @@ func (c *Content) fields() []field {
 //   - a text is valid UTF-8 on one line, without control or format
 //     characters (Unicode categories Cc, Cf, Zl, Zp) except the zero-width
 //     non-joiner and joiner (U+200C, U+200D) that Bengali needs, at most
-//     MaxTaglineChars or MaxCompanyChars code points.
+//     MaxTaglineChars or MaxCompanyChars code points;
+//   - the notice and the banner follow NormalizeLogin.
 //
 // The handler calls it to report every field at once; the service calls
 // it again before saving.
 func Normalize(c Content) (Content, error) {
 	out := c
 	var errs []users.FieldError
+	login, err := NormalizeLogin(c.Login)
 	for _, f := range out.fields() {
 		if *f.value == nil {
 			continue
@@ -91,9 +95,17 @@ func Normalize(c Content) (Content, error) {
 		}
 		*f.value = &v
 	}
+	if err != nil {
+		var ve *users.ValidationError
+		if !errors.As(err, &ve) {
+			return Content{}, err
+		}
+		errs = append(errs, ve.Fields...)
+	}
 	if len(errs) > 0 {
 		return Content{}, &users.ValidationError{Fields: errs}
 	}
+	out.Login = login
 	return out, nil
 }
 
@@ -227,7 +239,7 @@ func checkText(v string, maxChars int) string {
 }
 
 // changedFields lists the API names of the values that differ between a
-// and b, in API order.
+// and b, in API order; the notice and the banner count as one each.
 func changedFields(a, b Content) []string {
 	fa, fb := a.fields(), b.fields()
 	var out []string
@@ -236,7 +248,7 @@ func changedFields(a, b Content) []string {
 			out = append(out, fa[i].name)
 		}
 	}
-	return out
+	return append(out, a.Login.changed(b.Login)...)
 }
 
 func equal(a, b *string) bool {

@@ -107,7 +107,7 @@ func TestAppInfoHTTPFlow(t *testing.T) {
 	}
 	r := s.do("GET", path, reader, nil)
 	d := r.data()
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "generation", "links", "updated_at", "updated_by"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "generation", "links", "login", "updated_at", "updated_by"}) {
 		t.Fatalf("admin view keys: %v", got)
 	}
 	links, about, tagline := checkAppContent(t, d)
@@ -224,7 +224,7 @@ func TestAppInfoHTTPFlow(t *testing.T) {
 	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
 	s.expect(r, 200, "")
 	d = r.data()
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "latest_version_code", "links", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
 		t.Fatalf("app config keys: %v", got)
 	}
 	links, about, tagline = checkAppContent(t, d)
@@ -263,7 +263,7 @@ func (s *syncBuffer) String() string {
 }
 
 // TestAppConfigWhenAppInfoCannotBeRead: if reading the record fails, the
-// apps still get the version fields, with links and about null (so they
+// apps still get the version fields, with links, about and login null (so they
 // keep their stored copy), and the error is logged as a warning without any stored value. A read that
 // stalls (a locked table here; an exhausted pool alike) gives up after
 // about two seconds, long before the app stops waiting. A client that went
@@ -299,12 +299,13 @@ func TestAppConfigWhenAppInfoCannotBeRead(t *testing.T) {
 		t.Helper()
 		return data(serve(ctx))
 	}
-	// Not available: both keys present, both null (not objects of nulls,
+	// Not available: the keys present, all null (not objects of nulls,
 	// which would mean "not set" and make the apps drop their copy).
 	allNull := func(d map[string]any) bool {
 		links, hasLinks := d["links"]
 		about, hasAbout := d["about"]
-		return hasLinks && hasAbout && links == nil && about == nil
+		login, hasLogin := d["login"]
+		return hasLinks && hasAbout && hasLogin && links == nil && about == nil && login == nil
 	}
 
 	if d := get(); d["links"].(map[string]any)["renew"] != "https://routevpn.example/renew-secret-path" {
@@ -390,5 +391,91 @@ func TestAppConfigWhenAppInfoCannotBeRead(t *testing.T) {
 	}
 	if logs.String() != before {
 		t.Fatalf("a missing record was logged as an error: %s", strings.TrimPrefix(logs.String(), before))
+	}
+}
+
+// TestAppLoginNoticesHTTPFlow sets the notice and the banner of the login
+// screen (ADR-0050): validation by field, what the apps are served, that
+// a body without them keeps them, and that null removes them.
+func TestAppLoginNoticesHTTPFlow(t *testing.T) {
+	s := newStack(t)
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	const path = "/api/v1/admin/app-info"
+	body := func(base int, login any) map[string]any {
+		b := appInfoBody(base, allLinks(nil), map[string]any{"en": nil, "bn": nil}, nil)
+		if login != nil {
+			b["login"] = login
+		}
+		return b
+	}
+	served := func() map[string]any {
+		t.Helper()
+		r := s.do("GET", "/api/v1/app/config?platform=android", "", nil)
+		s.expect(r, 200, "")
+		login, ok := r.data()["login"].(map[string]any)
+		if !ok || !slices.Equal(keys(t, login, "login"), []string{"banner", "notice"}) {
+			t.Fatalf("login: %s", r.raw)
+		}
+		return login
+	}
+	if l := served(); l["notice"] != nil || l["banner"] != nil {
+		t.Fatalf("seeded: %v", l)
+	}
+
+	// Refused, each by its field.
+	for what, c := range map[string]struct {
+		login any
+		want  []string
+	}{
+		"not an object":   {5, []string{"login"}},
+		"unknown member":  {map[string]any{"notice": nil, "banner": nil, "popup": nil}, []string{"login"}},
+		"missing members": {map[string]any{}, []string{"login.banner", "login.notice"}},
+		"unknown in notice": {map[string]any{"notice": map[string]any{"text": map[string]any{"en": "x"}, "colour": "red"}, "banner": nil},
+			[]string{"login.notice"}},
+		"end not a time": {map[string]any{"notice": map[string]any{"text": map[string]any{"en": "x"}, "ends_at": "tonight"}, "banner": nil},
+			[]string{"login.notice"}},
+		"bad values": {map[string]any{
+			"notice": map[string]any{"text": map[string]any{"en": strings.Repeat("a", 61)}, "url": "http://a.example"},
+			"banner": map[string]any{"style": "red", "icon": "flag", "title": map[string]any{}},
+		}, []string{"login.banner.country_code", "login.banner.style", "login.banner.title", "login.notice.text.en", "login.notice.url"}},
+	} {
+		r := s.do("PUT", path, boss, body(1, c.login))
+		s.expect(r, 422, "validation_failed")
+		if got := detailFields(t, r); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", what, got, c.want)
+		}
+	}
+
+	end := time.Now().Add(time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	login := map[string]any{
+		"notice": map[string]any{"text": map[string]any{"en": " Maintenance tonight ", "bn": nil}, "url": nil, "ends_at": end},
+		"banner": map[string]any{"style": "news", "icon": "flag", "country_code": "jp", "title": map[string]any{"en": "Japan is live", "bn": "জাপান চালু"},
+			"text": map[string]any{"en": "New server location"}, "url": "https://routevpn.example/japan"},
+	}
+	r := s.do("PUT", path, boss, body(1, login))
+	s.expect(r, 200, "")
+	check := func(l map[string]any) {
+		t.Helper()
+		n, b := l["notice"].(map[string]any), l["banner"].(map[string]any)
+		if !slices.Equal(keys(t, n, "notice"), []string{"ends_at", "text", "url"}) ||
+			!slices.Equal(keys(t, b, "banner"), []string{"country_code", "ends_at", "icon", "style", "text", "title", "url"}) {
+			t.Fatalf("keys: %v %v", n, b)
+		}
+		if n["text"].(map[string]any)["en"] != "Maintenance tonight" || n["ends_at"] != end || b["country_code"] != "JP" ||
+			b["title"].(map[string]any)["bn"] != "জাপান চালু" || b["text"].(map[string]any)["bn"] != nil || b["ends_at"] != nil {
+			t.Fatalf("values: %v %v", n, b)
+		}
+	}
+	check(r.data()["login"].(map[string]any))
+	check(served())
+
+	// A client from before ADR-0050 sends no login: the values stay.
+	s.expect(s.do("PUT", path, boss, body(2, nil)), 200, "")
+	check(served())
+
+	// null removes them.
+	s.expect(s.do("PUT", path, boss, body(2, map[string]any{"notice": nil, "banner": nil})), 200, "")
+	if l := served(); l["notice"] != nil || l["banner"] != nil {
+		t.Fatalf("removed: %v", l)
 	}
 }
