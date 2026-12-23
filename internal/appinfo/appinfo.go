@@ -1,5 +1,6 @@
 // Package appinfo holds the links and texts the mobile apps show (renewal,
-// support, FAQ, privacy policy, terms, website, tagline, company), so that
+// support, FAQ, privacy policy, terms, website, tagline, company) and the
+// notice and banner on their login screen (ADR-0050), so that
 // administrators can change them without an app release (ADR-0038).
 // GET /api/v1/app/config serves them; PUT /api/v1/admin/app-info changes
 // them. Design: docs/modules/app-info.md.
@@ -71,6 +72,7 @@ type About struct {
 type Content struct {
 	Links Links
 	About About
+	Login Login
 }
 
 // Record is the stored content and its version.

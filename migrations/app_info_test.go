@@ -115,3 +115,52 @@ func TestAppInfoConstraints(t *testing.T) {
 		t.Fatalf("updated_by after the account was deleted: %v %v", updatedBy, err)
 	}
 }
+
+// TestAppInfoLoginConstraints: the CHECKs of migration 00071 refuse a
+// notice or banner the application must never store.
+func TestAppInfoLoginConstraints(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	set := func(assignments string) string {
+		return `UPDATE app_info SET ` + assignments + ` WHERE name = 'default'`
+	}
+	const banner = `banner_style = 'news', banner_title_en = 'Japan is live'`
+	exec := func(q string) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }() // every case starts from the seeded row
+		_, err = tx.Exec(ctx, q)
+		return err
+	}
+	for constraint, q := range map[string]string{
+		"app_info_notice_en_valid":       set(`notice_en = repeat('x', 61)`),
+		"app_info_notice_bn_valid":       set(`notice_bn = E'a\nb'`),
+		"app_info_notice_url_valid":      set(`notice_en = 'x', notice_url = 'http://a.example'`),
+		"app_info_notice_complete":       set(`notice_ends_at = now()`),
+		"app_info_banner_style_valid":    set(`banner_style = 'red', banner_title_en = 'x'`),
+		"app_info_banner_icon_valid":     set(banner + `, banner_icon = 'star'`),
+		"app_info_banner_country_valid":  set(banner + `, banner_icon = 'flag', banner_country = 'jp'`),
+		"app_info_banner_flag_country":   set(banner + `, banner_icon = 'flag'`),
+		"app_info_banner_title_en_valid": set(`banner_style = 'news', banner_title_en = repeat('x', 31)`),
+		"app_info_banner_title_bn_valid": set(banner + `, banner_title_bn = ''`),
+		"app_info_banner_text_en_valid":  set(banner + `, banner_text_en = repeat('x', 61)`),
+		"app_info_banner_text_bn_valid":  set(banner + `, banner_text_bn = 'a' || chr(8232)`),
+		"app_info_banner_url_valid":      set(banner + `, banner_url = 'https://bücher.example/'`),
+		"app_info_banner_complete":       set(`banner_style = 'news'`),
+	} {
+		var pgErr *pgconn.PgError
+		if err := exec(q); !errors.As(err, &pgErr) || pgErr.ConstraintName != constraint {
+			t.Errorf("%s: got %v", constraint, err)
+		}
+	}
+	for what, q := range map[string]string{
+		"notice in Bengali only": set(`notice_bn = repeat('ক', 60), notice_url = 'https://a.example/', notice_ends_at = now()`),
+		"banner with a flag":     set(banner + `, banner_icon = 'flag', banner_country = 'JP', banner_text_bn = 'নতুন'`),
+	} {
+		if err := exec(q); err != nil {
+			t.Errorf("valid %s rejected: %v", what, err)
+		}
+	}
+}

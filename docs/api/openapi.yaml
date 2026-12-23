@@ -1752,6 +1752,11 @@ paths:
         are `null`: "not available now", not "not set", so an app keeps
         the values it stored from an earlier answer.
 
+        `login` is the notice and the banner of the app's login screen
+        (ADR-0050), set with the same endpoint; `null` as a whole means "not
+        available now", as for `links`. A notice or banner that has ended is
+        `null`. An older Core does not send `login`.
+
         `features.local_switching` is `true` when every account may switch
         servers locally with `GET /api/v1/devices/{deviceID}/network`
         (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -1797,6 +1802,11 @@ paths:
                         description: Null when the stored values could not be read.
                         oneOf:
                           - { $ref: "#/components/schemas/AppAbout" }
+                          - { type: "null" }
+                      login:
+                        description: Null when the stored values could not be read.
+                        oneOf:
+                          - { $ref: "#/components/schemas/AppLogin" }
                           - { type: "null" }
                       features:
                         type: object
@@ -6595,8 +6605,17 @@ paths:
           joiner and non-joiner (U+200D, U+200C) that Bengali needs.
           Characters are Unicode code points.
 
+        `login` is the notice (one line at the top, for maintenance or an
+        outage) and the banner (above the version, for an offer or news) of
+        the app's login screen (ADR-0050). It is optional: left out, the
+        stored ones stay. When it is sent, both members are required, `null`
+        for none. A notice needs its text and a banner its title in at least
+        one language; texts follow the rules above, at most 60 characters
+        (30 for a banner's title). From `ends_at` on, the apps no longer show
+        it; a time in the past is accepted.
+
         Failures answer `422` with one entry in `details` per field
-        (`links.privacy`, `about.tagline.bn`, ...).
+        (`links.privacy`, `about.tagline.bn`, `login.banner.title`, ...).
 
         `base_generation` is the `generation` the edit started from: if
         someone saved in the meantime, `409` and nothing is written. Saving
@@ -6620,6 +6639,7 @@ paths:
                   examples: [2]
                 links: { $ref: "#/components/schemas/AppLinks" }
                 about: { $ref: "#/components/schemas/AppAbout" }
+                login: { $ref: "#/components/schemas/AppLoginInput" }
       responses:
         "200": { $ref: "#/components/responses/AppInfo" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -9461,13 +9481,221 @@ components:
           maxLength: 100
           description: The company behind the service, one line.
           examples: ["Route Technologies"]
+    AppLogin:
+      type: object
+      additionalProperties: false
+      required: [notice, banner]
+      description: What the app's login screen shows besides the form; `null` for nothing.
+      properties:
+        notice:
+          oneOf:
+            - { $ref: "#/components/schemas/AppNotice" }
+            - { type: "null" }
+        banner:
+          oneOf:
+            - { $ref: "#/components/schemas/AppBanner" }
+            - { type: "null" }
+    AppNotice:
+      type: object
+      additionalProperties: false
+      required: [text, url, ends_at]
+      description: One line at the top of the login screen.
+      properties:
+        text: { $ref: "#/components/schemas/AppNoticeText" }
+        url:
+          type: [string, "null"]
+          maxLength: 2048
+          description: What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+          examples: [null]
+        ends_at:
+          type: [string, "null"]
+          format: date-time
+          description: From when it is no longer shown, to the second; null for no end.
+          examples: ["2026-12-24T21:00:00Z"]
+    AppNoticeText:
+      type: object
+      additionalProperties: false
+      required: [en, bn]
+      description: One line in each language the apps ship; the app shows the other language when its own is `null`.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["Maintenance tonight, 2–3 AM"]
+        bn:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["আজ রাত ২টা–৩টা মেইনটেন্যান্স"]
+    AppBanner:
+      type: object
+      additionalProperties: false
+      required: [style, icon, country_code, title, text, url, ends_at]
+      description: A card above the version on the login screen.
+      properties:
+        style:
+          type: string
+          enum: [offer, news]
+          description: "The colour: `offer` is green, `news` blue. More may be added; an app shows one it does not know as `news`."
+          examples: [offer]
+        icon:
+          type: [string, "null"]
+          enum: [tag, moon, flag, null]
+          description: A picture the app draws itself; `flag` is the flag of `country_code`. More may be added; an app shows none for one it does not know.
+          examples: [moon]
+        country_code:
+          type: [string, "null"]
+          description: ISO 3166-1 alpha-2, upper case; set exactly when `icon` is `flag`.
+          examples: [null]
+        title: { $ref: "#/components/schemas/AppBannerTitle" }
+        text: { $ref: "#/components/schemas/AppBannerText" }
+        url:
+          type: [string, "null"]
+          maxLength: 2048
+          description: What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+          examples: ["https://routevpn.example/eid"]
+        ends_at:
+          type: [string, "null"]
+          format: date-time
+          description: From when it is no longer shown, to the second; null for no end.
+          examples: ["2027-03-21T18:00:00Z"]
+    AppBannerTitle:
+      type: object
+      additionalProperties: false
+      required: [en, bn]
+      description: One line in each language the apps ship; the app shows the other language when its own is `null`.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 30
+          examples: ["Eid offer"]
+        bn:
+          type: [string, "null"]
+          maxLength: 30
+          examples: ["ঈদ অফার"]
+    AppBannerText:
+      type: object
+      additionalProperties: false
+      required: [en, bn]
+      description: One line in each language the apps ship; the app shows the other language when its own is `null`.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["20% off all plans"]
+        bn:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["সব প্ল্যানে ২০% ছাড়"]
+    AppLoginInput:
+      type: object
+      additionalProperties: false
+      required: [notice, banner]
+      description: The notice and the banner to store; `null` removes one.
+      properties:
+        notice:
+          oneOf:
+            - { $ref: "#/components/schemas/AppNoticeInput" }
+            - { type: "null" }
+        banner:
+          oneOf:
+            - { $ref: "#/components/schemas/AppBannerInput" }
+            - { type: "null" }
+    AppNoticeInput:
+      type: object
+      additionalProperties: false
+      required: [text]
+      description: A member left out is not set.
+      properties:
+        text: { $ref: "#/components/schemas/AppNoticeTextInput" }
+        url:
+          type: [string, "null"]
+          maxLength: 2048
+          description: What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+          examples: [null]
+        ends_at:
+          type: [string, "null"]
+          format: date-time
+          description: From when it is no longer shown, to the second; null for no end.
+          examples: ["2026-12-24T21:00:00Z"]
+    AppNoticeTextInput:
+      type: object
+      additionalProperties: false
+      description: One line in each language the apps ship; a language left out is not set.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["Maintenance tonight, 2–3 AM"]
+        bn:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["আজ রাত ২টা–৩টা মেইনটেন্যান্স"]
+    AppBannerInput:
+      type: object
+      additionalProperties: false
+      required: [style, title]
+      description: A member left out is not set.
+      properties:
+        style:
+          type: string
+          enum: [offer, news]
+          description: "The colour: `offer` is green, `news` blue. More may be added; an app shows one it does not know as `news`."
+          examples: [offer]
+        icon:
+          type: [string, "null"]
+          enum: [tag, moon, flag, null]
+          description: A picture the app draws itself; `flag` is the flag of `country_code`. More may be added; an app shows none for one it does not know.
+          examples: [moon]
+        country_code:
+          type: [string, "null"]
+          description: ISO 3166-1 alpha-2, upper case; set exactly when `icon` is `flag`.
+          examples: [null]
+        title: { $ref: "#/components/schemas/AppBannerTitleInput" }
+        text: { $ref: "#/components/schemas/AppBannerTextInput" }
+        url:
+          type: [string, "null"]
+          maxLength: 2048
+          description: What a tap opens (an `https://` URL, as in `AppLinks`); null for nothing.
+          examples: ["https://routevpn.example/eid"]
+        ends_at:
+          type: [string, "null"]
+          format: date-time
+          description: From when it is no longer shown, to the second; null for no end.
+          examples: ["2027-03-21T18:00:00Z"]
+    AppBannerTitleInput:
+      type: object
+      additionalProperties: false
+      description: One line in each language the apps ship; a language left out is not set.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 30
+          examples: ["Eid offer"]
+        bn:
+          type: [string, "null"]
+          maxLength: 30
+          examples: ["ঈদ অফার"]
+    AppBannerTextInput:
+      type: object
+      additionalProperties: false
+      description: One line in each language the apps ship; a language left out is not set.
+      properties:
+        en:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["20% off all plans"]
+        bn:
+          type: [string, "null"]
+          maxLength: 60
+          examples: ["সব প্ল্যানে ২০% ছাড়"]
     AppInfo:
       type: object
       additionalProperties: false
-      required: [links, about, generation, updated_at, updated_by]
+      required: [links, about, login, generation, updated_at, updated_by]
       properties:
         links: { $ref: "#/components/schemas/AppLinks" }
         about: { $ref: "#/components/schemas/AppAbout" }
+        login: { $ref: "#/components/schemas/AppLogin" }
         generation: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [3] }
         updated_at: { type: [string, "null"], format: date-time, description: When an administrator last changed them; null until then. }
         updated_by: { type: [string, "null"], format: uuid, description: Who changed them last; null until then and once that account is deleted. }

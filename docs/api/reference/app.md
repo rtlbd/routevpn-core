@@ -37,6 +37,11 @@ read in time (or there is no stored record), the answer is still
 are `null`: "not available now", not "not set", so an app keeps
 the values it stored from an earlier answer.
 
+`login` is the notice and the banner of the app's login screen
+(ADR-0050), set with the same endpoint; `null` as a whole means "not
+available now", as for `links`. A notice or banner that has ended is
+`null`. An older Core does not send `login`.
+
 `features.local_switching` is `true` when every account may switch
 servers locally with `GET /api/v1/devices/{deviceID}/network`
 (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -84,6 +89,31 @@ curl -sS -X GET "$API/api/v1/app/config?platform=android"
         "bn": "যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"
       },
       "company": "Route Technologies"
+    },
+    "login": {
+      "notice": {
+        "text": {
+          "en": "Maintenance tonight, 2–3 AM",
+          "bn": "আজ রাত ২টা–৩টা মেইনটেন্যান্স"
+        },
+        "url": null,
+        "ends_at": "2026-12-24T21:00:00Z"
+      },
+      "banner": {
+        "style": "offer",
+        "icon": "moon",
+        "country_code": null,
+        "title": {
+          "en": "Eid offer",
+          "bn": "ঈদ অফার"
+        },
+        "text": {
+          "en": "20% off all plans",
+          "bn": "সব প্ল্যানে ২০% ছাড়"
+        },
+        "url": "https://routevpn.example/eid",
+        "ends_at": "2027-03-21T18:00:00Z"
+      }
     },
     "features": {
       "local_switching": false,

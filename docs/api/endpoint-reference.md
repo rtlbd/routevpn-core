@@ -3069,6 +3069,10 @@ with the version fields and `links` and `about` themselves `null` ("not
 available now", so the app keeps the values it stored earlier); the error
 is logged as a warning without any stored value.
 
+`login` holds the `notice` and the `banner` of the app's login screen
+(ADR-0050), each `null` when there is none or it has ended (`ends_at`).
+`login` itself is `null` when the record could not be read, as above.
+
 `features.local_switching` is `true` only with `VPN_FLEET_MODE=all`
 (ADR-0048): the answer is public and the same for everyone, so it is
 `false` in `staff` mode even for staff, whose app learns it from a `200`
@@ -3087,13 +3091,17 @@ GET /api/v1/app/config?platform=android HTTP/1.1
           "faq":null,"privacy":"https://routevpn.example/privacy","terms":null,"website":"https://routevpn.example/"},
  "about":{"tagline":{"en":"Fast and private internet, wherever you are","bn":"যেখানেই থাকুন, দ্রুত ও নিরাপদ ইন্টারনেট"},
           "company":"Route Technologies"},
+ "login":{"notice":{"text":{"en":"Maintenance tonight, 2–3 AM","bn":"আজ রাত ২টা–৩টা মেইনটেন্যান্স"},"url":null,"ends_at":"2026-12-24T21:00:00Z"},
+          "banner":{"style":"offer","icon":"moon","country_code":null,"title":{"en":"Eid offer","bn":"ঈদ অফার"},
+                    "text":{"en":"20% off all plans","bn":"সব প্ল্যানে ২০% ছাড়"},"url":"https://routevpn.example/eid","ends_at":"2027-03-21T18:00:00Z"}},
  "features":{"local_switching":false,"country_connect":true}},
  "meta":{"request_id":"01J..."}}
 ```
 
 ### GET /api/v1/admin/app-info
 
-The same `links` and `about`, plus `generation` (1 for the seeded record,
+The same `links`, `about` and `login` (here also a notice or banner that
+has ended), plus `generation` (1 for the seeded record,
 one more with every change), `updated_at` and `updated_by` (both `null`
 until an administrator saves; `updated_by` also once that account is
 deleted). Errors: 401, 403 (no `app:read`; `support` does not have it).
@@ -3103,6 +3111,21 @@ deleted). Errors: 401, 403 (no `app:read`; `support` does not have it).
 The body replaces everything: `base_generation` and every member of
 `links` and `about`, each a string or `null` (an empty string also means
 not set). Missing members, wrong types and unknown fields are 422.
+
+`login` is optional: left out, the stored notice and banner stay. When
+sent, it holds `notice` and `banner`, each an object or `null` (which
+removes it):
+
+```json
+"login":{"notice":null,
+         "banner":{"style":"news","icon":"flag","country_code":"JP","title":{"en":"Japan is live"},
+                   "text":{"en":"New server location"},"url":"https://routevpn.example/japan","ends_at":null}}
+```
+
+A notice needs its `text`, a banner its `style` (`offer`, `news`) and
+`title`, in at least one language; the other members may be left out.
+`icon` is `tag`, `moon`, `flag` (with `country_code`) or `null`. Texts have
+at most 60 code points, the title 30; an `ends_at` in the past is accepted.
 
 ```http
 PUT /api/v1/admin/app-info HTTP/1.1

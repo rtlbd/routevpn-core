@@ -3,6 +3,7 @@ package appinfo
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -27,15 +28,20 @@ type SaveRequest struct {
 	// BaseGeneration is the generation the caller edited.
 	BaseGeneration int64
 	Content        Content
+	// KeepLogin keeps the stored notice and banner; Content.Login is then
+	// ignored (a client from before ADR-0050 does not send them).
+	KeepLogin bool
 }
 
-// Public returns the content the apps are shown (no permission: the
-// endpoint is public), or nil when the record does not exist.
+// Public returns the content the apps are shown now, without a notice or
+// banner that has ended (no permission: the endpoint is public), or nil
+// when the record does not exist.
 func (s *Service) Public(ctx context.Context) (*Content, error) {
 	r, err := Load(ctx, s.pool)
 	if err != nil || r == nil {
 		return nil, err
 	}
+	r.Login = r.Login.At(time.Now())
 	return &r.Content, nil
 }
 
@@ -62,6 +68,9 @@ func (s *Service) Save(ctx context.Context, actor *authctx.Principal, req SaveRe
 	if !actor.Has(PermWrite) {
 		return nil, ErrForbidden
 	}
+	if req.KeepLogin {
+		req.Content.Login = Login{}
+	}
 	canon, err := Normalize(req.Content)
 	if err != nil {
 		return nil, err
@@ -80,6 +89,9 @@ func (s *Service) Save(ctx context.Context, actor *authctx.Principal, req SaveRe
 			return ErrMissing
 		case req.BaseGeneration != cur.Generation:
 			return ErrStale
+		}
+		if req.KeepLogin {
+			canon.Login = cur.Login
 		}
 		if fields = changedFields(cur.Content, canon); len(fields) == 0 {
 			out = cur

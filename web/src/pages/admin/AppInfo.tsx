@@ -19,6 +19,7 @@ import {
 } from "@/lib/appinfo";
 import { dateTime, num, shortId } from "@/lib/format";
 import { Button, DefList, Dialog, DialogActions, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, useToast } from "@/ui";
+import { LoginEditor, LoginPanel } from "./AppLogin";
 
 const key = ["admin", "app-info"] as const;
 const load = () => unwrap(api.GET("/api/v1/admin/app-info")).then((r) => r.data);
@@ -31,12 +32,16 @@ const FIELDS = [...LINK_KEYS.map((k) => `links.${k}`), "about.tagline.en", "abou
  * The links and texts the mobile apps show (ADR-0038), served publicly by
  * GET /api/v1/app/config. Anyone with app:read sees them; app:write may
  * change them. A save names the generation it started from, so two
- * administrators cannot overwrite each other unnoticed (409).
+ * administrators cannot overwrite each other unnoticed (409). The notice
+ * and banner of the login screen have their own dialog (AppLogin.tsx); this
+ * one does not send them, so the Core keeps them.
  */
 export default function AppInfoPage() {
   const { t } = useTranslation();
   const { can } = useAuth();
+  const qc = useQueryClient();
   const [editing, setEditing] = useState(false);
+  const [editingLogin, setEditingLogin] = useState(false);
   const q = useQuery({ queryKey: key, queryFn: load });
   const info = q.data;
   const write = can("app:write");
@@ -76,6 +81,7 @@ export default function AppInfoPage() {
                 ]}
               />
             </Panel>
+            <LoginPanel info={info} onEdit={write ? () => setEditingLogin(true) : undefined} />
           </div>
           <p className="mt-3 text-[13px] text-muted">
             {!info.updated_at
@@ -87,6 +93,14 @@ export default function AppInfoPage() {
         </>
       )}
       {editing && info && <Editor info={info} onClose={() => setEditing(false)} />}
+      {editingLogin && info && (
+        <LoginEditor
+          info={info}
+          reload={() => qc.fetchQuery({ queryKey: key, queryFn: load, staleTime: 0 })}
+          onSaved={(saved) => qc.setQueryData(key, saved)}
+          onClose={() => setEditingLogin(false)}
+        />
+      )}
     </>
   );
 }

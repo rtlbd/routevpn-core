@@ -8,7 +8,9 @@
   `internal/app/api`. The handlers are in
   `internal/app/api/v1/appinfo_handlers.go` and `app_handlers.go`.
 - **Design:**
-  [ADR-0038](../architecture/architecture-decisions/0038-app-info-for-mobile-apps.md).
+  [ADR-0038](../architecture/architecture-decisions/0038-app-info-for-mobile-apps.md);
+  the login screen's notice and banner:
+  [ADR-0050](../architecture/architecture-decisions/0050-login-screen-notice-and-banner.md).
 - **Purpose:** The mobile apps show links (renew, support, FAQ, privacy
   policy, terms, website) and texts (a tagline in English and Bengali, the
   company name). Administrators change them in the Core, and every app
@@ -18,7 +20,7 @@
 
 | Table | What |
 |---|---|
-| `app_info` | One row, `default`: six links, two taglines, the company, `generation`, `updated_at`, `updated_by` |
+| `app_info` | One row, `default`: six links, two taglines, the company, the login screen's notice and banner, `generation`, `updated_at`, `updated_by` |
 
 Migration 00037 seeds the row with generation 1 and the company
 `Route Technologies`; every other value starts `NULL` (not set). The
@@ -30,9 +32,9 @@ delete rows, so the record always exists. Details:
 
 | Endpoint | Who | What |
 |---|---|---|
-| `GET /api/v1/app/config?platform=android` | anyone | the build numbers (settings) and `links` and `about` |
-| `GET /api/v1/admin/app-info` | `app:read` | `links`, `about`, `generation`, `updated_at`, `updated_by` |
-| `PUT /api/v1/admin/app-info` | `app:write` | replaces every link and text |
+| `GET /api/v1/app/config?platform=android` | anyone | the build numbers (settings), `links`, `about` and `login` |
+| `GET /api/v1/admin/app-info` | `app:read` | `links`, `about`, `login`, `generation`, `updated_at`, `updated_by` |
+| `PUT /api/v1/admin/app-info` | `app:write` | replaces every link and text; `login` too, if sent |
 
 Every key of `links` (`renew`, `support`, `faq`, `privacy`, `terms`,
 `website`) and of `about` (`tagline.en`, `tagline.bn`, `company`) is
@@ -45,14 +47,43 @@ always present; a value not set is `null`. Examples:
 cannot hold the update check until the request deadline
 (`HTTP_REQUEST_TIMEOUT`, 20 s by default, as long as the Android app
 waits). If the read fails or takes longer (a database error), it still
-answers 200 with the version fields and `links` and `about` themselves
-`null` (not objects of nulls), and logs the error at `WARN` (degraded but
+answers 200 with the version fields and `links`, `about` and `login`
+themselves `null` (not objects of nulls), and logs the error at `WARN` (degraded but
 handled) without any stored value; nothing is logged when the client went
 away before the read finished. A missing record (only possible if an
 operator deleted it by hand) gives the same null blocks, without a log
 entry. A null block means "not available now", a null member inside a
 block means "not set": the Android app keeps its stored copy for the
 first and hides the entry for the second.
+
+## The login screen's notice and banner
+
+`login.notice` is a thin line at the top of the app's login screen
+(maintenance, an outage); `login.banner` is a card above the version (an
+offer, news). Each is `null` or an object; `appinfo.Login` in
+`internal/appinfo/login.go`.
+
+| Member | Rule |
+|---|---|
+| `notice.text` | `en` and `bn`, at least one; as a tagline, at most 60 code points |
+| `banner.title` | `en` and `bn`, at least one; at most 30 code points |
+| `banner.text` | `en` and `bn`, optional; at most 60 code points |
+| `banner.style` | `offer` (green) or `news` (blue) |
+| `banner.icon` | `tag`, `moon`, `flag` or `null` |
+| `banner.country_code` | two letters, stored in upper case; required with `flag`, refused without it |
+| `*.url` | a link, as `links.*`; `null`: a tap does nothing |
+| `*.ends_at` | RFC 3339, kept to the second; `null`: no end. The past is accepted |
+
+`app/config` serves `null` for one that has ended (`Login.At`); the admin
+API still returns it. The app checks `ends_at` against its own clock as
+well, for the copy it stored. It shows the other language when its own is
+not set, treats a style it does not know as `news` and an icon it does not
+know as none: a new style or icon needs an app release to look right, not
+to be safe.
+
+`PUT` keeps the stored notice and banner when the body has no `login`
+(`SaveRequest.KeepLogin`): clients written before ADR-0050 do not send it.
+The audit entry names them as `login.notice` and `login.banner`.
 
 ## Validation
 
@@ -141,6 +172,11 @@ for staff with `app:read`.
   are read-only). A dialog with every value; empty means not set. Text
   fields count Unicode code points, as the Core does. Save is enabled
   only when a stored value would change, and sends `base_generation`.
+- **Login screen.** The notice and the banner with "Showing", until when,
+  or "Ended". Their own dialog (`AppLogin.tsx`) sends the links and texts
+  back as it read them; the dialog above does not send `login`. Emptying
+  the texts, the link and the end time removes one. End times are entered
+  in the browser's time zone.
 - **422:** each error shows under its field (`links.privacy`,
   `about.tagline.bn`, ...).
 - **409:** the dialog loads the newer values into the form and says
@@ -194,6 +230,8 @@ but the service logs only the generation and the changed field names.
 - `internal/appinfo/appinfo_db_test.go` (database): the seeded record,
   permissions, saving, the stale check, the no-op save, the audit entry,
   concurrent saves (one wins), and the missing record.
+- `internal/appinfo/login_test.go`: every rule of the notice and the
+  banner by field, trimming, the end time, change detection.
 - `migrations/app_info_test.go`: the seed, the grants, and the CHECKs.
 - `internal/app/api/app_info_integration_test.go`: 401, 403 (customer,
   `support`, a role with `app:read` only), 422 field errors, 409, the
