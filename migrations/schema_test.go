@@ -375,9 +375,9 @@ var appendOnly = map[string]bool{
 var readOnly = map[string]bool{"goose_db_version": true, "backup_runs": true, "backup_runner_state": true}
 
 // updateOnly lists the tables the application may read and update but
-// never insert into or delete from: the seeded app_info row (00037) and
-// backup_settings row (00043).
-var updateOnly = map[string]bool{"app_info": true, "backup_settings": true}
+// never insert into or delete from: the seeded rows of app_info (00037),
+// backup_settings (00043) and app_pages (00075).
+var updateOnly = map[string]bool{"app_info": true, "app_pages": true, "backup_settings": true}
 
 // noDelete lists the tables the application may read, insert into and
 // update but never delete from: the backup operations queue (00043), whose

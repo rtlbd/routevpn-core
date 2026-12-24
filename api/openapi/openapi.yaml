@@ -1762,6 +1762,14 @@ paths:
         the same rules as `login`; it is separate from the login screen's.
         An older Core does not send `home`.
 
+        `pages` names the current version of each page the app shows itself
+        (ADR-0053): fetch `GET /api/v1/app/pages/{page}` when it differs from
+        the stored copy's `version`. `null` for a page that is not written;
+        `null` as a whole means "not available now". An older Core does not
+        send `pages`. For apps that do not know it, `links.faq`,
+        `links.privacy` and `links.terms` are the page's address on the
+        website once it is written, and the stored link until then.
+
         `features.local_switching` is `true` when every account may switch
         servers locally with `GET /api/v1/devices/{deviceID}/network`
         (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -1818,6 +1826,11 @@ paths:
                         oneOf:
                           - { $ref: "#/components/schemas/AppHome" }
                           - { type: "null" }
+                      pages:
+                        description: Null when the stored values could not be read.
+                        oneOf:
+                          - { $ref: "#/components/schemas/AppPageVersions" }
+                          - { type: "null" }
                       features:
                         type: object
                         additionalProperties: false
@@ -1832,6 +1845,40 @@ paths:
                             description: "`POST /api/v1/vpn/connect` accepts `country_code` (always true from this version on)."
                   meta: { $ref: "#/components/schemas/Meta" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/app/pages/{page}:
+    get:
+      tags: [App]
+      operationId: appPage
+      summary: The FAQ, privacy policy or terms of service
+      description: |
+        Public. The texts the app and the website's public pages show
+        (ADR-0053). `version` is the one `GET /api/v1/app/config` names in
+        `pages`: an app keeps its copy until that number changes. `404` for
+        a page that is not written.
+
+        A title is one line. A text is plain, with line breaks; a line that
+        starts with `- ` is a bullet. Nothing in it is a link or markup.
+        A section has its title and its text in at least one language: show
+        the other language when the reader's is `null`.
+      security: []
+      parameters:
+        - name: page
+          in: path
+          required: true
+          schema: { type: string, enum: [faq, privacy, terms] }
+      responses:
+        "200":
+          description: The page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AppPage" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/plans:
     get:
@@ -6942,6 +6989,98 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/app-pages:
+    get:
+      tags: [Admin]
+      operationId: adminListAppPages
+      summary: The FAQ, privacy policy and terms of service
+      description: |
+        Permission: `app:read`. All three pages (ADR-0053), always in the
+        order `faq`, `privacy`, `terms`. A page without sections is not
+        written: apps and the website do not show it.
+      responses:
+        "200":
+          description: The pages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminAppPage" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+
+  /api/v1/admin/app-pages/{page}:
+    put:
+      tags: [Admin]
+      operationId: adminSaveAppPage
+      summary: Write the FAQ, privacy policy or terms of service
+      description: |
+        Permission: `app:write`. Replaces every section of the page; an
+        empty list takes the page off. Apps read the new texts the next time
+        they ask for `GET /api/v1/app/config`; no release is needed.
+
+        Values are trimmed; an empty one is `null`. Each section needs its
+        title and its text in at least one language:
+        - a title is one line of at most 120 characters;
+        - a text has at most 4000 characters and may have several lines
+          (stored with `\n`);
+        - neither holds control or format characters, except the zero-width
+          joiner and non-joiner (U+200D, U+200C) that Bengali needs.
+
+        A page has at most 50 sections and 256 KiB of text (UTF-8). Failures
+        answer `422` with one entry in `details` per value, named by the
+        section's position from 0 (`sections.2.title.bn`).
+
+        `base_generation` is the `generation` the edit started from: if
+        someone saved in the meantime, `409` and nothing is written. Saving
+        the current sections again changes nothing (same generation, no
+        audit entry). A change is audited as `admin.app_page_changed` with
+        the new generation and the number of sections.
+      parameters:
+        - name: page
+          in: path
+          required: true
+          schema: { type: string, enum: [faq, privacy, terms] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [base_generation, sections]
+              properties:
+                base_generation:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: The `generation` of the page the edit started from (as `GET` returned it).
+                  examples: [2]
+                sections: { $ref: "#/components/schemas/AppPageSections" }
+      responses:
+        "200":
+          description: The stored page.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminAppPage" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
   /api/v1/admin/backups:
     get:
       tags: [Admin]
@@ -10073,6 +10212,60 @@ components:
         generation: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [3] }
         updated_at: { type: [string, "null"], format: date-time, description: When an administrator last changed them; null until then. }
         updated_by: { type: [string, "null"], format: uuid, description: Who changed them last; null until then and once that account is deleted. }
+    AppPageVersions:
+      type: object
+      additionalProperties: false
+      required: [faq, privacy, terms]
+      description: The current `version` of each page; `null` for one that is not written.
+      properties:
+        faq: { type: [integer, "null"], format: int64, minimum: 1, examples: [4] }
+        privacy: { type: [integer, "null"], format: int64, minimum: 1, examples: [2] }
+        terms: { type: [integer, "null"], format: int64, minimum: 1, examples: [2] }
+    AppPageSections:
+      type: array
+      maxItems: 50
+      description: Questions and answers, or headings and texts, in display order.
+      items: { $ref: "#/components/schemas/AppPageSection" }
+    AppPageSection:
+      type: object
+      additionalProperties: false
+      required: [title, text]
+      properties:
+        title:
+          type: object
+          additionalProperties: false
+          required: [en, bn]
+          description: One line, in at least one language.
+          properties:
+            en: { type: [string, "null"], maxLength: 120, examples: ["How many devices can I use?"] }
+            bn: { type: [string, "null"], maxLength: 120, examples: ["একসাথে কয়টা ডিভাইসে চলবে?"] }
+        text:
+          type: object
+          additionalProperties: false
+          required: [en, bn]
+          description: Plain text with line breaks, in at least one language; a line that starts with `- ` is a bullet.
+          properties:
+            en: { type: [string, "null"], maxLength: 4000, examples: ["As many as your plan includes."] }
+            bn: { type: [string, "null"], maxLength: 4000, examples: ["আপনার প্ল্যানে যতটা আছে।"] }
+    AppPage:
+      type: object
+      additionalProperties: false
+      required: [page, version, updated_at, sections]
+      properties:
+        page: { type: string, enum: [faq, privacy, terms] }
+        version: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [4] }
+        updated_at: { type: [string, "null"], format: date-time, description: When the page was last changed. }
+        sections: { $ref: "#/components/schemas/AppPageSections" }
+    AdminAppPage:
+      type: object
+      additionalProperties: false
+      required: [page, sections, generation, updated_at, updated_by]
+      properties:
+        page: { type: string, enum: [faq, privacy, terms] }
+        sections: { $ref: "#/components/schemas/AppPageSections" }
+        generation: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [4] }
+        updated_at: { type: [string, "null"], format: date-time, description: When an administrator last changed it; null until then. }
+        updated_by: { type: [string, "null"], format: uuid, description: Who changed it last; null until then and once that account is deleted. }
     NodeEngine:
       type: object
       additionalProperties: false

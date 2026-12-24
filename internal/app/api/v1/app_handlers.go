@@ -30,6 +30,8 @@ type appConfigView struct {
 	About *appAboutView `json:"about"`
 	Login *appLoginView `json:"login"`
 	Home  *appHomeView  `json:"home"`
+	// Pages is null as a whole for the same reasons.
+	Pages *appPagesView `json:"pages"`
 	// Features are this deployment's optional capabilities.
 	Features appFeaturesView `json:"features"`
 }
@@ -45,8 +47,9 @@ type appFeaturesView struct {
 	CountryConnect bool `json:"country_connect"`
 }
 
-// appInfoReadTimeout bounds the read of the links and texts in
-// GET /api/v1/app/config. The read is one primary-key lookup; when the
+// appInfoReadTimeout bounds the reads of the links and texts and of the
+// pages' versions in GET /api/v1/app/config, together. They are two small
+// lookups; when the
 // database stalls or the pool is exhausted, the update check answers
 // without them after this long instead of waiting for the request
 // deadline (HTTP_REQUEST_TIMEOUT, 20 s by default, as long as the app
@@ -56,10 +59,10 @@ const appInfoReadTimeout = 2 * time.Second
 // appConfig is GET /api/v1/app/config?platform=android: public, so an app
 // can tell an outdated build to update before anyone signs in, and show
 // the links, texts, notice and banners administrators set (ADR-0038,
-// ADR-0050, ADR-0051). The stored record is read on every request (one
-// primary-key read, at most appInfoReadTimeout); if that fails, the app
-// still gets the version fields, with links, about, login and home null
-// so that it keeps its stored copy.
+// ADR-0050, ADR-0051) and know which pages are written (ADR-0053). The
+// stored record is read on every request (at most appInfoReadTimeout); if
+// that fails, the app still gets the version fields, with links, about,
+// login, home and pages null so that it keeps its stored copy.
 func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 	platform := r.URL.Query().Get("platform")
 	if platform != "android" {
@@ -76,6 +79,10 @@ func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), appInfoReadTimeout)
 	content, err := h.AppInfo.Public(ctx)
+	var pages map[string]int64
+	if err == nil && content != nil {
+		pages, err = h.AppInfo.PageVersions(ctx)
+	}
 	cancel()
 	if err != nil {
 		// Warn, not Error: the answer is degraded but served, and this runs
@@ -83,15 +90,16 @@ func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 		// away is not worth a line. The error names the failure, never a
 		// stored value.
 		if !errors.Is(r.Context().Err(), context.Canceled) {
-			h.Log.WarnContext(r.Context(), "app config: the app info could not be read; serving links, about, login and home as null",
+			h.Log.WarnContext(r.Context(), "app config: the app info could not be read; serving links, about, login, home and pages as null",
 				slog.String("error", err.Error()))
 		}
 		content = nil
 	}
 	if content != nil {
 		links, about := appContentViews(content)
-		login, home := newAppLoginView(content.Login), newAppHomeView(content.Home)
-		v.Links, v.About, v.Login, v.Home = &links, &about, &login, &home
+		linkPages(&links, pages, h.SiteURL)
+		login, home, versions := newAppLoginView(content.Login), newAppHomeView(content.Home), newAppPagesView(pages)
+		v.Links, v.About, v.Login, v.Home, v.Pages = &links, &about, &login, &home, &versions
 	}
 	return writeData(w, r, http.StatusOK, v)
 }

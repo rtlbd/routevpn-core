@@ -224,7 +224,7 @@ func TestAppInfoHTTPFlow(t *testing.T) {
 	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
 	s.expect(r, 200, "")
 	d = r.data()
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "home", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "home", "latest_version_code", "links", "login", "min_version_code", "pages", "platform", "update_url"}) {
 		t.Fatalf("app config keys: %v", got)
 	}
 	links, about, tagline = checkAppContent(t, d)
@@ -263,8 +263,8 @@ func (s *syncBuffer) String() string {
 }
 
 // TestAppConfigWhenAppInfoCannotBeRead: if reading the record fails, the
-// apps still get the version fields, with links, about, login and home null
-// (so they keep their stored copy), and the error is logged as a warning
+// apps still get the version fields, with links, about, login, home and
+// pages null (so they keep their stored copy), and the error is logged as a warning
 // without any stored value. A read that
 // stalls (a locked table here; an exhausted pool alike) gives up after
 // about two seconds, long before the app stops waiting. A client that went
@@ -307,7 +307,8 @@ func TestAppConfigWhenAppInfoCannotBeRead(t *testing.T) {
 		about, hasAbout := d["about"]
 		login, hasLogin := d["login"]
 		home, hasHome := d["home"]
-		return hasLinks && hasAbout && hasLogin && hasHome && links == nil && about == nil && login == nil && home == nil
+		pages, hasPages := d["pages"]
+		return hasLinks && hasAbout && hasLogin && hasHome && hasPages && links == nil && about == nil && login == nil && home == nil && pages == nil
 	}
 
 	if d := get(); d["links"].(map[string]any)["renew"] != "https://routevpn.example/renew-secret-path" {

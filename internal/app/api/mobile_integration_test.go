@@ -118,7 +118,7 @@ func TestAppConfig(t *testing.T) {
 	}
 	// The links and texts (ADR-0038): every key, as seeded by migration
 	// 00037 (only the company is set).
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "home", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "home", "latest_version_code", "links", "login", "min_version_code", "pages", "platform", "update_url"}) {
 		t.Fatalf("keys: %v", got)
 	}
 	// No notice and no banner on the login screen (ADR-0050).

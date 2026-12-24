@@ -3696,3 +3696,36 @@ Validates the constraints 00073 added to `resellers` and
 `reseller_transactions`, and builds `reseller_transactions_api_idx
 (reseller_id, created_at) WHERE api_key_id IS NOT NULL` `CONCURRENTLY`.
 **Down** drops the index.
+
+## 00075_app_pages
+
+File: `migrations/00075_app_pages.sql`. Design:
+[app-info.md](../modules/app-info.md#pages),
+[ADR-0053](../architecture/architecture-decisions/0053-faq-privacy-and-terms-pages.md).
+
+### `app_pages`
+
+The FAQ, privacy policy and terms of service the apps and the website
+show. One row per page, seeded without sections (not written, not served)
+and never deleted: the application role may read and update the rows, not
+insert or delete them.
+
+| Column | Type | Notes |
+|---|---|---|
+| `page` | text | PK: `faq`, `privacy` or `terms` |
+| `sections` | jsonb | default `[]`; array of `{"title": {"en", "bn"}, "text": {"en", "bn"}}` in display order, validated by the application |
+| `generation` | bigint | default 1; grows by one with every change; the version the apps compare |
+| `updated_at` | timestamptz | NULL until an administrator saves |
+| `updated_by` | uuid | FK `users`, `ON DELETE SET NULL` |
+
+| Constraint | Rule |
+|---|---|
+| `app_pages_page_valid` | one of the three names |
+| `app_pages_sections_valid` | an array of at most 50 elements |
+| `app_pages_sections_size` | at most 600,000 bytes as text (the application allows 256 KiB of texts; the rest is JSON) |
+| `app_pages_generation_positive` | `generation >= 1` |
+| `app_pages_saved_has_time` | `generation = 1 OR updated_at IS NOT NULL` |
+
+**Down** drops the table and the texts. Tests: `TestAppPagesConstraints`,
+`TestAppRolePrivileges` (`migrations/`), `TestSavePage`
+(`internal/appinfo`).

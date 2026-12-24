@@ -9,6 +9,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/v1/app/config` | [Supported builds of a mobile app, and its links and texts](#supported-builds-of-a-mobile-app-and-its-links-and-texts) |
+| `GET` | `/api/v1/app/pages/{page}` | [The FAQ, privacy policy or terms of service](#the-faq-privacy-policy-or-terms-of-service) |
 
 ## Supported builds of a mobile app, and its links and texts
 
@@ -45,6 +46,14 @@ available now", as for `links`. A notice or banner that has ended is
 `home` is the banner of the app's main (VPN) screen (ADR-0051), with
 the same rules as `login`; it is separate from the login screen's.
 An older Core does not send `home`.
+
+`pages` names the current version of each page the app shows itself
+(ADR-0053): fetch `GET /api/v1/app/pages/{page}` when it differs from
+the stored copy's `version`. `null` for a page that is not written;
+`null` as a whole means "not available now". An older Core does not
+send `pages`. For apps that do not know it, `links.faq`,
+`links.privacy` and `links.terms` are the page's address on the
+website once it is written, and the stored link until then.
 
 `features.local_switching` is `true` when every account may switch
 servers locally with `GET /api/v1/devices/{deviceID}/network`
@@ -136,6 +145,11 @@ curl -sS -X GET "$API/api/v1/app/config?platform=android"
         "ends_at": "2027-03-21T18:00:00Z"
       }
     },
+    "pages": {
+      "faq": 4,
+      "privacy": 2,
+      "terms": 2
+    },
     "features": {
       "local_switching": false,
       "country_connect": false
@@ -156,5 +170,77 @@ curl -sS -X GET "$API/api/v1/app/config?platform=android"
 | Status | When |
 |---|---|
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The FAQ, privacy policy or terms of service
+
+`GET /api/v1/app/pages/{page}`
+
+| | |
+|---|---|
+| Authentication | None (public) |
+| Operation ID | `appPage` |
+
+Public. The texts the app and the website's public pages show
+(ADR-0053). `version` is the one `GET /api/v1/app/config` names in
+`pages`: an app keeps its copy until that number changes. `404` for
+a page that is not written.
+
+A title is one line. A text is plain, with line breaks; a line that
+starts with `- ` is a bullet. Nothing in it is a link or markup.
+A section has its title and its text in at least one language: show
+the other language when the reader's is `null`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `page` | path | enum: `faq`, `privacy`, `terms` | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/app/pages/faq"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The page.
+
+```json
+{
+  "data": {
+    "page": "faq",
+    "version": 4,
+    "updated_at": "2026-12-11T09:30:00Z",
+    "sections": [
+      {
+        "title": {
+          "en": "How many devices can I use?",
+          "bn": "একসাথে কয়টা ডিভাইসে চলবে?"
+        },
+        "text": {
+          "en": "As many as your plan includes.",
+          "bn": "আপনার প্ল্যানে যতটা আছে।"
+        }
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `404 Not Found` | Resource or route not found. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

@@ -147,7 +147,10 @@ The links and texts the same endpoint serves (renew, support, FAQ, privacy
 policy, terms, website, tagline, company) are **not** settings: they are
 stored in the database and changed by administrators with
 `PUT /api/v1/admin/app-info` (permission `app:write`), so no restart or
-redeploy is needed ([app-info.md](../modules/app-info.md), ADR-0038).
+redeploy is needed ([app-info.md](../modules/app-info.md), ADR-0038). So
+are the FAQ, privacy policy and terms (`PUT /api/v1/admin/app-pages/{page}`,
+ADR-0053); once one is written, the matching link is its page on the first
+of `WEBAUTHN_RP_ORIGINS`, if that is `https`.
 
 | Variable | Default | Range | Description |
 |---|---|---|---|

@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (218)
+## All endpoints (221)
 
 ### [Operations](operations.md)
 
@@ -104,6 +104,7 @@ item.
 | Method | Path | Summary | Access |
 |---|---|---|---|
 | `GET` | `/api/v1/app/config` | [Supported builds of a mobile app, and its links and texts](app.md#supported-builds-of-a-mobile-app-and-its-links-and-texts) | public |
+| `GET` | `/api/v1/app/pages/{page}` | [The FAQ, privacy policy or terms of service](app.md#the-faq-privacy-policy-or-terms-of-service) | public |
 
 ### [Plans](plans.md)
 
@@ -361,6 +362,8 @@ item.
 |---|---|---|---|
 | `GET` | `/api/v1/admin/app-info` | [The links and texts the mobile apps show](admin-app.md#the-links-and-texts-the-mobile-apps-show) | `app:read` |
 | `PUT` | `/api/v1/admin/app-info` | [Change the links and texts the mobile apps show](admin-app.md#change-the-links-and-texts-the-mobile-apps-show) | `app:write` |
+| `GET` | `/api/v1/admin/app-pages` | [The FAQ, privacy policy and terms of service](admin-app.md#the-faq-privacy-policy-and-terms-of-service) | `app:read` |
+| `PUT` | `/api/v1/admin/app-pages/{page}` | [Write the FAQ, privacy policy or terms of service](admin-app.md#write-the-faq-privacy-policy-or-terms-of-service) | `app:write` |
 
 ### [Admin: backups and restores](admin-backups.md)
 

@@ -3056,7 +3056,7 @@ Success: 200 overview. Errors: 401, 403 (no `nodes:write`), 409, 415, 422
 (invalid parameters, missing `base_generation` or `confirm_affected_peers`,
 unknown fields).
 
-## Mobile app: builds, links and texts (ADR-0038)
+## Mobile app: builds, links, texts and pages (ADR-0038)
 
 What the mobile apps need before anyone signs in
 ([app-info.md](../modules/app-info.md)). The build numbers are settings
@@ -3069,6 +3069,9 @@ so they change without an app release.
 | `GET /api/v1/app/config?platform=android` | none (public) | 200 config | — |
 | `GET /api/v1/admin/app-info` | `app:read` | 200 record | — |
 | `PUT /api/v1/admin/app-info` | `app:write` | 200 record | — (naturally idempotent) |
+| `GET /api/v1/app/pages/{page}` | none (public) | 200 page | — |
+| `GET /api/v1/admin/app-pages` | `app:read` | 200 list of three | — |
+| `PUT /api/v1/admin/app-pages/{page}` | `app:write` | 200 page | — (naturally idempotent) |
 
 ### GET /api/v1/app/config
 
@@ -3088,6 +3091,10 @@ is logged as a warning without any stored value.
 `home` holds the `banner` of the app's main (VPN) screen (ADR-0051), with
 the members and rules of the login screen's, and is `null` as a whole in
 the same case.
+
+`pages` names the version of each page that is written (ADR-0053), `null`
+for one that is not, and is `null` as a whole in the same case. While a
+page is written, its link in `links` is its address on the website.
 
 `features.local_switching` is `true` only with `VPN_FLEET_MODE=all`
 (ADR-0048): the answer is public and the same for everyone, so it is
@@ -3112,6 +3119,7 @@ GET /api/v1/app/config?platform=android HTTP/1.1
                     "text":{"en":"20% off all plans","bn":"সব প্ল্যানে ২০% ছাড়"},"url":"https://routevpn.example/eid","ends_at":"2027-03-21T18:00:00Z"}},
  "home":{"banner":{"style":"news","icon":"flag","country_code":"JP","title":{"en":"Japan is live","bn":"জাপান চালু"},
                    "text":{"en":"New server location","bn":null},"url":"https://routevpn.example/japan","ends_at":null}},
+ "pages":{"faq":4,"privacy":null,"terms":null},
  "features":{"local_switching":false,"country_connect":true}},
  "meta":{"request_id":"01J..."}}
 ```
@@ -3188,6 +3196,42 @@ invalid field is reported at once:
   log's 16 KiB metadata limit.
 
 Errors: 400, 401, 403 (no `app:write`), 409, 415, 422.
+
+### GET /api/v1/app/pages/{page}
+
+The FAQ, privacy policy or terms (`faq`, `privacy`, `terms`; ADR-0053) for
+the apps and the website. 404 `not_found` while the page is not written.
+
+```json
+{"data":{"page":"faq","version":4,"updated_at":"2026-12-20T10:00:00Z",
+ "sections":[{"title":{"en":"How many devices can I use?","bn":"একসাথে কয়টা ডিভাইসে চলবে?"},
+              "text":{"en":"As many as your plan includes:\n- a phone\n- a laptop","bn":null}}]},
+ "meta":{"request_id":"01J..."}}
+```
+
+### GET /api/v1/admin/app-pages
+
+All three pages, written or not, as `page`, `sections`, `generation`,
+`updated_at` and `updated_by`. Errors: 401, 403 (no `app:read`).
+
+### PUT /api/v1/admin/app-pages/{page}
+
+Replaces the sections of one page; `"sections":[]` takes it off.
+
+```json
+{"base_generation":3,"sections":[{"title":{"en":"Devices","bn":null},"text":{"en":"As many as your plan includes.","bn":null}}]}
+```
+
+Limits: 50 sections, a title of 120 characters on one line, a text of 4000
+characters, 256 KiB in all; each section has both in at least one language.
+A 422 names each value by the section's position from 0
+(`sections.2.title.bn`). `base_generation`, saving the same again and 409
+work as for `app-info`; a change is audited as `admin.app_page_changed`
+(target `app_page`/the page) with the new generation and the number of
+sections.
+
+Errors: 400, 401, 403 (no `app:write`), 404 (another page name), 409, 415,
+422.
 
 ## Planned endpoints
 
