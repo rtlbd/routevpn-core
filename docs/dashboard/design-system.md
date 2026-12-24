@@ -77,7 +77,12 @@ the sizes listed above; do not add new ones.
 Shared pieces outside `ui/`:
 
 - `pages/status.tsx`, `Status`: maps every API status string to a tone and
-  a translated label. Add new statuses there, not in pages.
+  a translated label. Add new statuses there, not in pages. `TopupStatus`
+  is the same for wallet top-ups, where pending means that staff must act.
+- `pages/BackLink.tsx`: the back link of detail pages.
+- `pages/wallet/`: what the customer's and the staff's wallet pages share:
+  `Choice` (one of a few options as buttons), `Line` (label and figure),
+  `Moves` (the ledger), `TopUpDialog` and the queries.
 - `layout/LangSwitch.tsx`: the language switch of the public pages.
 - `pages/admin/common.tsx`: `ActionButton` (confirmation dialog with an
   optional audit reason), `NumberField`, `Filters`.
@@ -88,8 +93,9 @@ Shared pieces outside `ui/`:
   Every `aria-label` is translated.
 - `layout/areas.tsx`: the three areas, their navigation, and the
   permission filter for admin navigation.
-- `lib/format.ts`: `money` (minor units), `num`, `bytes`, `date`,
-  `dateTime`, `relative`, `daysUntil`, `shortId`. All locale-aware.
+- `lib/format.ts`: `money` (minor units), `moneyShort` (without the decimals
+  of a whole amount; wallets and the customer's plans), `num`, `bytes`, `date`,
+  `dateTime`, `dayMonth`, `relative`, `daysUntil`, `shortId`. All locale-aware.
 - `lib/paging.ts`: `useBeforePages` and `useCursorPages`, matching the two
   pagination styles of the API.
 - Charts: Recharts, one chart so far (`pages/app/UsageChart.tsx`) in `ink`
@@ -121,6 +127,9 @@ Shared pieces outside `ui/`:
   page may edit in place instead (`pages/admin/appinfo/`): a card with Save
   in its footer, disabled until something changed, and `useBlocker` with a
   `Dialog` before unsaved changes are lost.
+- **Requests that move money** send an `Idempotency-Key` from `RequestKey`
+  (`lib/wallet.ts`): the key stays while the outcome is unknown and is
+  replaced after a definite refusal.
 - **Numbers** use `num` and the formatters. Money is always minor units
   plus currency.
 - **Permissions** decide what is shown (`useAuth().can`), but the API is

@@ -3203,9 +3203,10 @@ export interface paths {
          *     upper case without spaces. The amount must be a whole number of taka
          *     between `topup.min_minor` and `topup.max_minor`.
          *
-         *     `409 conflict`: the TrxID was already credited, or the caller already
-         *     submitted it, or 3 top-ups are pending already, or the method is not on
-         *     offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+         *     A TrxID is accepted once: `409 conflict` when anybody submitted it and
+         *     that top-up is pending or approved, or it was used for a manual
+         *     payment. Also `409 conflict` when 3 top-ups are pending already or the
+         *     method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
          */
         post: operations["submitWalletTopup"];
         delete?: never;
@@ -3844,7 +3845,8 @@ export interface paths {
          *             one term of an active plan at its price in `currency`, and applies it
          *             at once: invoice, payment (`manual`), ledger row, subscription term,
          *             receipt. `reference` must be unique (for example the bank transfer
-         *             ID; reuse is `409`). Not for your own account. Accepts
+         *             ID; reuse is `409`, and so is one already credited to a customer's
+         *             wallet). Not for your own account. Accepts
          *             `Idempotency-Key`.
          */
         post: operations["adminRecordPayment"];
@@ -3920,7 +3922,9 @@ export interface paths {
          * @description Permission: `payments:refund`.
          *             Refunds part or all of a succeeded payment through its provider; for
          *             a manual payment the money was returned by other means and is only
-         *             recorded. A full refund makes the payment and invoice `refunded`.
+         *             recorded, and for a payment with the wallet it goes back into the
+         *             customer's wallet at once (`409 conflict` when the account is
+         *             deleted). A full refund makes the payment and invoice `refunded`.
          *             The subscription is not changed (cancel it separately).
          *
          *             A payment held for `review` is **returned** instead: `amount_minor`
@@ -3992,9 +3996,7 @@ export interface paths {
         };
         /**
          * List top-ups
-         * @description Permission: `payments:read`. Newest first. `duplicate` is true when
-         *     another customer has a pending or approved top-up with the same method
-         *     and reference.
+         * @description Permission: `payments:read`. Newest first.
          */
         get: operations["adminListWalletTopups"];
         put?: never;
@@ -4022,8 +4024,8 @@ export interface paths {
          *     Credits the amount to the customer's wallet, once. Check the TrxID and
          *     the amount in the bKash or Nagad account first: the Core cannot.
          *
-         *     `409` `conflict`: no longer pending, the reference was already credited
-         *     or used for a manual payment, or the account is deleted. `409`
+         *     `409` `conflict`: no longer pending, the reference was used for a manual
+         *     payment, or the account is deleted. `409`
          *     `wallet_limit_reached`: the balance would pass its limit. Not for your
          *     own account.
          */
@@ -4119,8 +4121,8 @@ export interface paths {
          * @description Permission: `payments:write`.
          *     Records money staff received and credits it at once, as an approved
          *     top-up. `reference` is the TrxID, bank transfer ID or receipt number;
-         *     one already credited or used for a manual payment is `409 conflict`. The
-         *     limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+         *     one already submitted by anybody or used for a manual payment is `409
+         *     conflict`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
          *     when the balance would pass its limit. Not for your own account. Accepts
          *     `Idempotency-Key`.
          */
@@ -5533,8 +5535,6 @@ export interface components {
             user_card_last4: string | null;
             /** @description The customer's balance now. */
             balance_minor: number;
-            /** @description Another customer has a pending or approved top-up with the same method and reference. */
-            duplicate: boolean;
             /**
              * Format: uuid
              * @description The administrator who entered it; null when the customer submitted it.
@@ -5992,7 +5992,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore" | "wallet_topped_up" | "wallet_topup_rejected" | "passkey_added" | "passkey_removed" | "reseller_api_key_created";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -14895,7 +14895,9 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @example 01712345678 */
                     bkash_number: string | null;
+                    /** @example 01812345678 */
                     nagad_number: string | null;
                 };
             };

@@ -67,13 +67,16 @@ func TestCustomerWalletsMigration(t *testing.T) {
 	topup := `INSERT INTO wallet_topups (id, user_id, method, reference, amount_minor, currency, status, decided_at, reject_reason)
 		VALUES (gen_random_uuid(), $1, $2, $3, $4, 'BDT', $5, CASE WHEN $5 <> 'pending' THEN now() END, $6)`
 	must(topup, a, "bkash", "9KD3XY71QA", 100, "pending", nil)
-	refused("wallet_topups_pending_uq", topup, a, "bkash", "9KD3XY71QA", 100, "pending", nil)
-	// Another customer may claim the same reference; only one is approved.
-	must(topup, b, "bkash", "9KD3XY71QA", 100, "pending", nil)
-	must(topup, a, "bkash", "9KD3XY71QA", 100, "approved", nil)
-	refused("wallet_topups_approved_reference_uq", topup, b, "bkash", "9KD3XY71QA", 100, "approved", nil)
-	must(topup, b, "nagad", "9KD3XY71QA", 100, "approved", nil)
+	// A reference is taken for everybody, whatever the method, until the
+	// top-up is rejected or cancelled.
+	refused("wallet_topups_reference_uq", topup, a, "bkash", "9KD3XY71QA", 100, "pending", nil)
+	refused("wallet_topups_reference_uq", topup, b, "bkash", "9KD3XY71QA", 100, "pending", nil)
+	refused("wallet_topups_reference_uq", topup, b, "nagad", "9KD3XY71QA", 100, "approved", nil)
 	must(topup, b, "bkash", "9KD3XY71QA", 100, "rejected", "Not received")
+	must(topup, a, "bkash", "9KD3XY71QC", 100, "approved", nil)
+	refused("wallet_topups_reference_uq", topup, b, "bkash", "9KD3XY71QC", 100, "pending", nil)
+	must(topup, b, "bkash", "9KD3XY71QD", 100, "cancelled", nil)
+	must(topup, b, "bkash", "9KD3XY71QD", 100, "pending", nil)
 	refused("wallet_topups_reference_format", topup, a, "bkash", "9kd3xy71qa", 100, "pending", nil)
 	refused("wallet_topups_method_valid", topup, a, "card", "9KD3XY71QB", 100, "pending", nil)
 	refused("wallet_topups_amount_range", topup, a, "bkash", "9KD3XY71QB", 0, "pending", nil)

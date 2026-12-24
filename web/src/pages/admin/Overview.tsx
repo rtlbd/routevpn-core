@@ -5,6 +5,7 @@ import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { num, relative } from "@/lib/format";
 import { Button, ErrorNote, PageHeader, Panel, Stat, StatRow } from "@/ui";
+import { useWalletSummary } from "../wallet/adminData";
 import { auditLabel } from "./Audit";
 import { buildAttention, type AttentionSource } from "./overview/attention";
 import { AttentionPanel, SkeletonRows } from "./overview/AttentionPanel";
@@ -28,6 +29,7 @@ export default function Overview() {
     queryFn: () => unwrap(api.GET("/api/v1/admin/payments", { params: { query: { status: "review", limit: REVIEW_LIMIT } } })).then((r) => r.data),
     enabled: can("payments:read"),
   });
+  const topups = useWalletSummary(can("payments:read"));
   const audit = useQuery({
     queryKey: ["admin", "audit", "recent"],
     queryFn: () => unwrap(api.GET("/api/v1/admin/audit-logs", { params: { query: { limit: 8 } } })).then((r) => r.data),
@@ -44,9 +46,10 @@ export default function Overview() {
   const attention = buildAttention({
     nodes: { allowed: can("nodes:read"), error: nodes.error, data: nodes.data },
     payments: { allowed: can("payments:read"), error: review.error, data: review.data },
+    topups: { allowed: can("payments:read"), error: topups.error, data: topups.data },
     paymentsPageSize: REVIEW_LIMIT,
   });
-  const retry = (s: AttentionSource) => void (s === "nodes" ? nodes.refetch() : review.refetch());
+  const retry = (s: AttentionSource) => void (s === "nodes" ? nodes : s === "topups" ? topups : review).refetch();
 
   return (
     <>

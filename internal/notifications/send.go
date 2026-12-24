@@ -158,10 +158,12 @@ func when(v string) string {
 	return t.UTC().Format("2 January 2006, 15:04 UTC")
 }
 
-func amount(d map[string]string) string {
-	minor, err := strconv.ParseInt(d["amount_minor"], 10, 64)
+func amount(d map[string]string) string { return amountOf(d, "amount_minor") }
+
+func amountOf(d map[string]string, param string) string {
+	minor, err := strconv.ParseInt(d[param], 10, 64)
 	if err != nil {
-		return d["amount_minor"] + " " + d["currency"]
+		return d[param] + " " + d["currency"]
 	}
 	return money.Format(minor, d["currency"])
 }
@@ -183,7 +185,8 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 				d["invoice_number"], amount(d), d["plan_name"], when(d["ends_at"])) + signature}, nil
 	case PaymentRefunded:
 		return mail.Message{Subject: "Your RouteVPN refund",
-			Text: fmt.Sprintf("A refund of %s was issued for invoice %s.\n\nIt can take a few days to reach your account.\n", amount(d), d["invoice_number"]) + signature}, nil
+			Text: fmt.Sprintf("A refund of %s was issued for invoice %s.\n\nIf you paid from your RouteVPN wallet, the money is back in it. "+
+				"Otherwise it can take a few days to reach your account.\n", amount(d), d["invoice_number"]) + signature}, nil
 	case CardRedeemed:
 		return mail.Message{Subject: "Your RouteVPN card was redeemed",
 			Text: fmt.Sprintf("A scratch card for %s was redeemed on your account.\nYour subscription now ends on %s.\n", d["plan_name"], when(d["ends_at"])) + signature}, nil
@@ -213,6 +216,14 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 			Text: fmt.Sprintf("The API key \"%s\" was made for your RouteVPN reseller account on %s. Whoever has the key can use "+
 				"your reseller account, and your wallet if the key allows it.\n\nIf you did not make it, turn it off at %s/reseller/api.\n",
 				d["name"], when(d["occurred_at"]), s.linkBase) + security + signature}, nil
+	case WalletToppedUp:
+		return mail.Message{Subject: "Money was added to your RouteVPN wallet",
+			Text: fmt.Sprintf("%s was added to your RouteVPN wallet. Your balance is now %s.\n\nBuy or extend a plan with it at %s/app/plans.\n",
+				amount(d), amountOf(d, "balance_minor"), s.linkBase) + signature}, nil
+	case WalletTopupRejected:
+		return mail.Message{Subject: "Your RouteVPN top-up was not accepted",
+			Text: fmt.Sprintf("We could not add %s to your RouteVPN wallet.\n\nTransaction ID: %s\nReason: %s\n\n"+
+				"If the transaction ID was wrong, submit the top-up again with the right one.\n", amount(d), d["reference"], d["reason"]) + signature}, nil
 	case NewSignIn:
 		return mail.Message{Subject: "New sign-in to your RouteVPN account",
 			Text: fmt.Sprintf("Your RouteVPN account was signed in to on %s from a device or network it has not used recently.\n\n"+

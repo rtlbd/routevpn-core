@@ -10,7 +10,7 @@
 
 ```go
 type Provider interface {
-    Name() string                                   // ^[a-z][a-z0-9_]{1,31}$, not "manual"
+    Name() string                                   // ^[a-z][a-z0-9_]{1,31}$, not "manual" or "wallet"
     CreateCheckout(ctx, CheckoutRequest) (*Checkout, error)
     VerifyWebhook(ctx, http.Header, []byte) ([]WebhookEvent, error)
     FetchPayment(ctx, providerRef string) (*ProviderPayment, error)
@@ -88,6 +88,17 @@ With no provider configured, the answer is **`503
 payment_provider_unavailable`** with `Retry-After`. Checkouts are limited
 to 20 per user per hour.
 
+### Purchase with the wallet (customer)
+
+`POST /api/v1/wallet/purchases {plan_id, amount_minor}` pays with the
+customer's prepaid balance ([wallet.md](wallet.md#buying)). No provider is
+involved: the payment (`provider` `wallet`) is made and settled in the
+transaction that debits the wallet, so it is never `pending` or in
+`review`. It is audited as `payments.wallet_purchase`.
+
+The names `manual` and `wallet` are reserved: the registry refuses a
+provider adapter with one of them.
+
 ### Webhook → `payments.process`
 
 `POST /api/v1/payments/webhooks/{provider}` is unauthenticated:
@@ -131,9 +142,9 @@ The job never trusts the event body:
 
 | Endpoint | Permission | Effect |
 |---|---|---|
-| `POST /api/v1/admin/payments` | `payments:write` | Record a **manual payment** (bank transfer, cash) for one term of a plan at its list price. Needs a unique `reference`. It is settled at once; plan changes, archived plans and inactive accounts are refused. Audited as `admin.payment_recorded`. |
+| `POST /api/v1/admin/payments` | `payments:write` | Record a **manual payment** (bank transfer, cash) for one term of a plan at its list price. Needs a unique `reference` that was not credited to a wallet ([wallet.md](wallet.md#adding-money)). It is settled at once; plan changes, archived plans and inactive accounts are refused. Audited as `admin.payment_recorded`. |
 | `POST /api/v1/admin/payments/{id}/approve` | `payments:write` | Settle a `review` payment with the amount **received**, for an invoice no other payment settled. Audited as `admin.payment_approved`. |
-| `POST /api/v1/admin/payments/{id}/refund` | `payments:refund` | For a `succeeded` payment: refund part or all of what was received, through the provider (`Refund`) or, for manual payments, as a record only. A negative ledger row is added; a full refund makes the payment and the invoice `refunded`. Audited as `admin.payment_refunded`. For a payment held for `review`: **return** it in full (the amount must equal what was received). It becomes `returned`, and the ledger and invoice stay unchanged because the money was never applied. Audited as `admin.payment_returned`. This is the way out for a review that cannot be approved, such as a second payment for a paid invoice or another currency. |
+| `POST /api/v1/admin/payments/{id}/refund` | `payments:refund` | For a `succeeded` payment: refund part or all of what was received, through the provider (`Refund`) for manual payments as a record only, or for `wallet` payments into the customer's wallet, in the same transaction (refused for a deleted account). A negative ledger row is added; a full refund makes the payment and the invoice `refunded`. Audited as `admin.payment_refunded`. For a payment held for `review`: **return** it in full (the amount must equal what was received). It becomes `returned`, and the ledger and invoice stay unchanged because the money was never applied. Audited as `admin.payment_returned`. This is the way out for a review that cannot be approved, such as a second payment for a paid invoice or another currency. |
 | `GET /api/v1/admin/payments[?status=&user_id=&provider=]`, `GET …/{id}` | `payments:read` | Lists and details, including the payment's webhook events. |
 
 - **No self-administration.** Every action on a user's payment applies the
@@ -183,6 +194,9 @@ The customer view leaves out:
 | `routevpn_payments_outcomes_total` | `provider`, `outcome` (`succeeded`, `review`, `failed`, `refunded`, `returned`, `expired`, `checkout_failed`) |
 | `routevpn_payments_webhooks_total` | `provider`, `result` (`accepted`, `duplicate`, `invalid_signature`, `unknown_provider`, `error`) |
 
+Purchases with the wallet are also counted by
+`routevpn_wallet_purchases_total` ([wallet.md](wallet.md#metrics)).
+
 Alerts: `RouteVPNPaymentsHeldForReview`, `RouteVPNWebhookInvalidSignatures`
 and `RouteVPNWebhookErrors`.
 
@@ -210,6 +224,9 @@ and `RouteVPNWebhookErrors`.
   - Invalid provider amounts and currencies are dead-lettered without
     being recorded.
   - Reconciliation catches a stray ledger row.
+
+Purchases and refunds with the wallet are tested in
+`internal/wallet/wallet_test.go`.
 
 The HTTP flow (`internal/app/api/business_integration_test.go`) and the e2e
 test cover the endpoints and their permissions.

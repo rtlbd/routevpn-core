@@ -257,6 +257,8 @@ func TestEveryTemplateRenders(t *testing.T) {
 		notifications.PasskeyAdded:          {"occurred_at": at, "name": "iPhone"},
 		notifications.PasskeyRemoved:        {"occurred_at": at, "name": "iPhone"},
 		notifications.ResellerAPIKeyCreated: {"occurred_at": at, "name": "My shop"},
+		notifications.WalletToppedUp:        {"amount_minor": "50000", "currency": "BDT", "balance_minor": "120000"},
+		notifications.WalletTopupRejected:   {"amount_minor": "50000", "currency": "BDT", "reference": "ABC123XYZ9", "reason": "No such payment"},
 	} {
 		m, err := s.Render(&notifications.Notification{Template: tmpl, Data: data})
 		if err != nil || m.Subject == "" || m.Text == "" {
@@ -272,8 +274,16 @@ func TestEveryTemplateRenders(t *testing.T) {
 				t.Fatalf("receipt amount: %q", m.Text)
 			}
 		case notifications.PaymentRefunded:
-			if !strings.Contains(m.Text, "JPY 1500") {
+			if !strings.Contains(m.Text, "JPY 1500") || !strings.Contains(m.Text, "wallet") {
 				t.Fatalf("refund amount: %q", m.Text)
+			}
+		case notifications.WalletToppedUp:
+			if !strings.Contains(m.Text, "BDT 500.00") || !strings.Contains(m.Text, "BDT 1200.00") {
+				t.Fatalf("top-up: %q", m.Text)
+			}
+		case notifications.WalletTopupRejected:
+			if !strings.Contains(m.Text, "BDT 500.00") || !strings.Contains(m.Text, "ABC123XYZ9") || !strings.Contains(m.Text, "No such payment") {
+				t.Fatalf("rejected top-up: %q", m.Text)
 			}
 		case notifications.PasswordChanged, notifications.RefreshTokenReused:
 			if !strings.Contains(m.Text, "https://app.example.test/forgot-password") {

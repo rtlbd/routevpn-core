@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Activity, Bell, Cpu, CreditCard, DatabaseBackup, FileClock, Gauge, Globe, Info, KeyRound, LayoutGrid, Network, Package, ReceiptText, Server, ShieldCheck, SlidersHorizontal, Smartphone, Store, Tags, Ticket, UserRound, Users, Wallet } from "lucide-react";
+import { Activity, Bell, Cpu, CreditCard, DatabaseBackup, FileClock, Gauge, Globe, Info, KeyRound, LayoutGrid, Network, Package, Server, ShieldCheck, SlidersHorizontal, Smartphone, Store, Tags, Ticket, UserRound, Users, Wallet } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { hasSecondFactor, useAuth } from "@/auth/session";
 import { Button, Empty } from "@/ui";
@@ -13,7 +13,7 @@ export function AppArea() {
     { to: "/app/devices", label: t("nav.devices"), icon: Smartphone, tab: true },
     { to: "/app/servers", label: t("nav.servers"), icon: Globe, tab: true },
     { to: "/app/plans", label: t("nav.plans"), icon: Package },
-    { to: "/app/billing", label: t("nav.billing"), icon: ReceiptText, tab: true },
+    { to: "/app/billing", label: t("nav.wallet"), icon: Wallet, tab: true },
     { to: "/app/notifications", label: t("nav.notifications"), icon: Bell },
     { to: "/app/account", label: t("nav.account"), icon: UserRound, tab: true },
   ];

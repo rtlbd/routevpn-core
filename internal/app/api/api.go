@@ -52,6 +52,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
 
@@ -247,7 +248,14 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
-	paymentsSvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, limiter, log, reg)
+	// Wallets and payments ask each other whether a reference was already
+	// used (ADR-0054); the function keeps them from importing each other.
+	walletSvc, err := wallet.NewService(wallet.Config{Pool: pool, Manager: usersSvc, Limiter: limiter,
+		ManualPaymentExists: payments.ManualReferenceUsed, Registerer: reg})
+	if err != nil {
+		return v1.Deps{}, err
+	}
+	paymentsSvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, walletSvc, limiter, log, reg)
 	if err != nil {
 		return v1.Deps{}, err
 	}
@@ -274,9 +282,10 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	}
 	devicesSvc := devices.NewService(pool, usersSvc, limiter, reg, keySealer)
 	// Account suspension and deletion revoke VPN access and end the
-	// subscription in the same transaction.
+	// subscription in the same transaction; deletion also closes the wallet.
 	usersSvc.AddLifecycleHook(subsSvc)
 	usersSvc.AddLifecycleHook(devicesSvc)
+	usersSvc.AddLifecycleHook(walletSvc)
 	// The API manages nodes but never signs certificates: the issuing CA
 	// key is held by the node gateway only.
 	nodesSvc, err := nodes.NewService(pool, nodes.Options{Log: log, Registerer: reg})
@@ -357,7 +366,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		Backups:  backups.NewManager(pool, backupBox, authSvc, log),
 		AppInfo:  appinfo.NewService(pool, log),
 		SiteURL:  siteURL(cfg.WebAuthn.RPOrigins),
-		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
+		Payments: paymentsSvc, Wallet: walletSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idem,
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
 			GatewayServerName: cfg.NodeSetup.GatewayServerName, GatewayCertFile: cfg.NodeSetup.GatewayCertFile,

@@ -16,7 +16,7 @@
   subscription, term end and window for reminders.
 - **Delivery job.** `Notify` also queues the `notifications.send` job.
 - **Data.** Template data is a flat string map, at most 4 KiB, and holds
-  no secrets.
+  no secrets. A value is cut after 200 characters.
 
 | Template | Sent when |
 |---|---|
@@ -31,6 +31,8 @@
 | `refresh_token_reused` | a rotated refresh token is presented again and its session is revoked (00026) |
 | `vpn_configuration_changed` | an administrator saves new VPN engine settings and the customer has a live connection on a managed engine whose values change (00035, [engine-settings.md](engine-settings.md#saving-the-settings)); once per settings generation |
 | `reseller_api_key_created` | a reseller makes an API key (00073, ADR-0052); names the key, never holds it |
+| `wallet_topped_up` | staff approve a wallet top-up or record one (00076, ADR-0054): `amount_minor`, `currency`, `balance_minor` |
+| `wallet_topup_rejected` | staff reject a wallet top-up: `amount_minor`, `currency`, `reference`, `reason` |
 
 ## Delivery
 

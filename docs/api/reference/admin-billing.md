@@ -127,7 +127,8 @@ Permission: `payments:write`.
         one term of an active plan at its price in `currency`, and applies it
         at once: invoice, payment (`manual`), ledger row, subscription term,
         receipt. `reference` must be unique (for example the bank transfer
-        ID; reuse is `409`). Not for your own account. Accepts
+        ID; reuse is `409`, and so is one already credited to a customer's
+        wallet). Not for your own account. Accepts
         `Idempotency-Key`.
 
 ### Parameters
@@ -422,7 +423,9 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 Permission: `payments:refund`. 
         Refunds part or all of a succeeded payment through its provider; for
         a manual payment the money was returned by other means and is only
-        recorded. A full refund makes the payment and invoice `refunded`.
+        recorded, and for a payment with the wallet it goes back into the
+        customer's wallet at once (`409 conflict` when the account is
+        deleted). A full refund makes the payment and invoice `refunded`.
         The subscription is not changed (cancel it separately).
 
         A payment held for `review` is **returned** instead: `amount_minor`
@@ -526,7 +529,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:read` |
 | Operation ID | `adminWalletSummary` |
 
 Permission: `payments:read`. How many top-ups wait, what all wallets
@@ -580,7 +583,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:read` |
 | Operation ID | `adminGetWalletSettings` |
 
 Permission: `payments:read`.
@@ -630,7 +633,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:write` |
 | Operation ID | `adminSetWalletSettings` |
 
 Permission: `payments:write`. 
@@ -651,8 +654,8 @@ curl -sS -X PUT "$API/api/v1/admin/wallet/settings" \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-  "bkash_number": "example bkash number",
-  "nagad_number": "example nagad number"
+  "bkash_number": "01712345678",
+  "nagad_number": "01812345678"
 }'
 ```
 
@@ -697,12 +700,10 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:read` |
 | Operation ID | `adminListWalletTopups` |
 
-Permission: `payments:read`. Newest first. `duplicate` is true when
-another customer has a pending or approved top-up with the same method
-and reference.
+Permission: `payments:read`. Newest first.
 
 ### Parameters
 
@@ -741,7 +742,6 @@ curl -sS -X GET "$API/api/v1/admin/wallet/topups" \
       "user_email": "customer@example.com",
       "user_card_last4": "example user card last4",
       "balance_minor": 50000,
-      "duplicate": false,
       "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
       "decided_by": "01936517-5f67-711d-8a71-12010145e731"
     }
@@ -773,15 +773,15 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:write` |
 | Operation ID | `adminApproveWalletTopup` |
 
 Permission: `payments:write`. 
 Credits the amount to the customer's wallet, once. Check the TrxID and
 the amount in the bKash or Nagad account first: the Core cannot.
 
-`409` `conflict`: no longer pending, the reference was already credited
-or used for a manual payment, or the account is deleted. `409`
+`409` `conflict`: no longer pending, the reference was used for a manual
+payment, or the account is deleted. `409`
 `wallet_limit_reached`: the balance would pass its limit. Not for your
 own account.
 
@@ -818,7 +818,6 @@ curl -sS -X POST "$API/api/v1/admin/wallet/topups/0193adc2-3bb0-7472-848e-b6d295
     "user_email": "customer@example.com",
     "user_card_last4": "example user card last4",
     "balance_minor": 50000,
-    "duplicate": false,
     "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
     "decided_by": "01936517-5f67-711d-8a71-12010145e731"
   },
@@ -851,7 +850,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:write` |
 | Operation ID | `adminRejectWalletTopup` |
 
 Permission: `payments:write`. 
@@ -901,7 +900,6 @@ curl -sS -X POST "$API/api/v1/admin/wallet/topups/0193adc2-3bb0-7472-848e-b6d295
     "user_email": "customer@example.com",
     "user_card_last4": "example user card last4",
     "balance_minor": 50000,
-    "duplicate": false,
     "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
     "decided_by": "01936517-5f67-711d-8a71-12010145e731"
   },

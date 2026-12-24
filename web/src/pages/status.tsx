@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import type { Schemas } from "@/api/client";
 import { Badge, type Tone } from "@/ui";
 
 const tones: Record<string, Tone> = {
@@ -62,4 +63,12 @@ export function Status({ value }: { value: string }) {
   const { t, i18n } = useTranslation();
   const key = `status.${value}`;
   return <Badge tone={tones[value] ?? "neutral"}>{i18n.exists(key) ? t(key) : value.replace(/_/g, " ")}</Badge>;
+}
+
+const topupTones: Record<Schemas["WalletTopupStatus"], Tone> = { pending: "warn", approved: "ok", rejected: "danger", cancelled: "neutral" };
+
+/** A top-up's status: a pending one waits for staff, unlike a pending payment. */
+export function TopupStatus({ value }: { value: Schemas["WalletTopupStatus"] }) {
+  const { t } = useTranslation();
+  return <Badge tone={topupTones[value]}>{t(`wallet.status.${value}`)}</Badge>;
 }

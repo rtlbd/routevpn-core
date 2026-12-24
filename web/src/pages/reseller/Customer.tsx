@@ -1,24 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
-import { ChevronLeft } from "lucide-react";
+import { useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, idem, unwrap, type Schemas } from "@/api/client";
 import { date, dateTime, money } from "@/lib/format";
 import { margin } from "@/lib/resellers";
 import { Button, DefList, Dialog, DialogActions, Empty, ErrorNote, PageHeader, Panel, cx, useToast } from "@/ui";
+import { BackLink } from "../BackLink";
 import { Status } from "../status";
 import { useAccount, usePlans } from "./data";
 import { Margin } from "./Margin";
-
-export function BackLink({ to, label }: { to: string; label: string }) {
-  return (
-    <Link to={to} className="mb-2 inline-flex items-center gap-0.5 text-sm text-muted hover:text-ink">
-      <ChevronLeft size={16} />
-      {label}
-    </Link>
-  );
-}
 
 export default function Customer() {
   const { t } = useTranslation();

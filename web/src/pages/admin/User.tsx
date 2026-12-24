@@ -3,9 +3,9 @@ import { useNavigate, useParams } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { dateTime } from "@/lib/format";
+import { dateTime, moneyShort } from "@/lib/format";
 import { Badge, DefList, ErrorNote, PageHeader, Panel } from "@/ui";
-import { BackLink } from "../reseller/Customer";
+import { BackLink } from "../BackLink";
 import { Status } from "../status";
 import { ActionButton } from "./common";
 import { CardPanel, cardAccountName } from "./user/CardPanel";
@@ -16,6 +16,8 @@ import { Roles } from "./user/Roles";
 import { SessionsPanel } from "./user/SessionsPanel";
 import { SubscriptionPanel } from "./user/SubscriptionPanel";
 import { UsagePanel } from "./user/UsagePanel";
+import { WalletPanel } from "./user/WalletPanel";
+import { useUserBalance } from "../wallet/adminData";
 
 export { PaymentTable } from "./user/PaymentTable";
 
@@ -29,6 +31,7 @@ export default function User() {
   const u = user.data;
   const self = profile?.id === userId;
   const path = { userID: userId };
+  const wallet = useUserBalance(userId, can("payments:read")).data;
   return (
     <>
       <PageHeader
@@ -62,7 +65,12 @@ export default function User() {
                 <ActionButton
                   label={t("admin.deleteUser")}
                   title={t("admin.deleteUser")}
-                  body={t("admin.deleteUserBody")}
+                  body={
+                    <>
+                      {t("admin.deleteUserBody")}
+                      {!!wallet?.balance_minor && <p className="mt-2 font-medium text-danger">{t("adminWallet.lost", { amount: moneyShort(wallet.balance_minor, wallet.currency) })}</p>}
+                    </>
+                  }
                   variant="danger"
                   action={async () => {
                     await unwrap(api.DELETE("/api/v1/admin/users/{userID}", { params: { path } }));
@@ -92,6 +100,7 @@ export default function User() {
             />
           </Panel>
           {u.card && <CardPanel userId={userId} card={u.card} />}
+          {can("payments:read") && <WalletPanel userId={userId} closed={self || u.status === "deleted"} />}
           {can("roles:read") && <Roles userId={userId} self={self} />}
           {can("subscriptions:read") && <SubscriptionPanel userId={userId} self={self} />}
           {can("usage:read") && <UsagePanel userId={userId} />}

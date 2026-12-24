@@ -237,10 +237,10 @@ item.
 | `GET` | `/api/v1/admin/permissions` | [List the permission catalogue](admin-accounts.md#list-the-permission-catalogue) | `roles:read` |
 | `GET` | `/api/v1/admin/audit-logs` | [Search the audit log](admin-accounts.md#search-the-audit-log) | `audit:read` |
 | `GET` | `/api/v1/admin/users/{userID}/devices` | [List a user's devices](admin-accounts.md#list-a-users-devices) | `devices:read` |
-| `GET` | `/api/v1/admin/users/{userID}/wallet` | [An account's wallet](admin-accounts.md#an-accounts-wallet) | signed in |
-| `GET` | `/api/v1/admin/users/{userID}/wallet/transactions` | [An account's wallet ledger](admin-accounts.md#an-accounts-wallet-ledger) | signed in |
-| `POST` | `/api/v1/admin/users/{userID}/wallet/topups` | [Add money to an account's wallet](admin-accounts.md#add-money-to-an-accounts-wallet) | signed in |
-| `POST` | `/api/v1/admin/users/{userID}/wallet/adjust` | [Correct an account's wallet](admin-accounts.md#correct-an-accounts-wallet) | signed in |
+| `GET` | `/api/v1/admin/users/{userID}/wallet` | [An account's wallet](admin-accounts.md#an-accounts-wallet) | `payments:read` |
+| `GET` | `/api/v1/admin/users/{userID}/wallet/transactions` | [An account's wallet ledger](admin-accounts.md#an-accounts-wallet-ledger) | `payments:read` |
+| `POST` | `/api/v1/admin/users/{userID}/wallet/topups` | [Add money to an account's wallet](admin-accounts.md#add-money-to-an-accounts-wallet) | `payments:write` |
+| `POST` | `/api/v1/admin/users/{userID}/wallet/adjust` | [Correct an account's wallet](admin-accounts.md#correct-an-accounts-wallet) | `payments:write` |
 | `GET` | `/api/v1/admin/users/{userID}/prices` | [A customer's own prices](admin-accounts.md#a-customers-own-prices) | `plans:read` |
 | `PUT` | `/api/v1/admin/users/{userID}/prices/{planID}` | [Set a customer's own price for a plan](admin-accounts.md#set-a-customers-own-price-for-a-plan) | `plans:write` |
 | `DELETE` | `/api/v1/admin/users/{userID}/prices/{planID}` | [Remove a customer's own price](admin-accounts.md#remove-a-customers-own-price) | `plans:write` |
@@ -319,12 +319,12 @@ item.
 | `GET` | `/api/v1/admin/payments/{paymentID}` | [A payment with its webhook events](admin-billing.md#a-payment-with-its-webhook-events) | `payments:read` |
 | `POST` | `/api/v1/admin/payments/{paymentID}/approve` | [Apply a payment held for review](admin-billing.md#apply-a-payment-held-for-review) | `payments:write` |
 | `POST` | `/api/v1/admin/payments/{paymentID}/refund` | [Refund a payment](admin-billing.md#refund-a-payment) | `payments:refund` |
-| `GET` | `/api/v1/admin/wallet/summary` | [The wallets in numbers](admin-billing.md#the-wallets-in-numbers) | signed in |
-| `GET` | `/api/v1/admin/wallet/settings` | [Where customers send money](admin-billing.md#where-customers-send-money) | signed in |
-| `PUT` | `/api/v1/admin/wallet/settings` | [Set where customers send money](admin-billing.md#set-where-customers-send-money) | signed in |
-| `GET` | `/api/v1/admin/wallet/topups` | [List top-ups](admin-billing.md#list-top-ups) | signed in |
-| `POST` | `/api/v1/admin/wallet/topups/{topupID}/approve` | [Approve a top-up](admin-billing.md#approve-a-top-up) | signed in |
-| `POST` | `/api/v1/admin/wallet/topups/{topupID}/reject` | [Reject a top-up](admin-billing.md#reject-a-top-up) | signed in |
+| `GET` | `/api/v1/admin/wallet/summary` | [The wallets in numbers](admin-billing.md#the-wallets-in-numbers) | `payments:read` |
+| `GET` | `/api/v1/admin/wallet/settings` | [Where customers send money](admin-billing.md#where-customers-send-money) | `payments:read` |
+| `PUT` | `/api/v1/admin/wallet/settings` | [Set where customers send money](admin-billing.md#set-where-customers-send-money) | `payments:write` |
+| `GET` | `/api/v1/admin/wallet/topups` | [List top-ups](admin-billing.md#list-top-ups) | `payments:read` |
+| `POST` | `/api/v1/admin/wallet/topups/{topupID}/approve` | [Approve a top-up](admin-billing.md#approve-a-top-up) | `payments:write` |
+| `POST` | `/api/v1/admin/wallet/topups/{topupID}/reject` | [Reject a top-up](admin-billing.md#reject-a-top-up) | `payments:write` |
 | `GET` | `/api/v1/admin/invoices` | [List invoices](admin-billing.md#list-invoices) | `payments:read` |
 | `GET` | `/api/v1/admin/invoices/{invoiceID}` | [One invoice](admin-billing.md#one-invoice) | `payments:read` |
 | `GET` | `/api/v1/admin/transactions` | [The money ledger](admin-billing.md#the-money-ledger) | `payments:read` |

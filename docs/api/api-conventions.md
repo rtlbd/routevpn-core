@@ -104,6 +104,10 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/admin/nodes` | add a VPN node (Phase 4) |
 | `POST /api/v1/vpn/connect` | connect a device (Phase 5). A replay returns the stored response; a new key returns the device's current connection (`200`) unless it must move. |
 | `POST /api/v1/payments` | start a checkout (Phase 6) |
+| `POST /api/v1/wallet/topups` | submit a wallet top-up (ADR-0054) |
+| `POST /api/v1/wallet/purchases` | buy a plan with the wallet (ADR-0054) |
+| `POST /api/v1/admin/users/{userID}/wallet/topups` | add money to a customer's wallet (ADR-0054) |
+| `POST /api/v1/admin/users/{userID}/wallet/adjust` | correct a customer's wallet (ADR-0054) |
 | `POST /api/v1/cards/redeem` | redeem a scratch card (ADR-0032) |
 | `POST /api/v1/reseller/customers` | create or invite a customer (Phase 6, ADR-0045) |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` | sell a term (Phase 6) |

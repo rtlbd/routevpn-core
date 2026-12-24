@@ -31,7 +31,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   `idempotency_cleanup`, `node_health_sweep`, `node_heartbeat_prune`,
   `vpn_reconcile_schedule`, `agent_command_prune`, `vpn_idle_peer_sweep`,
   `vpn_session_sweep`, `payments_expire`, `subscription_reminders`,
-  `data_retention`, `audit_chain_verify` and `backup_status`. Usage is
+  `data_retention`, `audit_chain_verify`, `backup_status`,
+  `wallet_reconcile` and `wallet_status`. Usage is
   pushed by Agents, so there is no CollectUsage job.
 - **The RouteVPN Agent is a separate repository** (`routevpn-agent`). This
   repository tests its side of the protocol with an in-process double over
@@ -49,8 +50,19 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     against an in-repository test double.
   - A real adapter needs its own ADR, `_FILE` secrets, and a test against
     the provider's sandbox.
-  - Payments today are manual (recorded by staff), scratch cards and reseller
-    sales.
+  - Payments today are manual (recorded by staff), scratch cards, reseller
+    sales and customers' wallets, which staff top up or approve.
+- **Customer wallets (ADR-0054).**
+  - Top-ups wait for staff: the Core cannot check a bKash or Nagad TrxID.
+  - BDT only; the limits (10–10,000 BDT per top-up, 50,000 BDT per wallet)
+    are constants in the code.
+  - No withdrawals: staff return money outside the system and correct the
+    balance. Deleting an account forfeits its balance.
+  - No automatic renewal from the wallet, and no plan changes.
+  - Reports of the `transactions` ledger count a purchase with the wallet as
+    a payment; the money came in with the top-up.
+  - Staff get no message for a new top-up: the dashboard shows how many
+    wait, and an alert fires after two hours.
 - **Payments.**
   - No plan changes (upgrade or downgrade, proration): buying a different
     plan while one is current is refused. A provider payment in that state

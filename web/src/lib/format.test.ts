@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import i18n from "@/i18n";
-import { decimal2, place, regionName } from "./format";
+import { dayMonth, decimal2, money, moneyShort, place, regionName } from "./format";
 
 afterEach(() => {
   document.documentElement.lang = "en";
@@ -53,5 +53,27 @@ describe("decimal2", () => {
     await i18n.changeLanguage("bn");
     expect(decimal2(1.1)).toBe("১.১০");
     await i18n.changeLanguage("en");
+  });
+});
+
+describe("moneyShort", () => {
+  it("leaves out the decimals of a whole amount only", async () => {
+    await i18n.changeLanguage("en");
+    expect(moneyShort(55000, "BDT")).toBe("৳550");
+    expect(moneyShort(100000, "BDT")).toBe("৳1,000");
+    expect(moneyShort(25050, "BDT")).toBe(money(25050, "BDT"));
+    await i18n.changeLanguage("bn");
+    expect(moneyShort(55000, "BDT").replace(/\s/g, "")).toBe("৫৫০৳");
+    expect(moneyShort(0, "BDT").replace(/\s/g, "")).toBe("০৳");
+    await i18n.changeLanguage("en");
+  });
+});
+
+describe("dayMonth", () => {
+  it("names the year only when it is another one", async () => {
+    await i18n.changeLanguage("en");
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    expect(dayMonth("2026-12-22T12:00:00Z", now)).toBe("22 December");
+    expect(dayMonth("2025-12-22T12:00:00Z", now)).toBe("22 December 2025");
   });
 });

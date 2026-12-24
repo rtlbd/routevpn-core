@@ -715,6 +715,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `submitWalletTopup` |
 
 The customer sent money to the number of `method` (`GET /wallet`) and
@@ -723,9 +724,10 @@ and changes no balance until staff approve it. `reference` is stored in
 upper case without spaces. The amount must be a whole number of taka
 between `topup.min_minor` and `topup.max_minor`.
 
-`409 conflict`: the TrxID was already credited, or the caller already
-submitted it, or 3 top-ups are pending already, or the method is not on
-offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+A TrxID is accepted once: `409 conflict` when anybody submitted it and
+that top-up is pending or approved, or it was used for a manual
+payment. Also `409 conflict` when 3 top-ups are pending already or the
+method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
 
 ### Parameters
 
@@ -746,6 +748,7 @@ offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
 ```bash
 curl -sS -X POST "$API/api/v1/wallet/topups" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{
   "method": "bkash",
@@ -866,6 +869,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `buyWithWallet` |
 
 Buys one term of a public plan with the balance: starts a subscription,
@@ -899,6 +903,7 @@ account.
 ```bash
 curl -sS -X POST "$API/api/v1/wallet/purchases" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{
   "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",

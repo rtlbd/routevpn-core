@@ -24,7 +24,7 @@ import (
 //   - be safe to call concurrently.
 type Provider interface {
 	// Name is the provider's identifier in URLs and records
-	// (^[a-z][a-z0-9_]{1,31}$, not "manual").
+	// (^[a-z][a-z0-9_]{1,31}$, not "manual" or "wallet").
 	Name() string
 	// CreateCheckout starts a payment and returns where the customer pays.
 	CreateCheckout(ctx context.Context, r CheckoutRequest) (*Checkout, error)
@@ -102,8 +102,14 @@ type ProviderPayment struct {
 // ErrInvalidSignature rejects a webhook that is not authentic.
 var ErrInvalidSignature = errors.New("payments: invalid webhook signature")
 
-// ProviderManual is the provider name of payments recorded by administrators.
-const ProviderManual = "manual"
+// Provider names of payments that no adapter takes; the Registry refuses
+// them.
+const (
+	// ProviderManual: recorded by administrators.
+	ProviderManual = "manual"
+	// ProviderWallet: paid with the customer's prepaid balance (ADR-0054).
+	ProviderWallet = "wallet"
+)
 
 var providerName = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
 
@@ -117,7 +123,7 @@ func NewRegistry(ps ...Provider) (*Registry, error) {
 	r := &Registry{providers: map[string]Provider{}}
 	for _, p := range ps {
 		n := p.Name()
-		if !providerName.MatchString(n) || n == ProviderManual {
+		if !providerName.MatchString(n) || n == ProviderManual || n == ProviderWallet {
 			return nil, fmt.Errorf("payments: invalid provider name %q", n)
 		}
 		if _, dup := r.providers[n]; dup {

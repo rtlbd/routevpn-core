@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
-import { date, dateTime, money, relative } from "@/lib/format";
+import { date, dateTime, money, moneyShort, relative } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { Button, Empty, LoadMore, PageHeader, Panel, cx } from "@/ui";
 
@@ -29,7 +29,7 @@ export default function Notifications() {
               <li key={n.id} className={cx("flex items-start gap-3 px-4 py-3", !n.read_at && "bg-surface-2/50")}>
                 <span className={cx("mt-2 size-1.5 shrink-0 rounded-full", n.read_at ? "bg-transparent" : "bg-signal")} aria-hidden />
                 <div className="min-w-0 flex-1">
-                  <p className={cx("text-sm", !n.read_at && "font-medium")}>{t(`notifications.t.${n.template}`, view(n.data))}</p>
+                  <p className={cx("text-sm", !n.read_at && "font-medium")}>{t(`notifications.t.${n.template}`, view(n))}</p>
                   <p className="mt-0.5 text-[12.5px] text-muted" title={dateTime(n.created_at)}>
                     {relative(n.created_at)} · {t(`notifications.channel.${n.channel}`)}
                   </p>
@@ -50,9 +50,9 @@ export default function Notifications() {
 }
 
 /** Formats the template data (RFC 3339 times, minor-unit amounts) for display. */
-function view(d: Record<string, string>): Record<string, string> {
+function view({ data: d, template }: Schemas["Notification"]): Record<string, string> {
   const out = { ...d };
   for (const k of ["ends_at", "term_ends_at", "occurred_at"]) if (d[k]) out[k] = k === "occurred_at" ? dateTime(d[k]) : date(d[k]);
-  if (d.amount_minor && d.currency) out.amount = money(Number(d.amount_minor), d.currency);
+  if (d.amount_minor && d.currency) out.amount = (template.startsWith("wallet_") ? moneyShort : money)(Number(d.amount_minor), d.currency);
   return out;
 }

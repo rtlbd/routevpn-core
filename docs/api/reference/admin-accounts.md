@@ -1429,7 +1429,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:read` |
 | Operation ID | `adminGetUserWallet` |
 
 Permission: `payments:read`. Balance 0 for an account without a wallet
@@ -1486,7 +1486,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:read` |
 | Operation ID | `adminUserWalletTransactions` |
 
 Permission: `payments:read`. Newest first, with who acted.
@@ -1558,14 +1558,15 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:write` |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `adminTopUpUserWallet` |
 
 Permission: `payments:write`. 
 Records money staff received and credits it at once, as an approved
 top-up. `reference` is the TrxID, bank transfer ID or receipt number;
-one already credited or used for a manual payment is `409 conflict`. The
-limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+one already submitted by anybody or used for a manual payment is `409
+conflict`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
 when the balance would pass its limit. Not for your own account. Accepts
 `Idempotency-Key`.
 
@@ -1589,6 +1590,7 @@ when the balance would pass its limit. Not for your own account. Accepts
 ```bash
 curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet/topups" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{
   "method": "bkash",
@@ -1617,7 +1619,6 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/w
     "user_email": "customer@example.com",
     "user_card_last4": "example user card last4",
     "balance_minor": 50000,
-    "duplicate": false,
     "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
     "decided_by": "01936517-5f67-711d-8a71-12010145e731"
   },
@@ -1652,7 +1653,8 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:write` |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `adminAdjustUserWallet` |
 
 Permission: `payments:write`. 
@@ -1681,6 +1683,7 @@ not shown to the customer. Not for your own account. Accepts
 ```bash
 curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet/adjust" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
   -d '{
   "amount_minor": 50000,

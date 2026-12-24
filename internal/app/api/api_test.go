@@ -307,7 +307,8 @@ func TestOpenAPIErrorCodesMatchCatalogue(t *testing.T) {
 		string(httpx.CodeSubscriptionRequired), string(httpx.CodeDeviceLimitReached), string(httpx.CodeNoServerAvailable),
 		string(httpx.CodePaymentProviderUnavailable), string(httpx.CodeInvalidCard), string(httpx.CodeInsufficientBalance),
 		string(httpx.CodeBandwidthLimitReached), string(httpx.CodeCardInUse), string(httpx.CodeInvalidLoginCode),
-		string(httpx.CodeConfigUnavailable), string(httpx.CodeSpendLimitReached),
+		string(httpx.CodeConfigUnavailable), string(httpx.CodeSpendLimitReached), string(httpx.CodeWalletLimitReached),
+		string(httpx.CodePriceChanged),
 	}
 	sort.Strings(got)
 	sort.Strings(want)

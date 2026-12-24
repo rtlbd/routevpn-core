@@ -1,0 +1,341 @@
+package v1
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/google/uuid"
+
+	"github.com/rtlbd/routevpn-core/internal/payments"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
+)
+
+// --- wallet (customer, ADR-0054) -------------------------------------------------------
+
+func (h *handlers) getWallet(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	out, err := h.Wallet.Get(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newWalletView(out))
+}
+
+func (h *handlers) listWalletTransactions(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	before, limit := beforeSeq(r, &fc), listLimit(r, wallet.MaxListed, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Wallet.Transactions(r.Context(), p, before, limit)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, viewsOf(list, newCustomerWalletTransactionView))
+}
+
+func topupStatus(r *http.Request, fc *fieldCheck) string {
+	return oneOf(r, "status", fc, wallet.StatusPending, wallet.StatusApproved, wallet.StatusRejected, wallet.StatusCancelled)
+}
+
+func (h *handlers) listWalletTopups(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	status, before, limit := topupStatus(r, &fc), beforeID(r, &fc), listLimit(r, wallet.MaxListed, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Wallet.Topups(r.Context(), p, status, before, limit)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, viewsOf(list, newWalletTopupView))
+}
+
+// topupInput is the body of a top-up; the wallet service checks its values.
+type topupInput struct {
+	Method      string `json:"method"`
+	AmountMinor *int64 `json:"amount_minor"`
+	Reference   string `json:"reference"`
+}
+
+func decodeTopup(r *http.Request) (topupInput, error) {
+	var in topupInput
+	if err := decode(r, &in); err != nil {
+		return in, err
+	}
+	var fc fieldCheck
+	fc.required("method", in.Method, 32)
+	if in.AmountMinor == nil {
+		fc = append(fc, httpx.FieldError{Field: "amount_minor", Reason: "is required"})
+	}
+	fc.required("reference", in.Reference, 200)
+	return in, fc.err()
+}
+
+func (h *handlers) submitWalletTopup(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	in, err := decodeTopup(r)
+	if err != nil {
+		return err
+	}
+	t, err := h.Wallet.Submit(r.Context(), p, in.Method, *in.AmountMinor, in.Reference)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusCreated, newWalletTopupView(t))
+}
+
+func (h *handlers) cancelWalletTopup(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "topupID", "top-up ID")
+	if err != nil {
+		return err
+	}
+	t, err := h.Wallet.Cancel(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newWalletTopupView(t))
+}
+
+func (h *handlers) buyWithWallet(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		PlanID      string `json:"plan_id"`
+		AmountMinor *int64 `json:"amount_minor"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	planID := parseUUIDField(&fc, "plan_id", req.PlanID)
+	if req.AmountMinor == nil || *req.AmountMinor < 1 {
+		fc = append(fc, httpx.FieldError{Field: "amount_minor", Reason: "is required: the price in paisa, at least 1"})
+	}
+	if err := fc.err(); err != nil {
+		return err
+	}
+	out, err := h.Payments.PayWithWallet(r.Context(), p, planID, *req.AmountMinor)
+	if errors.Is(err, payments.ErrPlanUnavailable) {
+		return conflict("the plan is not on sale")
+	}
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusCreated, newWalletPurchaseView(out))
+}
+
+// --- wallets (admin) -------------------------------------------------------------------
+
+func (h *handlers) adminWalletSummary(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	s, err := h.Wallet.Summary(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, walletSummaryView{PendingTopups: s.PendingTopups, PendingMinor: s.PendingMinor,
+		BalanceMinor: s.BalanceMinor, ToppedUpTodayMinor: s.ToppedUpToday, ToppedUpMonthMinor: s.ToppedUpThisMonth, Currency: wallet.Currency})
+}
+
+func (h *handlers) adminGetWalletSettings(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	s, err := h.Wallet.Settings(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newWalletSettingsView(s))
+}
+
+func (h *handlers) adminSetWalletSettings(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	// Both numbers are replaced, so a missing member is an error, not null:
+	// json.RawMessage tells the two apart.
+	var req struct {
+		Bkash json.RawMessage `json:"bkash_number"`
+		Nagad json.RawMessage `json:"nagad_number"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	number := func(field string, raw json.RawMessage) *string {
+		var v *string
+		if raw == nil || json.Unmarshal(raw, &v) != nil {
+			fc = append(fc, httpx.FieldError{Field: field, Reason: "is required: a mobile number of 11 digits, or null for none"})
+		}
+		return v
+	}
+	bkash, nagad := number("bkash_number", req.Bkash), number("nagad_number", req.Nagad)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	s, err := h.Wallet.SetSettings(r.Context(), p, bkash, nagad)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newWalletSettingsView(s))
+}
+
+func (h *handlers) adminListWalletTopups(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	f := wallet.Filter{UserID: optionalUUID(r, "user_id", &fc), Status: topupStatus(r, &fc), BeforeID: beforeID(r, &fc),
+		Limit: listLimit(r, wallet.MaxListed, &fc)}
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Wallet.AdminTopups(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, viewsOf(list, newAdminWalletTopupView))
+}
+
+func (h *handlers) adminApproveWalletTopup(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "topupID", "top-up ID")
+	if err != nil {
+		return err
+	}
+	t, err := h.Wallet.Approve(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAdminWalletTopupView(t))
+}
+
+func (h *handlers) adminRejectWalletTopup(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "topupID", "top-up ID")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	t, err := h.Wallet.Reject(r.Context(), p, id, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAdminWalletTopupView(t))
+}
+
+func walletUser(r *http.Request) (*authctx.Principal, uuid.UUID, error) {
+	p, err := principal(r)
+	if err != nil {
+		return nil, uuid.Nil, err
+	}
+	id, err := uuidParam(r, "userID", "user ID")
+	return p, id, err
+}
+
+func (h *handlers) adminGetUserWallet(w http.ResponseWriter, r *http.Request) error {
+	p, id, err := walletUser(r)
+	if err != nil {
+		return err
+	}
+	balance, err := h.Wallet.UserWallet(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, walletBalanceView{BalanceMinor: balance, Currency: wallet.Currency})
+}
+
+func (h *handlers) adminUserWalletTransactions(w http.ResponseWriter, r *http.Request) error {
+	p, id, err := walletUser(r)
+	if err != nil {
+		return err
+	}
+	var fc fieldCheck
+	before, limit := beforeSeq(r, &fc), listLimit(r, wallet.MaxListed, &fc)
+	if err := fc.err(); err != nil {
+		return err
+	}
+	list, err := h.Wallet.UserTransactions(r.Context(), p, id, before, limit)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, viewsOf(list, newAdminCustomerWalletTransactionView))
+}
+
+func (h *handlers) adminTopUpUserWallet(w http.ResponseWriter, r *http.Request) error {
+	p, id, err := walletUser(r)
+	if err != nil {
+		return err
+	}
+	in, err := decodeTopup(r)
+	if err != nil {
+		return err
+	}
+	t, err := h.Wallet.TopUp(r.Context(), p, id, in.Method, *in.AmountMinor, in.Reference)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusCreated, newAdminWalletTopupView(t))
+}
+
+func (h *handlers) adminAdjustUserWallet(w http.ResponseWriter, r *http.Request) error {
+	p, id, err := walletUser(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		AmountMinor *int64 `json:"amount_minor"`
+		Reason      string `json:"reason"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.AmountMinor == nil {
+		return validation("amount_minor", "is required")
+	}
+	t, err := h.Wallet.Adjust(r.Context(), p, id, *req.AmountMinor, req.Reason)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusCreated, newAdminCustomerWalletTransactionView(t))
+}

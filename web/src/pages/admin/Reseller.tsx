@@ -8,7 +8,7 @@ import { date, dateTime, money, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { priceSourceKey, priceSourceTone } from "@/lib/resellers";
 import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, Input, LoadMore, PageHeader, Panel, Select, Stat, StatRow, cx, useToast } from "@/ui";
-import { BackLink } from "../reseller/Customer";
+import { BackLink } from "../BackLink";
 import { Status } from "../status";
 import { ActionButton, NumberField } from "./common";
 import { ApiPanel } from "./resellers/ApiPanel";

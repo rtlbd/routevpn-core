@@ -36,7 +36,8 @@ dashboard have today. "API" means an endpoint exists in
 | VPN sessions (fleet-wide) | `GET /admin/vpn-sessions` | `/admin/sessions` | Newest 200, filtered by node, user and open/all; refreshes every 30 s. |
 | Devices | per user | user detail; `/app/devices` | |
 | Usage, bandwidth | per user | user detail; `/app` chart | No fleet-wide usage endpoint (known limitation). |
-| Payments, invoices | yes | `/admin/payments` | No real payment provider (known limitation). |
+| Payments, invoices | yes | `/admin/payments`, `/app/billing/history` | No real payment provider (known limitation). The customer's invoices and past plans are one link away from the wallet. |
+| Customer wallets (ADR-0054) | `/wallet*`, `/admin/wallet/*`, `/admin/users/{id}/wallet*` | `/app/billing`, `/app/plans`, `/admin/payments`, user detail, `/admin` | `/app/billing` is the wallet: balance, pending top-ups (with Cancel), the latest declined one for 7 days, the ledger. The top-up form offers only the methods the API lists; with none it says that top-ups are not available. The balance is read every 30 s while a top-up waits. `/app/plans` buys from the balance: the confirmation shows the balance after, or what is missing and opens the top-up with that amount; a changed price is shown before buying again. `/admin/payments` opens on the top-ups (`?tab=topups`, pending first, `&status=`); a payment status without a tab still opens the payments. A row opens the review (approve, or decline with a reason the customer reads); a TrxID that two customers sent is marked. The numbers money is sent to are set there (`payments:write`). The user page has the balance, the ledger with who acted, Add money and Correct (not on one's own or a deleted account). Deleting an account warns that the balance is lost. |
 | Scratch cards | yes | `/admin/cards`, `/reseller/cards` | |
 | Resellers | yes | `/admin/resellers`, `/reseller/*` | |
 | Audit logs | yes | `/admin/audit` | |

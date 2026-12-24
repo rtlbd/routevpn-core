@@ -26,6 +26,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/sysinfo"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
 )
 
 func workerConfig(t *testing.T, dsn string) config.Config {
@@ -77,7 +78,7 @@ func TestRegisterHandlers(t *testing.T) {
 	if err := RegisterHandlers(reg, Handlers{Mailer: mailer, Subscriptions: subs, Provisioner: prov}); err == nil {
 		t.Fatal("missing payments and notifications must be rejected")
 	}
-	pay, err := payments.NewService(pool, nil, subs, nil, nil, logger.Discard(), nil)
+	pay, err := payments.NewService(pool, nil, subs, nil, nil, nil, logger.Discard(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +212,7 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 		t.Fatal(err)
 	}
 	subs := subscriptions.NewService(pool, nil, logger.Discard(), nil)
-	pay, err := payments.NewService(pool, nil, subs, nil, nil, logger.Discard(), nil)
+	pay, err := payments.NewService(pool, nil, subs, nil, nil, nil, logger.Discard(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,8 +228,12 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	wt, err := wallet.Tasks(pool, logger.Discard(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	sampler := sysinfo.NewSampler(pool, config.SystemConfig{OSReleasePath: "/etc/os-release", DiskPath: "/"}, logger.Discard())
-	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, ret, []periodic.Task{av, bs, sampler.Task()}, logger.Discard())
+	tasks := PeriodicTasks(pool, subs, n, prov, sess, pay, ret, append([]periodic.Task{av, bs, sampler.Task()}, wt...), logger.Discard())
 	names := map[string]bool{}
 	for _, tk := range tasks {
 		names[tk.Name] = true
@@ -236,7 +241,8 @@ func TestPeriodicTasksAreValid(t *testing.T) {
 	for _, want := range []string{"auth_cleanup", "subscription_expiry_sweep", "idempotency_cleanup", "node_health_sweep",
 		"node_heartbeat_prune", "vpn_session_sweep", "vpn_reconcile_schedule", "agent_command_prune", "node_sync_seal", "subscription_reminders",
 		"payments_expire", "data_retention", "audit_chain_verify", "backup_status", "system_sample",
-		"vpn_fleet_reconcile", "vpn_fleet_health", "vpn_fleet_renewal_sweep", "vpn_fleet_address_reclaim", "vpn_fleet_key_share"} {
+		"vpn_fleet_reconcile", "vpn_fleet_health", "vpn_fleet_renewal_sweep", "vpn_fleet_address_reclaim", "vpn_fleet_key_share",
+		"wallet_reconcile", "wallet_status"} {
 		if !names[want] {
 			t.Errorf("task %s missing", want)
 		}

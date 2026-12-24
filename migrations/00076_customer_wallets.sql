@@ -94,9 +94,7 @@ CREATE TABLE wallet_topups (
     CONSTRAINT wallet_topups_reason_length CHECK (reject_reason IS NULL OR char_length(reject_reason) BETWEEN 1 AND 500)
 );
 
-CREATE UNIQUE INDEX wallet_topups_approved_reference_uq ON wallet_topups (method, reference) WHERE status = 'approved';
-CREATE UNIQUE INDEX wallet_topups_pending_uq ON wallet_topups (user_id, method, reference) WHERE status = 'pending';
-CREATE INDEX wallet_topups_pending_idx ON wallet_topups (method, reference) WHERE status = 'pending';
+CREATE UNIQUE INDEX wallet_topups_reference_uq ON wallet_topups (reference) WHERE status IN ('pending', 'approved');
 CREATE INDEX wallet_topups_user_idx ON wallet_topups (user_id, id DESC);
 CREATE INDEX wallet_topups_status_idx ON wallet_topups (status, id DESC);
 CREATE INDEX wallet_topups_recorded_by_idx ON wallet_topups (recorded_by) WHERE recorded_by IS NOT NULL;

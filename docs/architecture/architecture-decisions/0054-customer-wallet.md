@@ -26,12 +26,11 @@ renewal and plan changes, planned next, need money that is already there.
    - Staff compare it with their bKash or Nagad account and approve or
      reject it. They can also record a top-up themselves (bKash, Nagad,
      bank, cash).
-   - **A TrxID is credited once.** Approval is unique per method and
-     reference, and a reference already used for a manual payment is
-     refused, and the other way round.
-   - Two customers may submit the same TrxID. Refusing the second would
-     let anybody block a TrxID they saw. Staff see that it was submitted
-     twice.
+   - **A TrxID is accepted once.** Every payment has its own, so while a
+     top-up with it is open or approved, nobody can submit it again, the
+     same customer or another, with any method. A reference used for a
+     manual payment is refused too, and the other way round. Rejecting or
+     cancelling a top-up frees its TrxID.
 3. **A purchase is an ordinary invoice and payment**, with the provider
    `wallet`: debit, invoice, payment, subscription term, ledger row,
    receipt and audit entry commit together through the existing
@@ -62,6 +61,9 @@ renewal and plan changes, planned next, need money that is already there.
   top-ups and of payments whose provider is not `wallet`.
 - Approval is manual. A top-up waits until somebody looks; the overview
   shows how many wait, and an alert fires when one waits too long.
+- Somebody who sees another customer's TrxID can submit it first. Staff
+  find that the payment is not theirs and reject it; then its owner
+  submits it.
 - Staff can approve a TrxID that was never paid. The audit log names who
   did.
 - Buying another plan while subscribed is still refused (plan changes
@@ -72,7 +74,9 @@ renewal and plan changes, planned next, need money that is already there.
 
 - **Reusing the reseller wallet.** Rejected: its rows carry wholesale
   prices and margins, and it is unlocked by a reseller record.
-- **Refusing a TrxID another customer submitted.** Rejected, see above.
+- **Accepting the same TrxID from two customers and letting staff
+  choose.** Rejected: a TrxID is unique, and a second one only makes work
+  and room for mistakes.
 - **Crediting at once and correcting later.** Rejected: a false TrxID
   would buy a plan.
 - **Telling support the TrxID in a chat.** Rejected: it is typed twice and

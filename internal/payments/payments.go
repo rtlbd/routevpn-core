@@ -81,6 +81,12 @@ var (
 	ErrDuplicateReference  = errors.New("payments: a payment with this reference already exists")
 	ErrInvalidReference    = errors.New("payments: invalid reference")
 	ErrInvalidEvent        = errors.New("payments: invalid webhook event")
+	// ErrReferenceCredited: the money of a manual payment's reference was
+	// already added to a wallet (ADR-0054).
+	ErrReferenceCredited   = errors.New("payments: the reference was already credited to a wallet")
+	ErrPriceChanged        = errors.New("payments: the price is not the one the customer agreed to")
+	ErrInsufficientBalance = errors.New("payments: the wallet balance is too low")
+	ErrAccountDeleted      = errors.New("payments: the account is deleted")
 )
 
 // Payment is one payment of an invoice.
@@ -143,28 +149,36 @@ type Service struct {
 	providers *Registry
 	subs      *subscriptions.Service
 	manager   Manager
+	wallet    Wallet
 	limiter   ratelimit.Hitter
 	log       *slog.Logger
 	outcomes  *prometheus.CounterVec
 	webhooks  *prometheus.CounterVec
+	purchases *prometheus.CounterVec
 }
 
 var ruleCheckout = ratelimit.Rule{Name: "payments.checkout.user", Limit: 20, Window: time.Hour}
 
 // NewService returns the service. providers may be empty; reg may be nil.
-func NewService(pool *pgxpool.Pool, providers *Registry, subs *subscriptions.Service, manager Manager, limiter ratelimit.Hitter,
+// The worker, which only confirms and expires provider payments, has no
+// wallet and no limiter; what needs them fails there.
+func NewService(pool *pgxpool.Pool, providers *Registry, subs *subscriptions.Service, manager Manager, wallet Wallet, limiter ratelimit.Hitter,
 	log *slog.Logger, reg prometheus.Registerer) (*Service, error) {
 	if providers == nil {
 		providers, _ = NewRegistry()
 	}
-	s := &Service{pool: pool, providers: providers, subs: subs, manager: manager, limiter: limiter, log: log,
+	s := &Service{pool: pool, providers: providers, subs: subs, manager: manager, wallet: wallet, limiter: limiter, log: log,
 		outcomes: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "payments", Name: "outcomes_total",
-			Help: "Payment state changes by provider and outcome (succeeded, review, failed, refunded, expired)."}, []string{"provider", "outcome"}),
+			Help: "Payment state changes by provider and outcome (succeeded, review, failed, refunded, expired). " +
+				"The provider is manual for payments staff recorded and wallet for those paid with the prepaid balance."}, []string{"provider", "outcome"}),
 		webhooks: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "payments", Name: "webhooks_total",
 			Help: "Webhook requests by provider and result (accepted, duplicate, invalid_signature, unknown_provider, error)."}, []string{"provider", "result"}),
+		purchases: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "wallet", Name: "purchases_total",
+			Help: "Purchases with a customer's wallet by outcome (succeeded, insufficient_balance, price_changed, " +
+				"refused: the plan, its price or the subscription does not allow it, error)."}, []string{"outcome"}),
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{s.outcomes, s.webhooks} {
+		for _, c := range []prometheus.Collector{s.outcomes, s.webhooks, s.purchases} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -235,6 +249,20 @@ func sellable(ctx context.Context, tx pgx.Tx, userID, planID uuid.UUID, currency
 	return p, nil
 }
 
+// refusePlanChange refuses to sell a plan to a customer whose current
+// subscription is for another one, before anything is created.
+func refusePlanChange(ctx context.Context, tx pgx.Tx, userID, planID uuid.UUID) error {
+	var current uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT plan_id FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'suspended')`, userID).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err == nil && current != planID {
+		return subscriptions.ErrPlanChange
+	}
+	return err
+}
+
 // Checkout starts a payment for one term of a public plan through a
 // provider ("" picks the only configured one). The payment stays pending
 // until the provider confirms it.
@@ -266,12 +294,7 @@ func (s *Service) Checkout(ctx context.Context, p *authctx.Principal, planID uui
 		if price, _, _ := billing.PriceFor(ctx, tx, p.UserID, plan, currency); price <= 0 {
 			return ErrPlanUnavailable // free plans are granted, not sold
 		}
-		var curPlan uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT plan_id FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'suspended')`, p.UserID).Scan(&curPlan)
-		if err == nil && curPlan != planID {
-			return subscriptions.ErrPlanChange
-		}
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := refusePlanChange(ctx, tx, p.UserID, planID); err != nil {
 			return err
 		}
 		inv, err := billing.CreatePlanInvoice(ctx, tx, p.UserID, plan, currency)
@@ -390,8 +413,10 @@ func (s *Service) settle(ctx context.Context, tx pgx.Tx, pay *Payment, inv *bill
 		review_reason = NULL, failed_at = NULL, failure_reason = NULL WHERE id = $1`, pay.ID, received, inv.Currency); err != nil {
 		return nil, err
 	}
+	// The ledger names the administrator who acted, not a customer who paid
+	// with their own wallet.
 	var actorID *uuid.UUID
-	if actor != nil {
+	if actor != nil && actor.UserID != pay.UserID {
 		actorID = &actor.UserID
 	}
 	if _, err := billing.Record(ctx, tx, billing.Transaction{UserID: pay.UserID, InvoiceID: inv.ID, PaymentID: pay.ID, Kind: billing.KindPayment,
@@ -473,7 +498,7 @@ func cleanText(s string, max int) (string, bool) {
 // RecordManual records a payment an administrator received by other means
 // (bank transfer, cash) for one term of a plan at its price, and applies it.
 // reference must be unique among manual payments (for example the bank
-// transfer ID).
+// transfer ID), and not one that was credited to a wallet.
 func (s *Service) RecordManual(ctx context.Context, actor *authctx.Principal, userID, planID uuid.UUID, currency, reference, note string) (*Payment, error) {
 	if _, _, err := manualInput(actor, reference, note); err != nil {
 		return nil, err
@@ -516,6 +541,9 @@ func (s *Service) RecordManualTx(ctx context.Context, tx pgx.Tx, actor *authctx.
 	if _, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite); err != nil {
 		return nil, err
 	}
+	if err := s.refuseCredited(ctx, tx, ref); err != nil {
+		return nil, err
+	}
 	plan, err := sellable(ctx, tx, userID, planID, currency, false)
 	if err != nil {
 		return nil, err
@@ -546,21 +574,25 @@ func (s *Service) RecordManualTx(ctx context.Context, tx pgx.Tx, actor *authctx.
 	return out, nil
 }
 
-func (s *Service) authorise(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, id uuid.UUID, perm authctx.Permission) (*Payment, error) {
+// authorise checks the actor against the payment's customer and returns the
+// customer and the payment, both locked.
+func (s *Service) authorise(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, id uuid.UUID, perm authctx.Permission) (*users.User, *Payment, error) {
 	if !actor.Has(perm) {
-		return nil, ErrForbidden
+		return nil, nil, ErrForbidden
 	}
 	var owner uuid.UUID
 	if err := tx.QueryRow(ctx, `SELECT user_id FROM payments WHERE id = $1`, id).Scan(&owner); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrNotFound
+			return nil, nil, ErrNotFound
 		}
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err := s.manager.CheckManage(ctx, tx, actor, owner, perm); err != nil {
-		return nil, err
+	u, err := s.manager.CheckManage(ctx, tx, actor, owner, perm)
+	if err != nil {
+		return nil, nil, err
 	}
-	return lockPayment(ctx, tx, id)
+	pay, err := lockPayment(ctx, tx, id)
+	return u, pay, err
 }
 
 // Approve applies a payment held for review, with the amount actually
@@ -573,7 +605,7 @@ func (s *Service) Approve(ctx context.Context, actor *authctx.Principal, id uuid
 	}
 	var out *Payment
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		pay, err := s.authorise(ctx, tx, actor, id, PermWrite)
+		_, pay, err := s.authorise(ctx, tx, actor, id, PermWrite)
 		if err != nil {
 			return err
 		}
@@ -601,7 +633,8 @@ func (s *Service) Approve(ctx context.Context, actor *authctx.Principal, id uuid
 
 // Refund returns part or all of a succeeded payment through its provider
 // (manual payments: the money was returned by other means and is only
-// recorded). The subscription is not changed; cancel it separately if
+// recorded; wallet payments: it goes back into the customer's wallet, in
+// the same transaction). The subscription is not changed; cancel it separately if
 // needed. A payment held for review is returned in full instead (status
 // returned): it was never applied, so the ledger and invoice stay as they
 // are.
@@ -612,7 +645,7 @@ func (s *Service) Refund(ctx context.Context, actor *authctx.Principal, id uuid.
 	}
 	var out *Payment
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		pay, err := s.authorise(ctx, tx, actor, id, PermRefund)
+		customer, pay, err := s.authorise(ctx, tx, actor, id, PermRefund)
 		if err != nil {
 			return err
 		}
@@ -624,7 +657,13 @@ func (s *Service) Refund(ctx context.Context, actor *authctx.Principal, id uuid.
 		if amountMinor < 1 || amountMinor > remaining || (held && amountMinor != remaining) {
 			return ErrInvalidAmount // money held for review is returned in full
 		}
-		if pay.Provider != ProviderManual {
+		switch pay.Provider {
+		case ProviderManual:
+		case ProviderWallet:
+			if err := s.refundToWallet(ctx, tx, actor, customer, pay, amountMinor); err != nil {
+				return err
+			}
+		default:
 			prov, ok := s.providers.Get(pay.Provider)
 			if !ok || pay.ProviderRef == nil {
 				return ErrUnknownProvider
@@ -713,7 +752,7 @@ func (s *Service) ExpireStale(ctx context.Context) (int64, error) {
 	var n int64
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `UPDATE payments SET status = 'failed', failed_at = now(), failure_reason = 'the checkout expired'
-			WHERE status = 'pending' AND provider <> 'manual' AND created_at < now() - make_interval(secs => $1)
+			WHERE status = 'pending' AND provider NOT IN ('manual', 'wallet') AND created_at < now() - make_interval(secs => $1)
 			RETURNING provider`, CheckoutTTL.Seconds())
 		if err != nil {
 			return err

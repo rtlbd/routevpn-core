@@ -107,7 +107,7 @@ describe("route validators", () => {
     expect(validatePeersSearch({ status: "live" }).status).toBeUndefined();
     expect(validateSessionsSearch({ status: "open" }).status).toBeUndefined();
     expect(validateSubscriptionsSearch({ status: "active" }).status).toBeUndefined();
-    expect(validatePaymentsSearch({ tab: "payments" }).tab).toBeUndefined();
+    expect(validatePaymentsSearch({ tab: "topups", status: "pending" })).toEqual({ status: undefined, tab: undefined });
     expect(validateUsersSearch({ q: "  ", status: "" })).toEqual({ q: undefined, status: undefined });
   });
 
@@ -129,6 +129,24 @@ describe("route validators", () => {
 
   it("drop unknown keys", () => {
     expect(Object.keys(validateUsersSearch({ q: "a", evil: "<script>" }))).toEqual(["q", "status"]);
+  });
+});
+
+describe("payments search", () => {
+  it("opens the top-ups, and the payments for a payment status without a tab", () => {
+    expect(validatePaymentsSearch({}).tab).toBeUndefined();
+    expect(validatePaymentsSearch({ status: "review" })).toEqual({ status: "review", tab: "payments" });
+    expect(validatePaymentsSearch({ status: "pending" })).toEqual({ status: "pending", tab: "payments" });
+    expect(validatePaymentsSearch({ tab: "payments" })).toEqual({ status: undefined, tab: "payments" });
+    expect(validatePaymentsSearch({ tab: "invoices" }).tab).toBe("invoices");
+  });
+  it("keeps only the statuses of the tab, and is stable", () => {
+    expect(validatePaymentsSearch({ tab: "topups", status: "review" })).toEqual({ status: undefined, tab: undefined });
+    expect(validatePaymentsSearch({ tab: "payments", status: "approved" })).toEqual({ status: undefined, tab: "payments" });
+    for (const raw of [{ status: "review" }, { tab: "topups", status: "approved" }, { status: "any" }, { tab: "invoices" }, { tab: "payments", status: "pending" }]) {
+      const once = validatePaymentsSearch(raw);
+      expect(validatePaymentsSearch(once)).toEqual(once);
+    }
   });
 });
 
