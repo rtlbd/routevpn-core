@@ -412,7 +412,7 @@ var insertColumns = map[string][]string{"vpn_fleet_pools": {"last_allocated_at"}
 	"reseller_api_keys":    {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"},
 	"customer_wallets":     {"balance_minor"},
 	"wallet_topups":        {"status", "reject_reason", "decided_by", "decided_at"},
-	"wallet_auto_renewals": {"enabled", "plan_id", "agreed_minor", "currency", "agreed_days"}}
+	"wallet_auto_renewals": {"enabled", "subscription_id", "plan_id", "agreed_minor", "currency", "agreed_days"}}
 
 // insertFixedColumns are the columns of the insertColumns tables the
 // application may never update.

@@ -116,7 +116,7 @@ use it. The first line that applies counts:
 | Status | When |
 |---|---|
 | `unavailable` | no current subscription, or it is suspended, over or set to end with its period; the plan is archived, hidden or has no BDT price above 0; the account is not active |
-| `off` | turned off, or never turned on |
+| `off` | turned off, or never turned on for this subscription |
 | `needs_agreement` | another plan, a higher price or a shorter term than agreed |
 | `needs_money` | the balance is lower than the price; `missing_minor` is the difference. Top-ups that wait for approval do not count; `pending_minor` is their sum |
 | `scheduled` | it renews at `renews_at` |
@@ -143,8 +143,11 @@ Without enough money it tries again at every run until the term ends. If the
 purchase of one customer fails, all of it rolls back, the others go on, and
 the task ends as failed (alert `RouteVPNPeriodicTaskFailing`).
 
-**The setting stays** when a subscription ends or an account is suspended.
-After the customer buys a term again, it goes on.
+**It ends with the subscription.** The row names the subscription it was
+turned on for (`subscription_id`). Extensions, a suspension and a cancellation
+that is taken back keep the subscription, and with it the setting. After the
+end the next one starts with it off, however the customer comes back; the
+ordinary reminders then come again.
 
 ## Staff
 

@@ -3249,7 +3249,8 @@ export interface paths {
         /**
          * Automatic renewal of the caller's plan
          * @description Whether the caller's plan renews by itself from the wallet (ADR-0055),
-         *     and what the next renewal needs. `renews_at` is one day before the
+         *     and what the next renewal needs. It is turned on for one subscription:
+         *     after the end, the next one starts with it off. `renews_at` is one day before the
          *     term ends (later for terms shorter than four days).
          */
         get: operations["getAutoRenew"];
@@ -5654,7 +5655,8 @@ export interface components {
         AutoRenew: {
             enabled: boolean;
             /**
-             * @description `off`: turned off, and the plan could renew. `scheduled`: it renews
+             * @description `off`: not turned on for this subscription, and the plan could
+             *     renew. `scheduled`: it renews
              *     at `renews_at`. `needs_money`: the balance is `missing_minor` too
              *     low. `needs_agreement`: the plan, its price or its term is not what
              *     the customer agreed to. `unavailable`: on or off, there is nothing

@@ -428,14 +428,25 @@ func TestRenewalWaitsForMoneyUntilTheEnd(t *testing.T) {
 	}
 	f.renews(0)
 	f.wantBalance(late, 90_000)
-	if a := f.state(late, payments.AutoRenewUnavailable); !a.Enabled {
-		t.Fatalf("the setting did not stay: %+v", a)
+	if a := f.state(late, payments.AutoRenewUnavailable); a.Enabled {
+		t.Fatalf("still on after the end: %+v", a)
 	}
-	// They come back by hand: the setting stays on for the new term.
+	// They come back by hand: it is off until they turn it on again.
 	if _, err := f.svc.PayWithWallet(f.ctx, late, f.plan.ID, 30_000, nil); err != nil {
 		t.Fatal(err)
 	}
-	f.state(late, payments.AutoRenewScheduled)
+	if a := f.state(late, payments.AutoRenewOff); a.Enabled || a.AgreedMinor != nil {
+		t.Fatalf("back with it on: %+v", a)
+	}
+	f.endIn(late, time.Hour)
+	f.renews(0)
+	f.wantBalance(late, 60_000)
+	if n, err := notifications.QueueReminders(f.ctx, f.pool, f.svc.Renewals); err != nil || n != 1 ||
+		f.num(`SELECT count(*) FROM notifications WHERE user_id = $1 AND template = 'subscription_expiring'`, late.UserID) != 1 {
+		t.Fatalf("they were not told that it ends: %d (%v)", n, err)
+	}
+	f.agree(late, f.plan, 30_000)
+	f.renews(1)
 	f.booksBalance()
 }
 
@@ -573,8 +584,8 @@ func TestRenewalKeepsToTheAgreement(t *testing.T) {
 	}
 	f.renews(0) // a purchase by hand moved the end
 
-	// The new subscription is for another plan: nothing is bought until the
-	// customer agrees to that one.
+	// A new subscription, granted by staff: nothing is bought until the
+	// customer turns it on again.
 	sub, err := f.subs.Current(f.ctx, c.UserID)
 	if err != nil {
 		t.Fatal(err)
@@ -586,8 +597,8 @@ func TestRenewalKeepsToTheAgreement(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.endIn(c, time.Hour)
-	if a := f.state(c, payments.AutoRenewNeedsAgreement); a.AgreedMinor != nil || *a.PlanID != f.plan.ID {
-		t.Fatalf("another plan: %+v", a)
+	if a := f.state(c, payments.AutoRenewOff); a.Enabled || a.AgreedMinor != nil || *a.PlanID != f.plan.ID {
+		t.Fatalf("a new subscription: %+v", a)
 	}
 	f.renews(0)
 	f.wantBalance(c, 155_000)
@@ -595,7 +606,8 @@ func TestRenewalKeepsToTheAgreement(t *testing.T) {
 }
 
 // TestNothingToRenew: the subscriptions, plans and accounts for which
-// nothing is bought although the setting stays on.
+// nothing is bought although it was turned on; it stays on as long as there
+// is a subscription.
 func TestNothingToRenew(t *testing.T) {
 	f := newFixture(t, false)
 	f.users.AddLifecycleHook(f.subs)
@@ -638,7 +650,7 @@ func TestNothingToRenew(t *testing.T) {
 	for name, p := range map[string]*authctx.Principal{"suspended": suspended, "ending": ending, "archived": noPlan, "hidden": noSale,
 		"blocked": blocked, "deleted": deleted} {
 		a, err := f.svc.UserAutoRenew(f.ctx, f.boss, p.UserID)
-		if err != nil || a.Status != payments.AutoRenewUnavailable || !a.Enabled || a.RenewsAt != nil {
+		if err != nil || a.Status != payments.AutoRenewUnavailable || a.Enabled != (p != deleted) || a.RenewsAt != nil {
 			t.Errorf("%s: %+v %v", name, a, err)
 		}
 		if n := f.num(walletPayments, p.UserID); n != 0 {

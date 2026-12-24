@@ -14,13 +14,13 @@ import (
 // what is filled in for each.
 func TestDecide(t *testing.T) {
 	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
-	planID, otherID := uuid.New(), uuid.New()
+	planID, otherID, subID := uuid.New(), uuid.New(), uuid.New()
 	// A customer who agreed to 300.00 for 30 days, with the money, ten days
 	// before the end.
 	ready := func() *renewalFacts {
 		return &renewalFacts{active: true, now: now, balance: 30_000, price: 30_000,
-			agreed: &agreement{enabled: true, planID: planID, minor: 30_000, currency: "BDT", days: 30},
-			sub: &subscriptions.Subscription{PlanID: planID, PlanName: "Monthly", Status: subscriptions.StatusActive, DurationDays: 30,
+			agreed: &agreement{enabled: true, subID: subID, planID: planID, minor: 30_000, currency: "BDT", days: 30},
+			sub: &subscriptions.Subscription{ID: subID, PlanID: planID, PlanName: "Monthly", Status: subscriptions.StatusActive, DurationDays: 30,
 				EndsAt: now.Add(240 * time.Hour)},
 			plan: &plans.Plan{ID: planID, Status: plans.StatusActive, Public: true, DurationDays: 30}}
 	}
@@ -48,8 +48,9 @@ func TestDecide(t *testing.T) {
 		{"another currency", func(f *renewalFacts) { f.agreed.currency = "USD" }, true, AutoRenewNeedsAgreement, name | fields | date, nil, 0},
 		{"off", func(f *renewalFacts) { f.agreed.enabled = false }, false, AutoRenewOff, name | fields | date, ptr(30_000), 0},
 		{"off, no money, dearer", func(f *renewalFacts) { f.agreed.enabled, f.balance, f.price = false, 0, 40_000 }, false, AutoRenewOff, name | fields | date, ptr(30_000), 40_000},
+		{"on for the subscription before", func(f *renewalFacts) { f.agreed.subID = otherID }, false, AutoRenewOff, name | fields | date, nil, 0},
 		{"never on", func(f *renewalFacts) { f.agreed = nil }, false, AutoRenewOff, name | fields | date, nil, 0},
-		{"no subscription", func(f *renewalFacts) { f.sub, f.plan, f.price = nil, nil, 0 }, true, AutoRenewUnavailable, 0, nil, 0},
+		{"no subscription", func(f *renewalFacts) { f.sub, f.plan, f.price = nil, nil, 0 }, false, AutoRenewUnavailable, 0, nil, 0},
 		{"suspended", func(f *renewalFacts) { f.sub.Status = subscriptions.StatusSuspended }, true, AutoRenewUnavailable, name | fields, ptr(30_000), 0},
 		{"suspended and off", func(f *renewalFacts) { f.sub.Status, f.agreed.enabled = subscriptions.StatusSuspended, false }, false, AutoRenewUnavailable, name | fields, ptr(30_000), 0},
 		{"ends with its period", func(f *renewalFacts) { f.sub.CancelAtPeriodEnd = true }, true, AutoRenewUnavailable, name | fields, ptr(30_000), 0},

@@ -82,9 +82,11 @@ type AutoRenew struct {
 	EndsAt *time.Time
 }
 
-// agreement is a row of wallet_auto_renewals: what a customer agreed to.
+// agreement is a row of wallet_auto_renewals: what a customer agreed to,
+// for one subscription. When that one ended, the next starts without.
 type agreement struct {
 	enabled  bool
+	subID    uuid.UUID
 	planID   uuid.UUID
 	minor    int64
 	currency string
@@ -93,8 +95,8 @@ type agreement struct {
 
 func readAgreement(ctx context.Context, db database.DBTX, userID uuid.UUID) (*agreement, error) {
 	var a agreement
-	err := db.QueryRow(ctx, `SELECT enabled, plan_id, agreed_minor, currency, agreed_days FROM wallet_auto_renewals WHERE user_id = $1`, userID).
-		Scan(&a.enabled, &a.planID, &a.minor, &a.currency, &a.days)
+	err := db.QueryRow(ctx, `SELECT enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days FROM wallet_auto_renewals WHERE user_id = $1`, userID).
+		Scan(&a.enabled, &a.subID, &a.planID, &a.minor, &a.currency, &a.days)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -104,30 +106,31 @@ func readAgreement(ctx context.Context, db database.DBTX, userID uuid.UUID) (*ag
 	return &a, nil
 }
 
-func agreementTo(plan *plans.Plan, price int64) agreement {
-	return agreement{enabled: true, planID: plan.ID, minor: price, currency: WalletCurrency, days: plan.DurationDays}
+func agreementTo(subID uuid.UUID, plan *plans.Plan, price int64) agreement {
+	return agreement{enabled: true, subID: subID, planID: plan.ID, minor: price, currency: WalletCurrency, days: plan.DurationDays}
 }
 
 // save writes the agreement. The caller holds the customer's user row.
 func (a agreement) save(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO wallet_auto_renewals (user_id, enabled, plan_id, agreed_minor, currency, agreed_days)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (user_id) DO UPDATE SET enabled = EXCLUDED.enabled, plan_id = EXCLUDED.plan_id, agreed_minor = EXCLUDED.agreed_minor,
-			currency = EXCLUDED.currency, agreed_days = EXCLUDED.agreed_days`,
-		userID, a.enabled, a.planID, a.minor, a.currency, a.days); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO wallet_auto_renewals (user_id, enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (user_id) DO UPDATE SET enabled = EXCLUDED.enabled, subscription_id = EXCLUDED.subscription_id, plan_id = EXCLUDED.plan_id,
+			agreed_minor = EXCLUDED.agreed_minor, currency = EXCLUDED.currency, agreed_days = EXCLUDED.agreed_days`,
+		userID, a.enabled, a.subID, a.planID, a.minor, a.currency, a.days); err != nil {
 		return fmt.Errorf("payments: save automatic renewal: %w", err)
 	}
 	return nil
 }
 
 // agreeByPurchase updates the agreement of a customer who bought a term by
-// hand while automatic renewal is on (ADR-0055), and reports a change.
-func agreeByPurchase(ctx context.Context, tx pgx.Tx, userID uuid.UUID, plan *plans.Plan, price int64) (bool, error) {
+// hand while automatic renewal is on (ADR-0055), and reports a change. subID
+// is the subscription that now runs: a new one starts with it off.
+func agreeByPurchase(ctx context.Context, tx pgx.Tx, userID, subID uuid.UUID, plan *plans.Plan, price int64) (bool, error) {
 	old, err := readAgreement(ctx, tx, userID)
-	if err != nil || old == nil || !old.enabled {
+	if err != nil || old == nil || !old.enabled || old.subID != subID {
 		return false, err
 	}
-	agreed := agreementTo(plan, price)
+	agreed := agreementTo(subID, plan, price)
 	if *old == agreed {
 		return false, nil
 	}
@@ -190,17 +193,19 @@ func renewalLead(sub *subscriptions.Subscription) time.Duration {
 
 // decide says whether and how the plan renews. It reads nothing.
 func (f *renewalFacts) decide() *AutoRenew {
-	a := &AutoRenew{Enabled: f.agreed != nil && f.agreed.enabled, Status: AutoRenewUnavailable, PendingMinor: f.pending}
+	a := &AutoRenew{Status: AutoRenewUnavailable, PendingMinor: f.pending}
 	if f.sub == nil {
 		return a
 	}
+	agreed := f.agreed != nil && f.agreed.subID == f.sub.ID
+	a.Enabled = agreed && f.agreed.enabled
 	a.PlanName, a.EndsAt = &f.sub.PlanName, &f.sub.EndsAt
 	if f.price <= 0 { // free plans are granted, not sold
 		return a
 	}
 	a.PlanID, a.DurationDays, a.AmountMinor = &f.plan.ID, &f.plan.DurationDays, &f.price
 	a.MissingMinor = max(0, f.price-f.balance)
-	samePlan := f.agreed != nil && f.agreed.planID == f.plan.ID && f.agreed.currency == WalletCurrency
+	samePlan := agreed && f.agreed.planID == f.plan.ID && f.agreed.currency == WalletCurrency
 	if samePlan {
 		a.AgreedMinor, a.AgreedDays = &f.agreed.minor, &f.agreed.days
 	}
@@ -323,7 +328,7 @@ func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User,
 	if f.price != amountMinor || f.plan.DurationDays != days {
 		return nil, ErrPriceChanged
 	}
-	old, agreed := f.agreed, agreementTo(f.plan, f.price)
+	old, agreed := f.agreed, agreementTo(sub.ID, f.plan, f.price)
 	f.agreed = &agreed
 	out := f.decide()
 	if old != nil && *old == agreed {
@@ -477,7 +482,7 @@ func (s *Service) RenewDue(ctx context.Context) (int, error) {
 func (s *Service) listDue(ctx context.Context, after dueRenewal) ([]dueRenewal, error) {
 	rows, err := s.pool.Query(ctx, `SELECT s.user_id, s.id, s.ends_at
 		FROM subscriptions s
-		JOIN wallet_auto_renewals r ON r.user_id = s.user_id AND r.enabled
+		JOIN wallet_auto_renewals r ON r.subscription_id = s.id AND r.user_id = s.user_id AND r.enabled
 		JOIN users u ON u.id = s.user_id AND u.status = 'active'
 		JOIN customer_wallets w ON w.user_id = s.user_id AND w.balance_minor > 0
 		WHERE s.status = 'active' AND NOT s.cancel_at_period_end

@@ -38,9 +38,12 @@ one term.
 6. **Without enough money it keeps trying** every few minutes until the
    term ends, so a top-up approved in time is enough. After the end it buys
    nothing: the customer decides whether to come back.
+   It is turned on for one subscription. Whoever comes back after the end,
+   by hand, with a card or through staff, starts with it off and turns it on
+   again if they want.
 7. **Nothing is bought** for a subscription that is suspended or set to end
    with its period, for a plan that is no longer on sale, or for an account
-   that is not active. The setting stays as it is.
+   that is not active. The setting stays as long as the subscription does.
 8. **Messages:** a renewal sends its own message in place of the receipt.
    The reminders 7 days and 1 day before the end say how much money is
    missing and what waits for approval, or that the renewal needs
@@ -62,8 +65,10 @@ one term.
 
 ## Alternatives considered
 
-- **A flag on the subscription.** Rejected: it would be lost with every new
-  subscription, and `subscriptions` knows nothing about prices.
+- **Columns on the subscription.** Rejected: `subscriptions` knows nothing
+  about prices. The agreement names its subscription instead.
+- **Keeping it on after the plan ended.** Rejected: a customer who comes back
+  months later would be charged for a decision they no longer remember.
 - **Renewing when the term ends.** Rejected: the peers are removed at that
   moment, and a late top-up would always interrupt the VPN.
 - **Charging the current price without asking.** Rejected: a price could

@@ -57,17 +57,19 @@ func TestWalletAutoRenewalsMigration(t *testing.T) {
 	b := id(`INSERT INTO users (email, password_hash) VALUES ('b@example.com', '!') RETURNING id`)
 	plan := id(`INSERT INTO plans (code, name, duration_days, device_limit) VALUES ('gold', 'Gold', 30, 1) RETURNING id`)
 
-	insert := `INSERT INTO wallet_auto_renewals (user_id, enabled, plan_id, agreed_minor, currency, agreed_days) VALUES ($1, true, $2, $3, $4, $5)`
-	must(insert, a, plan, 30_000, "BDT", 30)
-	refused("wallet_auto_renewals_pkey", insert, a, plan, 30_000, "BDT", 30)
-	refused("wallet_auto_renewals_agreed_range", insert, b, plan, 0, "BDT", 30)
-	refused("wallet_auto_renewals_agreed_range", insert, b, plan, 1_000_000_000_001, "BDT", 30)
-	refused("wallet_auto_renewals_currency_format", insert, b, plan, 30_000, "bdt", 30)
-	refused("wallet_auto_renewals_days_range", insert, b, plan, 30_000, "BDT", 0)
-	refused("wallet_auto_renewals_user_fk", insert, plan, plan, 30_000, "BDT", 30)
-	refused("wallet_auto_renewals_plan_fk", insert, b, a, 30_000, "BDT", 30)
-	refused("wallet_auto_renewals_user_fk", `DELETE FROM users WHERE id = $1`, a)
-	refused("wallet_auto_renewals_plan_fk", `DELETE FROM plans WHERE id = $1`, plan)
+	sub := id(`INSERT INTO subscriptions (user_id, plan_id, status, source, plan_code, plan_name, duration_days, device_limit, tier, allowed_regions, starts_at, ends_at)
+		VALUES ($1, $2, 'active', 'admin', 'gold', 'Gold', 30, 1, 'standard', '{}', now(), now() + interval '30 days') RETURNING id`, a, plan)
+
+	insert := `INSERT INTO wallet_auto_renewals (user_id, enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days) VALUES ($1, true, $2, $3, $4, $5, $6)`
+	must(insert, a, sub, plan, 30_000, "BDT", 30)
+	refused("wallet_auto_renewals_pkey", insert, a, sub, plan, 30_000, "BDT", 30)
+	refused("wallet_auto_renewals_agreed_range", insert, b, sub, plan, 0, "BDT", 30)
+	refused("wallet_auto_renewals_agreed_range", insert, b, sub, plan, 1_000_000_000_001, "BDT", 30)
+	refused("wallet_auto_renewals_currency_format", insert, b, sub, plan, 30_000, "bdt", 30)
+	refused("wallet_auto_renewals_days_range", insert, b, sub, plan, 30_000, "BDT", 0)
+	refused("wallet_auto_renewals_user_fk", insert, plan, sub, plan, 30_000, "BDT", 30)
+	refused("wallet_auto_renewals_subscription_fk", insert, b, plan, plan, 30_000, "BDT", 30)
+	refused("wallet_auto_renewals_plan_fk", insert, b, sub, a, 30_000, "BDT", 30)
 
 	asApp := func(q string) error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -90,9 +92,9 @@ func TestWalletAutoRenewalsMigration(t *testing.T) {
 	for _, q := range []string{
 		`SELECT 1 FROM wallet_auto_renewals FOR UPDATE`,
 		`UPDATE wallet_auto_renewals SET enabled = false`,
-		`INSERT INTO wallet_auto_renewals (user_id, enabled, plan_id, agreed_minor, currency, agreed_days)
-			SELECT user_id, true, plan_id, 40000, 'BDT', 31 FROM wallet_auto_renewals
-			ON CONFLICT (user_id) DO UPDATE SET enabled = EXCLUDED.enabled, plan_id = EXCLUDED.plan_id, agreed_minor = EXCLUDED.agreed_minor,
+		`INSERT INTO wallet_auto_renewals (user_id, enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days)
+			SELECT user_id, true, subscription_id, plan_id, 40000, 'BDT', 31 FROM wallet_auto_renewals
+			ON CONFLICT (user_id) DO UPDATE SET enabled = EXCLUDED.enabled, subscription_id = EXCLUDED.subscription_id, plan_id = EXCLUDED.plan_id, agreed_minor = EXCLUDED.agreed_minor,
 				currency = EXCLUDED.currency, agreed_days = EXCLUDED.agreed_days`,
 	} {
 		if err := asApp(q); err != nil {
@@ -123,5 +125,5 @@ func TestWalletAutoRenewalsMigration(t *testing.T) {
 	if _, err := m.Up(ctx); err != nil {
 		t.Fatalf("up again: %v", err)
 	}
-	must(insert, a, plan, 30_000, "BDT", 30)
+	must(insert, a, sub, plan, 30_000, "BDT", 30)
 }

@@ -5,7 +5,9 @@
 -- ends.
 --
 -- * wallet_auto_renewals: one row per customer who ever turned it on, with
---   what they agreed to: the plan, the highest price and the shortest term.
+--   what they agreed to: the subscription, the plan, the highest price and
+--   the shortest term. It counts for that subscription only: once the plan
+--   ended, the next one starts with it off.
 --   Nothing is bought beyond that; a dearer or shorter term, or another
 --   plan, needs a new agreement. A renewal itself is an ordinary payment
 --   with the provider 'wallet'; its ledger row has no actor.
@@ -19,23 +21,26 @@
 -- +goose Up
 
 CREATE TABLE wallet_auto_renewals (
-    user_id      uuid        NOT NULL,
-    enabled      boolean     NOT NULL,
-    plan_id      uuid        NOT NULL,
-    agreed_minor bigint      NOT NULL,
-    currency     text        NOT NULL,
-    agreed_days  integer     NOT NULL,
-    created_at   timestamptz NOT NULL DEFAULT now(),
-    updated_at   timestamptz NOT NULL DEFAULT now(),
+    user_id         uuid        NOT NULL,
+    enabled         boolean     NOT NULL,
+    subscription_id uuid        NOT NULL,
+    plan_id         uuid        NOT NULL,
+    agreed_minor    bigint      NOT NULL,
+    currency        text        NOT NULL,
+    agreed_days     integer     NOT NULL,
+    created_at      timestamptz NOT NULL DEFAULT now(),
+    updated_at      timestamptz NOT NULL DEFAULT now(),
 
     CONSTRAINT wallet_auto_renewals_pkey PRIMARY KEY (user_id),
     CONSTRAINT wallet_auto_renewals_user_fk FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE RESTRICT,
+    CONSTRAINT wallet_auto_renewals_subscription_fk FOREIGN KEY (subscription_id) REFERENCES subscriptions (id) ON DELETE RESTRICT,
     CONSTRAINT wallet_auto_renewals_plan_fk FOREIGN KEY (plan_id) REFERENCES plans (id) ON DELETE RESTRICT,
     CONSTRAINT wallet_auto_renewals_agreed_range CHECK (agreed_minor BETWEEN 1 AND 1000000000000),
     CONSTRAINT wallet_auto_renewals_currency_format CHECK (currency ~ '^[A-Z]{3}$'),
     CONSTRAINT wallet_auto_renewals_days_range CHECK (agreed_days >= 1)
 );
 
+CREATE INDEX wallet_auto_renewals_subscription_idx ON wallet_auto_renewals (subscription_id);
 CREATE INDEX wallet_auto_renewals_plan_idx ON wallet_auto_renewals (plan_id);
 
 CREATE TRIGGER wallet_auto_renewals_set_updated_at
@@ -43,12 +48,13 @@ CREATE TRIGGER wallet_auto_renewals_set_updated_at
     FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 COMMENT ON TABLE wallet_auto_renewals IS 'Customers who let their plan renew from the wallet, and what they agreed to (ADR-0055). Turning it off keeps the row.';
+COMMENT ON COLUMN wallet_auto_renewals.subscription_id IS 'The subscription it was turned on for. For any other one it is off, whatever enabled says.';
 COMMENT ON COLUMN wallet_auto_renewals.agreed_minor IS 'The highest price of one term the customer agreed to.';
 COMMENT ON COLUMN wallet_auto_renewals.agreed_days IS 'The length of the term they agreed to; a shorter one needs a new agreement.';
 
 -- Least privilege: the default privileges (00020) grant everything.
 REVOKE UPDATE, DELETE ON wallet_auto_renewals FROM routevpn_app;
-GRANT UPDATE (enabled, plan_id, agreed_minor, currency, agreed_days) ON wallet_auto_renewals TO routevpn_app;
+GRANT UPDATE (enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days) ON wallet_auto_renewals TO routevpn_app;
 
 ALTER TABLE notifications
     DROP CONSTRAINT notifications_template_valid,

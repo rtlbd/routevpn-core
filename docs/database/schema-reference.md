@@ -3849,13 +3849,14 @@ It also lets `notifications.template` be `subscription_renewed`,
 
 Customers who ever let their plan renew from the wallet, and what they
 agreed to. Turning it off keeps the row. The application role may update
-only `enabled`, `plan_id`, `agreed_minor`, `currency` and `agreed_days`, and
-delete nothing.
+only `enabled`, `subscription_id`, `plan_id`, `agreed_minor`, `currency` and
+`agreed_days`, and delete nothing.
 
 | Column | Type | Notes |
 |---|---|---|
 | `user_id` | uuid | PK, FK `users` **RESTRICT** |
 | `enabled` | boolean | |
+| `subscription_id` | uuid | FK `subscriptions` **RESTRICT**; index `wallet_auto_renewals_subscription_idx`. The subscription it was turned on for; for any other it is off, whatever `enabled` says |
 | `plan_id` | uuid | FK `plans` **RESTRICT**; index `wallet_auto_renewals_plan_idx` |
 | `agreed_minor` | bigint | 1…10¹² (`wallet_auto_renewals_agreed_range`): the highest price of a term they agreed to |
 | `currency` | text | `^[A-Z]{3}$`; the application uses `BDT` only |

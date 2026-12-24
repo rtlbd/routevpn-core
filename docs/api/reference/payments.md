@@ -876,7 +876,8 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Operation ID | `getAutoRenew` |
 
 Whether the caller's plan renews by itself from the wallet (ADR-0055),
-and what the next renewal needs. `renews_at` is one day before the
+and what the next renewal needs. It is turned on for one subscription:
+after the end, the next one starts with it off. `renews_at` is one day before the
 term ends (later for terms shorter than four days).
 
 ### Example request

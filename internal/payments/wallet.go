@@ -189,7 +189,7 @@ func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Princ
 	}
 	// Buying by hand agrees to this plan and price for the next renewals
 	// (ADR-0055).
-	agreed, err := agreeByPurchase(ctx, tx, p.UserID, plan, price)
+	agreed, err := agreeByPurchase(ctx, tx, p.UserID, out.Subscription.ID, plan, price)
 	if err != nil {
 		return nil, err
 	}
