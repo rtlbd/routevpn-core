@@ -4,13 +4,14 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, idem, unwrap, type Schemas } from "@/api/client";
 import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
-import { bytes, moneyShort, num, regionName } from "@/lib/format";
+import { bytes, dayMonth, moneyShort, num, regionName } from "@/lib/format";
 import { RequestKey, WALLET_CURRENCY, planPrice, topupFor } from "@/lib/wallet";
-import { Button, Dialog, DialogActions, ErrorNote, Field, Input, PageHeader, Panel, useToast } from "@/ui";
+import { Button, Dialog, DialogActions, ErrorNote, Field, Input, PageHeader, Panel, useErrorText, useToast } from "@/ui";
 import { AutoRenew } from "../wallet/AutoRenew";
 import { TopUpDialog } from "../wallet/TopUpDialog";
-import { autoRenewKey, useWallet } from "../wallet/data";
+import { autoRenewKey, usePlanChanges, useWallet } from "../wallet/data";
 import { Failed, Line } from "../wallet/parts";
+import { ChangeDialog } from "./ChangeDialog";
 import { useCurrent } from "./Overview";
 
 type Plan = Schemas["CataloguePlan"];
@@ -26,13 +27,20 @@ export default function Plans() {
   const own = useQuery({ queryKey: ["catalogue", "own"], queryFn: () => unwrap(api.GET("/api/v1/profile/prices")).then((r) => r.data) });
   const { wallet } = useWallet();
   const [buying, setBuying] = useState<string | null>(null);
+  const [changing, setChanging] = useState<string | null>(null);
   const [endsAt, setEndsAt] = useState<string>();
   const [adding, setAdding] = useState<number | null>(null);
   // Kept here, not in the dialog: closing it must not lose the key of a purchase whose outcome is unknown.
   const [requestKey] = useState(() => new RequestKey());
+  const [changeKey] = useState(() => new RequestKey());
   const w = wallet.data;
   const cur = current.data?.plan.id;
   const suspended = current.data?.status === "suspended";
+  const changes = usePlanChanges(!!cur && !suspended);
+  const change = (id: string) => (cur && id !== cur ? changes.data?.find((c) => c.plan_id === id) : undefined);
+  const target = changing ? plans.data?.find((p) => p.id === changing) : undefined;
+  const quote = target && change(target.id);
+  const keep = useKeepPlan();
   const plan = plans.data?.find((p) => p.id === buying);
   const open = (planId: string) => {
     // A retry of a purchase whose outcome is unknown stays the same request, also when it did extend the plan.
@@ -65,17 +73,21 @@ export default function Plans() {
             plan={p}
             price={planPrice(p, own.data ?? [])}
             current={cur === p.id}
-            blocked={suspended ? t("plans.suspended") : cur && cur !== p.id ? t("plans.changeNotSupported") : undefined}
-            ready={!!w && current.data !== undefined && !own.isLoading}
-            onBuy={() => open(p.id)}
+            other={!!cur && cur !== p.id}
+            quote={change(p.id)}
+            blocked={suspended ? t("plans.suspended") : cur && cur !== p.id && changes.data && !change(p.id) ? t("plans.cannotChange") : undefined}
+            ready={!!w && current.data !== undefined && !own.isLoading && (!cur || cur === p.id || !!changes.data)}
+            busy={keep.isPending}
+            onBuy={() => (!cur || cur === p.id ? open(p.id) : change(p.id)?.scheduled ? keep.mutate() : setChanging(p.id))}
           />
         ))}
       </div>
       {suspended ? (
         <p className="mt-3 text-[13px] text-warn">{t("plans.suspended")}</p>
       ) : (
-        cur && plans.data?.some((p) => p.id !== cur) && <p className="mt-3 text-[13px] text-muted">{t("plans.changeNotSupported")}</p>
+        changes.data && plans.data?.some((p) => p.id !== cur && planPrice(p, own.data ?? [])?.minor && !change(p.id)) && <p className="mt-3 text-[13px] text-muted">{t("plans.cannotChange")}</p>
       )}
+      {changes.error && !changes.data && <Failed error={changes.error} retry={changes.refetch} />}
       <Redeem />
       {w && plan && price && (
         <BuyDialog
@@ -96,19 +108,76 @@ export default function Plans() {
           }}
         />
       )}
+      {w && target && quote && (
+        <ChangeDialog
+          quote={quote}
+          plan={target}
+          from={current.data!.plan.name}
+          balance={w.balance_minor}
+          offer={w.topup}
+          requestKey={changeKey}
+          onClose={() => {
+            changeKey.closed();
+            setChanging(null);
+          }}
+          onTopUp={(minor) => {
+            setChanging(null);
+            setAdding(minor);
+          }}
+        />
+      )}
       {w && adding !== null && <TopUpDialog open onClose={() => setAdding(null)} offer={w.topup} startMinor={adding} onSent={() => void navigate({ to: "/app/billing" })} />}
     </>
   );
 }
 
-function PlanCard({ plan, price, current, blocked, ready, onBuy }: { plan: Plan; price: Price | null; current: boolean; /** Why it cannot be bought now. */ blocked?: string; ready: boolean; onBuy: () => void }) {
+/** Takes back a change that waits for the end of the term (ADR-0056). */
+function useKeepPlan() {
   const { t } = useTranslation();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const text = useErrorText();
+  return useMutation({
+    mutationFn: () => unwrap(api.DELETE("/api/v1/wallet/plan-changes")),
+    onSuccess: () => toast(t("plans.changeCancelled")),
+    onError: (e) => toast(text(e), "danger"),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["wallet"] }),
+  });
+}
+
+function PlanCard({
+  plan,
+  price,
+  current,
+  other,
+  quote,
+  blocked,
+  ready,
+  busy,
+  onBuy,
+}: {
+  plan: Plan;
+  price: Price | null;
+  current: boolean;
+  /** Another plan is the current one. */
+  other: boolean;
+  quote?: Schemas["PlanChange"];
+  /** Why it cannot be bought now. */
+  blocked?: string;
+  ready: boolean;
+  /** A scheduled change is being taken back. */
+  busy: boolean;
+  onBuy: () => void;
+}) {
+  const { t } = useTranslation();
+  const scheduled = !!quote?.scheduled;
   return (
     <article className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-surface p-4 sm:flex-col sm:items-stretch">
       <div className="min-w-0">
         <h3 className="flex flex-wrap items-center gap-x-2 font-semibold">
           {plan.name}
           {current && <span className="rounded-[var(--radius-sm)] bg-signal-soft px-1.5 py-0.5 text-[11.5px] font-medium text-signal">{t("plans.current")}</span>}
+          {scheduled && <span className="num rounded-[var(--radius-sm)] bg-surface-2 px-1.5 py-0.5 text-[11.5px] font-medium text-ink-2">{t("plans.from", { date: dayMonth(quote!.renews_at ?? quote!.ends_at) })}</span>}
         </h3>
         {price && (
           <p className="num mt-0.5 text-xl font-semibold">
@@ -131,8 +200,8 @@ function PlanCard({ plan, price, current, blocked, ready, onBuy }: { plan: Plan;
         {!price && <p className="mt-1 text-[13px] text-ink-2">{t("plans.notOnSale")}</p>}
       </div>
       {!!price?.minor && (
-        <Button variant="primary" className="h-11 shrink-0 px-6" disabled={!!blocked || !ready} title={blocked} onClick={onBuy}>
-          {current ? t("plans.renew") : t("plans.buy")}
+        <Button variant={other ? "secondary" : "primary"} className="h-11 shrink-0 px-6" disabled={!!blocked || !ready} busy={scheduled && busy} title={blocked} onClick={onBuy}>
+          {scheduled ? t("common.cancel") : other ? t("plans.change") : current ? t("plans.renew") : t("plans.buy")}
         </Button>
       )}
     </article>
@@ -257,7 +326,7 @@ function Redeem() {
       toast(r.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
       void qc.invalidateQueries({ queryKey: ["subscription"] });
       void qc.invalidateQueries({ queryKey: ["usage"] });
-      void qc.invalidateQueries({ queryKey: autoRenewKey });
+      void qc.invalidateQueries({ queryKey: ["wallet"] });
     },
   });
   return (

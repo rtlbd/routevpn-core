@@ -4497,7 +4497,8 @@ paths:
         Whether the caller's plan renews by itself from the wallet (ADR-0055),
         and what the next renewal needs. It is turned on for one subscription:
         after the end, the next one starts with it off. `renews_at` is one day before the
-        term ends (later for terms shorter than four days).
+        term ends (later for terms shorter than four days), or one hour
+        before it when the next term changes the plan (ADR-0056).
       responses:
         "200":
           description: The setting and the next renewal.
@@ -4516,14 +4517,15 @@ paths:
       summary: Turn automatic renewal on or off
       description: |
         With `enabled` true, `plan_id`, `amount_minor` and `duration_days` are
-        required: the current plan, and the price and the term the customer
-        saw (`AutoRenew`). They agree to these; a dearer or shorter term is
+        required: the plan of the next term, and the price and the term the
+        customer saw (`AutoRenew`). They agree to these; a dearer or shorter term is
         not bought until they agree again with the same call. The balance need
-        not cover it yet. With `enabled` false, all three are left out.
+        not cover it yet. With `enabled` false, all three are left
+        out; a change of plan at the next term is taken back too.
 
         `409` `price_changed`: the price is no longer `amount_minor`, or the
         term no longer `duration_days`. `409`
-        `conflict`: there is no active subscription to this plan, it is set to
+        `conflict`: the next term is not one of this plan, the subscription is set to
         end with its period, or the plan is not on sale. Nothing changes in
         these cases. Turning it on: 30 per hour per account.
       requestBody:
@@ -4619,6 +4621,121 @@ paths:
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/wallet/plan-changes:
+    get:
+      tags: [Payments]
+      operationId: listPlanChanges
+      summary: What changing the plan costs
+      description: |
+        For each public plan the caller's subscription can change to
+        (ADR-0056): when the change would start and what it costs, at this
+        moment. A plan that costs more per day starts `now`: the customer
+        pays the difference for the days left and the end stays. Any other
+        starts with the `next_term`. Empty when the plan cannot change: no
+        active subscription, one that ends with its period, or a current plan
+        without a price in BDT.
+      responses:
+        "200":
+          description: The changes that are possible.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/PlanChange" } }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    post:
+      tags: [Payments]
+      operationId: changePlan
+      summary: Change the plan
+      description: |
+        Changes the caller's subscription to another plan, as `PlanChange`
+        described it; the body repeats what the customer saw.
+
+        `now`: `amount_minor` is taken from the wallet and the new plan starts
+        in the same step. The end stays, and the data that is left grows by
+        `extra_bytes`. A
+        change that waited for the next term is dropped, and an automatic
+        renewal that is on goes on with the new plan at `price_minor`.
+
+        `next_term`: nothing is paid now. In the last hour of the term one
+        term of the new plan is bought for `price_minor` by the automatic
+        renewal and starts; automatic renewal is then on for the new plan. It
+        waits while the balance is
+        too low, the price has risen or too many devices are active; if that
+        lasts until the end, the subscription ends. `DELETE` takes it back.
+
+        `409` `price_changed`: the change starts, costs, brings or renews
+        something else than the body says; read `GET /wallet/plan-changes` again. `409`
+        `conflict`: the subscription does not end at `expected_ends_at`, or it
+        cannot change to this plan. `409` `device_limit_reached`: more devices
+        are active than the new plan allows. `409` `insufficient_balance`: the
+        balance is too low (`now` only). Nothing changes in any of these
+        cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id, starts, amount_minor, price_minor, duration_days, extra_bytes, expected_ends_at, renews]
+              properties:
+                plan_id: { type: string, format: uuid }
+                starts: { type: string, enum: [now, next_term] }
+                amount_minor: { type: integer, minimum: 0 }
+                price_minor: { type: integer, minimum: 1 }
+                duration_days: { type: integer, minimum: 1 }
+                extra_bytes: { type: [integer, "null"], minimum: 0 }
+                expected_ends_at: { type: string, format: date-time, description: "The `ends_at` of the change, as it was read." }
+                renews: { type: boolean, description: "Whether `renews_at` of the change was set, as it was read." }
+      responses:
+        "201":
+          description: The plan was changed, or will be at the next term.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/PlanChanged" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/WalletConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+    delete:
+      tags: [Payments]
+      operationId: cancelPlanChange
+      summary: Keep the current plan
+      description: |
+        Takes back a change that waits for the next term. Automatic renewal is
+        then as it was before the change was asked for. Without one, nothing
+        happens.
+      responses:
+        "200":
+          description: The automatic renewal now.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AutoRenew" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /api/v1/cards/activate:
     post:
@@ -8506,22 +8623,28 @@ components:
       description: |
         Automatic renewal from the wallet (ADR-0055). The fields about the plan
         are null when there is nothing to renew.
-      required: [enabled, status, plan_id, plan_name, duration_days, amount_minor, agreed_minor, agreed_days, missing_minor, pending_minor, currency, renews_at, ends_at]
+      required: [enabled, status, changes_plan, plan_id, plan_name, duration_days, amount_minor, agreed_minor, agreed_days, missing_minor, pending_minor, excess_devices, currency, renews_at, ends_at]
       properties:
         enabled: { type: boolean }
         status:
           type: string
-          enum: ["off", scheduled, needs_money, needs_agreement, unavailable]
+          enum: ["off", scheduled, needs_money, needs_agreement, needs_devices, unavailable]
           description: |
             `off`: not turned on for this subscription, and the plan could
             renew. `scheduled`: it renews
             at `renews_at`. `needs_money`: the balance is `missing_minor` too
             low. `needs_agreement`: the plan, its price or its term is not what
-            the customer agreed to. `unavailable`: on or off, there is nothing
+            the customer agreed to. `needs_devices`: `excess_devices` must be
+            removed before the next plan can start. `unavailable`: on or off, there is nothing
             to renew: no subscription, a suspended one or one that ends with
             its period, a plan that is not on sale, or an account that is not
             active.
-        plan_id: { type: [string, "null"], format: uuid }
+        changes_plan:
+          type: boolean
+          description: |
+            The next term is another plan than the current one (ADR-0056). The
+            fields below are then about that plan, and `enabled` is true.
+        plan_id: { type: [string, "null"], format: uuid, description: The plan of the next term. }
         plan_name: { type: [string, "null"] }
         duration_days: { type: [integer, "null"], description: Length of the next term. }
         amount_minor: { type: [integer, "null"], description: "The price of the next term now, for this customer." }
@@ -8529,9 +8652,39 @@ components:
         agreed_days: { type: [integer, "null"], description: "The term they agreed to; null like `agreed_minor`." }
         missing_minor: { type: integer, minimum: 0, description: "What the balance lacks for the next term; 0 when nothing." }
         pending_minor: { type: integer, minimum: 0, description: "The customer's top-ups that wait for approval, together. They do not count for `missing_minor`." }
+        excess_devices: { type: integer, minimum: 0, description: "How many devices the next plan does not allow; 0 when the plan does not change." }
         currency: { type: string, description: Always BDT today. }
         renews_at: { type: [string, "null"], format: date-time, description: "When it is bought, on or off; in the past when that is due now." }
         ends_at: { type: [string, "null"], format: date-time, description: "When the current term ends; null without a subscription." }
+    PlanChange:
+      type: object
+      additionalProperties: false
+      description: What changing to one plan costs at this moment (ADR-0056).
+      required: [plan_id, starts, amount_minor, price_minor, duration_days, days_left, extra_bytes, currency, ends_at, renews_at, excess_devices, scheduled]
+      properties:
+        plan_id: { type: string, format: uuid }
+        starts: { type: string, enum: [now, next_term] }
+        amount_minor: { type: integer, minimum: 0, description: "Paid now, a whole number of taka: the difference for `days_left`. 0 for `next_term`." }
+        price_minor: { type: integer, minimum: 1, description: "One full term of the plan, for this customer." }
+        duration_days: { type: integer, minimum: 1, description: Length of a full term. }
+        days_left: { type: integer, minimum: 1, description: "Days until `ends_at`, the current one included." }
+        extra_bytes: { type: [integer, "null"], minimum: 0, description: "Data that `amount_minor` adds for `days_left`, on top of what is left of the current allowance. Null for `next_term`, and when one of the two plans is unlimited." }
+        currency: { type: string, description: Always BDT today. }
+        ends_at: { type: string, format: date-time, description: "The end of the current term. It stays for `now`; for `next_term` the plan starts then, up to an hour earlier." }
+        renews_at: { type: [string, "null"], format: date-time, description: "When `price_minor` is taken by itself after the change; null when automatic renewal is off." }
+        excess_devices: { type: integer, minimum: 0, description: How many devices must be removed first. }
+        scheduled: { type: boolean, description: The next term already changes to this plan. }
+    PlanChanged:
+      type: object
+      additionalProperties: false
+      required: [purchase, auto_renew]
+      properties:
+        purchase:
+          description: What was paid; null for `next_term`.
+          oneOf:
+            - { $ref: "#/components/schemas/WalletPurchase" }
+            - { type: "null" }
+        auto_renew: { $ref: "#/components/schemas/AutoRenew" }
     WalletPurchase:
       type: object
       additionalProperties: false
@@ -9656,7 +9809,7 @@ components:
         id: { type: integer }
         event:
           type: string
-          enum: [activated, extended, suspended, reactivated, cancellation_scheduled, cancellation_withdrawn, cancelled, expired]
+          enum: [activated, extended, plan_changed, suspended, reactivated, cancellation_scheduled, cancellation_withdrawn, cancelled, expired]
         from_status:
           oneOf:
             - { $ref: "#/components/schemas/SubscriptionStatus" }
@@ -11603,7 +11756,7 @@ components:
     WalletConflict:
       description: |
         `insufficient_balance`, `wallet_limit_reached`, `price_changed`,
-        `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed.
+        `reference_already_used`, `device_limit_reached` or `conflict`, as the endpoint's description says. No balance changed.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

@@ -25,7 +25,7 @@ export const topup = (over: Record<string, unknown> = {}) => ({
 
 /** Automatic renewal, on and with enough money; 19 February 2027 is the day it renews. */
 export const renewal = (over: Partial<Schemas["AutoRenew"]> = {}): Schemas["AutoRenew"] => ({
-  enabled: true, status: "scheduled", plan_id: "s", plan_name: "Standard", duration_days: 30, amount_minor: 30_000, agreed_minor: 30_000, agreed_days: 30, missing_minor: 0, pending_minor: 0, currency: "BDT", renews_at: "2027-02-19T05:00:00Z", ends_at: "2027-02-20T05:00:00Z", ...over,
+  enabled: true, status: "scheduled", changes_plan: false, plan_id: "s", plan_name: "Standard", duration_days: 30, amount_minor: 30_000, agreed_minor: 30_000, agreed_days: 30, missing_minor: 0, pending_minor: 0, excess_devices: 0, currency: "BDT", renews_at: "2027-02-19T05:00:00Z", ends_at: "2027-02-20T05:00:00Z", ...over,
 });
 export const NO_PLAN = renewal({ enabled: false, status: "unavailable", plan_id: null, plan_name: null, duration_days: null, amount_minor: null, agreed_minor: null, agreed_days: null, renews_at: null, ends_at: null });
 

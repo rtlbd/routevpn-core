@@ -551,6 +551,47 @@ func TestCurrentTermWindows(t *testing.T) {
 	}
 }
 
+// A plan change (ADR-0056) starts a new term, numbered after the ones before,
+// that ends with the subscription at the latest.
+func TestTermsAfterAPlanChange(t *testing.T) {
+	f := newFixture(t)
+	user, sub := f.customer(f.plan("monthly", ptr(int64(1000))))
+	p := f.peer(f.node, user)
+	var from, ends time.Time
+	if err := f.pool.QueryRow(f.ctx, `UPDATE subscriptions SET starts_at = now() - interval '65 days', ends_at = now() + interval '40 days',
+		terms_from = now() - interval '35 days', terms_base = 2 WHERE id = $1 RETURNING terms_from, ends_at`, sub.ID).Scan(&from, &ends); err != nil {
+		t.Fatal(err)
+	}
+	term := f.term(sub.ID)
+	if term.Term != 3 || !term.StartsAt.Equal(from.AddDate(0, 0, 30)) || !term.EndsAt.Equal(from.AddDate(0, 0, 60)) {
+		t.Fatalf("term: %+v", term)
+	}
+	f.record(f.node, usage.Sample{PeerID: p.id, RxBytes: 1000, Epoch: 1, Sequence: 1})
+	if n := f.count(`SELECT count(*) FROM usage_terms WHERE subscription_id = $1 AND term = 3 AND bytes = 1000`, sub.ID); n != 1 || !f.limitReached(sub.ID) {
+		t.Fatalf("counted against another term (%d)", n)
+	}
+	if n := f.revokeJobs(user); n != 1 {
+		t.Fatalf("revocation jobs: %d", n)
+	}
+	// The days before the first full term have data of their own.
+	if _, err := f.pool.Exec(f.ctx, `UPDATE subscriptions SET terms_from = now() + interval '10 days', terms_base = 5, terms_first_bytes = 700 WHERE id = $1`, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if term := f.term(sub.ID); term.Term != 4 || *term.LimitBytes != 700 || !term.EndsAt.Before(time.Now().Add(241*time.Hour)) {
+		t.Fatalf("before the first full term: %+v", term)
+	}
+	f.record(f.node, usage.Sample{PeerID: p.id, RxBytes: 1700, Epoch: 1, Sequence: 2})
+	if n := f.count(`SELECT count(*) FROM usage_terms WHERE subscription_id = $1 AND term = 4 AND bytes = 700 AND limit_bytes = 700 AND exceeded_at IS NOT NULL`, sub.ID); n != 1 || !f.limitReached(sub.ID) {
+		t.Fatalf("the limit of the days before the first full term does not hold (%d)", n)
+	}
+	if _, err := f.pool.Exec(f.ctx, `UPDATE subscriptions SET ends_at = now() + interval '3 days' WHERE id = $1`, sub.ID); err != nil {
+		t.Fatal(err)
+	}
+	if term := f.term(sub.ID); term.EndsAt.After(time.Now().Add(73 * time.Hour)) {
+		t.Fatalf("the term outlives the subscription: %+v", term)
+	}
+}
+
 // Daily listings are inclusive UTC date ranges of the user's own rows.
 func TestDailyRangeAndSummaries(t *testing.T) {
 	f := newFixture(t)

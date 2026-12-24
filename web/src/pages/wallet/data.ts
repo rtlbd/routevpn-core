@@ -14,6 +14,10 @@ export const autoRenewKey = ["wallet", "auto-renew"];
 export const useAutoRenew = (enabled = true) =>
   useQuery({ queryKey: autoRenewKey, queryFn: () => unwrap(api.GET("/api/v1/wallet/auto-renew")).then((r) => r.data), enabled });
 
+/** What changing to each plan costs now, for those it can change to (ADR-0056). */
+export const usePlanChanges = (enabled = true) =>
+  useQuery({ queryKey: ["wallet", "plan-changes"], queryFn: () => unwrap(api.GET("/api/v1/wallet/plan-changes")).then((r) => r.data), enabled });
+
 /** The renewal is on time or late: it is bought as soon as nothing is missing. */
 export const renewalDue = (a: Pick<Schemas["AutoRenew"], "renews_at">, now = Date.now()) => !!a.renews_at && Date.parse(a.renews_at) <= now;
 

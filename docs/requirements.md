@@ -14,7 +14,7 @@ Status reflects the current implementation.
 | FR-USR-1 | User profiles, account lifecycle, admin search and filtering | 2 | **Implemented** |
 | FR-RBAC-1 | Roles, permissions, resource-level authorization, admin activity tracking | 2 | **Implemented** (reseller scoping since Phase 6) |
 | FR-PLAN-1 | Plans with duration, device limit and bandwidth limit | 3 | **Implemented** (bandwidth enforced per term since Phase 6, given Agent usage reports) |
-| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** (activation by admins, payments, scratch cards and reseller sales since Phase 6; no plan changes) |
+| FR-SUB-1 | Subscription activation, renewal, expiry, suspension, cancellation and history | 3 | **Implemented** (activation by admins, payments, scratch cards and reseller sales since Phase 6; plan changes from the wallet, ADR-0056) |
 | FR-DEV-1 | Device registration with client-generated public keys, limits, revocation, status | 3 | **Implemented** (last-seen tracking from session telemetry, Phase 5) |
 | FR-NODE-1 | Node registration, mTLS identity, health, capacity, maintenance, draining, recovery | 4 | **Implemented** (states enforced by the scheduler since Phase 5) |
 | FR-SCHED-1 | Node selection that never picks an unhealthy, disabled or draining node | 5 | **Implemented** (property-tested) |

@@ -131,7 +131,8 @@ func purchaseOutcome(err error) string {
 	case errors.Is(err, ErrPriceChanged):
 		return "price_changed"
 	case errors.Is(err, ErrPlanUnavailable), errors.Is(err, ErrAccountInactive), errors.Is(err, subscriptions.ErrPlanChange),
-		errors.Is(err, ErrSubscriptionSuspended), errors.Is(err, ErrSubscriptionChanged):
+		errors.Is(err, ErrSubscriptionSuspended), errors.Is(err, ErrSubscriptionChanged),
+		errors.Is(err, ErrChangeUnavailable), errors.Is(err, ErrTooManyDevices):
 		return "refused"
 	}
 	return "error"
@@ -183,7 +184,7 @@ func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Princ
 	if suspended {
 		return nil, ErrSubscriptionSuspended
 	}
-	out, _, err := s.buyTerm(ctx, tx, p.UserID, plan, price, p)
+	out, _, err := s.buyTerm(ctx, tx, p.UserID, term{plan: plan, price: price}, p)
 	if err != nil {
 		return nil, err
 	}
@@ -200,28 +201,47 @@ func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Princ
 	return out, audit.Record(ctx, tx, ev)
 }
 
+// term is what buyTerm buys: one term of plan, for price.
+type term struct {
+	plan  *plans.Plan
+	price int64
+	// change: the current subscription is for another plan (ADR-0056). With
+	// ChangeKeepingEnd, price is for its days left instead of a term, and
+	// from is the name of its plan.
+	change subscriptions.PlanChange
+	from   string
+	days   int
+}
+
+func (t term) invoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (*billing.Invoice, error) {
+	if t.change == subscriptions.ChangeKeepingEnd {
+		return billing.CreateChangeInvoice(ctx, tx, userID, t.plan, WalletCurrency, t.from, t.price, t.days)
+	}
+	return billing.CreatePlanInvoice(ctx, tx, userID, t.plan, WalletCurrency)
+}
+
 // buyTerm buys one term of a locked plan with the wallet of a locked,
 // active customer: the invoice, the payment, the debit and what settle
 // does. The caller decided that the term may be sold at price, and records
 // the audit event (describe). A nil actor is the automatic renewal. created
 // reports that the customer had no current subscription.
-func (s *Service) buyTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID, plan *plans.Plan, price int64, actor *authctx.Principal) (out *WalletPurchase, created bool, err error) {
+func (s *Service) buyTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID, t term, actor *authctx.Principal) (out *WalletPurchase, created bool, err error) {
 	// Checked before the invoice, so that a purchase that cannot be paid
 	// uses up no invoice number. Debit checks again.
 	balance, err := s.wallet.Balance(ctx, tx, userID)
 	if err != nil {
 		return nil, false, err
 	}
-	if balance < price {
+	if balance < t.price {
 		return nil, false, ErrInsufficientBalance
 	}
-	inv, err := billing.CreatePlanInvoice(ctx, tx, userID, plan, WalletCurrency)
+	inv, err := t.invoice(ctx, tx, userID)
 	if err != nil {
 		return nil, false, err
 	}
 	// The plan is locked, but the customer's own price is not: it can have
 	// changed between the check and the invoice.
-	if inv.TotalMinor != price {
+	if inv.TotalMinor != t.price {
 		return nil, false, ErrPriceChanged
 	}
 	pay, err := insertPayment(ctx, tx, inv, ProviderWallet, nil, nil)
@@ -233,10 +253,10 @@ func (s *Service) buyTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID, plan
 		what, actorID = "Purchase", &actor.UserID
 	}
 	out = &WalletPurchase{}
-	if out.BalanceMinor, err = s.wallet.Debit(ctx, tx, actorID, userID, pay.ID, price, what+", invoice "+fmt.Sprint(inv.Number)); err != nil {
+	if out.BalanceMinor, err = s.wallet.Debit(ctx, tx, actorID, userID, pay.ID, t.price, what+", invoice "+fmt.Sprint(inv.Number)); err != nil {
 		return nil, false, err
 	}
-	f, err := s.settle(ctx, tx, pay, inv, price, actor, false)
+	f, err := s.settle(ctx, tx, pay, inv, t.price, actor, false, t.change)
 	if err != nil {
 		return nil, false, err
 	}

@@ -420,13 +420,13 @@ func fulfilmentRefused(err error) (string, bool) {
 // and the receipt, or for an automatic renewal (a wallet payment without an
 // actor, ADR-0055) its own message. Business refusals are returned
 // unwrapped.
-func (s *Service) settle(ctx context.Context, tx pgx.Tx, pay *Payment, inv *billing.Invoice, received int64, actor *authctx.Principal, allowArchived bool) (*subscriptions.Fulfilment, error) {
+func (s *Service) settle(ctx context.Context, tx pgx.Tx, pay *Payment, inv *billing.Invoice, received int64, actor *authctx.Principal, allowArchived bool, change subscriptions.PlanChange) (*subscriptions.Fulfilment, error) {
 	line := inv.PlanLine()
 	if line == nil || line.PlanID == nil || line.DurationDays == nil {
 		return nil, fmt.Errorf("payments: invoice %s has no plan line", inv.ID)
 	}
 	f, err := s.subs.Fulfil(ctx, tx, subscriptions.FulfilRequest{UserID: pay.UserID, PlanID: *line.PlanID, Source: subscriptions.SourcePayment,
-		Days: *line.DurationDays, Actor: actor, AllowArchived: allowArchived, Reason: "invoice " + fmt.Sprint(inv.Number)})
+		Days: *line.DurationDays, Actor: actor, AllowArchived: allowArchived, Reason: "invoice " + fmt.Sprint(inv.Number), Change: change})
 	if err != nil {
 		return nil, err
 	}
@@ -487,7 +487,7 @@ func (s *Service) confirm(ctx context.Context, tx pgx.Tx, paymentID uuid.UUID, p
 	if err != nil {
 		return "", err
 	}
-	f, err := s.settle(ctx, sp, pay, inv, pp.AmountMinor, nil, true)
+	f, err := s.settle(ctx, sp, pay, inv, pp.AmountMinor, nil, true, subscriptions.NoPlanChange)
 	if reason, refused := fulfilmentRefused(err); refused {
 		if rerr := sp.Rollback(ctx); rerr != nil {
 			return "", rerr
@@ -582,7 +582,7 @@ func (s *Service) RecordManualTx(ctx context.Context, tx pgx.Tx, actor *authctx.
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.settle(ctx, tx, pay, inv, inv.TotalMinor, actor, false); err != nil {
+	if _, err := s.settle(ctx, tx, pay, inv, inv.TotalMinor, actor, false, subscriptions.NoPlanChange); err != nil {
 		return nil, err
 	}
 	out, err := getPayment(ctx, tx, pay.ID)
@@ -645,7 +645,7 @@ func (s *Service) Approve(ctx context.Context, actor *authctx.Principal, id uuid
 		if (inv.Status != billing.InvoiceOpen && inv.Status != billing.InvoiceVoid) || *pay.ReceivedCurrency != inv.Currency {
 			return ErrInvalidState
 		}
-		if _, err := s.settle(ctx, tx, pay, inv, *pay.ReceivedMinor, actor, true); err != nil {
+		if _, err := s.settle(ctx, tx, pay, inv, *pay.ReceivedMinor, actor, true, subscriptions.NoPlanChange); err != nil {
 			return err
 		}
 		if out, err = getPayment(ctx, tx, id); err != nil {

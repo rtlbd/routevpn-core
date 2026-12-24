@@ -64,7 +64,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     are constants in the code.
   - No withdrawals: staff return money outside the system and correct the
     balance. Deleting an account forfeits its balance.
-  - No plan changes.
+  - Plan changes (ADR-0056) are paid from the wallet only, and by today's
+    prices, not by what was paid for the current term. A change at the end
+    of a term happens in its last hour: if the worker does not run then, the
+    subscription ends. Refunding the difference does not bring the old plan
+    back.
   - Automatic renewal (ADR-0055) uses the wallet only and buys nothing after
     the term ended. If the worker does not run during a term's last day, the
     term ends. A card account's owner gets no e-mail when money or agreement
@@ -74,9 +78,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - Staff get no message for a new top-up: the dashboard shows how many
     wait, and an alert fires after two hours.
 - **Payments.**
-  - No plan changes (upgrade or downgrade, proration): buying a different
-    plan while one is current is refused. A provider payment in that state
-    is held for review.
+  - Buying a different plan while one is current is refused, except as a plan
+    change from the wallet (ADR-0056). A provider payment in that state is
+    held for review.
   - No recurring payments through a provider; plans renew by themselves from
     the wallet only.
   - One currency per invoice; no taxes, discounts or coupons.
@@ -561,8 +565,9 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   queued earlier find no peers and complete.
 - Since Phase 6, subscriptions are activated by administrators, payments,
   scratch cards and reseller sales.
-  - There are no plan changes (upgrade or downgrade) of a current
-    subscription, and no future start dates.
+  - Cards, reseller sales and staff cannot change the plan of a current
+    subscription (the customer can, ADR-0056), and there are no future start
+    dates.
   - Expiry reminders are e-mailed 7 days and 1 day before the end.
 - Bandwidth limits are enforced per term from Phase 6, given Agent usage
   reports. Since Phase 8 the plan's tier must be one the node serves, and

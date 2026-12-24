@@ -548,6 +548,7 @@ erDiagram
   users ||--o| wallet_auto_renewals : "user_id, RESTRICT (00077)"
   subscriptions ||--o| wallet_auto_renewals : "subscription_id, RESTRICT (turned on for)"
   plans ||--o{ wallet_auto_renewals : "plan_id, RESTRICT (agreed to)"
+  plans |o--o{ wallet_auto_renewals : "next_plan_id, RESTRICT (00078)"
   users ||--o{ notifications : "user_id, RESTRICT"
   invoices {
     uuid id PK

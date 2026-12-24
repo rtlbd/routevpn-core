@@ -230,6 +230,79 @@ func (h *handlers) setAutoRenew(w http.ResponseWriter, r *http.Request) error {
 	return writeData(w, r, http.StatusOK, newAutoRenewView(a))
 }
 
+// --- changing the plan (ADR-0056) ------------------------------------------------------
+
+func (h *handlers) listPlanChanges(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	list, err := h.Payments.PlanChanges(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, viewsOf(list, newPlanChangeView))
+}
+
+func (h *handlers) changePlan(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		PlanID         string     `json:"plan_id"`
+		Starts         string     `json:"starts"`
+		AmountMinor    *int64     `json:"amount_minor"`
+		PriceMinor     *int64     `json:"price_minor"`
+		DurationDays   *int       `json:"duration_days"`
+		ExpectedEndsAt *time.Time `json:"expected_ends_at"`
+		Renews         *bool      `json:"renews"`
+		ExtraBytes     optInt64   `json:"extra_bytes"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var fc fieldCheck
+	add := func(bad bool, field, reason string) {
+		if bad {
+			fc = append(fc, httpx.FieldError{Field: field, Reason: reason})
+		}
+	}
+	planID := parseUUIDField(&fc, "plan_id", req.PlanID)
+	add(req.Starts != payments.ChangeStartsNow && req.Starts != payments.ChangeStartsNextTerm, "starts", "must be now or next_term")
+	add(req.AmountMinor == nil || *req.AmountMinor < 0, "amount_minor", "is required: what is paid now in paisa, at least 0")
+	add(req.PriceMinor == nil || *req.PriceMinor < 1, "price_minor", "is required: the price of one term in paisa, at least 1")
+	add(req.DurationDays == nil || *req.DurationDays < 1, "duration_days", "is required: the length of the term in days, at least 1")
+	add(req.ExpectedEndsAt == nil, "expected_ends_at", "is required: the ends_at of the subscription")
+	add(req.Renews == nil, "renews", "is required: whether renews_at was set")
+	add(!req.ExtraBytes.Set, "extra_bytes", "is required: the extra_bytes of the change, or null")
+	if err := fc.err(); err != nil {
+		return err
+	}
+	out, err := h.Payments.ChangePlan(r.Context(), p, payments.PlanChangeRequest{PlanID: planID, Starts: req.Starts, AmountMinor: *req.AmountMinor,
+		PriceMinor: *req.PriceMinor, DurationDays: *req.DurationDays, EndsAt: *req.ExpectedEndsAt, Renews: *req.Renews,
+		ExtraBytes: req.ExtraBytes.ptr()})
+	if errors.Is(err, payments.ErrPriceChanged) {
+		return httpx.NewError(http.StatusConflict, httpx.CodePriceChanged, "the change now costs something else or starts at another time; read it again")
+	}
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusCreated, newPlanChangedView(out))
+}
+
+func (h *handlers) cancelPlanChange(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	a, err := h.Payments.CancelPlanChange(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAutoRenewView(a))
+}
+
 func (h *handlers) adminGetUserAutoRenew(w http.ResponseWriter, r *http.Request) error {
 	p, id, err := walletUser(r)
 	if err != nil {

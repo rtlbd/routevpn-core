@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (240)
+## All endpoints (243)
 
 ### [Operations](operations.md)
 
@@ -169,6 +169,9 @@ item.
 | `GET` | `/api/v1/wallet/auto-renew` | [Automatic renewal of the caller's plan](payments.md#automatic-renewal-of-the-callers-plan) | signed in |
 | `PUT` | `/api/v1/wallet/auto-renew` | [Turn automatic renewal on or off](payments.md#turn-automatic-renewal-on-or-off) | signed in |
 | `POST` | `/api/v1/wallet/purchases` | [Buy a plan with the wallet](payments.md#buy-a-plan-with-the-wallet) | signed in |
+| `GET` | `/api/v1/wallet/plan-changes` | [What changing the plan costs](payments.md#what-changing-the-plan-costs) | signed in |
+| `POST` | `/api/v1/wallet/plan-changes` | [Change the plan](payments.md#change-the-plan) | signed in |
+| `DELETE` | `/api/v1/wallet/plan-changes` | [Keep the current plan](payments.md#keep-the-current-plan) | signed in |
 
 ### [Scratch cards](cards.md)
 

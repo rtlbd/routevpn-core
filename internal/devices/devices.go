@@ -728,8 +728,13 @@ func (s *Service) AdminRevoke(ctx context.Context, actor *authctx.Principal, id 
 
 // CountActive returns how many active devices a user has.
 func (s *Service) CountActive(ctx context.Context, userID uuid.UUID) (int, error) {
+	return ActiveCount(ctx, s.pool, userID)
+}
+
+// ActiveCount returns the number of the user's active devices.
+func ActiveCount(ctx context.Context, db database.DBTX, userID uuid.UUID) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`, userID).Scan(&n)
+	err := db.QueryRow(ctx, `SELECT count(*) FROM devices WHERE user_id = $1 AND status = 'active'`, userID).Scan(&n)
 	return n, err
 }
 

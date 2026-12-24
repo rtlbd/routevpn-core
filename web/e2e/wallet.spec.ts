@@ -12,7 +12,8 @@ import { watchProblems } from "./support/console";
  * a phone, staff decline it, the customer sends another, staff approve it,
  * a second customer cannot use the same TrxID, and the first buys a plan with
  * the balance and is then short of money to renew it, by hand and by itself
- * (ADR-0055). The numbers are a setting of the whole stack; nothing else in
+ * (ADR-0055). They switch to a dearer plan for the difference, and to a
+ * cheaper one for the next term, and take that back (ADR-0056). The numbers are a setting of the whole stack; nothing else in
  * the suite uses them. The account is left with 2FA on: use a new one for each
  * run, and not one another spec signs in with.
  */
@@ -96,6 +97,15 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
     data: { code: `e2e-wallet-${stamp}`, name: planName, public: true, duration_days: 30, device_limit: 2, prices: [{ currency: "BDT", amount_minor: 30000 }] },
   });
   expect(plan.status(), await plan.text()).toBe(201);
+  const others: string[] = [];
+  for (const [name, amount] of [["Big", 33000], ["Small", 15000]] as const) {
+    const p = await request.post("/api/v1/admin/plans", {
+      headers: auth,
+      data: { code: `e2e-wallet-${name.toLowerCase()}-${stamp}`, name: `${name} ${stamp}`, public: true, duration_days: 30, device_limit: 2, prices: [{ currency: "BDT", amount_minor: amount }] },
+    });
+    expect(p.status(), await p.text()).toBe(201);
+    others.push((await p.json()).data.id);
+  }
   const email = `web-e2e-wallet-${stamp}@example.com`;
   const password = "e2e dashboard passphrase";
   const made = await request.post("/api/v1/admin/users", { headers: auth, data: { email, password } });
@@ -203,6 +213,30 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   await expect(renews).toBeChecked();
   await expect(phone.getByRole("button", { name: "Add ৳100" })).toBeVisible();
   await phone.screenshot({ path: info.outputPath("wallet-auto-renew-phone.png") });
+
+  // A dearer plan starts today for the 30 days left: ৳1 a day more.
+  const article = (name: string) => phone.getByRole("article").filter({ hasText: `${name} ${stamp}` });
+  await phone.goto("/app/plans");
+  await article("Big").getByRole("button", { name: "Switch" }).click();
+  const change = phone.getByRole("dialog", { name: `Switch to Big ${stamp}?` });
+  await expect(change).toContainText("Extra for the 30 days left৳30");
+  await phone.screenshot({ path: info.outputPath("wallet-change-now-phone.png") });
+  await change.getByRole("button", { name: "Switch" }).click();
+  await expect(article("Big")).toContainText("Your plan");
+  await expect(phone.getByText(/^৳160 more is needed to renew on /)).toBeVisible();
+
+  // A cheaper one waits for the end of the term, and can be cancelled.
+  await article("Small").getByRole("button", { name: "Switch" }).click();
+  const next = phone.getByRole("dialog", { name: `Switch to Small ${stamp}?` });
+  await expect(next).toContainText("To pay today৳0");
+  await next.getByRole("button", { name: "Switch" }).click();
+  await expect(phone.getByText(new RegExp(`^Small ${stamp} starts on .* for ৳150\\.$`))).toBeVisible();
+  await phone.screenshot({ path: info.outputPath("wallet-change-next-phone.png") });
+  await article("Small").getByRole("button", { name: "Cancel" }).click();
+  await expect(article("Small").getByRole("button", { name: "Switch" })).toBeVisible();
+  await expect(phone.getByText(/^৳160 more is needed to renew on /)).toBeVisible();
+  await phone.goto("/app/billing");
+  await expect(phone.getByTestId("balance")).toHaveText("৳170");
   await phone.getByRole("link", { name: "Invoices and plan history" }).click();
   await expect(phone.getByRole("heading", { name: "Invoices and plan history" })).toBeVisible();
   await expect(phone.getByText(planName).filter({ visible: true }).first()).toBeVisible();
@@ -212,10 +246,12 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   await page.goto("/admin/payments?status=succeeded");
   await expect(page.getByRole("tab", { name: "Payments" })).toHaveAttribute("aria-selected", "true");
   await page.goto(`/admin/users/${(await made.json()).data.id}`);
-  await expect(page.getByRole("listitem").filter({ hasText: "Plan bought" })).toContainText("Customer");
-  await expect(page.getByText("Auto-renew", { exact: true }).locator("..")).toContainText("৳100 short");
+  const bought = page.getByRole("listitem").filter({ hasText: "Plan bought" });
+  await expect(bought).toHaveCount(2);
+  await expect(bought.filter({ hasText: planName })).toContainText("Customer");
+  await expect(page.getByText("Auto-renew", { exact: true }).locator("..")).toContainText("৳160 short");
 
-  // The plan leaves the catalogue again.
-  await request.patch(`/api/v1/admin/plans/${(await plan.json()).data.id}`, { headers: auth, data: { public: false } });
+  // The plans leave the catalogue again.
+  for (const id of [(await plan.json()).data.id, ...others]) await request.patch(`/api/v1/admin/plans/${id}`, { headers: auth, data: { public: false } });
   expect(problems).toEqual([]);
 });

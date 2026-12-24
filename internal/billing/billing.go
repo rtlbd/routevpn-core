@@ -122,6 +122,20 @@ func CreatePlanInvoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *plan
 	if err != nil {
 		return nil, err
 	}
+	return createPlanInvoice(ctx, tx, userID, p, currency, price, p.DurationDays, fmt.Sprintf("%s, %d days", p.Name, p.DurationDays))
+}
+
+// maxLineDays is the longest term an invoice line can name.
+const maxLineDays = 3660
+
+// CreateChangeInvoice creates an open invoice for the change to p from the
+// plan named from (ADR-0056): amountMinor for the days left.
+func CreateChangeInvoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *plans.Plan, currency, from string, amountMinor int64, days int) (*Invoice, error) {
+	days = min(days, maxLineDays)
+	return createPlanInvoice(ctx, tx, userID, p, currency, amountMinor, days, fmt.Sprintf("%s instead of %s, %d days", p.Name, from, days))
+}
+
+func createPlanInvoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *plans.Plan, currency string, price int64, days int, desc string) (*Invoice, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return nil, err
@@ -131,11 +145,9 @@ func CreatePlanInvoice(ctx context.Context, tx pgx.Tx, userID uuid.UUID, p *plan
 	if err != nil {
 		return nil, err
 	}
-	days := p.DurationDays
 	// invoice_lines.description is at most 200 characters (PostgreSQL
 	// length() counts characters): cut on a character boundary, never inside
 	// a multi-byte one, or a long Bangla plan name would be invalid UTF-8.
-	desc := fmt.Sprintf("%s, %d days", p.Name, days)
 	if r := []rune(desc); len(r) > 200 {
 		desc = string(r[:200])
 	}

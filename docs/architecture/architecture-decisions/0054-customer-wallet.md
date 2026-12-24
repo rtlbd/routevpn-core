@@ -72,7 +72,8 @@ renewal and plan changes, planned next, need money that is already there.
 - Staff can approve a TrxID that was never paid. The audit log names who
   did.
 - Buying another plan while subscribed is still refused (plan changes
-  follow), and there is no automatic renewal yet.
+  follow), and there is no automatic renewal yet. Since then:
+  [ADR-0055](0055-automatic-renewal.md), [ADR-0056](0056-plan-changes.md).
 - A payment provider can later credit a wallet through the same ledger.
 
 ## Alternatives considered

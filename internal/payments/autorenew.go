@@ -12,6 +12,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/billing"
+	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
@@ -32,7 +33,10 @@ const (
 	AutoRenewScheduled      = "scheduled"
 	AutoRenewNeedsMoney     = "needs_money"
 	AutoRenewNeedsAgreement = "needs_agreement"
-	AutoRenewUnavailable    = "unavailable"
+	// AutoRenewNeedsDevices: the next plan allows fewer devices than are
+	// active (ADR-0056).
+	AutoRenewNeedsDevices = "needs_devices"
+	AutoRenewUnavailable  = "unavailable"
 )
 
 // Outcomes of routevpn_wallet_auto_renewals_total.
@@ -44,6 +48,11 @@ const (
 // maxRenewalLeadHours is how long before the end a term renews; a term
 // shorter than four days renews in its last quarter.
 const maxRenewalLeadHours = 24
+
+// changeLead is maxRenewalLeadHours for a renewal that changes the plan
+// (ADR-0056): the plan is replaced when the term is bought, and the customer
+// paid for the current one until the end.
+const changeLead = time.Hour
 
 // renewalOverdue is how long a renewal that is due and lacks nothing may
 // still be on its way (RenewDue runs every few minutes). Later the customer
@@ -61,7 +70,10 @@ var errTermEnded = errors.New("payments: the term ended before it was renewed")
 type AutoRenew struct {
 	Enabled bool
 	Status  string
-	PlanID  *uuid.UUID
+	// ChangesPlan: the next term is another plan than the current one, and
+	// the fields below are about that plan.
+	ChangesPlan bool
+	PlanID      *uuid.UUID
 	// PlanName is also set when the plan has no price.
 	PlanName     *string
 	DurationDays *int
@@ -76,6 +88,8 @@ type AutoRenew struct {
 	// PendingMinor is the sum of the customer's top-ups that wait for
 	// approval. MissingMinor does not count on them.
 	PendingMinor int64
+	// ExcessDevices must be removed before the next plan can start.
+	ExcessDevices int
 	// RenewsAt is when the next term is bought; nil when unavailable.
 	RenewsAt *time.Time
 	// EndsAt is the end of the current subscription, also when unavailable.
@@ -91,12 +105,23 @@ type agreement struct {
 	minor    int64
 	currency string
 	days     int
+	next     nextTerm
+}
+
+// nextTerm is the plan the next renewal changes to and what the customer
+// agreed to pay for it (ADR-0056); the zero value: none. With one, the
+// renewal is on whatever agreement.enabled says.
+type nextTerm struct {
+	planID uuid.UUID
+	minor  int64
+	days   int
 }
 
 func readAgreement(ctx context.Context, db database.DBTX, userID uuid.UUID) (*agreement, error) {
 	var a agreement
-	err := db.QueryRow(ctx, `SELECT enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days FROM wallet_auto_renewals WHERE user_id = $1`, userID).
-		Scan(&a.enabled, &a.subID, &a.planID, &a.minor, &a.currency, &a.days)
+	err := db.QueryRow(ctx, `SELECT enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days,
+		COALESCE(next_plan_id, $2), COALESCE(next_minor, 0), COALESCE(next_days, 0) FROM wallet_auto_renewals WHERE user_id = $1`, userID, uuid.Nil).
+		Scan(&a.enabled, &a.subID, &a.planID, &a.minor, &a.currency, &a.days, &a.next.planID, &a.next.minor, &a.next.days)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -112,11 +137,13 @@ func agreementTo(subID uuid.UUID, plan *plans.Plan, price int64) agreement {
 
 // save writes the agreement. The caller holds the customer's user row.
 func (a agreement) save(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
-	if _, err := tx.Exec(ctx, `INSERT INTO wallet_auto_renewals (user_id, enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	if _, err := tx.Exec(ctx, `INSERT INTO wallet_auto_renewals (user_id, enabled, subscription_id, plan_id, agreed_minor, currency, agreed_days,
+			next_plan_id, next_minor, next_days)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, $11::uuid), NULLIF($9::bigint, 0), NULLIF($10::int, 0))
 		ON CONFLICT (user_id) DO UPDATE SET enabled = EXCLUDED.enabled, subscription_id = EXCLUDED.subscription_id, plan_id = EXCLUDED.plan_id,
-			agreed_minor = EXCLUDED.agreed_minor, currency = EXCLUDED.currency, agreed_days = EXCLUDED.agreed_days`,
-		userID, a.enabled, a.subID, a.planID, a.minor, a.currency, a.days); err != nil {
+			agreed_minor = EXCLUDED.agreed_minor, currency = EXCLUDED.currency, agreed_days = EXCLUDED.agreed_days,
+			next_plan_id = EXCLUDED.next_plan_id, next_minor = EXCLUDED.next_minor, next_days = EXCLUDED.next_days`,
+		userID, a.enabled, a.subID, a.planID, a.minor, a.currency, a.days, a.next.planID, a.next.minor, a.next.days, uuid.Nil); err != nil {
 		return fmt.Errorf("payments: save automatic renewal: %w", err)
 	}
 	return nil
@@ -124,13 +151,15 @@ func (a agreement) save(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error 
 
 // agreeByPurchase updates the agreement of a customer who bought a term by
 // hand while automatic renewal is on (ADR-0055), and reports a change. subID
-// is the subscription that now runs: a new one starts with it off.
+// is the subscription that now runs: a new one starts with it off. A change
+// to another plan stays, for the new end.
 func agreeByPurchase(ctx context.Context, tx pgx.Tx, userID, subID uuid.UUID, plan *plans.Plan, price int64) (bool, error) {
 	old, err := readAgreement(ctx, tx, userID)
 	if err != nil || old == nil || !old.enabled || old.subID != subID {
 		return false, err
 	}
 	agreed := agreementTo(subID, plan, price)
+	agreed.next = old.next
 	if *old == agreed {
 		return false, nil
 	}
@@ -143,11 +172,29 @@ type renewalFacts struct {
 	active  bool
 	agreed  *agreement                  // nil: never turned on
 	sub     *subscriptions.Subscription // the current one, or nil
-	plan    *plans.Plan                 // of sub
-	price   int64                       // of one term for this customer; 0 when not for sale
+	plan    *plans.Plan                 // of the next term: that of sub, or the one it changes to
+	price   int64                       // of one term of plan for this customer; 0 when not for sale
+	devices int                         // active ones; counted only for a change of plan
 	balance int64
 	pending int64     // top-ups that wait for approval
 	now     time.Time // the database's clock
+}
+
+// agreement is what the customer agreed to for the current subscription, or
+// nil.
+func (f *renewalFacts) agreement() *agreement {
+	if f.sub == nil || f.agreed == nil || f.agreed.subID != f.sub.ID {
+		return nil
+	}
+	return f.agreed
+}
+
+// next is the change of plan at the next term; the zero value: none.
+func (f *renewalFacts) next() nextTerm {
+	if a := f.agreement(); a != nil {
+		return a.next
+	}
+	return nextTerm{}
 }
 
 // readFacts reads the facts about a customer. Inside a transaction that
@@ -169,7 +216,14 @@ func (s *Service) readFacts(ctx context.Context, db database.DBTX, u *users.User
 		return nil, err
 	}
 	if f.sub != nil {
-		if f.plan, err = plans.Get(ctx, db, f.sub.PlanID); err != nil {
+		planID := f.sub.PlanID
+		if next := f.next(); next.planID != uuid.Nil {
+			planID = next.planID
+			if f.devices, err = devices.ActiveCount(ctx, db, u.ID); err != nil {
+				return nil, err
+			}
+		}
+		if f.plan, err = plans.Get(ctx, db, planID); err != nil {
 			return nil, err
 		}
 		f.price, _, err = billing.PriceFor(ctx, db, u.ID, f.plan, WalletCurrency)
@@ -185,10 +239,10 @@ func (s *Service) readFacts(ctx context.Context, db database.DBTX, u *users.User
 	return f, nil
 }
 
-// renewalLead is how long before its end a subscription renews. RenewDue
-// has the same rule in SQL.
-func renewalLead(sub *subscriptions.Subscription) time.Duration {
-	return time.Duration(min(maxRenewalLeadHours, 6*sub.DurationDays)) * time.Hour
+// renewalLead is how long before its end a term of days renews with the same
+// plan. listDue has the same rule in SQL, and that of changeLead.
+func renewalLead(days int) time.Duration {
+	return time.Duration(min(maxRenewalLeadHours, 6*days)) * time.Hour
 }
 
 // decide says whether and how the plan renews. It reads nothing.
@@ -197,29 +251,37 @@ func (f *renewalFacts) decide() *AutoRenew {
 	if f.sub == nil {
 		return a
 	}
-	agreed := f.agreed != nil && f.agreed.subID == f.sub.ID
-	a.Enabled = agreed && f.agreed.enabled
+	agreed, next, lead := f.agreement(), f.next(), renewalLead(f.sub.DurationDays)
+	a.Enabled = agreed != nil && agreed.enabled
 	a.PlanName, a.EndsAt = &f.sub.PlanName, &f.sub.EndsAt
+	if next.planID != uuid.Nil {
+		a.ChangesPlan, a.Enabled, a.PlanName, lead = true, true, &f.plan.Name, changeLead
+	}
 	if f.price <= 0 { // free plans are granted, not sold
 		return a
 	}
 	a.PlanID, a.DurationDays, a.AmountMinor = &f.plan.ID, &f.plan.DurationDays, &f.price
 	a.MissingMinor = max(0, f.price-f.balance)
-	samePlan := agreed && f.agreed.planID == f.plan.ID && f.agreed.currency == WalletCurrency
-	if samePlan {
-		a.AgreedMinor, a.AgreedDays = &f.agreed.minor, &f.agreed.days
+	switch {
+	case a.ChangesPlan:
+		a.AgreedMinor, a.AgreedDays = &next.minor, &next.days
+		a.ExcessDevices = max(0, f.devices-f.plan.DeviceLimit)
+	case agreed != nil && agreed.planID == f.plan.ID && agreed.currency == WalletCurrency:
+		a.AgreedMinor, a.AgreedDays = &agreed.minor, &agreed.days
 	}
 	if !f.active || f.sub.Status != subscriptions.StatusActive || f.sub.CancelAtPeriodEnd || !f.now.Before(f.sub.EndsAt) ||
 		f.plan.Status != plans.StatusActive || !f.plan.Public {
 		return a
 	}
-	at := f.sub.EndsAt.Add(-renewalLead(f.sub))
+	at := f.sub.EndsAt.Add(-lead)
 	a.RenewsAt = &at
 	switch {
 	case !a.Enabled:
 		a.Status = AutoRenewOff
-	case !samePlan, f.price > f.agreed.minor, f.plan.DurationDays < f.agreed.days:
+	case a.AgreedMinor == nil, f.price > *a.AgreedMinor, f.plan.DurationDays < *a.AgreedDays:
 		a.Status = AutoRenewNeedsAgreement
+	case a.ExcessDevices > 0:
+		a.Status = AutoRenewNeedsDevices
 	case a.MissingMinor > 0:
 		a.Status = AutoRenewNeedsMoney
 	default:
@@ -266,8 +328,8 @@ func (s *Service) UserAutoRenew(ctx context.Context, actor *authctx.Principal, u
 // SetAutoRenew turns the caller's automatic renewal on or off. Turning it
 // on agrees to amountMinor and days, the price and the term of planID the
 // customer saw (ErrPriceChanged when one of them is another now); planID
-// must be the plan of their subscription.
-// Turning it off is always possible, also when the rate limiter is down.
+// must be the plan of the next term (AutoRenew.PlanID).
+// Turning it off also takes back a change of plan. It is always possible, also when the rate limiter is down.
 func (s *Service) SetAutoRenew(ctx context.Context, p *authctx.Principal, enabled bool, planID uuid.UUID, amountMinor int64, days int) (*AutoRenew, error) {
 	if s.wallet == nil || s.limiter == nil {
 		return nil, errNoWallet
@@ -297,14 +359,25 @@ func (s *Service) SetAutoRenew(ctx context.Context, p *authctx.Principal, enable
 }
 
 // lockTerm locks the current subscription of a customer whose user row the
-// caller holds, and its plan, until tx ends. Nil: there is none.
+// caller holds, its plan and the one it changes to, until tx ends. Nil: there is none.
 func lockTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (*subscriptions.Subscription, error) {
 	sub, err := subscriptions.CurrentForUpdate(ctx, tx, userID)
 	if err != nil || sub == nil {
 		return nil, err
 	}
-	_, err = plans.GetForShare(ctx, tx, sub.PlanID)
-	return sub, err
+	if _, err = plans.GetForShare(ctx, tx, sub.PlanID); err != nil {
+		return nil, err
+	}
+	agreed, err := readAgreement(ctx, tx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if agreed != nil && agreed.subID == sub.ID && agreed.next.planID != uuid.Nil {
+		if _, err = plans.GetForShare(ctx, tx, agreed.next.planID); err != nil {
+			return nil, err
+		}
+	}
+	return sub, nil
 }
 
 func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User, planID uuid.UUID, amountMinor int64, days int) (*AutoRenew, error) {
@@ -315,20 +388,24 @@ func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User,
 	if err != nil {
 		return nil, err
 	}
-	if sub == nil || sub.PlanID != planID {
+	if sub == nil {
 		return nil, ErrNotRenewable
 	}
 	f, err := s.readFacts(ctx, tx, u)
 	if err != nil {
 		return nil, err
 	}
-	if f.decide().Status == AutoRenewUnavailable {
+	if f.plan.ID != planID || f.decide().Status == AutoRenewUnavailable {
 		return nil, ErrNotRenewable
 	}
 	if f.price != amountMinor || f.plan.DurationDays != days {
 		return nil, ErrPriceChanged
 	}
 	old, agreed := f.agreed, agreementTo(sub.ID, f.plan, f.price)
+	if f.next().planID != uuid.Nil {
+		agreed = *old
+		agreed.next.minor, agreed.next.days = f.price, f.plan.DurationDays
+	}
 	f.agreed = &agreed
 	out := f.decide()
 	if old != nil && *old == agreed {
@@ -338,11 +415,12 @@ func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User,
 		return nil, err
 	}
 	return out, audit.Record(ctx, tx, audit.User(u.ID, "payments.auto_renew_enabled").Target("user", u.ID.String()).
-		With("plan_id", planID.String()).With("amount_minor", agreed.minor).With("currency", agreed.currency).With("duration_days", agreed.days))
+		With("plan_id", planID.String()).With("amount_minor", f.price).With("currency", WalletCurrency).With("duration_days", f.plan.DurationDays))
 }
 
 func (s *Service) disableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User) (*AutoRenew, error) {
-	tag, err := tx.Exec(ctx, `UPDATE wallet_auto_renewals SET enabled = false WHERE user_id = $1 AND enabled`, u.ID)
+	tag, err := tx.Exec(ctx, `UPDATE wallet_auto_renewals SET enabled = false, next_plan_id = NULL, next_minor = NULL, next_days = NULL
+		WHERE user_id = $1 AND (enabled OR next_plan_id IS NOT NULL)`, u.ID)
 	if err != nil {
 		return nil, fmt.Errorf("payments: turn off automatic renewal: %w", err)
 	}
@@ -365,7 +443,7 @@ func (s *Service) Renewals(ctx context.Context, db database.DBTX, userIDs []uuid
 	if s.wallet == nil {
 		return nil, errNoWallet
 	}
-	rows, err := db.Query(ctx, `SELECT user_id FROM wallet_auto_renewals WHERE enabled AND user_id = ANY($1)`, userIDs)
+	rows, err := db.Query(ctx, `SELECT user_id FROM wallet_auto_renewals WHERE (enabled OR next_plan_id IS NOT NULL) AND user_id = ANY($1)`, userIDs)
 	if err != nil {
 		return nil, fmt.Errorf("payments: list automatic renewals: %w", err)
 	}
@@ -385,6 +463,9 @@ func (s *Service) Renewals(ctx context.Context, db database.DBTX, userIDs []uuid
 		}
 		a := f.decide()
 		r := notifications.Renewal{AmountMinor: f.price, MissingMinor: a.MissingMinor, PendingMinor: a.PendingMinor, Currency: WalletCurrency}
+		if a.ChangesPlan {
+			r.PlanName = f.plan.Name
+		}
 		switch a.Status {
 		case AutoRenewScheduled:
 			if f.now.Sub(*a.RenewsAt) > renewalOverdue {
@@ -477,17 +558,17 @@ func (s *Service) RenewDue(ctx context.Context) (int, error) {
 	return renewed, nil
 }
 
-// listDue lists terms that may be due. The lead is that of renewalLead; its
+// listDue lists terms that may be due. The lead is that of decide; its
 // longest value again as a bound for subscriptions_due_idx.
 func (s *Service) listDue(ctx context.Context, after dueRenewal) ([]dueRenewal, error) {
 	rows, err := s.pool.Query(ctx, `SELECT s.user_id, s.id, s.ends_at
 		FROM subscriptions s
-		JOIN wallet_auto_renewals r ON r.subscription_id = s.id AND r.user_id = s.user_id AND r.enabled
+		JOIN wallet_auto_renewals r ON r.subscription_id = s.id AND r.user_id = s.user_id AND (r.enabled OR r.next_plan_id IS NOT NULL)
 		JOIN users u ON u.id = s.user_id AND u.status = 'active'
 		JOIN customer_wallets w ON w.user_id = s.user_id AND w.balance_minor > 0
 		WHERE s.status = 'active' AND NOT s.cancel_at_period_end
 		  AND s.ends_at > now() AND s.ends_at <= now() + make_interval(hours => $1)
-		  AND s.ends_at <= now() + make_interval(hours => LEAST($1, 6 * s.duration_days))
+		  AND s.ends_at <= now() + make_interval(hours => CASE WHEN r.next_plan_id IS NULL THEN LEAST($1, 6 * s.duration_days) ELSE 1 END)
 		  AND (s.ends_at, s.id) > ($2, $3)
 		ORDER BY s.ends_at, s.id LIMIT $4`, maxRenewalLeadHours, after.endsAt, after.subID, s.renewalPage)
 	if err != nil {
@@ -528,7 +609,11 @@ func (s *Service) renew(ctx context.Context, d dueRenewal) (bool, error) {
 		if a := f.decide(); a.Status != AutoRenewScheduled || a.RenewsAt.After(f.now) {
 			return nil
 		}
-		out, created, err := s.buyTerm(ctx, tx, d.userID, f.plan, f.price, nil)
+		t, next := term{plan: f.plan, price: f.price}, f.next()
+		if next.planID != uuid.Nil {
+			t.change = subscriptions.ChangeAddingTerm
+		}
+		out, created, err := s.buyTerm(ctx, tx, d.userID, t, nil)
 		if err != nil {
 			return err
 		}
@@ -536,8 +621,17 @@ func (s *Service) renew(ctx context.Context, d dueRenewal) (bool, error) {
 			return errTermEnded
 		}
 		bought = true
-		return audit.Record(ctx, tx, out.describe(audit.Event{ActorType: audit.ActorSystem, Action: "payments.auto_renewed"}).
-			With("user_id", d.userID.String()).With("ends_at", out.Subscription.EndsAt.UTC().Format(time.RFC3339)))
+		ev := out.describe(audit.Event{ActorType: audit.ActorSystem, Action: "payments.auto_renewed"}).
+			With("user_id", d.userID.String()).With("ends_at", out.Subscription.EndsAt.UTC().Format(time.RFC3339))
+		if next.planID != uuid.Nil {
+			// The later terms renew this plan, as the customer agreed.
+			agreed := agreement{enabled: true, subID: sub.ID, planID: next.planID, minor: next.minor, currency: WalletCurrency, days: next.days}
+			if err := agreed.save(ctx, tx, d.userID); err != nil {
+				return err
+			}
+			ev = ev.With("from_plan_id", sub.PlanID.String())
+		}
+		return audit.Record(ctx, tx, ev)
 	})
 	if errors.Is(err, errTermEnded) || errors.Is(err, ErrPriceChanged) {
 		return false, nil // nothing was bought; the next run decides again

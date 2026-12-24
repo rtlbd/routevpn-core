@@ -182,12 +182,12 @@ func (s *Service) Record(ctx context.Context, nodeID uuid.UUID, samples []Sample
 				return err
 			}
 			var td termDelta
-			// The term index is clamped at 0: a subscription committed after
-			// this transaction's start has starts_at > now().
-			err = tx.QueryRow(ctx, `SELECT id, term, bandwidth_limit_bytes, plan_name,
-				    starts_at + make_interval(days => duration_days * (term + 1))
-				FROM (SELECT id, bandwidth_limit_bytes, plan_name, starts_at, duration_days,
-				             GREATEST(0, floor(extract(epoch FROM now() - starts_at) / (duration_days * 86400.0)))::int AS term
+			// The term index is clamped at the first one: a subscription
+			// committed after this transaction's start has starts_at > now().
+			err = tx.QueryRow(ctx, `SELECT id, term, CASE WHEN term < terms_base THEN terms_first_bytes ELSE bandwidth_limit_bytes END, plan_name,
+				    LEAST(terms_from + make_interval(days => duration_days * (term - terms_base + 1)), GREATEST(ends_at, now()))
+				FROM (SELECT id, bandwidth_limit_bytes, terms_first_bytes, plan_name, duration_days, ends_at, terms_base, COALESCE(terms_from, starts_at) AS terms_from,
+				             terms_base + GREATEST(CASE WHEN terms_from IS NULL THEN 0 ELSE -1 END, floor(extract(epoch FROM now() - COALESCE(terms_from, starts_at)) / (duration_days * 86400.0)))::int AS term
 				      FROM subscriptions WHERE user_id = $1 AND status IN ('active', 'suspended') FOR KEY SHARE) s`, userID).
 				Scan(&td.subID, &td.term, &td.limit, &td.plan, &td.ends)
 			hasSub := err == nil
@@ -375,17 +375,18 @@ type Term struct {
 }
 
 // CurrentTerm returns the traffic of the subscription's current term (zero
-// if nothing was counted yet).
+// if nothing was counted yet). After a plan change (ADR-0056) full terms
+// count from terms_from; the days before it are a term of their own.
 func CurrentTerm(ctx context.Context, db database.DBTX, subscriptionID uuid.UUID) (*Term, error) {
 	var t Term
 	err := db.QueryRow(ctx, `
 		WITH s AS (
-		    SELECT id, starts_at, duration_days, bandwidth_limit_bytes,
-		           GREATEST(0, floor(extract(epoch FROM now() - starts_at) / (duration_days * 86400.0)))::int AS term
+		    SELECT id, starts_at, duration_days, bandwidth_limit_bytes, terms_first_bytes, ends_at, terms_base, COALESCE(terms_from, starts_at) AS terms_from,
+		           terms_base + GREATEST(CASE WHEN terms_from IS NULL THEN 0 ELSE -1 END, floor(extract(epoch FROM now() - COALESCE(terms_from, starts_at)) / (duration_days * 86400.0)))::int AS term
 		    FROM subscriptions WHERE id = $1)
-		SELECT s.id, s.term, s.starts_at + make_interval(days => s.duration_days * s.term),
-		       s.starts_at + make_interval(days => s.duration_days * (s.term + 1)),
-		       COALESCE(u.bytes, 0), s.bandwidth_limit_bytes, u.exceeded_at
+		SELECT s.id, s.term, LEAST(now(), GREATEST(s.starts_at, s.terms_from + make_interval(days => s.duration_days * (s.term - s.terms_base)))),
+		       LEAST(s.terms_from + make_interval(days => s.duration_days * (s.term - s.terms_base + 1)), GREATEST(s.ends_at, now())),
+		       COALESCE(u.bytes, 0), CASE WHEN s.term < s.terms_base THEN s.terms_first_bytes ELSE s.bandwidth_limit_bytes END, u.exceeded_at
 		FROM s LEFT JOIN usage_terms u ON u.subscription_id = s.id AND u.term = s.term`, subscriptionID).
 		Scan(&t.SubscriptionID, &t.Term, &t.StartsAt, &t.EndsAt, &t.Bytes, &t.LimitBytes, &t.ExceededAt)
 	if errors.Is(err, pgx.ErrNoRows) {

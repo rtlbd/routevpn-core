@@ -1515,6 +1515,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wa
   "data": {
     "enabled": false,
     "status": "off",
+    "changes_plan": false,
     "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
     "plan_name": "Monthly 2 devices",
     "duration_days": 30,
@@ -1523,6 +1524,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wa
     "agreed_days": 30,
     "missing_minor": 50000,
     "pending_minor": 50000,
+    "excess_devices": 0,
     "currency": "BDT",
     "renews_at": "2027-01-10T09:30:00Z",
     "ends_at": "2027-01-10T09:30:00Z"
@@ -1710,7 +1712,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/w
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used`, `device_limit_reached` or `conflict`, as the endpoint's description says. No balance changed. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
@@ -1801,7 +1803,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/w
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used`, `device_limit_reached` or `conflict`, as the endpoint's description says. No balance changed. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 

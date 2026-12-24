@@ -349,6 +349,7 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/payments":                                    true,
 	"POST /api/v1/wallet/topups":                               true,
 	"POST /api/v1/wallet/purchases":                            true,
+	"POST /api/v1/wallet/plan-changes":                         true,
 	"POST /api/v1/admin/users/{userID}/wallet/topups":          true,
 	"POST /api/v1/admin/users/{userID}/wallet/adjust":          true,
 	"POST /api/v1/cards/redeem":                                true,
@@ -482,6 +483,9 @@ func Mount(r chi.Router, d Deps) {
 			r.Method(http.MethodPost, "/wallet/topups", idem(http.MethodPost, "/api/v1/wallet/topups", h.wrap(h.submitWalletTopup)))
 			r.Post("/wallet/topups/{topupID}/cancel", h.wrap(h.cancelWalletTopup))
 			r.Method(http.MethodPost, "/wallet/purchases", idem(http.MethodPost, "/api/v1/wallet/purchases", h.wrap(h.buyWithWallet)))
+			r.Get("/wallet/plan-changes", h.wrap(h.listPlanChanges))
+			r.Method(http.MethodPost, "/wallet/plan-changes", idem(http.MethodPost, "/api/v1/wallet/plan-changes", h.wrap(h.changePlan)))
+			r.Delete("/wallet/plan-changes", h.wrap(h.cancelPlanChange))
 			r.Method(http.MethodPost, "/cards/redeem", idem(http.MethodPost, "/api/v1/cards/redeem", h.wrap(h.redeemCard)))
 			r.Get("/usage", h.wrap(h.ownUsage))
 			r.Get("/notifications", h.wrap(h.listNotifications))

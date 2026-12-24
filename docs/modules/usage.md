@@ -59,6 +59,13 @@ A delta is never negative.
 - **Term totals.** `usage_terms` holds per subscription term totals.
   Term `k` covers `starts_at + k·duration_days` up to the next term, so
   extending a subscription simply adds terms.
+  A term ends with the subscription at the latest.
+- **After a plan change** (ADR-0056) a new term starts at that moment. Full
+  terms of the new plan are laid out backwards from the end of the
+  subscription: they start at `terms_from`, numbered from `terms_base`. The
+  days before it are term `terms_base - 1`, with `terms_first_bytes` of data:
+  what was left, plus the difference between the plans, and never so little
+  that the customer has less in total than without the change (`internal/subscriptions/data.go`). NULL is unlimited.
 
 All of this happens in one transaction:
 - **Peers** are processed in ID order.

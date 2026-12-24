@@ -78,10 +78,20 @@ and writes the audit event.
   - A scheduled cancellation is withdrawn, because the user paid to
     continue.
   - A suspended subscription stays suspended, with its period extended.
-- **Plan change.** If the current subscription is for **another plan**,
-  `Fulfil` returns `ErrPlanChange`: upgrades and downgrades are not
-  supported yet. A payment is then held for review; a card or a sale
-  gets `409 conflict`.
+- **Another plan.** If the current subscription is for **another plan**,
+  `Fulfil` returns `ErrPlanChange`. A payment is then held for review; a card
+  or a sale gets `409 conflict`.
+- **Plan change** (ADR-0056). Only the customer's wallet asks for one
+  (`FulfilRequest.Change`, [wallet.md](wallet.md#changing-the-plan)). The
+  subscription must be active. It keeps its row, start and history:
+  - The snapshot of the plan is replaced (name, limits, tier, regions,
+    `duration_days`). `ChangeKeepingEnd` keeps the end, `ChangeAddingTerm`
+    adds a term. The history event is `plan_changed`.
+  - A new traffic term starts, with the data that was left and the difference
+    between the plans for the days left ([usage.md](usage.md)).
+  - Connections to nodes outside the new tier and regions are revoked
+    (`provisioning.RevokeUnserved`); the fleet reconciler does the same for
+    fleet installations and brings back those a used-up data limit removed.
 - **Eligibility.**
   - The account must be `active`.
   - The plan must be active. Cards and provider confirmations may use
@@ -146,17 +156,15 @@ Phase 6 paths are tested in the payments, reseller and cards packages.
 Those tests cover grant and extension, plan-change refusal, withdrawal of a
 scheduled cancellation, and archived plans.
 
-Automatic renewal from the wallet is decided and paid for by
-[payments](payments.md#automatic-renewal-worker); here it is an ordinary
-extension by the system (`Fulfil`).
+Automatic renewal and plan changes from the wallet are decided and paid for by
+[payments](payments.md#automatic-renewal-worker); here a
+renewal is an ordinary extension by the system (`Fulfil`).
 
 Expiry reminders are sent by [notifications](notifications.md). Traffic per
 term is accounted by [usage](usage.md).
 
 ## Not implemented yet
 
-- Changing the plan of a current subscription (upgrade or downgrade, with
-  proration).
 - Recurring payments through a provider. A plan can renew by itself from the
   customer's wallet ([wallet.md](wallet.md#automatic-renewal)).
 - Starting a subscription in the future.
