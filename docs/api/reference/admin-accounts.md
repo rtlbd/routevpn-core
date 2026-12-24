@@ -28,6 +28,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/audit-logs` | [Search the audit log](#search-the-audit-log) |
 | `GET` | `/api/v1/admin/users/{userID}/devices` | [List a user's devices](#list-a-users-devices) |
 | `GET` | `/api/v1/admin/users/{userID}/wallet` | [An account's wallet](#an-accounts-wallet) |
+| `GET` | `/api/v1/admin/users/{userID}/wallet/auto-renew` | [Automatic renewal of an account's plan](#automatic-renewal-of-an-accounts-plan) |
 | `GET` | `/api/v1/admin/users/{userID}/wallet/transactions` | [An account's wallet ledger](#an-accounts-wallet-ledger) |
 | `POST` | `/api/v1/admin/users/{userID}/wallet/topups` | [Add money to an account's wallet](#add-money-to-an-accounts-wallet) |
 | `POST` | `/api/v1/admin/users/{userID}/wallet/adjust` | [Correct an account's wallet](#correct-an-accounts-wallet) |
@@ -1479,6 +1480,71 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wa
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
+## Automatic renewal of an account's plan
+
+`GET /api/v1/admin/users/{userID}/wallet/auto-renew`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminGetUserAutoRenew` |
+
+Permission: `payments:read`. As the customer sees it (ADR-0055). Only
+the customer can change it.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `userID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet/auto-renew" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The setting and the next renewal.
+
+```json
+{
+  "data": {
+    "enabled": false,
+    "status": "off",
+    "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+    "plan_name": "Monthly 2 devices",
+    "duration_days": 30,
+    "amount_minor": 50000,
+    "agreed_minor": 50000,
+    "missing_minor": 50000,
+    "currency": "BDT",
+    "renews_at": "2027-01-10T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
 ## An account's wallet ledger
 
 `GET /api/v1/admin/users/{userID}/wallet/transactions`
@@ -1522,6 +1588,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wa
       "method": "bkash",
       "plan_name": "Monthly 2 devices",
       "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+      "automatic": false,
       "created_at": "2026-12-11T09:30:00Z",
       "description": "Monthly plan, 2 devices",
       "reference": "BKASH-TRX-8F3K2Q",
@@ -1706,6 +1773,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/w
     "method": "bkash",
     "plan_name": "Monthly 2 devices",
     "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+    "automatic": false,
     "created_at": "2026-12-11T09:30:00Z",
     "description": "Monthly plan, 2 devices",
     "reference": "BKASH-TRX-8F3K2Q",

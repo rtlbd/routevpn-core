@@ -61,5 +61,6 @@ ADR-NNNN*.
 | [0052](0052-reseller-api-keys.md) | API keys for resellers, with spending limits | Accepted |
 | [0053](0053-faq-privacy-and-terms-pages.md) | The FAQ, privacy policy and terms are stored in the Core | Accepted |
 | [0054](0054-customer-wallet.md) | Prepaid wallets for customers | Accepted |
+| [0055](0055-automatic-renewal.md) | Automatic renewal from the wallet | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

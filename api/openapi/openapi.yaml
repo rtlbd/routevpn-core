@@ -4488,6 +4488,74 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
 
+  /api/v1/wallet/auto-renew:
+    get:
+      tags: [Payments]
+      operationId: getAutoRenew
+      summary: Automatic renewal of the caller's plan
+      description: |
+        Whether the caller's plan renews by itself from the wallet (ADR-0055),
+        and what the next renewal needs. `renews_at` is one day before the
+        term ends (later for terms shorter than four days).
+      responses:
+        "200":
+          description: The setting and the next renewal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AutoRenew" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+    put:
+      tags: [Payments]
+      operationId: setAutoRenew
+      summary: Turn automatic renewal on or off
+      description: |
+        With `enabled` true, `plan_id` and `amount_minor` are required: the
+        current plan and the price the customer saw (`AutoRenew`). They agree
+        to that price and the plan's term; a dearer or shorter term is not
+        bought until they agree again with the same call. The balance need not
+        cover it yet. With `enabled` false, both are left out.
+
+        `409` `price_changed`: the price is no longer `amount_minor`. `409`
+        `conflict`: there is no active subscription to this plan, it is set to
+        end with its period, or the plan is not on sale. Nothing changes in
+        these cases. Rate limit: 30 per hour per account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled: { type: boolean }
+                plan_id: { type: string, format: uuid }
+                amount_minor: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: The new setting and the next renewal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AutoRenew" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/WalletConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/wallet/purchases:
     post:
       tags: [Payments]
@@ -5933,6 +6001,32 @@ paths:
                 required: [data]
                 properties:
                   data: { $ref: "#/components/schemas/WalletBalance" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/users/{userID}/wallet/auto-renew:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetUserAutoRenew
+      summary: Automatic renewal of an account's plan
+      description: |
+        Permission: `payments:read`. As the customer sees it (ADR-0055). Only
+        the customer can change it.
+      responses:
+        "200":
+          description: The setting and the next renewal.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AutoRenew" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
@@ -8373,7 +8467,7 @@ components:
     CustomerWalletTransaction:
       type: object
       additionalProperties: false
-      required: [id, kind, amount_minor, balance_after, currency, method, plan_name, invoice_id, created_at]
+      required: [id, kind, amount_minor, balance_after, currency, method, plan_name, invoice_id, automatic, created_at]
       properties:
         id: { type: integer }
         kind: { type: string, enum: [topup, purchase, refund, adjustment, forfeit], description: "`refund`: a plan bought with the wallet was refunded. `adjustment`: a correction by staff. `forfeit`: the balance left when the account was deleted." }
@@ -8383,6 +8477,7 @@ components:
         method: { type: [string, "null"], enum: [bkash, nagad, bank, cash, null], description: Top-ups only. }
         plan_name: { type: [string, "null"], description: Purchases and refunds only. }
         invoice_id: { type: [string, "null"], format: uuid, description: Purchases and refunds only. }
+        automatic: { type: boolean, description: "A purchase made by the automatic renewal (ADR-0055)." }
         created_at: { type: string, format: date-time }
     AdminCustomerWalletTransaction:
       allOf:
@@ -8394,6 +8489,33 @@ components:
             reference: { type: [string, "null"], description: Top-ups only. }
             actor_id: { type: [string, "null"], format: uuid }
             actor_email: { type: [string, "null"], description: Null for the customer themselves and for the system. }
+    AutoRenew:
+      type: object
+      additionalProperties: false
+      description: |
+        Automatic renewal from the wallet (ADR-0055). The fields about the plan
+        are null when there is nothing to renew.
+      required: [enabled, status, plan_id, plan_name, duration_days, amount_minor, agreed_minor, missing_minor, currency, renews_at]
+      properties:
+        enabled: { type: boolean }
+        status:
+          type: string
+          enum: ["off", scheduled, needs_money, needs_agreement, unavailable]
+          description: |
+            `off`: turned off, and the plan could renew. `scheduled`: it renews
+            at `renews_at`. `needs_money`: the balance is `missing_minor` too
+            low. `needs_agreement`: the plan, its price or its term is not what
+            the customer agreed to. `unavailable`: on or off, there is nothing
+            to renew: no subscription, a suspended one or one that ends with
+            its period, or a plan that is not on sale.
+        plan_id: { type: [string, "null"], format: uuid }
+        plan_name: { type: [string, "null"] }
+        duration_days: { type: [integer, "null"], description: Length of the next term. }
+        amount_minor: { type: [integer, "null"], description: "The price of the next term now, for this customer." }
+        agreed_minor: { type: [integer, "null"], description: "The highest price the customer agreed to for this plan; null when they never did." }
+        missing_minor: { type: integer, minimum: 0, description: "What the balance lacks for the next term; 0 when nothing." }
+        currency: { type: string, description: Always BDT today. }
+        renews_at: { type: [string, "null"], format: date-time, description: "When it is bought, on or off; in the past when that is due now." }
     WalletPurchase:
       type: object
       additionalProperties: false
@@ -8759,7 +8881,7 @@ components:
       required: [id, template, channel, data, status, created_at, sent_at, read_at]
       properties:
         id: { type: string, format: uuid }
-        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused, vpn_configuration_changed, database_restore, wallet_topped_up, wallet_topup_rejected, passkey_added, passkey_removed, reseller_api_key_created] }
+        template: { type: string, enum: [subscription_expiring, payment_receipt, payment_refunded, card_redeemed, bandwidth_limit_reached, password_changed, mfa_enabled, mfa_disabled, new_sign_in, refresh_token_reused, vpn_configuration_changed, database_restore, wallet_topped_up, wallet_topup_rejected, passkey_added, passkey_removed, reseller_api_key_created, subscription_renewed, renewal_needs_money, renewal_needs_agreement] }
         channel: { type: string, enum: [email, push] }
         data:
           type: object

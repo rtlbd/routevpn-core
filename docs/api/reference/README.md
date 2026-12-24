@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (237)
+## All endpoints (240)
 
 ### [Operations](operations.md)
 
@@ -166,6 +166,8 @@ item.
 | `GET` | `/api/v1/wallet/topups` | [The caller's top-ups](payments.md#the-callers-top-ups) | signed in |
 | `POST` | `/api/v1/wallet/topups` | [Submit a top-up](payments.md#submit-a-top-up) | signed in |
 | `POST` | `/api/v1/wallet/topups/{topupID}/cancel` | [Withdraw a pending top-up](payments.md#withdraw-a-pending-top-up) | signed in |
+| `GET` | `/api/v1/wallet/auto-renew` | [Automatic renewal of the caller's plan](payments.md#automatic-renewal-of-the-callers-plan) | signed in |
+| `PUT` | `/api/v1/wallet/auto-renew` | [Turn automatic renewal on or off](payments.md#turn-automatic-renewal-on-or-off) | signed in |
 | `POST` | `/api/v1/wallet/purchases` | [Buy a plan with the wallet](payments.md#buy-a-plan-with-the-wallet) | signed in |
 
 ### [Scratch cards](cards.md)
@@ -238,6 +240,7 @@ item.
 | `GET` | `/api/v1/admin/audit-logs` | [Search the audit log](admin-accounts.md#search-the-audit-log) | `audit:read` |
 | `GET` | `/api/v1/admin/users/{userID}/devices` | [List a user's devices](admin-accounts.md#list-a-users-devices) | `devices:read` |
 | `GET` | `/api/v1/admin/users/{userID}/wallet` | [An account's wallet](admin-accounts.md#an-accounts-wallet) | `payments:read` |
+| `GET` | `/api/v1/admin/users/{userID}/wallet/auto-renew` | [Automatic renewal of an account's plan](admin-accounts.md#automatic-renewal-of-an-accounts-plan) | signed in |
 | `GET` | `/api/v1/admin/users/{userID}/wallet/transactions` | [An account's wallet ledger](admin-accounts.md#an-accounts-wallet-ledger) | `payments:read` |
 | `POST` | `/api/v1/admin/users/{userID}/wallet/topups` | [Add money to an account's wallet](admin-accounts.md#add-money-to-an-accounts-wallet) | `payments:write` |
 | `POST` | `/api/v1/admin/users/{userID}/wallet/adjust` | [Correct an account's wallet](admin-accounts.md#correct-an-accounts-wallet) | `payments:write` |
