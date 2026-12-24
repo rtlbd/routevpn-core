@@ -103,7 +103,7 @@ func apiError(err error) error {
 	case errors.Is(err, auth.ErrPasswordNotSet):
 		return conflict("set a password first")
 	case errors.Is(err, auth.ErrPasskeyEmailNotVerified):
-		return conflict("verify your e-mail address before managing passkeys")
+		return conflict("verify your e-mail address first")
 	case errors.Is(err, auth.ErrInvalidAccessToken):
 		return errUnauthenticated()
 	case errors.Is(err, auth.ErrAccountSuspended):
@@ -364,6 +364,16 @@ func apiError(err error) error {
 		return conflict("the account is already a reseller")
 	case errors.Is(err, reseller.ErrInsufficientBalance):
 		return httpx.NewError(http.StatusConflict, httpx.CodeInsufficientBalance, "the wallet balance is too low")
+	case errors.Is(err, reseller.ErrInvalidAPIKey):
+		return httpx.NewError(http.StatusUnauthorized, httpx.CodeUnauthenticated, "the API key is wrong or turned off, or may not be used from this address")
+	case errors.Is(err, reseller.ErrAPIDisabled):
+		return forbidden("the API is not turned on for this reseller; ask an administrator")
+	case errors.Is(err, reseller.ErrTooManyKeys):
+		return conflict("the reseller has the most API keys allowed; turn one off first")
+	case errors.Is(err, reseller.ErrSpendLimit):
+		return httpx.NewError(http.StatusConflict, httpx.CodeSpendLimitReached, "the 24-hour spending limit of the API key or of the reseller is reached")
+	case errors.Is(err, reseller.ErrReferenceUsed):
+		return conflict("the reference was already used for a different order, or by another API key or the dashboard")
 	case errors.Is(err, reseller.ErrPlanNotOffered):
 		return validation("plan_id", "is not offered to this reseller")
 	case errors.Is(err, reseller.ErrInvalidAmount):

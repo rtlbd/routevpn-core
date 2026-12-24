@@ -256,6 +256,7 @@ curl -sS -X POST "$API/api/v1/admin/card-batches" \
       "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
       "customer_id": "0193c894-7506-7b85-84a3-6d6f063cb33a",
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
+      "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
       "created_at": "2026-12-11T09:30:00Z"
     }

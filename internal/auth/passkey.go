@@ -517,6 +517,26 @@ func (k *Passkeys) loginFailed(ctx context.Context, pk *passkeyRow, reason strin
 
 // --- the owner's passkeys ---
 
+// Reauthenticate confirms who is asking before something as powerful as a
+// password is made, a reseller's API key (ADR-0052): the password, and an
+// authenticator code when two-factor authentication is on and the session
+// was not started with a passkey.
+func (k *Passkeys) Reauthenticate(ctx context.Context, p *authctx.Principal, re Reauth) error {
+	_, err := k.reauth(ctx, p, re, true)
+	return err
+}
+
+// LockLiveSession locks the caller's users row in tx and returns
+// ErrInvalidAccessToken when the session has ended since the request was
+// authenticated (requireLiveSession). Code outside this package that writes
+// a credential calls it first, after Reauthenticate.
+func (k *Passkeys) LockLiveSession(ctx context.Context, tx pgx.Tx, p *authctx.Principal) error {
+	if _, err := users.GetByIDForUpdate(ctx, tx, p.UserID); err != nil {
+		return err
+	}
+	return k.s.requireLiveSession(ctx, tx, p)
+}
+
 // reauth re-checks the caller before a passkey is added (withCode: also an
 // authenticator code when two-factor authentication is on and the session
 // was not started with a passkey) or removed. It returns the account.

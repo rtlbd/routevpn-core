@@ -122,10 +122,15 @@ lost simply calls again. The same applies to `POST
 /api/v1/admin/card-batches` and `POST /api/v1/reseller/card-batches`:
 their responses hold the plaintext card numbers. A retry creates (and, for
 a reseller, pays for) a **new** batch, so clients must not retry them
-blindly. Check the batch list first.
+blindly. Check the batch list first, or, on the reseller endpoint, send a
+`reference`: the same order with the same reference is paid once
+([ADR-0052](../architecture/architecture-decisions/0052-reseller-api-keys.md)).
+`POST /api/v1/reseller/api-keys` ignores the header too: its response holds
+the key.
 
 Every other endpoint ignores the header. Requests without the header are
-processed normally, with no idempotency protection. Future endpoints with
+processed normally, with no idempotency protection, except that selling a
+term with a reseller API key requires one (`422`). Future endpoints with
 side effects (VPN connect, payment checkout, card redemption, Phases 5
 and 6) will join this list when they are implemented.
 

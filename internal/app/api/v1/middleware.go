@@ -9,11 +9,17 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/reseller"
 )
 
 // Authenticator turns an access token into a principal.
 type Authenticator interface {
 	Authenticate(ctx context.Context, accessToken string) (*authctx.Principal, error)
+}
+
+// KeyAuthenticator turns a reseller API key into a principal (ADR-0052).
+type KeyAuthenticator interface {
+	AuthenticateKey(ctx context.Context, key string) (*authctx.Principal, error)
 }
 
 // bearerToken extracts the token of an "Authorization: Bearer" header.
@@ -31,6 +37,23 @@ func bearerToken(r *http.Request) (string, bool) {
 // against the database on every request (session, account status and
 // permissions), so revocation and suspension take effect immediately.
 func RequireAuth(a Authenticator, log *slog.Logger) func(http.Handler) http.Handler {
+	return requireBearer(a.Authenticate, log)
+}
+
+// RequireAuthOrKey is RequireAuth for the reseller endpoints, which also
+// accept a reseller API key. What a key may do there is decided per route
+// (requireKeyScope), by default nothing. Everywhere else a key is just a
+// malformed access token.
+func RequireAuthOrKey(a Authenticator, k KeyAuthenticator, log *slog.Logger) func(http.Handler) http.Handler {
+	return requireBearer(func(ctx context.Context, tok string) (*authctx.Principal, error) {
+		if reseller.IsAPIKey(tok) {
+			return k.AuthenticateKey(ctx, tok)
+		}
+		return a.Authenticate(ctx, tok)
+	}, log)
+}
+
+func requireBearer(authenticate func(context.Context, string) (*authctx.Principal, error), log *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tok, ok := bearerToken(r)
@@ -39,7 +62,7 @@ func RequireAuth(a Authenticator, log *slog.Logger) func(http.Handler) http.Hand
 				httpx.WriteError(w, r, log, errUnauthenticated())
 				return
 			}
-			p, err := a.Authenticate(r.Context(), tok)
+			p, err := authenticate(r.Context(), tok)
 			if err != nil {
 				mapped := apiError(err)
 				var he *httpx.Error
@@ -50,6 +73,27 @@ func RequireAuth(a Authenticator, log *slog.Logger) func(http.Handler) http.Hand
 				return
 			}
 			next.ServeHTTP(w, r.WithContext(authctx.With(r.Context(), p)))
+		})
+	}
+}
+
+// requireKeyScope admits a session, and an API key that has scope. With no
+// scope the endpoint is for sessions only. The reseller service checks the
+// scope again.
+func requireKeyScope(scope string, log *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p, ok := authctx.From(r.Context())
+			switch {
+			case !ok:
+				httpx.WriteError(w, r, log, errUnauthenticated())
+			case p.APIKey != nil && scope == "":
+				httpx.WriteError(w, r, log, forbidden("API keys cannot use this endpoint; sign in to the dashboard"))
+			case !p.KeyAllows(scope):
+				httpx.WriteError(w, r, log, forbidden("the API key may not do this; it needs the permission "+scope))
+			default:
+				next.ServeHTTP(w, r)
+			}
 		})
 	}
 }

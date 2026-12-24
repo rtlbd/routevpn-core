@@ -31,6 +31,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/rtlbd/routevpn-core/internal/origin"
+	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
@@ -116,6 +117,11 @@ func recordsLocation(ctx context.Context) bool {
 func Record(ctx context.Context, tx pgx.Tx, e Event) error {
 	if err := validate(e); err != nil {
 		return err
+	}
+	// What a reseller's API key did is attributed to the account and names
+	// the key (ADR-0052).
+	if p, ok := authctx.From(ctx); ok && p.APIKey != nil {
+		e = e.With("reseller_key_id", p.APIKey.ID.String())
 	}
 	meta, err := sanitizeMetadata(e.Metadata)
 	if err != nil {

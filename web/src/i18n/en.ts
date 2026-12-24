@@ -1951,6 +1951,7 @@ const en = {
     invalid_login_code: "That code is not right or has expired. Ask for a new one.",
     config_unavailable: "The configuration cannot be shown: the device is not connected yet, or its key was made on the device. Use “New configuration”.",
     insufficient_balance: "The wallet balance is too low for this.",
+    spend_limit_reached: "The 24-hour spending limit of the API key is reached.",
     bandwidth_limit_reached: "This term's data allowance is used up.",
     payload_too_large: "That is too large.",
     unsupported_media_type: "The request was not accepted.",

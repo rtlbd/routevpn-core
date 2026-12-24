@@ -49,7 +49,10 @@ const (
 	CodePaymentProviderUnavailable ErrorCode = "payment_provider_unavailable"
 	CodeInvalidCard                ErrorCode = "invalid_card"
 	CodeInsufficientBalance        ErrorCode = "insufficient_balance"
-	CodeBandwidthLimitReached      ErrorCode = "bandwidth_limit_reached"
+	// CodeSpendLimitReached: a reseller API key, or all of the reseller's
+	// keys, would spend more than allowed in 24 hours (ADR-0052).
+	CodeSpendLimitReached     ErrorCode = "spend_limit_reached"
+	CodeBandwidthLimitReached ErrorCode = "bandwidth_limit_reached"
 
 	// Scratch cards and e-mail sign-in codes (ADR-0031).
 	CodeCardInUse        ErrorCode = "card_in_use"

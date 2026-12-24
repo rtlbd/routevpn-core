@@ -106,6 +106,8 @@ type stack struct {
 	// nodes are the node addresses the origin middleware checks; tests
 	// that give a node an address Refresh them.
 	nodes *vpn.NodeAddresses
+	// deps are the services behind the router.
+	deps v1.Deps
 }
 
 func randomHex(n int) string {
@@ -181,7 +183,7 @@ func newStack(t *testing.T, extraEnv ...map[string]string) *stack {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
 	return &stack{t: t, h: h, sender: sender, ip: fmt.Sprintf("10.%d.%d.%d", b[0], b[1], b[2]), suffix: randomHex(4), pool: pool,
-		nodes: nodeAddrs}
+		nodes: nodeAddrs, deps: deps}
 }
 
 func (s *stack) email(name string) string { return name + "-" + s.suffix + "@example.com" }

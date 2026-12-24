@@ -23,7 +23,8 @@ info:
     and suspension take effect immediately. Administrative endpoints require
     two-factor authentication to be enabled on the caller's account, plus the
     permission listed on each operation. The reseller endpoints do not
-    (ADR-0046). See `docs/api/authentication.md`.
+    (ADR-0046), and many of them also accept a reseller's API key (ADR-0052).
+    See `docs/api/authentication.md`.
 
     Clients must branch on `error.code`, not only on the HTTP status: for
     example `401 invalid_credentials` (wrong password) is not
@@ -4522,6 +4523,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerAccount
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: The caller's reseller account
       description: |
         Name, status and wallet balance. Requires an active reseller account.
@@ -4543,6 +4547,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerTransactions
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: The wallet ledger
       description: |
         Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account.
@@ -4570,6 +4577,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerPlans
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: Plans the reseller may sell
       description: |
         With the wholesale price (debited per term) and the suggested retail price. Requires an active reseller account.
@@ -4593,6 +4603,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerCustomers
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: The reseller's customers
       description: |
         Newest first. Requires an active reseller account.
@@ -4617,6 +4630,9 @@ paths:
     post:
       tags: [Reseller]
       operationId: resellerInviteCustomer
+      security:
+        - bearerAuth: []
+        - resellerKey: [customers]
       summary: Create a customer
       description: |
         Creates a new account that becomes the reseller's customer
@@ -4678,6 +4694,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerGetCustomer
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: One customer with their subscription
       description: |
         Another reseller's customer, or any other account, is `404`. Requires an active reseller account.
@@ -4713,6 +4732,9 @@ paths:
     post:
       tags: [Reseller]
       operationId: resellerSellTerm
+      security:
+        - bearerAuth: []
+        - resellerKey: [customers]
       summary: Sell a customer one term
       description: |
         Gives the customer one term of an offered plan (a new subscription,
@@ -4720,7 +4742,9 @@ paths:
                 `409`) and debits the wholesale price from the wallet in the same
                 transaction. Not enough balance: `409 insufficient_balance`, nothing
                 changes. The customer's account must be active. Accepts
-                `Idempotency-Key`.
+                `Idempotency-Key`, which an API key must send (`422` without
+                it). A purchase over the key's or the reseller's 24-hour limit is
+                `409 spend_limit_reached`.
                  Requires an active reseller account.
       parameters:
         - { $ref: "#/components/parameters/IdempotencyKey" }
@@ -4772,6 +4796,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerCardStats
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: Statistics of the reseller's cards
       description: |
         Batches and cards by state, over batches that were not removed. Requires an active reseller account.
@@ -4795,6 +4822,9 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerCardBatches
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: The reseller's card batches
       description: |
         With card counts by state (never numbers). Requires an active reseller account.
@@ -4823,9 +4853,20 @@ paths:
     post:
       tags: [Reseller]
       operationId: resellerBuyCards
+      security:
+        - bearerAuth: []
+        - resellerKey: [cards]
       summary: Buy a batch of scratch cards
       description: |
         Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account.
+
+        **`reference`** is the reseller's own name for the order. Sending the
+        same order again with the same reference answers `200` with the batch
+        bought the first time and debits nothing, so it is safe to repeat an
+        order whose answer was lost. `numbers` then holds only the cards that
+        are still unused, and counts as an export (30 in an hour). The same
+        reference with another name, plan or count, or from another API key,
+        is `409 conflict`. An API key must send one.
       requestBody:
         required: true
         content:
@@ -4838,7 +4879,15 @@ paths:
                 name: { type: string, minLength: 1, maxLength: 100 }
                 plan_id: { type: string, format: uuid }
                 count: { type: integer, minimum: 1, maximum: 10000 }
+                reference: { type: string, minLength: 1, maxLength: 100, description: The reseller's own unique name for the order. Required with an API key. }
       responses:
+        "200":
+          description: The `reference` was used before. The earlier batch with its cards that are still unused; nothing was debited.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardBatchCreated" }
         "201":
           description: The batch with its card numbers.
           content:
@@ -4849,18 +4898,22 @@ paths:
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "409":
-          description: "`insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states."
+          description: "`insufficient_balance`, `spend_limit_reached` (API keys), `conflict` (archived plan, plan not offered to the reseller, or the reference was used for another order), or `forbidden`-like reseller states."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/reseller/card-batches/{batchID}:
     get:
       tags: [Reseller]
       operationId: resellerCardBatch
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: One of the reseller's card batches
       description: |
         Requires an active reseller account.
@@ -4886,6 +4939,9 @@ paths:
     post:
       tags: [Reseller]
       operationId: resellerExportCards
+      security:
+        - bearerAuth: []
+        - resellerKey: [cards]
       summary: Export the batch's unused cards again
       description: |
         Requires an active reseller account. The numbers of the batch's cards that are not active (never
@@ -4895,7 +4951,8 @@ paths:
         before numbers were stored sealed (migration 00031) cannot be
         exported and are counted in `unavailable`. Audited
         (`cards.numbers_exported`). Rate limit: 30 per hour per caller. No
-        request body.
+        request body. An API key exports only batches it bought itself;
+        others are `404`.
       parameters:
         - { name: batchID, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
@@ -4921,9 +4978,12 @@ paths:
     get:
       tags: [Reseller]
       operationId: resellerCards
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
       summary: Cards of the reseller's batches
       description: |
-        States and last digits, never numbers. Requires an active reseller account.
+        States and last digits, never numbers. Requires an active reseller account. With an API key `q` takes only the last 1-4 digits.
       parameters:
         - { name: batch_id, in: query, schema: { type: string, format: uuid } }
         - { name: status, in: query, schema: { type: string, enum: [not_active, active, expired, pending, suspended, removed] }, description: "Default: every state; cards of removed batches only with batch_id or status=removed." }
@@ -5084,6 +5144,111 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/reseller/api-keys:
+    get:
+      tags: [Reseller]
+      operationId: resellerAPIKeys
+      summary: The reseller's API settings and keys
+      description: |
+        Whether an administrator turned the API on, the 24-hour spending
+        limit, what the keys spent in the last 24 hours, and the keys (those in
+        use first, at most 100). A key itself is never shown again. Requires an
+        active reseller account and a session: an API key gets `403`.
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerAPI" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+    post:
+      tags: [Reseller]
+      operationId: resellerCreateAPIKey
+      summary: Make an API key
+      description: |
+        The answer holds the key, once: it is stored only as a hash. The
+        caller confirms with their password, and an authenticator code when
+        two-factor authentication is on (not after signing in with a passkey),
+        and is told by e-mail. Every key may read; `scopes` adds `cards` (make
+        cards, export the unused ones) and `customers` (add customers, sell
+        plans), and a key with either needs `daily_limit_minor`, at most the
+        reseller's own limit. At most 10 keys in use. Does not accept
+        `Idempotency-Key`. Requires an active reseller account and a session.
+        Audited `reseller.key_created`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewResellerAPIKey" }
+      responses:
+        "201":
+          description: The key. Copy it now; it is not shown again.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [key, api_key]
+                    properties:
+                      key: { type: string, pattern: "^rvk_[A-Za-z0-9_-]{43}$", example: rvk_EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE-EXA }
+                      api_key: { $ref: "#/components/schemas/ResellerAPIKey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/UnauthenticatedOrInvalidSecret" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "409":
+          description: "`conflict`: 10 keys are in use, or the account has no password or no confirmed e-mail address."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/reseller/api-keys/{keyID}/revoke:
+    parameters:
+      - { name: keyID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Reseller]
+      operationId: resellerRevokeAPIKey
+      summary: Turn an API key off for good
+      description: |
+        Works at once and cannot be undone; make a new key instead. Repeating
+        it changes nothing. Requires an active reseller account and a session.
+        Audited `reseller.key_revoked`.
+      responses:
+        "200":
+          description: The key, turned off.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerAPIKey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /api/v1/admin/payments:
@@ -6480,6 +6645,107 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/resellers/{resellerID}/api:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    get:
+      tags: [Admin]
+      operationId: adminResellerAPI
+      summary: A reseller's API settings and keys
+      description: |
+        Permission: `resellers:read`. Never the keys themselves (ADR-0052).
+      responses:
+        "200":
+          description: OK.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerAPI" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+    put:
+      tags: [Admin]
+      operationId: adminSetResellerAPI
+      summary: Turn a reseller's use of the API on or off
+      description: |
+        Permission: `resellers:write`. Off, none of the reseller's keys works,
+        at once; they work again when it is turned on. `daily_limit_minor` is
+        the most all the reseller's keys together may spend in any 24 hours,
+        in the wallet's currency: required to turn the API on, and left as it
+        was when it is absent. Purchases in the dashboard do not count. Audited
+        `admin.reseller_api_changed`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled, reason]
+              properties:
+                enabled: { type: boolean }
+                daily_limit_minor: { type: [integer, "null"], format: int64, minimum: 1, maximum: 1000000000000 }
+                reason: { type: string, minLength: 1, maxLength: 500, description: Recorded in the audit log. }
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerAPI" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/admin/resellers/{resellerID}/api-keys/{keyID}/revoke:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+      - { name: keyID, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      tags: [Admin]
+      operationId: adminRevokeResellerAPIKey
+      summary: Turn a reseller's API key off for good
+      description: |
+        Permission: `resellers:write`. Works at once and cannot be undone.
+        Audited `admin.reseller_key_revoked`.
+      responses:
+        "200":
+          description: The key, turned off.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerAPIKey" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/admin/users/{userID}/prices:
     parameters:
       - { $ref: "#/components/parameters/UserID" }
@@ -7060,6 +7326,14 @@ components:
         Short-lived EdDSA-signed JWT access token from `POST /api/v1/auth/login`,
         `/auth/mfa/verify` or `/auth/refresh`. Send as
         `Authorization: Bearer <token>`. Treat it as opaque.
+    resellerKey:
+      type: http
+      scheme: bearer
+      description: |
+        A reseller's API key (`rvk_...`, ADR-0052), made in the dashboard and
+        sent as `Authorization: Bearer <key>`. Only the operations that list
+        this scheme accept one; the name in brackets is what the key needs:
+        `read` (every key), `cards` or `customers`.
     nodeSetupToken:
       type: http
       scheme: bearer
@@ -7362,7 +7636,7 @@ components:
             batch: { $ref: "#/components/schemas/CardBatch" }
             numbers:
               type: array
-              description: The 12-digit card numbers; the card with numbers[i] has serial i+1. Stored only as a hash and sealed; the unused ones can be exported again (`.../card-batches/{batchID}/export`).
+              description: The 12-digit card numbers; the card with numbers[i] has serial i+1 (except in a repeated order, which lists only the unused cards). Stored only as a hash and sealed; the unused ones can be exported again (`.../card-batches/{batchID}/export`).
               items: { type: string, pattern: "^[0-9]{12}$" }
             balance_before_minor: { type: integer, description: Reseller batches only. The wallet balance before the purchase. }
             transaction: { $ref: "#/components/schemas/WalletTransaction" }
@@ -7522,7 +7796,7 @@ components:
     WalletTransaction:
       type: object
       additionalProperties: false
-      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, created_at]
+      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, api_key_id, description, created_at]
       properties:
         id: { type: integer }
         kind: { type: string, enum: [credit, adjustment, subscription, card_batch, voucher_batch], description: "`voucher_batch`: purchases made before the voucher system was removed." }
@@ -7537,8 +7811,57 @@ components:
         subscription_id: { type: [string, "null"], format: uuid }
         customer_id: { type: [string, "null"], format: uuid }
         card_batch_id: { type: [string, "null"], format: uuid }
+        api_key_id: { type: [string, "null"], format: uuid, description: The API key that made the purchase; null for one made in the dashboard. }
         description: { type: string }
         created_at: { type: string, format: date-time }
+    ResellerAPI:
+      type: object
+      additionalProperties: false
+      required: [enabled, daily_limit_minor, spent_24h_minor, currency, max_keys, keys]
+      properties:
+        enabled: { type: boolean, description: An administrator turned the API on for this reseller. }
+        daily_limit_minor: { type: [integer, "null"], format: int64, description: The most all keys together may spend in any 24 hours. Null until an administrator set it. }
+        spent_24h_minor: { type: integer, format: int64, minimum: 0, description: What all keys spent in the last 24 hours. }
+        currency: { type: string }
+        max_keys: { type: integer, description: The most keys that can be in use. }
+        keys:
+          type: array
+          items: { $ref: "#/components/schemas/ResellerAPIKey" }
+    ResellerAPIKey:
+      type: object
+      additionalProperties: false
+      required: [id, name, hint, scopes, daily_limit_minor, spent_24h_minor, allowed_ips, created_at, last_used_at, last_used_ip, revoked_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        hint: { type: string, description: "The key's last four characters." }
+        scopes: { $ref: "#/components/schemas/ResellerAPIKeyScopes" }
+        daily_limit_minor: { type: [integer, "null"], format: int64, description: The most the key may spend in any 24 hours. Null for a key that only reads. }
+        spent_24h_minor: { type: integer, format: int64, minimum: 0 }
+        allowed_ips: { type: array, items: { type: string }, description: Networks the key may be used from (CIDR). Empty means any address. }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time, description: At most a minute behind. }
+        last_used_ip: { type: [string, "null"] }
+        revoked_at: { type: [string, "null"], format: date-time, description: When the key was turned off for good. }
+    ResellerAPIKeyScopes:
+      type: array
+      description: What the key may do besides reading.
+      items: { type: string, enum: [cards, customers] }
+    NewResellerAPIKey:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 60 }
+        scopes: { $ref: "#/components/schemas/ResellerAPIKeyScopes" }
+        daily_limit_minor: { type: [integer, "null"], format: int64, minimum: 1, maximum: 1000000000000, description: Required with a scope and not allowed without one. }
+        allowed_ips:
+          type: array
+          maxItems: 10
+          description: Addresses or networks the key may be used from. Empty or absent means any address.
+          items: { type: string, maxLength: 43 }
+        password: { type: string, maxLength: 1024 }
+        code: { type: string, maxLength: 32, description: "An authenticator code, when two-factor authentication is on." }
     ResellerSaleEnvelope:
       type: object
       additionalProperties: false
@@ -7692,6 +8015,7 @@ components:
         - payment_provider_unavailable
         - invalid_card
         - insufficient_balance
+        - spend_limit_reached
         - bandwidth_limit_reached
         - card_in_use
         - invalid_login_code

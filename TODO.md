@@ -181,7 +181,7 @@ proposal হলে সেখানেও আপডেট করুন।
 - [x] **P2** Scratch card-এ fleet-wide failed-attempt limit (১৫ মিনিটে activate ২৫০, redeem ১০০০), metric আর alert সহ
 - [ ] **P3** Card metric-এর জন্য Grafana panel
 - [ ] **P2** ইমেইল ঠিকানা বদলানো, নতুন ঠিকানা ভেরিফাই করে
-- [ ] **P3** Reseller বা integration-এর জন্য API key (আগে API design + ADR)
+- [ ] **P3** Reseller-এর API key: server অংশ হয়েছে (ADR-0052), dashboard পাতা বাকি
 - [ ] **P3** Card account-এ ইমেইল যোগ করা আর ডিভাইস হারালে recovery
 - [ ] **P3** কনটেইনার environment থেকে password সরানো (শুধু secret file)
 

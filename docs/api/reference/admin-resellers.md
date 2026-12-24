@@ -23,6 +23,9 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `PUT` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Set a reseller's own price for a plan](#set-a-resellers-own-price-for-a-plan) |
 | `DELETE` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Remove a reseller's own price](#remove-a-resellers-own-price) |
 | `GET` | `/api/v1/admin/resellers/{resellerID}/customers` | [A reseller's customers](#a-resellers-customers) |
+| `GET` | `/api/v1/admin/resellers/{resellerID}/api` | [A reseller's API settings and keys](#a-resellers-api-settings-and-keys) |
+| `PUT` | `/api/v1/admin/resellers/{resellerID}/api` | [Turn a reseller's use of the API on or off](#turn-a-resellers-use-of-the-api-on-or-off) |
+| `POST` | `/api/v1/admin/resellers/{resellerID}/api-keys/{keyID}/revoke` | [Turn a reseller's API key off for good](#turn-a-resellers-api-key-off-for-good) |
 
 ## List resellers
 
@@ -676,6 +679,7 @@ curl -sS -X POST "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea0379
     "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
     "customer_id": "0193c894-7506-7b85-84a3-6d6f063cb33a",
     "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
+    "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
     "description": "Monthly plan, 2 devices",
     "created_at": "2026-12-11T09:30:00Z"
   },
@@ -762,6 +766,7 @@ curl -sS -X POST "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea0379
     "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
     "customer_id": "0193c894-7506-7b85-84a3-6d6f063cb33a",
     "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
+    "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
     "description": "Monthly plan, 2 devices",
     "created_at": "2026-12-11T09:30:00Z"
   },
@@ -837,6 +842,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
       "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
       "customer_id": "0193c894-7506-7b85-84a3-6d6f063cb33a",
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
+      "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
       "created_at": "2026-12-11T09:30:00Z"
     }
@@ -1112,5 +1118,258 @@ curl -sS -X GET "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## A reseller's API settings and keys
+
+`GET /api/v1/admin/resellers/{resellerID}/api`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `resellers:read` |
+| Operation ID | `adminResellerAPI` |
+
+Permission: `resellers:read`. Never the keys themselves (ADR-0052).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `resellerID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790b/api" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): OK.
+
+```json
+{
+  "data": {
+    "enabled": false,
+    "daily_limit_minor": 50000,
+    "spent_24h_minor": 50000,
+    "currency": "BDT",
+    "max_keys": 1,
+    "keys": [
+      {
+        "id": "01935ce6-15be-7182-83c4-22140f966ac1",
+        "name": "Dhaka Mobile Point",
+        "hint": "4821",
+        "scopes": [
+          "cards"
+        ],
+        "daily_limit_minor": 50000,
+        "spent_24h_minor": 50000,
+        "allowed_ips": [
+          "0.0.0.0/0"
+        ],
+        "created_at": "2026-12-11T09:30:00Z",
+        "last_used_at": "2026-12-11T09:28:41Z",
+        "last_used_ip": "example last used ip",
+        "revoked_at": null
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Turn a reseller's use of the API on or off
+
+`PUT /api/v1/admin/resellers/{resellerID}/api`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `resellers:write` |
+| Operation ID | `adminSetResellerAPI` |
+
+Permission: `resellers:write`. Off, none of the reseller's keys works,
+at once; they work again when it is turned on. `daily_limit_minor` is
+the most all the reseller's keys together may spend in any 24 hours,
+in the wallet's currency: required to turn the API on, and left as it
+was when it is absent. Purchases in the dashboard do not count. Audited
+`admin.reseller_api_changed`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `resellerID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes |  |
+| `daily_limit_minor` | integer (int64), nullable | no |  |
+| `reason` | string | yes | Recorded in the audit log. |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790b/api" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "enabled": false,
+  "daily_limit_minor": 50000,
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The settings.
+
+```json
+{
+  "data": {
+    "enabled": false,
+    "daily_limit_minor": 50000,
+    "spent_24h_minor": 50000,
+    "currency": "BDT",
+    "max_keys": 1,
+    "keys": [
+      {
+        "id": "01935ce6-15be-7182-83c4-22140f966ac1",
+        "name": "Dhaka Mobile Point",
+        "hint": "4821",
+        "scopes": [
+          "cards"
+        ],
+        "daily_limit_minor": 50000,
+        "spent_24h_minor": 50000,
+        "allowed_ips": [
+          "0.0.0.0/0"
+        ],
+        "created_at": "2026-12-11T09:30:00Z",
+        "last_used_at": "2026-12-11T09:28:41Z",
+        "last_used_ip": "example last used ip",
+        "revoked_at": null
+      }
+    ]
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Turn a reseller's API key off for good
+
+`POST /api/v1/admin/resellers/{resellerID}/api-keys/{keyID}/revoke`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `resellers:write` |
+| Operation ID | `adminRevokeResellerAPIKey` |
+
+Permission: `resellers:write`. Works at once and cannot be undone.
+Audited `admin.reseller_key_revoked`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `resellerID` | path | string (uuid) | yes |  |
+| `keyID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790b/api-keys/01937cab-6fa3-76ff-86e1-0ccc3e8e8551/revoke" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The key, turned off.
+
+```json
+{
+  "data": {
+    "id": "01935ce6-15be-7182-83c4-22140f966ac1",
+    "name": "Dhaka Mobile Point",
+    "hint": "4821",
+    "scopes": [
+      "cards"
+    ],
+    "daily_limit_minor": 50000,
+    "spent_24h_minor": 50000,
+    "allowed_ips": [
+      "0.0.0.0/0"
+    ],
+    "created_at": "2026-12-11T09:30:00Z",
+    "last_used_at": "2026-12-11T09:28:41Z",
+    "last_used_ip": "example last used ip",
+    "revoked_at": null
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

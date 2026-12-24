@@ -482,6 +482,23 @@ func (sp *spec) authKind(op *operation) string {
 	return "bearer"
 }
 
+// keyScope is what a reseller API key needs for the operation, or "" when
+// it takes none.
+func (sp *spec) keyScope(op *operation) string {
+	sec := get(op.node, "security")
+	if sec == nil {
+		return ""
+	}
+	for _, req := range sec.Content {
+		for _, p := range pairs(req) {
+			if p[0].Value == "resellerKey" && len(p[1].Content) == 1 {
+				return p[1].Content[0].Value
+			}
+		}
+	}
+	return ""
+}
+
 func (sp *spec) authText(op *operation) string {
 	switch sp.authKind(op) {
 	case "none":
@@ -493,7 +510,10 @@ func (sp *spec) authText(op *operation) string {
 	case strings.HasPrefix(op.path, "/api/v1/admin/"):
 		return "Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements))"
 	case strings.HasPrefix(op.path, "/api/v1/reseller/"):
-		return "Bearer access token of a reseller account"
+		if scope := sp.keyScope(op); scope != "" {
+			return "Bearer access token of a reseller account, or a reseller API key (`rvk_…`) with the permission `" + scope + "`"
+		}
+		return "Bearer access token of a reseller account (no API key)"
 	}
 	return "Bearer access token"
 }

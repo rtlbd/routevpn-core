@@ -208,6 +208,11 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 		return mail.Message{Subject: "A passkey was removed from your RouteVPN account",
 			Text: fmt.Sprintf("The passkey \"%s\" was removed from your RouteVPN account on %s.\n", d["name"], when(d["occurred_at"])) +
 				security + signature}, nil
+	case ResellerAPIKeyCreated:
+		return mail.Message{Subject: "An API key was made for your RouteVPN reseller account",
+			Text: fmt.Sprintf("The API key \"%s\" was made for your RouteVPN reseller account on %s. Whoever has the key can use "+
+				"your reseller account, and your wallet if the key allows it.\n\nIf you did not make it, turn it off at %s/reseller/api.\n",
+				d["name"], when(d["occurred_at"]), s.linkBase) + security + signature}, nil
 	case NewSignIn:
 		return mail.Message{Subject: "New sign-in to your RouteVPN account",
 			Text: fmt.Sprintf("Your RouteVPN account was signed in to on %s from a device or network it has not used recently.\n\n"+

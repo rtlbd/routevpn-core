@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
@@ -86,6 +87,9 @@ type Reseller struct {
 	BalanceMinor  int64
 	SuspendedAt   *time.Time
 	SuspendReason *string
+	// APIEnabled and APILimitMinor: see APIAccess (ADR-0052).
+	APIEnabled    bool
+	APILimitMinor *int64
 	CreatedBy     *uuid.UUID
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -178,7 +182,10 @@ type Transaction struct {
 	CardBatchID        *uuid.UUID
 	Description        string
 	ActorID            *uuid.UUID
-	CreatedAt          time.Time
+	// APIKeyID is the API key that made the purchase; nil for one made in
+	// a session.
+	APIKeyID  *uuid.UUID
+	CreatedAt time.Time
 }
 
 // Customer is an account that belongs to a reseller.
@@ -222,6 +229,7 @@ type Service struct {
 	inviter Inviter
 	roles   RoleGranter
 	limiter ratelimit.Hitter
+	reauth  Reauther
 	log     *slog.Logger
 }
 
@@ -235,12 +243,12 @@ func NewService(pool *pgxpool.Pool, subs *subscriptions.Service, cardSvc *cards.
 // table under its own name (also in RETURNING); the e-mail address is the
 // account's.
 const resellerColumns = `id, user_id, (SELECT email FROM users WHERE users.id = resellers.user_id), name, status, currency, balance_minor,
-	suspended_at, suspend_reason, created_by, created_at, updated_at`
+	suspended_at, suspend_reason, api_enabled, api_daily_limit_minor, created_by, created_at, updated_at`
 
 func scanReseller(row pgx.Row) (*Reseller, error) {
 	var r Reseller
 	if err := row.Scan(&r.ID, &r.UserID, &r.Email, &r.Name, &r.Status, &r.Currency, &r.BalanceMinor, &r.SuspendedAt, &r.SuspendReason,
-		&r.CreatedBy, &r.CreatedAt, &r.UpdatedAt); err != nil {
+		&r.APIEnabled, &r.APILimitMinor, &r.CreatedBy, &r.CreatedAt, &r.UpdatedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -285,7 +293,10 @@ func me(ctx context.Context, db database.DBTX, p *authctx.Principal, lock bool) 
 	return r, err
 }
 
-// active returns the caller's reseller record locked for a purchase.
+// active returns the caller's reseller record locked for a purchase. The
+// account must still be active under that lock, so that a request
+// authenticated just before a suspension buys nothing, and a caller with an
+// API key must still have it (liveKey).
 func active(ctx context.Context, tx pgx.Tx, p *authctx.Principal) (*Reseller, error) {
 	r, err := me(ctx, tx, p, true)
 	if err != nil {
@@ -294,7 +305,14 @@ func active(ctx context.Context, tx pgx.Tx, p *authctx.Principal) (*Reseller, er
 	if r.Status != StatusActive {
 		return nil, ErrSuspended
 	}
-	return r, nil
+	var status users.Status
+	if err := tx.QueryRow(ctx, `SELECT status FROM users WHERE id = $1`, p.UserID).Scan(&status); err != nil {
+		return nil, err
+	}
+	if status != users.StatusActive {
+		return nil, auth.ErrAccountSuspended
+	}
+	return r, liveKey(ctx, tx, r, p)
 }
 
 // Me returns the caller's reseller record.
@@ -343,10 +361,10 @@ func apply(ctx context.Context, tx pgx.Tx, r *Reseller, t Transaction) (*Transac
 	r.BalanceMinor = after
 	t.ResellerID, t.BalanceAfter, t.Currency = r.ID, after, r.Currency
 	err := tx.QueryRow(ctx, `INSERT INTO reseller_transactions (reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity,
-		unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id, created_at`,
+		unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id, api_key_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, created_at`,
 		t.ResellerID, t.Kind, t.AmountMinor, t.BalanceAfter, t.Currency, t.PlanID, t.Quantity, t.UnitWholesaleMinor, t.RetailMinor,
-		t.MarginMinor, t.SubscriptionID, t.CustomerID, t.CardBatchID, t.Description, t.ActorID).Scan(&t.ID, &t.CreatedAt)
+		t.MarginMinor, t.SubscriptionID, t.CustomerID, t.CardBatchID, t.Description, t.ActorID, t.APIKeyID).Scan(&t.ID, &t.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +409,9 @@ type NewCustomer struct {
 // address, too little balance) nothing is created. Existing accounts are
 // never taken over. Both ways share the invitation rate limit.
 func (s *Service) CreateCustomer(ctx context.Context, p *authctx.Principal, c NewCustomer) (*Customer, error) {
+	if !p.KeyAllows(ScopeCustomers) {
+		return nil, ErrForbidden
+	}
 	norm, err := users.NormalizeEmail(c.Email)
 	if err != nil {
 		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "email", Reason: "must be a valid e-mail address"}}}
@@ -533,6 +554,9 @@ type Sale struct {
 // SellTerm gives one of the caller's customers one term of an offered plan
 // and debits the wholesale price.
 func (s *Service) SellTerm(ctx context.Context, p *authctx.Principal, customerID, planID uuid.UUID) (*Sale, error) {
+	if !p.KeyAllows(ScopeCustomers) {
+		return nil, ErrForbidden
+	}
 	var out *Sale
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := active(ctx, tx, p)
@@ -558,6 +582,9 @@ func (s *Service) sell(ctx context.Context, tx pgx.Tx, r *Reseller, p *authctx.P
 	if pl.WholesaleMinor > r.BalanceMinor {
 		return nil, ErrInsufficientBalance
 	}
+	if err := checkSpend(ctx, tx, r, p, pl.WholesaleMinor); err != nil {
+		return nil, err
+	}
 	f, err := s.subs.Fulfil(ctx, tx, subscriptions.FulfilRequest{UserID: customerID, PlanID: planID, Source: subscriptions.SourceReseller,
 		Actor: p, Reason: "reseller " + r.ID.String()})
 	if err != nil {
@@ -567,7 +594,7 @@ func (s *Service) sell(ctx context.Context, tx pgx.Tx, r *Reseller, p *authctx.P
 	one := 1
 	t, err := debit(ctx, tx, r, Transaction{Kind: "subscription", AmountMinor: -unit, PlanID: &planID, Quantity: &one,
 		UnitWholesaleMinor: &unit, RetailMinor: retail, MarginMinor: margin, SubscriptionID: &f.Subscription.ID, CustomerID: &customerID,
-		Description: fmt.Sprintf("%s for a customer", pl.PlanName), ActorID: &p.UserID})
+		Description: fmt.Sprintf("%s for a customer", pl.PlanName), ActorID: &p.UserID, APIKeyID: keyID(p)})
 	if err != nil {
 		return nil, err
 	}
@@ -587,11 +614,15 @@ type CardPurchase struct {
 	// Transaction.BalanceAfter the balance after it.
 	BalanceBefore int64
 	Transaction   *Transaction
+	// Replayed: the reference was used before; this is the earlier
+	// purchase, with the numbers of its cards that are still unused.
+	Replayed bool
 }
 
 // buyCards creates a batch of cards for an offered plan on a locked
 // reseller and debits the wholesale price per card, in tx.
-func (s *Service) buyCards(ctx context.Context, tx pgx.Tx, r *Reseller, actorID uuid.UUID, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+func (s *Service) buyCards(ctx context.Context, tx pgx.Tx, r *Reseller, actor *authctx.Principal, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+	actorID := actor.UserID
 	if r.Status != StatusActive {
 		return nil, ErrSuspended
 	}
@@ -599,8 +630,14 @@ func (s *Service) buyCards(ctx context.Context, tx pgx.Tx, r *Reseller, actorID 
 	if err != nil {
 		return nil, err
 	}
-	if count >= 1 && count <= cards.MaxBatch && pl.WholesaleMinor*int64(count) > r.BalanceMinor {
-		return nil, ErrInsufficientBalance
+	// Any other count is refused by CreateBatchTx.
+	if count >= 1 && count <= cards.MaxBatch {
+		if pl.WholesaleMinor*int64(count) > r.BalanceMinor {
+			return nil, ErrInsufficientBalance
+		}
+		if err := checkSpend(ctx, tx, r, actor, pl.WholesaleMinor*int64(count)); err != nil {
+			return nil, err
+		}
 	}
 	before := r.BalanceMinor
 	b, numbers, err := s.cards.CreateBatchTx(ctx, tx, cards.NewBatch{Name: name, PlanID: planID, Count: count, ResellerID: &r.ID}, actorID)
@@ -610,7 +647,7 @@ func (s *Service) buyCards(ctx context.Context, tx pgx.Tx, r *Reseller, actorID 
 	unit, retail, margin := purchase(pl, count)
 	t, err := debit(ctx, tx, r, Transaction{Kind: "card_batch", AmountMinor: -unit * int64(count), PlanID: &planID, Quantity: &count,
 		UnitWholesaleMinor: &unit, RetailMinor: retail, MarginMinor: margin, CardBatchID: &b.ID,
-		Description: fmt.Sprintf("%d scratch cards for %s (%s)", count, pl.PlanName, b.Name), ActorID: &actorID})
+		Description: fmt.Sprintf("%d scratch cards for %s (%s)", count, pl.PlanName, b.Name), ActorID: &actorID, APIKeyID: keyID(actor)})
 	if err != nil {
 		return nil, err
 	}
@@ -621,20 +658,115 @@ func (s *Service) buyCards(ctx context.Context, tx pgx.Tx, r *Reseller, actorID 
 // the wholesale price per card from the caller's wallet. The numbers are
 // returned once.
 func (s *Service) BuyCards(ctx context.Context, p *authctx.Principal, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+	return s.OrderCards(ctx, p, CardOrder{Name: name, PlanID: planID, Count: count})
+}
+
+// CardOrder describes a batch of cards to buy.
+type CardOrder struct {
+	Name   string
+	PlanID uuid.UUID
+	Count  int
+	// Reference is the reseller's own name for the order, unique among its
+	// orders; "" for none. An API key must give one.
+	Reference string
+}
+
+// errOrderExists ends OrderCards' transaction when the reference turns out
+// to be taken under the lock.
+var errOrderExists = errors.New("reseller: order exists")
+
+// OrderCards is BuyCards with a reference (ADR-0052): repeating an order
+// with the same reference answers with the batch bought the first time and
+// debits nothing, so a client that lost the answer can safely ask again.
+func (s *Service) OrderCards(ctx context.Context, p *authctx.Principal, o CardOrder) (*CardPurchase, error) {
+	if !p.KeyAllows(ScopeCards) {
+		return nil, ErrForbidden
+	}
+	if o.Reference != "" || p.APIKey != nil {
+		var ok bool
+		if o.Reference, ok = cleanText(o.Reference, maxReferenceChars); !ok {
+			return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "reference",
+				Reason: fmt.Sprintf("is required with an API key: 1-%d characters without control characters", maxReferenceChars)}}}
+		}
+	}
 	var out *CardPurchase
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := active(ctx, tx, p)
 		if err != nil {
 			return err
 		}
-		if out, err = s.buyCards(ctx, tx, r, p.UserID, name, planID, count); err != nil {
+		if o.Reference != "" {
+			var taken bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM reseller_card_orders WHERE reseller_id = $1 AND reference = $2)`,
+				r.ID, o.Reference).Scan(&taken); err != nil {
+				return err
+			}
+			if taken {
+				return errOrderExists
+			}
+		}
+		if out, err = s.buyCards(ctx, tx, r, p, o.Name, o.PlanID, o.Count); err != nil {
 			return err
 		}
+		if o.Reference != "" {
+			if _, err := tx.Exec(ctx, `INSERT INTO reseller_card_orders (reseller_id, reference, batch_id) VALUES ($1, $2, $3)`,
+				r.ID, o.Reference, out.Batch.ID); err != nil {
+				return fmt.Errorf("reseller: insert card order: %w", err)
+			}
+		}
+		planID, count := o.PlanID, o.Count
 		return audit.Record(ctx, tx, audit.User(p.UserID, "reseller.cards_bought").Target("card_batch", out.Batch.ID.String()).
 			With("reseller_id", r.ID.String()).With("plan_id", planID.String()).With("count", count).
 			With("amount_minor", -out.Transaction.AmountMinor))
 	})
-	return out, err
+	if errors.Is(err, errOrderExists) {
+		return s.repeatOrder(ctx, p, o)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// repeatOrder answers an order whose reference was used before. The numbers
+// come from ExportCards: only cards that are still unused (the number of an
+// activated card signs in to its customer's account), audited and within
+// the export limit.
+func (s *Service) repeatOrder(ctx context.Context, p *authctx.Principal, o CardOrder) (*CardPurchase, error) {
+	r, err := s.mine(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	var (
+		batchID uuid.UUID
+		same    bool
+	)
+	name, _ := cards.ValidateName(o.Name)
+	if err := s.pool.QueryRow(ctx, `SELECT b.id, b.plan_id = $3 AND b.count = $4 AND b.name = $5
+		FROM reseller_card_orders o JOIN card_batches b ON b.id = o.batch_id WHERE o.reseller_id = $1 AND o.reference = $2`,
+		r.ID, o.Reference, o.PlanID, o.Count, name).Scan(&batchID, &same); err != nil {
+		return nil, err
+	}
+	if !same {
+		return nil, ErrReferenceUsed
+	}
+	t, err := scanTransaction(s.pool.QueryRow(ctx, `SELECT `+transactionColumns+` FROM reseller_transactions
+		WHERE reseller_id = $1 AND card_batch_id = $2`, r.ID, batchID))
+	if err != nil {
+		return nil, err
+	}
+	if p.APIKey != nil && (t.APIKeyID == nil || *t.APIKeyID != p.APIKey.ID) {
+		return nil, ErrReferenceUsed
+	}
+	x, err := s.ExportCards(ctx, p, batchID)
+	if err != nil {
+		return nil, err
+	}
+	numbers := make([]string, len(x.Cards))
+	for i, c := range x.Cards {
+		numbers[i] = c.Number
+	}
+	return &CardPurchase{Batch: x.Batch, Numbers: numbers, BalanceBefore: t.BalanceAfter - t.AmountMinor, Transaction: t, Replayed: true}, nil
 }
 
 // IssueCards is BuyCards on a reseller's behalf, by an administrator with
@@ -647,7 +779,7 @@ func (s *Service) IssueCards(ctx context.Context, actor *authctx.Principal, rese
 	var out *CardPurchase
 	err := s.manage(ctx, actor, resellerID, func(tx pgx.Tx, r *Reseller) error {
 		var err error
-		if out, err = s.buyCards(ctx, tx, r, actor.UserID, name, planID, count); err != nil {
+		if out, err = s.buyCards(ctx, tx, r, actor, name, planID, count); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_batch_created").Target("card_batch", out.Batch.ID.String()).
@@ -684,11 +816,15 @@ func (s *Service) CardBatch(ctx context.Context, p *authctx.Principal, id uuid.U
 // Cards lists the cards of the caller's batches. Each card shows its owner
 // in full (address and account id) when the owner is one of the caller's
 // customers, and otherwise without the id and with a partly hidden address
-// (cards.ResellerViewer).
+// (cards.ResellerViewer). An API key cannot look a full number up: that
+// would confirm a guessed number without counting as a failed attempt.
 func (s *Service) Cards(ctx context.Context, p *authctx.Principal, f cards.CardFilter) ([]*cards.Card, error) {
 	r, err := s.mine(ctx, p)
 	if err != nil {
 		return nil, err
+	}
+	if p.APIKey != nil && len(strings.TrimSpace(f.Query)) > 4 {
+		return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "q", Reason: "must be a card's last 1-4 digits with an API key"}}}
 	}
 	f.Issuer = cards.Issuer{ResellerID: r.ID}
 	f.Viewer = cards.ResellerViewer(r.ID)
@@ -705,14 +841,25 @@ func (s *Service) CardStats(ctx context.Context, p *authctx.Principal) (*cards.S
 }
 
 // ExportCards returns the numbers of the unused cards of one of the
-// caller's batches, to print or sell again. The reseller must be active.
+// caller's batches, to print or sell again. The reseller must be active. An
+// API key exports only what it bought itself (boughtWithKey).
 func (s *Service) ExportCards(ctx context.Context, p *authctx.Principal, batchID uuid.UUID) (*cards.Export, error) {
+	if !p.KeyAllows(ScopeCards) {
+		return nil, ErrForbidden
+	}
 	r, err := s.mine(ctx, p)
 	if err != nil {
 		return nil, err
 	}
 	if r.Status != StatusActive {
 		return nil, ErrSuspended
+	}
+	if p.APIKey != nil {
+		if ok, err := s.boughtWithKey(ctx, p, r.ID, batchID); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, cards.ErrNotFound
+		}
 	}
 	return s.cards.ExportUnused(ctx, p.UserID, r.ID, batchID)
 }
@@ -722,6 +869,9 @@ func (s *Service) ExportCards(ctx context.Context, p *authctx.Principal, batchID
 // active. Another reseller's card is cards.ErrCardNotFound; a card that is
 // not unused is cards.ErrCardState. See cards.Service.RevealUnused.
 func (s *Service) RevealCard(ctx context.Context, p *authctx.Principal, cardID uuid.UUID) (*cards.Revealed, error) {
+	if p.APIKey != nil {
+		return nil, ErrForbidden
+	}
 	r, err := s.mine(ctx, p)
 	if err != nil {
 		return nil, err
@@ -736,6 +886,9 @@ func (s *Service) RevealCard(ctx context.Context, p *authctx.Principal, cardID u
 // number or (cardID not uuid.Nil) by ID, so the customer can activate it on
 // a new device (ADR-0031). The reseller must be active.
 func (s *Service) ResetCard(ctx context.Context, p *authctx.Principal, number string, cardID uuid.UUID, reason string) (*cards.Reset, error) {
+	if p.APIKey != nil {
+		return nil, ErrForbidden
+	}
 	r, err := s.mine(ctx, p)
 	if err != nil {
 		return nil, err
@@ -784,9 +937,19 @@ const (
 	plansByName      = `p.name, p.id`
 )
 
+const transactionColumns = `id, reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor,
+	retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id, api_key_id, created_at`
+
+func scanTransaction(row pgx.Row) (*Transaction, error) {
+	var t Transaction
+	err := row.Scan(&t.ID, &t.ResellerID, &t.Kind, &t.AmountMinor, &t.BalanceAfter, &t.Currency, &t.PlanID, &t.Quantity,
+		&t.UnitWholesaleMinor, &t.RetailMinor, &t.MarginMinor, &t.SubscriptionID, &t.CustomerID, &t.CardBatchID, &t.Description,
+		&t.ActorID, &t.APIKeyID, &t.CreatedAt)
+	return &t, err
+}
+
 func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, before int64, limit int) ([]*Transaction, error) {
-	rows, err := db.Query(ctx, `SELECT id, reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor,
-		retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id, created_at
+	rows, err := db.Query(ctx, `SELECT `+transactionColumns+`
 		FROM reseller_transactions WHERE reseller_id = $1 AND ($2 = 0 OR id < $2) ORDER BY id DESC LIMIT $3`, resellerID, before, limitOf(limit))
 	if err != nil {
 		return nil, err
@@ -794,13 +957,11 @@ func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, b
 	defer rows.Close()
 	out := []*Transaction{}
 	for rows.Next() {
-		var t Transaction
-		if err := rows.Scan(&t.ID, &t.ResellerID, &t.Kind, &t.AmountMinor, &t.BalanceAfter, &t.Currency, &t.PlanID, &t.Quantity,
-			&t.UnitWholesaleMinor, &t.RetailMinor, &t.MarginMinor, &t.SubscriptionID, &t.CustomerID, &t.CardBatchID, &t.Description,
-			&t.ActorID, &t.CreatedAt); err != nil {
+		t, err := scanTransaction(rows)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, &t)
+		out = append(out, t)
 	}
 	return out, rows.Err()
 }
@@ -1043,8 +1204,12 @@ func Reconcile(ctx context.Context, db database.DBTX) ([]uuid.UUID, error) {
 // suspended account cannot sign in).
 func (s *Service) AccountSuspended(context.Context, pgx.Tx, uuid.UUID) error { return nil }
 
-// AccountDeleted suspends the reseller of a deleted account.
+// AccountDeleted suspends the reseller of a deleted account and revokes its
+// API keys.
 func (s *Service) AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := revokeAll(ctx, tx, userID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `UPDATE resellers SET status = 'suspended', suspended_at = now(), suspend_reason = 'account deleted'
 		WHERE user_id = $1 AND status = 'active'`, userID)
 	return err

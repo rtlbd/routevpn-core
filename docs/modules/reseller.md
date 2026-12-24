@@ -5,7 +5,9 @@
   **prepaid wallet**.
 - **Design:** [ADR-0020](../architecture/architecture-decisions/0020-payment-provider-interface-and-ledgers.md);
   onboarding, plans without a reseller price and optional 2FA:
-  [ADR-0046](../architecture/architecture-decisions/0046-reseller-onboarding.md).
+  [ADR-0046](../architecture/architecture-decisions/0046-reseller-onboarding.md);
+  API keys:
+  [ADR-0052](../architecture/architecture-decisions/0052-reseller-api-keys.md).
 
 ## Model
 
@@ -81,6 +83,45 @@
 | `POST /reseller/customers/{userID}/subscriptions {plan_id}` | Sell one term of an offered plan to an own customer, through `subscriptions.Fulfil` with source `reseller`. Debits the wholesale price. The customer must be active: created with a password, or an invitation accepted. Audited as `reseller.term_sold`. |
 | Card manager: `GET /reseller/card-stats`, `GET /reseller/card-batches[/{batchID}]`, `POST /reseller/card-batches {name, plan_id, count}`, `GET /reseller/cards`, `POST /reseller/cards/reset`, `POST /reseller/cards/{cardID}/reset`, `POST /reseller/cards/{cardID}/reveal` | Buy scratch cards for an offered plan (debits wholesale × count; the numbers are returned once, with the balance before and after; audited as `reseller.cards_bought`), and follow and reset the cards of its own batches. Each card shows its owner: the full address for the reseller's own customers, a partly hidden one otherwise. The number of an unused card can be shown again, one card at a time (`reseller.card_revealed`, 20 per hour). See [cards.md](cards.md). |
 
+## API keys (00073, ADR-0052)
+
+A reseller's website or bot can use the endpoints above with a key,
+`Authorization: Bearer rvk_…`, once an administrator turned the API on.
+
+| Endpoint | Effect |
+|---|---|
+| `GET /reseller/api-keys` | The settings, what the keys spent in 24 hours, and the keys |
+| `POST /reseller/api-keys {name, scopes?, daily_limit_minor?, allowed_ips?, password, code?}` | Make a key; the answer shows it once. E-mailed, audited `reseller.key_created` |
+| `POST /reseller/api-keys/{keyID}/revoke` | Turn it off for good. Audited `reseller.key_revoked` |
+
+- **What a key may do** is declared per endpoint in `resellerRoutes`
+  (`internal/app/api/v1/routes.go`), equal to the spec's `resellerKey`
+  requirement (tested), and checked again in this module:
+
+  | Permission | Opens |
+  |---|---|
+  | every key | account, transactions, plans, customers, card statistics, batches and cards |
+  | `cards` | `POST /reseller/card-batches`, `…/{batchID}/export` |
+  | `customers` | `POST /reseller/customers`, `…/{userID}/subscriptions` |
+  | none (session only) | card reset, showing a card's number, everything about keys |
+
+- **Spending limits.** `checkSpend` sums the ledger rows with an
+  `api_key_id` of the last 24 hours under the reseller's lock: the key's
+  own limit and the reseller's, `409 spend_limit_reached`. `liveKey` reads
+  in the same transaction that the key and the switch are still on. Lock
+  order: user, reseller, key.
+- **`reference`** (required with a key, optional in a session) makes a card
+  order safe to repeat: `reseller_card_orders` holds it with the batch. A
+  repeated order returns the numbers of the cards still unused
+  (`ExportCards`: audited, 30 an hour) and debits nothing; the same
+  reference with other contents, or from another key, is `409 conflict`.
+- **A key's reach into the stock.** It exports only batches it bought
+  (`boughtWithKey`; others are `404`) and finds cards by their last 1–4
+  digits, not by the full number.
+- **Selling a term** with a key needs an `Idempotency-Key`.
+- **Deleting the account or resetting its password** revokes its keys
+  (`reseller.keys_revoked`).
+
 ## Administrator endpoints (`/api/v1/admin/resellers/…`)
 
 | Endpoint | Permission |
@@ -93,6 +134,8 @@
 | `PATCH /admin/resellers/{id} {name}`, `POST …/suspend {reason}`, `POST …/reactivate` | `resellers:write` |
 | `POST …/credit {amount_minor, reason}`, `POST …/adjust {amount_minor, reason}` | `resellers:write` |
 | `PUT …/plans/{planID} {wholesale_minor, retail_minor?}`, `DELETE …/plans/{planID}` | `resellers:write` |
+| `GET …/api` | `resellers:read`. API settings and keys (ADR-0052) |
+| `PUT …/api {enabled, daily_limit_minor?, reason}`, `POST …/api-keys/{keyID}/revoke` | `resellers:write`. Audited `admin.reseller_api_changed`, `admin.reseller_key_revoked` |
 
 - **No self-administration.** Every write applies `users.CheckManage` to the
   reseller's account. Nobody manages their own reseller record or credits
@@ -121,6 +164,11 @@
 - an administrator cannot redeem their own batch, and an inactive account
   is refused before the code is looked up;
 - the deleted-account hook.
+
+`internal/reseller/apikeys_test.go` covers API keys: making, limits under
+concurrent purchases, the 24-hour window, networks, revoking, repeated
+orders. `internal/app/api/reseller_apikeys_integration_test.go` sends a key
+to every reseller and admin route.
 
 The HTTP flow and e2e tests cover the endpoints, including that a reseller
 without 2FA is allowed and a non-reseller is refused.

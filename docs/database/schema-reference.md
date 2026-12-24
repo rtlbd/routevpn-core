@@ -3633,3 +3633,66 @@ same rules: `app_info_home_banner_style_valid`,
 The table has one row, so the CHECKs are validated at once. **Down** drops
 the columns. Tests: `TestAppInfoHomeConstraints` (`migrations/`),
 `TestSaveHome` (`internal/appinfo`).
+
+## 00073_reseller_api_keys
+
+File: `migrations/00073_reseller_api_keys.sql`. Design:
+[reseller.md](../modules/reseller.md#api-keys-00073-adr-0052),
+[ADR-0052](../architecture/architecture-decisions/0052-reseller-api-keys.md).
+
+### `resellers` (changed)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `api_enabled` | boolean | no | `false` | an administrator lets the reseller use API keys; needs a limit (`resellers_api_enabled_has_limit`) |
+| `api_daily_limit_minor` | bigint | yes | | 1…10¹² (`resellers_api_daily_limit_range`): the most all its keys together may spend in any 24 hours |
+
+### `reseller_api_keys` (new)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `id` | uuid | no | | PK |
+| `reseller_id` | uuid | no | | FK `resellers`, RESTRICT |
+| `name` | text | no | | 1–60 characters |
+| `key_hash` | bytea | no | | SHA-256 of the key, 32 bytes, unique (`reseller_api_keys_hash_uq`) |
+| `key_hint` | text | no | | the key's last four characters |
+| `scopes` | text[] | no | `{}` | of `cards`, `customers`; empty: only reads |
+| `daily_limit_minor` | bigint | yes | | 1…10¹²; set exactly when there is a scope (`reseller_api_keys_limit_matches_scopes`) |
+| `allowed_ips` | cidr[] | no | `{}` | at most 10; empty: any address |
+| `created_at` | timestamptz | no | `now()` | |
+| `last_used_at`, `last_used_ip` | timestamptz, inet | yes | | at most a minute behind |
+| `revoked_at`, `revoked_by` | timestamptz, uuid | yes | | off for good; FK `users`, SET NULL (NULL also when the account was deleted) |
+
+`routevpn_app` may SELECT and INSERT, and UPDATE only `last_used_at`,
+`last_used_ip`, `revoked_at` and `revoked_by`; no DELETE. Indexes:
+`reseller_api_keys_reseller_idx (reseller_id, created_at DESC)`,
+`reseller_api_keys_revoked_by_idx`.
+
+### `reseller_card_orders` (new, append-only)
+
+| Column | Type | Null | Default | Notes |
+|---|---|---|---|---|
+| `reseller_id` | uuid | no | | PK part 1; FK `resellers`, RESTRICT |
+| `reference` | text | no | | PK part 2; 1–100 characters: the reseller's name for the order |
+| `batch_id` | uuid | no | | FK `card_batches`, RESTRICT; unique |
+| `created_at` | timestamptz | no | `now()` | |
+
+`routevpn_app`: SELECT and INSERT only.
+
+### `reseller_transactions` (changed)
+
+`api_key_id` (uuid, nullable, FK `reseller_api_keys` RESTRICT): the key that
+made the purchase; only on `subscription` and `card_batch` rows
+(`reseller_transactions_api_key_purchase`).
+
+`notifications_template_valid` gains `reseller_api_key_created`. **Down**
+drops the tables and columns and deletes the notices of that template.
+Test: `TestResellerAPIKeysMigration` (`migrations/`).
+
+## 00074_reseller_api_keys_validate
+
+File: `migrations/00074_reseller_api_keys_validate.sql` (no transaction).
+Validates the constraints 00073 added to `resellers` and
+`reseller_transactions`, and builds `reseller_transactions_api_idx
+(reseller_id, created_at) WHERE api_key_id IS NOT NULL` `CONCURRENTLY`.
+**Down** drops the index.

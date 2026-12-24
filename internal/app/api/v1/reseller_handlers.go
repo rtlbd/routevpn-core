@@ -151,6 +151,7 @@ func (h *handlers) resellerSellTerm(w http.ResponseWriter, r *http.Request) erro
 	}
 	var fc fieldCheck
 	planID := parseUUIDField(&fc, "plan_id", req.PlanID)
+	requireIdempotencyKey(&fc, r, p.APIKey != nil)
 	if err := fc.err(); err != nil {
 		return err
 	}

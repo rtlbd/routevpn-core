@@ -209,5 +209,22 @@ account (`403 mfa_enrollment_required` otherwise) and the permission listed
 for each endpoint. The first superadmin is created with the admin CLI (see
 [installation.md](../operations/installation.md#first-administrator)).
 
+## Reseller API keys
+
+A reseller's website or bot can send an API key instead of an access token
+([ADR-0052](../architecture/architecture-decisions/0052-reseller-api-keys.md)):
+
+```
+Authorization: Bearer rvk_...
+```
+
+- Only `/api/v1/reseller/*` accepts one, and there only the endpoints whose
+  reference page names a permission: `read` (every key), `cards` or
+  `customers`. Others answer `403 forbidden`; the rest of the API `401`.
+- A key that is wrong, revoked or used from another network, or whose
+  reseller's API is off, gets `401 unauthenticated`; the answer does not say
+  which.
+- Keep it on a server, never in a web page or an app.
+
 See [security/token-security.md](../security/token-security.md) for key
 management and rotation.

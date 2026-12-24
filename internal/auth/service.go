@@ -113,6 +113,19 @@ type Service struct {
 	log           *slog.Logger
 	now           func() time.Time
 	ops           *prometheus.CounterVec
+	resetHooks    []PasswordResetHook
+}
+
+// PasswordResetHook removes, in the reset's transaction and under the users
+// row lock, credentials another module holds for the account: whoever knew
+// the old password may have made one.
+type PasswordResetHook interface {
+	PasswordReset(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error
+}
+
+// AddPasswordResetHook registers h. Call it while wiring, before serving.
+func (s *Service) AddPasswordResetHook(h PasswordResetHook) {
+	s.resetHooks = append(s.resetHooks, h)
 }
 
 // NewService validates cfg and returns the service.
@@ -1048,6 +1061,11 @@ func (s *Service) applyPasswordReset(ctx context.Context, tx pgx.Tx, locked *use
 	// holds the audit chain lock until tx ends.
 	if _, err := s.removePasskeys(ctx, tx, uid, audit.User(uid, "auth.passkeys_removed"), "password_reset"); err != nil {
 		return err
+	}
+	for _, h := range s.resetHooks {
+		if err := h.PasswordReset(ctx, tx, uid); err != nil {
+			return err
+		}
 	}
 	return audit.Record(ctx, tx, audit.User(uid, "auth.password_reset_completed").Target("user", uid.String()).
 		With("purpose", purpose).With("method", method).With("sessions_revoked", n).With("was_unverified", unverified))
