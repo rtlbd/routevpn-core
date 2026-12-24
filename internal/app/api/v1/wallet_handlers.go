@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/payments"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
@@ -180,28 +181,35 @@ func (h *handlers) adminSetWalletSettings(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	// Both numbers are replaced, so a missing member is an error, not null:
-	// json.RawMessage tells the two apart.
+	// The settings are replaced as they were read, so a missing member is an
+	// error, not null: json.RawMessage tells the two apart. The password and
+	// the code are only passed to the service; they are never logged.
 	var req struct {
-		Bkash json.RawMessage `json:"bkash_number"`
-		Nagad json.RawMessage `json:"nagad_number"`
+		Bkash     json.RawMessage `json:"bkash_number"`
+		Nagad     json.RawMessage `json:"nagad_number"`
+		UpdatedAt json.RawMessage `json:"updated_at"`
+		Password  string          `json:"password"`
+		Code      string          `json:"code"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
 	var fc fieldCheck
-	number := func(field string, raw json.RawMessage) *string {
-		var v *string
-		if raw == nil || json.Unmarshal(raw, &v) != nil {
-			fc = append(fc, httpx.FieldError{Field: field, Reason: "is required: a mobile number of 11 digits, or null for none"})
+	var n wallet.NewSettings
+	member := func(field string, raw json.RawMessage, dst any, what string) {
+		if raw == nil || json.Unmarshal(raw, dst) != nil {
+			fc = append(fc, httpx.FieldError{Field: field, Reason: "is required: " + what})
 		}
-		return v
 	}
-	bkash, nagad := number("bkash_number", req.Bkash), number("nagad_number", req.Nagad)
+	member("bkash_number", req.Bkash, &n.BkashNumber, "a mobile number of 11 digits, or null for none")
+	member("nagad_number", req.Nagad, &n.NagadNumber, "a mobile number of 11 digits, or null for none")
+	member("updated_at", req.UpdatedAt, &n.UpdatedAt, "the one of the settings that were read, or null")
+	fc.required("password", req.Password, maxPasswordBytes)
+	fc.optional("code", req.Code, maxCodeLength)
 	if err := fc.err(); err != nil {
 		return err
 	}
-	s, err := h.Wallet.SetSettings(r.Context(), p, bkash, nagad)
+	s, err := h.Wallet.SetSettings(r.Context(), p, n, auth.Reauth{Password: req.Password, Code: req.Code})
 	if err != nil {
 		return err
 	}

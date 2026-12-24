@@ -518,7 +518,8 @@ func (k *Passkeys) loginFailed(ctx context.Context, pk *passkeyRow, reason strin
 // --- the owner's passkeys ---
 
 // Reauthenticate confirms who is asking before something as powerful as a
-// password is made, a reseller's API key (ADR-0052): the password, and an
+// password is made, a reseller's API key (ADR-0052), or the numbers
+// customers send money to are changed (ADR-0054): the password, and an
 // authenticator code when two-factor authentication is on and the session
 // was not started with a passkey.
 func (k *Passkeys) Reauthenticate(ctx context.Context, p *authctx.Principal, re Reauth) error {

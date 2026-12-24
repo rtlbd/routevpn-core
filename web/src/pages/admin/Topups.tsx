@@ -9,6 +9,7 @@ import { useBeforePages } from "@/lib/paging";
 import { TOPUP_STATUSES, TOPUP_STATUS_DEFAULT, enumParam } from "@/lib/search";
 import { mobileNumber, validMobile } from "@/lib/wallet";
 import { Button, Copy, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, Input, LoadMore, Panel, Select, Stat, StatRow, Textarea, fieldErrors, useToast } from "@/ui";
+import { CodeField, PasswordField, useReauthErrors } from "../app/account/Reauth";
 import { TopupStatus } from "../status";
 import { useWalletSummary } from "../wallet/adminData";
 import { Failed, Line } from "../wallet/parts";
@@ -223,37 +224,75 @@ function Review({ topup: x, onDone }: { topup: Topup; onDone: () => void }) {
 export function TopupNumbers() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const q = useQuery({
-    queryKey: ["admin", "wallet", "settings"],
-    queryFn: () => unwrap(api.GET("/api/v1/admin/wallet/settings")).then((r) => r.data),
-    enabled: open,
-  });
   return (
     <>
       <Button onClick={() => setOpen(true)}>{t("adminWallet.numbers")}</Button>
       <Dialog open={open} onOpenChange={setOpen} title={t("adminWallet.numbers")}>
-        {q.data ? <NumbersForm settings={q.data} onDone={() => setOpen(false)} /> : q.error ? <Failed error={q.error} retry={q.refetch} /> : <p className="text-sm text-muted">{t("common.loading")}</p>}
+        <Numbers onDone={() => setOpen(false)} />
       </Dialog>
     </>
   );
 }
 
-function NumbersForm({ settings, onDone }: { settings: Schemas["WalletSettings"]; onDone: () => void }) {
+/**
+ * Reads the numbers each time the dialog opens and never shows a cached
+ * copy: saving one would send customers' money to an old number. No refetch
+ * on focus: staff leave the window for the authenticator while they type.
+ */
+function Numbers({ onDone }: { onDone: () => void }) {
+  const { t } = useTranslation();
+  const [changed, setChanged] = useState(false);
+  const q = useQuery({
+    queryKey: ["admin", "wallet", "settings"],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/wallet/settings")).then((r) => r.data),
+    gcTime: 0,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+  if (q.isFetching) return <p className="text-sm text-muted">{t("common.loading")}</p>;
+  if (q.error || !q.data) return <Failed error={q.error} retry={q.refetch} />;
+  return (
+    <NumbersForm
+      key={q.data.updated_at}
+      settings={q.data}
+      changed={changed}
+      onConflict={() => {
+        setChanged(true);
+        void q.refetch();
+      }}
+      onDone={onDone}
+    />
+  );
+}
+
+function NumbersForm({ settings, changed, onConflict, onDone }: { settings: Schemas["WalletSettings"]; changed: boolean; onConflict: () => void; onDone: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const toast = useToast();
   const [bkash, setBkash] = useState(settings.bkash_number ?? "");
   const [nagad, setNagad] = useState(settings.nagad_number ?? "");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const m = useMutation({
-    mutationFn: () => unwrap(api.PUT("/api/v1/admin/wallet/settings", { body: { bkash_number: mobileNumber(bkash) || null, nagad_number: mobileNumber(nagad) || null } })),
-    onSuccess: (r) => {
-      qc.setQueryData(["admin", "wallet", "settings"], r.data);
+    gcTime: 0,
+    mutationFn: () =>
+      unwrap(
+        api.PUT("/api/v1/admin/wallet/settings", {
+          body: { bkash_number: mobileNumber(bkash) || null, nagad_number: mobileNumber(nagad) || null, updated_at: settings.updated_at, password, code: code.trim() },
+        }),
+      ),
+    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["wallet"] });
       toast(t("common.saved"));
       onDone();
     },
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === "conflict") onConflict();
+    },
   });
   const fe = fieldErrors(m.error);
+  const reauth = useReauthErrors(m.error);
   const bad = (v: string) => !!mobileNumber(v) && !validMobile(v);
   const field = (label: string, value: string, set: (v: string) => void, err: string | undefined, hint?: string) => (
     <Field label={label} hint={hint} error={err ?? (bad(value) && value.length >= 11 ? t("adminWallet.numberWrong") : undefined)}>
@@ -268,9 +307,16 @@ function NumbersForm({ settings, onDone }: { settings: Schemas["WalletSettings"]
         if (!m.isPending) m.mutate();
       }}
     >
+      {changed && !m.error && (
+        <p role="alert" className="text-sm text-warn">
+          {t("adminWallet.numbersChanged")}
+        </p>
+      )}
       {field("bKash", bkash, setBkash, fe.bkash_number)}
       {field("Nagad", nagad, setNagad, fe.nagad_number, t("adminWallet.numbersHint"))}
-      {!fe.bkash_number && !fe.nagad_number && <ErrorNote error={m.error} />}
+      <PasswordField label={t("adminWallet.password")} value={password} onChange={setPassword} error={reauth.fields.password} />
+      <CodeField label={t("adminWallet.code")} value={code} onChange={setCode} error={reauth.fields.code} />
+      {!fe.bkash_number && !fe.nagad_number && <ErrorNote error={reauth.note} />}
       <Button type="submit" variant="primary" busy={m.isPending} disabled={bad(bkash) || bad(nagad)}>
         {t("adminWallet.save")}
       </Button>

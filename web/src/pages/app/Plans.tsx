@@ -30,6 +30,7 @@ export default function Plans() {
   const [requestKey] = useState(() => new RequestKey());
   const w = wallet.data;
   const cur = current.data?.plan.id;
+  const suspended = current.data?.status === "suspended";
   const plan = plans.data?.find((p) => p.id === buying);
   const price = plan && planPrice(plan, own.data ?? []);
   return (
@@ -55,13 +56,17 @@ export default function Plans() {
             plan={p}
             price={planPrice(p, own.data ?? [])}
             current={cur === p.id}
-            blocked={!!cur && cur !== p.id}
+            blocked={suspended ? t("plans.suspended") : cur && cur !== p.id ? t("plans.changeNotSupported") : undefined}
             ready={!!w && !current.isLoading && !own.isLoading}
             onBuy={() => setBuying(p.id)}
           />
         ))}
       </div>
-      {cur && plans.data?.some((p) => p.id !== cur) && <p className="mt-3 text-[13px] text-muted">{t("plans.changeNotSupported")}</p>}
+      {suspended ? (
+        <p className="mt-3 text-[13px] text-warn">{t("plans.suspended")}</p>
+      ) : (
+        cur && plans.data?.some((p) => p.id !== cur) && <p className="mt-3 text-[13px] text-muted">{t("plans.changeNotSupported")}</p>
+      )}
       <Redeem />
       {w && plan && price && (
         <BuyDialog
@@ -86,7 +91,7 @@ export default function Plans() {
   );
 }
 
-function PlanCard({ plan, price, current, blocked, ready, onBuy }: { plan: Plan; price: Price | null; current: boolean; blocked: boolean; ready: boolean; onBuy: () => void }) {
+function PlanCard({ plan, price, current, blocked, ready, onBuy }: { plan: Plan; price: Price | null; current: boolean; /** Why it cannot be bought now. */ blocked?: string; ready: boolean; onBuy: () => void }) {
   const { t } = useTranslation();
   return (
     <article className="flex items-center justify-between gap-3 rounded-[var(--radius-md)] border border-line bg-surface p-4 sm:flex-col sm:items-stretch">
@@ -116,7 +121,7 @@ function PlanCard({ plan, price, current, blocked, ready, onBuy }: { plan: Plan;
         {!price && <p className="mt-1 text-[13px] text-ink-2">{t("plans.notOnSale")}</p>}
       </div>
       {!!price?.minor && (
-        <Button variant="primary" className="h-11 shrink-0 px-6" disabled={blocked || !ready} title={blocked ? t("plans.changeNotSupported") : undefined} onClick={onBuy}>
+        <Button variant="primary" className="h-11 shrink-0 px-6" disabled={!!blocked || !ready} title={blocked} onClick={onBuy}>
           {current ? t("plans.renew") : t("plans.buy")}
         </Button>
       )}

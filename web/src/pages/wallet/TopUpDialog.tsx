@@ -48,7 +48,8 @@ function Form({ offer, startMinor, onDone }: { offer: Offer; startMinor: number;
     onError: (e) => requestKey.failed(e),
   });
   const fe = fieldErrors(m.error);
-  const taken = m.error instanceof ApiError && m.error.code === "conflict" ? t("wallet.trxTaken") : undefined;
+  const code = m.error instanceof ApiError ? m.error.code : undefined;
+  const taken = code === "reference_already_used" ? t("errors.reference_already_used") : code === "conflict" ? t("wallet.tooMany") : undefined;
   return (
     <form
       className="grid gap-4"

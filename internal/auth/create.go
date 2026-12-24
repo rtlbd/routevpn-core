@@ -128,10 +128,6 @@ func (s *Service) CreateUser(ctx context.Context, actor *authctx.Principal, n Ne
 		if err != nil {
 			return err
 		}
-		if err := audit.Record(ctx, tx, audit.User(actor.UserID, "admin.user_created").Target("user", u.ID.String()).
-			With("method", method)); err != nil {
-			return err
-		}
 		if p := n.Plan; p != nil {
 			switch p.Sale {
 			case SalePaid:
@@ -144,7 +140,11 @@ func (s *Service) CreateUser(ctx context.Context, actor *authctx.Principal, n Ne
 			}
 		}
 		out = u
-		return nil
+		// After the plan: a paid one waits for its reference
+		// (billing.LockReference), and whoever holds that waits for the
+		// lock of the audit log next.
+		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.user_created").Target("user", u.ID.String()).
+			With("method", method))
 	})
 	if err != nil {
 		return nil, err

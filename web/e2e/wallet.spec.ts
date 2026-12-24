@@ -9,8 +9,8 @@ import { devices, expect, test, type APIRequestContext, type Page } from "@playw
  *
  * sets the bKash number on the payments page. A customer sends a top-up from
  * a phone, staff decline it, the customer sends another, staff approve it,
- * the customer buys a plan with the balance and then renews it, short of
- * money. The numbers are a setting of the whole stack; nothing else in the
+ * a second customer cannot use the same TrxID, and the first buys a plan with
+ * the balance and then renews it, short of money. The numbers are a setting of the whole stack; nothing else in the
  * suite uses them. The account is left with 2FA on: use a new one for each
  * run, and not one another spec signs in with.
  */
@@ -35,6 +35,16 @@ function totp(secret: Buffer, at: number): string {
   return String((h.readUInt32BE(o) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
+let usedStep = 0;
+/** A code for a step not used yet: the API takes each once, and the next step's early. */
+async function freshCode(secret: Buffer): Promise<string> {
+  const now = () => Math.floor(Date.now() / 30000);
+  const step = Math.max(now(), usedStep + 1);
+  await expect.poll(now, { timeout: 45_000, intervals: [500] }).toBeGreaterThanOrEqual(step - 1);
+  usedStep = step;
+  return totp(secret, step * 30000);
+}
+
 async function enableMfa(api: APIRequestContext): Promise<{ secret: Buffer; auth: Record<string, string> }> {
   const login = await api.post("/api/v1/auth/login", { data: { email: EMAIL, password: PASSWORD } });
   expect(login.status(), await login.text()).toBe(200);
@@ -43,7 +53,7 @@ async function enableMfa(api: APIRequestContext): Promise<{ secret: Buffer; auth
   const auth = { Authorization: `Bearer ${body.data.tokens.access_token}` };
   const setup = await (await api.post("/api/v1/profile/2fa/setup", { headers: auth })).json();
   const secret = base32(setup.data.secret);
-  const on = await api.post("/api/v1/profile/2fa/enable", { headers: auth, data: { password: PASSWORD, code: totp(secret, Date.now()) } });
+  const on = await api.post("/api/v1/profile/2fa/enable", { headers: auth, data: { password: PASSWORD, code: await freshCode(secret) } });
   expect(on.status(), await on.text()).toBe(200);
   return { secret, auth };
 }
@@ -53,15 +63,23 @@ async function signIn(page: Page, secret: Buffer) {
   await page.getByLabel("Email").fill(EMAIL);
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.getByLabel("Code").fill(totp(secret, Date.now() + 30000));
+  await page.getByLabel("Code").fill(await freshCode(secret));
   await page.getByRole("button", { name: "Verify" }).click();
   await page.waitForURL((u) => !u.pathname.startsWith("/login"));
+}
+
+async function signInCustomer(page: Page, email: string, password: string) {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await page.waitForURL((u) => u.pathname.startsWith("/app"));
 }
 
 test("a customer tops up, staff approve it, and the customer buys a plan", async ({ browser, page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_WALLET_EMAIL / ROUTEVPN_E2E_WALLET_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account");
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const problems: string[] = [];
   const watch = (p: Page) => {
     p.on("pageerror", (e) => problems.push(String(e)));
@@ -81,13 +99,18 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   const password = "e2e dashboard passphrase";
   const made = await request.post("/api/v1/admin/users", { headers: auth, data: { email, password } });
   expect(made.status(), await made.text()).toBe(201);
+  const other = `web-e2e-wallet-2-${stamp}@example.com`;
+  const made2 = await request.post("/api/v1/admin/users", { headers: auth, data: { email: other, password } });
+  expect(made2.status(), await made2.text()).toBe(201);
   await signIn(page, secret);
 
-  // Staff set the number.
+  // Staff set the number, with their password and an authenticator code.
   await page.goto("/admin/payments");
   await page.getByRole("button", { name: "Top-up numbers" }).click();
   const numbers = page.getByRole("dialog", { name: "Top-up numbers" });
   await numbers.getByLabel("bKash").fill("01712-345678");
+  await numbers.getByLabel("Your password").fill(PASSWORD);
+  await numbers.getByLabel("Authenticator code").fill(await freshCode(secret));
   await numbers.getByRole("button", { name: "Save" }).click();
   await expect(numbers).toHaveCount(0);
 
@@ -95,11 +118,7 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   const ctx = await browser.newContext({ ...devices["iPhone 13"], baseURL: info.project.use.baseURL, locale: "en-GB" });
   const phone = await ctx.newPage();
   watch(phone);
-  await phone.goto("/login");
-  await phone.getByLabel("Email").fill(email);
-  await phone.getByLabel("Password").fill(password);
-  await phone.getByRole("button", { name: "Sign in", exact: true }).click();
-  await phone.waitForURL((u) => u.pathname.startsWith("/app"));
+  await signInCustomer(phone, email, password);
   const card = phone.getByRole("article").filter({ hasText: planName });
   await phone.goto("/app/plans");
   await card.getByRole("button", { name: "Buy" }).click();
@@ -142,6 +161,20 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   await page.screenshot({ path: info.outputPath("wallet-review.png") });
   await review.getByRole("button", { name: "Approve" }).click();
   await expect(row(`${trx}B`)).toHaveCount(0);
+
+  // Nobody else can use that TrxID, however they write it.
+  const ctx2 = await browser.newContext({ ...devices["iPhone 13"], baseURL: info.project.use.baseURL, locale: "en-GB" });
+  const second = await ctx2.newPage(); // not watched: the browser logs the 409 as an error
+  await signInCustomer(second, other, password);
+  await second.goto("/app/billing");
+  await second.getByRole("button", { name: "Add money" }).click();
+  const again = second.getByRole("dialog", { name: "Add money" });
+  await again.getByRole("button", { name: "৳500" }).click();
+  await again.getByLabel("TrxID").fill(`${trx} b`.toLowerCase());
+  await again.getByRole("button", { name: "Submit" }).click();
+  await expect(again.getByText("This TrxID was already used.")).toBeVisible();
+  await expect(second.getByTestId("balance")).toHaveText("৳0");
+  await ctx2.close();
 
   // The customer buys, and is short of money for a second term.
   await phone.reload();

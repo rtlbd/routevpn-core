@@ -6,16 +6,32 @@ import { ApiError, api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { moneyShort, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
-import { RequestKey, TOPUP_METHODS, takaDecimalInput, takaInput, trxId, type TopupMethod } from "@/lib/wallet";
+import { RequestKey, TOPUP_METHODS, takaDecimalInput, takaInput, trxId, unknownOutcome, type TopupMethod } from "@/lib/wallet";
 import { Button, Dialog, ErrorNote, Field, Input, Panel, fieldErrors, useToast } from "@/ui";
 import { useUserBalance, userWalletKey } from "../../wallet/adminData";
 import { Choice, Failed, Moves } from "../../wallet/parts";
+
+type Kind = "add" | "fix";
 
 /** A user's wallet: balance, ledger, money staff received and corrections (ADR-0054). */
 export function WalletPanel({ userId, closed }: { userId: string; /** One's own account, or a deleted one: look only. */ closed: boolean }) {
   const { t } = useTranslation();
   const { can } = useAuth();
-  const [open, setOpen] = useState<"add" | "fix" | null>(null);
+  const qc = useQueryClient();
+  const [open, setOpen] = useState<Kind | null>(null);
+  // Kept here, not in the dialog: closing it must not lose the key of a change whose outcome is unknown.
+  const [keys] = useState(() => ({ add: new RequestKey(), fix: new RequestKey() }));
+  const [unsure, setUnsure] = useState<Partial<Record<Kind, boolean>>>({});
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: userWalletKey(userId) });
+    void qc.invalidateQueries({ queryKey: ["admin", "wallet"] });
+  };
+  const close = () => {
+    if (!open) return;
+    keys[open].closed();
+    if (unsure[open]) refresh();
+    setOpen(null);
+  };
   const wallet = useUserBalance(userId);
   const moves = useBeforePages<Schemas["AdminCustomerWalletTransaction"], number>(
     [...userWalletKey(userId), "transactions"],
@@ -50,18 +66,47 @@ export function WalletPanel({ userId, closed }: { userId: string; /** One's own 
         <p className="num border-b border-line px-4 py-3 text-[26px] leading-tight font-semibold">{w ? moneyShort(w.balance_minor, w.currency) : "…"}</p>
       )}
       {!!w && <Moves list={moves} owner={userId} />}
-      <Dialog open={!!open} onOpenChange={(o) => !o && setOpen(null)} title={open === "fix" ? t("adminWallet.fixTitle") : t("wallet.add")}>
-        {w && open && <Change key={open} userId={userId} wallet={w} fix={open === "fix"} onDone={() => setOpen(null)} />}
+      <Dialog open={!!open} onOpenChange={(o) => !o && close()} title={open === "fix" ? t("adminWallet.fixTitle") : t("wallet.add")}>
+        {w && open && (
+          <Change
+            key={open}
+            userId={userId}
+            wallet={w}
+            fix={open === "fix"}
+            requestKey={keys[open]}
+            unsure={!!unsure[open]}
+            onUnsure={(on) => setUnsure((u) => ({ ...u, [open]: on }))}
+            refresh={refresh}
+            onDone={() => setOpen(null)}
+          />
+        )}
       </Dialog>
     </Panel>
   );
 }
 
-function Change({ userId, wallet: w, fix, onDone }: { userId: string; wallet: Schemas["WalletBalance"]; fix: boolean; onDone: () => void }) {
+function Change({
+  userId,
+  wallet: w,
+  fix,
+  requestKey,
+  unsure,
+  onUnsure,
+  refresh,
+  onDone,
+}: {
+  userId: string;
+  wallet: Schemas["WalletBalance"];
+  fix: boolean;
+  requestKey: RequestKey;
+  /** The last try may have been carried out. */
+  unsure: boolean;
+  onUnsure: (on: boolean) => void;
+  refresh: () => void;
+  onDone: () => void;
+}) {
   const { t } = useTranslation();
-  const qc = useQueryClient();
   const toast = useToast();
-  const [requestKey] = useState(() => new RequestKey());
   const [amount, setAmount] = useState("");
   const [method, setMethod] = useState<TopupMethod>("bkash");
   const [text, setText] = useState("");
@@ -80,17 +125,20 @@ function Change({ userId, wallet: w, fix, onDone }: { userId: string; wallet: Sc
       return unwrap(api.POST("/api/v1/admin/users/{userID}/wallet/topups", { params: { path, header: requestKey.header(body) }, body }));
     },
     onSuccess: () => {
+      requestKey.done();
+      onUnsure(false);
       toast(fix ? t("common.saved") : t("adminWallet.approved", { amount: show(minor) }));
       onDone();
     },
-    onError: (e) => requestKey.failed(e),
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: userWalletKey(userId) });
-      void qc.invalidateQueries({ queryKey: ["admin", "wallet"] });
+    onError: (e) => {
+      requestKey.failed(e);
+      if (unknownOutcome(e)) onUnsure(true);
+      else if (!(e instanceof ApiError && e.code === "conflict")) onUnsure(false);
     },
+    onSettled: refresh,
   });
   const fe = fieldErrors(m.error);
-  const taken = !fix && m.error instanceof ApiError && m.error.code === "conflict" ? t("adminWallet.referenceTaken") : undefined;
+  const taken = !fix && m.error instanceof ApiError && m.error.code === "reference_already_used" ? t("adminWallet.referenceTaken") : undefined;
   const textError = (fix ? fe.reason : fe.reference) ?? taken;
   return (
     <form
@@ -131,7 +179,13 @@ function Change({ userId, wallet: w, fix, onDone }: { userId: string; wallet: Sc
           {show(w.balance_minor)} → {show(after)}
         </b>
       </div>
-      {!textError && !fe.amount_minor && <ErrorNote error={m.error} />}
+      {m.error && !unknownOutcome(m.error)
+        ? !textError && !fe.amount_minor && <ErrorNote error={m.error} />
+        : unsure && (
+            <p role="alert" className="text-sm text-warn">
+              {t("adminWallet.unsure")}
+            </p>
+          )}
       <Button type="submit" variant="primary" busy={m.isPending} disabled={!minor || after < 0 || text.trim().length < (fix ? 1 : 4)}>
         {fix ? t("adminWallet.save") : minor ? t("wallet.addAmount", { amount: show(minor) }) : t("wallet.add")}
       </Button>

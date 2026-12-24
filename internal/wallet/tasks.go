@@ -14,9 +14,16 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/periodic"
 )
 
-// Reconcile checks every wallet against its ledger: the balance equals the
-// sum of its rows, and each row's balance_after continues the previous one.
-// It returns the customers whose wallet does not reconcile.
+// Reconcile checks every wallet against what is recorded about its money:
+//
+//   - the balance equals the sum of its ledger rows, and each row's
+//     balance_after continues the previous one;
+//   - an approved top-up has exactly one ledger row, of its customer and
+//     amount, and any other top-up has none;
+//   - a payment with the wallet was debited once in full, and what was
+//     refunded of it was credited; no other payment has rows in a wallet.
+//
+// It returns the customers for whom something does not match.
 func Reconcile(ctx context.Context, db database.DBTX) ([]uuid.UUID, error) {
 	rows, err := db.Query(ctx, `
 		WITH t AS (
@@ -26,7 +33,20 @@ func Reconcile(ctx context.Context, db database.DBTX) ([]uuid.UUID, error) {
 		    SELECT user_id, sum(amount_minor) AS total, bool_or(running <> balance_after) AS broken FROM t GROUP BY user_id)
 		SELECT w.user_id FROM customer_wallets w LEFT JOIN l ON l.user_id = w.user_id
 		WHERE w.balance_minor <> COALESCE(l.total, 0) OR COALESCE(l.broken, false)
-		ORDER BY w.user_id`)
+		UNION
+		SELECT u.user_id FROM wallet_topups u LEFT JOIN customer_wallet_transactions c ON c.topup_id = u.id
+		GROUP BY u.id
+		HAVING count(c.id) <> CASE WHEN u.status = 'approved' THEN 1 ELSE 0 END
+		    OR COALESCE(bool_or(c.user_id <> u.user_id OR c.amount_minor <> u.amount_minor OR c.currency <> u.currency), false)
+		UNION
+		SELECT p.user_id FROM payments p LEFT JOIN customer_wallet_transactions c ON c.payment_id = p.id
+		WHERE p.provider = 'wallet' OR c.id IS NOT NULL
+		GROUP BY p.id
+		HAVING p.provider <> 'wallet'
+		    OR COALESCE(sum(c.amount_minor) FILTER (WHERE c.kind = 'purchase'), 0) <> -p.amount_minor
+		    OR COALESCE(sum(c.amount_minor) FILTER (WHERE c.kind = 'refund'), 0) <> p.refunded_minor
+		    OR COALESCE(bool_or(c.user_id <> p.user_id OR c.currency <> p.currency), false)
+		ORDER BY 1`)
 	if err != nil {
 		return nil, fmt.Errorf("wallet: reconcile: %w", err)
 	}
@@ -40,7 +60,7 @@ func Reconcile(ctx context.Context, db database.DBTX) ([]uuid.UUID, error) {
 // maximum. reg may be nil.
 func Tasks(db database.DBTX, log *slog.Logger, reg prometheus.Registerer) ([]periodic.Task, error) {
 	unreconciled := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "wallet", Name: "unreconciled",
-		Help: "Customer wallets whose balance or running balances do not equal their ledger, as of the last wallet_reconcile run."})
+		Help: "Customers whose wallet balance, ledger, top-ups or payments with the wallet do not match each other, as of the last wallet_reconcile run."})
 	oldest := prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "routevpn", Subsystem: "wallet", Name: "oldest_pending_topup_seconds",
 		Help: "Age of the oldest top-up waiting for a decision (database clock), as of the last wallet_status run; 0 when none."})
 	if reg != nil {

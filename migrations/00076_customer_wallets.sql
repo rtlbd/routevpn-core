@@ -10,13 +10,18 @@
 --   staff set one.
 -- * customer_wallets: one row per customer with a wallet, made with the
 --   first ledger row. The balance never goes below zero.
--- * wallet_topups: requests and their decision. A reference (method and
---   transaction ID) is approved once. Two customers may submit the same
---   reference: refusing the second would let anybody block a stranger's
---   transaction ID, so staff see both.
+-- * wallet_topups: requests and their decision. A transaction ID belongs
+--   to one payment, so one pending or approved top-up at a time has it,
+--   whoever submitted it and with whichever method.
+-- * payment_reference_key(): the form references are compared in, so that
+--   money recorded as a manual payment is not added to a wallet again,
+--   however the reference was typed. payments gets an index over it (a
+--   plain CREATE INDEX: the table is small, staff enter manual payments by
+--   hand, and no provider is connected).
 -- * customer_wallet_transactions: the append-only ledger, with the balance
 --   after every row. A purchase and its refund name the payment
 --   (payments.provider = 'wallet').
+-- * The description of payments:write names what it now also covers.
 -- * Templates wallet_topped_up and wallet_topup_rejected: the messages to
 --   the customer.
 --
@@ -24,6 +29,21 @@
 -- against this schema unchanged. See docs/modules/wallet.md.
 
 -- +goose Up
+
+-- Capital letters and digits only: 'TrxID: 9kd3-xy71 qa' and '9KD3XY71QA'
+-- are the same payment. Bangla digits count as digits. NULL with fewer
+-- than four characters left: too short to say which payment it is.
+-- billing.NormalizeReference does the same in Go; a test compares them.
+CREATE FUNCTION payment_reference_key(ref text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    RETURN (
+        SELECT CASE WHEN length(k) >= 4 THEN k END
+        FROM (SELECT regexp_replace(
+            regexp_replace(upper(translate(ref, '০১২৩৪৫৬৭৮৯', '0123456789') COLLATE "C"), '[^A-Z0-9]', '', 'g'),
+            '^(BKASH|NAGAD|TRXID|TXNID)+', '') AS k) AS s
+    );
+
+CREATE INDEX payments_manual_reference_key_idx ON payments (payment_reference_key(provider_ref)) WHERE provider = 'manual';
 
 CREATE TABLE wallet_settings (
     singleton    boolean     NOT NULL DEFAULT true,
@@ -83,8 +103,9 @@ CREATE TABLE wallet_topups (
     CONSTRAINT wallet_topups_recorded_by_fk FOREIGN KEY (recorded_by) REFERENCES users (id) ON DELETE SET NULL,
     CONSTRAINT wallet_topups_decided_by_fk FOREIGN KEY (decided_by) REFERENCES users (id) ON DELETE SET NULL,
     CONSTRAINT wallet_topups_method_valid CHECK (method IN ('bkash', 'nagad', 'bank', 'cash')),
-    -- Stored in upper case, so the same ID typed differently is the same.
-    CONSTRAINT wallet_topups_reference_format CHECK (reference ~ '^[A-Z0-9][A-Z0-9 ./_-]{3,63}$'),
+    -- As payment_reference_key returns it, so the same ID typed
+    -- differently is the same.
+    CONSTRAINT wallet_topups_reference_format CHECK (reference ~ '^[A-Z0-9]{4,64}$'),
     CONSTRAINT wallet_topups_amount_range CHECK (amount_minor BETWEEN 1 AND 1000000000000),
     CONSTRAINT wallet_topups_currency_format CHECK (currency ~ '^[A-Z]{3}$'),
     CONSTRAINT wallet_topups_status_valid CHECK (status IN ('pending', 'approved', 'rejected', 'cancelled')),
@@ -101,7 +122,7 @@ CREATE INDEX wallet_topups_recorded_by_idx ON wallet_topups (recorded_by) WHERE 
 CREATE INDEX wallet_topups_decided_by_idx ON wallet_topups (decided_by) WHERE decided_by IS NOT NULL;
 
 COMMENT ON TABLE wallet_topups IS 'Money a customer says they sent, or staff received, for a wallet, and what was decided (ADR-0054). Never deleted.';
-COMMENT ON COLUMN wallet_topups.reference IS 'The transaction ID of the payment (TrxID), or a receipt number for cash; upper case.';
+COMMENT ON COLUMN wallet_topups.reference IS 'The transaction ID of the payment (TrxID), or a receipt number for cash; capital letters and digits only.';
 COMMENT ON COLUMN wallet_topups.recorded_by IS 'The administrator who entered the top-up; NULL when the customer submitted it.';
 
 CREATE TABLE customer_wallet_transactions (
@@ -171,7 +192,12 @@ ALTER TABLE notifications
         'wallet_topped_up', 'wallet_topup_rejected'
     )) NOT VALID;
 
+UPDATE permissions SET description = 'Record manual payments, approve payments held for review, top up and correct customers'' wallets, and set the numbers customers send money to'
+WHERE name = 'payments:write';
+
 -- +goose Down
+
+UPDATE permissions SET description = 'Record manual payments and approve payments held for review' WHERE name = 'payments:write';
 
 DELETE FROM notifications WHERE template IN ('wallet_topped_up', 'wallet_topup_rejected');
 ALTER TABLE notifications
@@ -187,3 +213,5 @@ DROP TABLE customer_wallet_transactions;
 DROP TABLE wallet_topups;
 DROP TABLE customer_wallets;
 DROP TABLE wallet_settings;
+DROP INDEX payments_manual_reference_key_idx;
+DROP FUNCTION payment_reference_key(text);

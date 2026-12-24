@@ -61,6 +61,9 @@ export function recentRejected<T extends Pick<Schemas["WalletTopup"], "decided_a
   return t?.decided_at && now - Date.parse(t.decided_at) < REJECTED_SHOWN_MS ? t : undefined;
 }
 
+/** No answer, or a failure of the server: the request may have been carried out. */
+export const unknownOutcome = (err: unknown) => !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
+
 /**
  * The Idempotency-Key of one form. A retry of the same request keeps its key
  * while the outcome is unknown (network, 5xx, or a conflict, which may mean
@@ -85,8 +88,8 @@ export class RequestKey {
   }
   failed(err: unknown) {
     this.running = false;
-    if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) this.unknown = true;
-    else if (err.code !== "conflict") this.done();
+    if (unknownOutcome(err)) this.unknown = true;
+    else if (!(err instanceof ApiError && err.code === "conflict")) this.done();
   }
   done() {
     this.current = null;

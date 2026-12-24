@@ -54,6 +54,12 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     sales and customers' wallets, which staff top up or approve.
 - **Customer wallets (ADR-0054).**
   - Top-ups wait for staff: the Core cannot check a bKash or Nagad TrxID.
+  - The same transfer is recognised however its reference is typed, also
+    after `bKash`, `TrxID` or `বিকাশ`, but not with other Latin words or
+    digits around it, or words after it. Manual payments with fewer than
+    four Latin letters and digits in the reference are compared as typed.
+  - Card accounts have no e-mail: their owners get no message about top-ups
+    and purchases.
   - BDT only; the limits (10–10,000 BDT per top-up, 50,000 BDT per wallet)
     are constants in the code.
   - No withdrawals: staff return money outside the system and correct the

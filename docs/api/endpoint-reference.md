@@ -2683,9 +2683,10 @@ Errors on the write endpoints:
   or a more privileged account;
 - 404;
 - 409:
-  - `conflict` for the wrong state, a duplicate manual reference (or one
-    already credited to a wallet), a plan
+  - `conflict` for the wrong state, a duplicate manual reference, a plan
     change or an existing reseller;
+  - `reference_already_used` for a manual payment whose reference was
+    credited to a wallet;
   - `insufficient_balance` for an adjustment below zero;
 - 422: validation, including a refund above the amount not yet refunded.
 
@@ -2716,7 +2717,7 @@ Every field is in the [endpoint reference by tag](reference/README.md).
 | `POST /api/v1/wallet/purchases` `{plan_id, amount_minor}` | signed in (20/hour/account) | 201 `{payment, subscription, balance_minor}` | yes |
 | `GET /api/v1/admin/wallet/summary` | `payments:read` | 200 pending top-ups, the sum of all balances, money added today and this month (Asia/Dhaka) | — |
 | `GET /api/v1/admin/wallet/settings` | `payments:read` | 200 the numbers customers send money to | — |
-| `PUT /api/v1/admin/wallet/settings` `{bkash_number, nagad_number}` | `payments:write` | 200; both members are required, `null` for none | — |
+| `PUT /api/v1/admin/wallet/settings` `{bkash_number, nagad_number, updated_at, password, code}` | `payments:write` | 200; a number is `null` for none, `updated_at` the one that was read (`null` at first); 401 `invalid_credentials` or `invalid_mfa_code`, 409 `conflict` when the settings changed since | — |
 | `GET /api/v1/admin/wallet/topups?status=&user_id=&before=&limit=` | `payments:read` | 200 with the customer and their balance | — |
 | `POST /api/v1/admin/wallet/topups/{topupID}/approve` | `payments:write` | 200; the money is in the wallet | — |
 | `POST /api/v1/admin/wallet/topups/{topupID}/reject` `{reason}` | `payments:write` | 200; the customer is told the reason (at most 200 characters) | — |
@@ -2729,11 +2730,11 @@ Errors:
   caller's own or a more privileged one;
 - 404: another customer's top-up, an unknown top-up or account;
 - 409 `conflict`: the account is not active or is deleted, the method is
-  not on offer, three top-ups wait already, a top-up with the reference
-  is pending or approved (of any customer), the reference was used for a
-  manual payment, the top-up was
-  decided meanwhile, the plan is not on sale, or the current subscription
-  is for another plan;
+  not on offer, three top-ups wait already, the top-up was decided
+  meanwhile, the plan is not on sale, or the current subscription is for
+  another plan or suspended;
+- 409 `reference_already_used`: a top-up of any customer with this
+  reference is pending or approved, or it was used for a manual payment;
 - 409 `insufficient_balance`, `wallet_limit_reached` and `price_changed`
   ([error-codes.md](error-codes.md));
 - 422: a wrong amount (10 to 10,000 BDT in whole taka), reference or

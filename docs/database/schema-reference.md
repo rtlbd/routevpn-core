@@ -1431,7 +1431,7 @@ Indexes:
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `invoice_id`, `user_id` | uuid | no | | FKs **RESTRICT** |
 | `provider` | text | no | | `^[a-z][a-z0-9_]{1,31}$`; `manual` for payments recorded by administrators, `wallet` for those paid with the customer's balance (ADR-0054) |
-| `provider_ref` | text | yes | | 1…200 characters; the provider's payment ID, or the administrator's reference. Unique per provider (`payments_provider_ref_uq`). |
+| `provider_ref` | text | yes | | 1…200 characters; the provider's payment ID, or the administrator's reference as it was typed. Unique per provider (`payments_provider_ref_uq`). |
 | `amount_minor`, `currency` | | no | | what the invoice expects |
 | `status` | text | no | `'pending'` | `pending`, `succeeded`, `failed`, `review`, `refunded`, `returned` (money held for review, refunded in full without being applied) |
 | `checkout_url` | text | yes | | 1…2000 characters |
@@ -1450,6 +1450,9 @@ Indexes:
 - Lists: `payments_user_idx`, `payments_list_idx`, `payments_invoice_idx`.
 - Work queues: `payments_review_idx`, `payments_pending_idx`.
 - `payments_recorded_by_idx`.
+- `payments_manual_reference_key_idx` (00076): `(payment_reference_key(provider_ref))
+  WHERE provider = 'manual'`. Not unique: the application refuses a second
+  manual payment with the same key.
 
 ### `payment_events`
 
@@ -1671,7 +1674,7 @@ Seeded permissions (8, 30 in total):
 | Permission | Description |
 |---|---|
 | `payments:read` | View invoices, payments and the transaction ledger |
-| `payments:write` | Record manual payments and approve payments held for review |
+| `payments:write` | Record manual payments, approve payments held for review, top up and correct customers' wallets, and set the numbers customers send money to (the wallets since 00076) |
 | `payments:refund` | Refund payments |
 | `vouchers:read` | View voucher batches and voucher status |
 | `vouchers:write` | Create and revoke voucher batches |
@@ -3736,7 +3739,24 @@ File: `migrations/00076_customer_wallets.sql`. Design:
 [wallet.md](../modules/wallet.md),
 [ADR-0054](../architecture/architecture-decisions/0054-customer-wallet.md).
 It also lets `notifications.template` be `wallet_topped_up` and
-`wallet_topup_rejected` (`notifications_template_valid`, `NOT VALID`).
+`wallet_topup_rejected` (`notifications_template_valid`, `NOT VALID`), and
+extends the description of the permission `payments:write`.
+
+### `payment_reference_key(text)`
+
+The form payment references are compared in, so that one transfer is not
+counted twice. Immutable; NULL for NULL.
+
+1. Bangla digits become `0`–`9`, and `a`–`z` become `A`–`Z`.
+2. Everything but `A`–`Z` and `0`–`9` is dropped: spaces, dashes, hidden
+   characters, letters of other scripts.
+3. `BKASH`, `NAGAD`, `TRXID` and `TXNID` in front are dropped, repeatedly.
+4. Fewer than four characters left: NULL. Such a reference names no payment.
+
+`billing.NormalizeReference` does the same in Go (`""` for NULL);
+`TestNormalizeReferenceEqualsTheDatabase` compares them. The index
+`payments_manual_reference_key_idx` on `payments` uses it, so the function
+must not change without rebuilding the index.
 
 ### `wallet_settings`
 
@@ -3772,7 +3792,7 @@ Never deleted; the application role may update only `status`,
 | `id` | uuid | PK (UUIDv7) |
 | `user_id` | uuid | FK `users` **RESTRICT** |
 | `method` | text | `bkash`, `nagad`, `bank`, `cash` |
-| `reference` | text | `^[A-Z0-9][A-Z0-9 ./_-]{3,63}$`; the application stores it without white space, in upper case |
+| `reference` | text | `^[A-Z0-9]{4,64}$` (`wallet_topups_reference_format`): the form `payment_reference_key` returns, whatever the method |
 | `amount_minor`, `currency` | bigint, text | 1…10¹² |
 | `status` | text | `pending` (default), `approved`, `rejected`, `cancelled` |
 | `reject_reason` | text | 1…500 characters, exactly when `rejected` |
@@ -3813,4 +3833,5 @@ once), `customer_wallet_transactions_user_idx`,
 `customer_wallet_transactions_topped_up_idx` (the summary).
 
 **Down** deletes the notifications with the new templates and drops the
-four tables: the balances and their history are lost.
+four tables, the index on `payments` and the function: the balances and
+their history are lost.

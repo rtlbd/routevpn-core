@@ -72,7 +72,7 @@ describe("the customer's wallet", () => {
   });
 
   it("keeps to the limits and says why a TrxID was refused", async () => {
-    m.POST.mockImplementation(() => fail(409, "conflict"));
+    m.POST.mockImplementationOnce(() => fail(409, "reference_already_used")).mockImplementation(() => fail(409, "conflict"));
     show(<Wallet />);
     const d = await openForm();
     fireEvent.change(within(d).getByLabelText("TrxID"), { target: { value: "9KD3XY71QA" } });
@@ -82,7 +82,9 @@ describe("the customer's wallet", () => {
     expect(send.disabled).toBe(true);
     fireEvent.change(within(d).getByLabelText("টাকার পরিমাণ"), { target: { value: "10000" } });
     fireEvent.click(send);
-    expect(await within(d).findByText("এই TrxID আগে দেওয়া হয়েছে, অথবা ৩টা টপআপ পেন্ডিং আছে।")).toBeTruthy();
+    expect(await within(d).findByText("এই TrxID আগে ব্যবহার হয়েছে।")).toBeTruthy();
+    fireEvent.click(send);
+    expect(await within(d).findByText("৩টা টপআপ পেন্ডিং আছে। আগে সেগুলো যাচাই হোক।")).toBeTruthy();
     expect(within(d).queryByRole("alert")).toBeNull();
   });
 

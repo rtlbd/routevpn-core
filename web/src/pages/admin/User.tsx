@@ -100,7 +100,7 @@ export default function User() {
             />
           </Panel>
           {u.card && <CardPanel userId={userId} card={u.card} />}
-          {can("payments:read") && <WalletPanel userId={userId} closed={self || u.status === "deleted"} />}
+          {can("payments:read") && <WalletPanel key={userId} userId={userId} closed={self || u.status === "deleted"} />}
           {can("roles:read") && <Roles userId={userId} self={self} />}
           {can("subscriptions:read") && <SubscriptionPanel userId={userId} self={self} />}
           {can("usage:read") && <UsagePanel userId={userId} />}

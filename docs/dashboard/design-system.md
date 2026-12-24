@@ -129,7 +129,12 @@ Shared pieces outside `ui/`:
   `Dialog` before unsaved changes are lost.
 - **Requests that move money** send an `Idempotency-Key` from `RequestKey`
   (`lib/wallet.ts`): the key stays while the outcome is unknown and is
-  replaced after a definite refusal.
+  replaced after a definite refusal. Hold it in the page, not in the dialog,
+  so that closing the dialog does not lose it.
+- **Payment references** are typed by staff, never filled in: the API
+  accepts each once.
+- **Password and code again** (settings that can cost money): `PasswordField`,
+  `CodeField` and `useReauthErrors` of `pages/app/account/Reauth.tsx`.
 - **Numbers** use `num` and the formatters. Money is always minor units
   plus currency.
 - **Permissions** decide what is shown (`useAuth().can`), but the API is

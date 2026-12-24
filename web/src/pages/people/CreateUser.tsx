@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { ApiError, api, randomUUID, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, money } from "@/lib/format";
-import { adminBody, generatePassword, planEndsAt, resellerBody, signInText, suggestReference, type AdminForm } from "@/lib/people";
+import { adminBody, generatePassword, planEndsAt, resellerBody, signInText, type AdminForm } from "@/lib/people";
 import { Button, DefList, Dialog, DialogActions, ErrorNote, Field, Input, Select, cx, fieldErrors, useToast } from "@/ui";
 import { useAccount, usePlans } from "../reseller/data";
 
@@ -70,7 +70,7 @@ function CreateForm({ mode, onClose, onCreated }: { mode: PeopleMode; onClose: (
   const { can } = useAuth();
   const qc = useQueryClient();
   const toast = useToast();
-  const [f, setF] = useState<AdminForm>(() => ({ ...EMPTY, reference: suggestReference() }));
+  const [f, setF] = useState<AdminForm>(EMPTY);
   const set = (patch: Partial<AdminForm>) => setF((x) => ({ ...x, ...patch }));
   const [show, setShow] = useState(false);
   const [sentPaid, setSentPaid] = useState(false);
@@ -158,19 +158,21 @@ function CreateForm({ mode, onClose, onCreated }: { mode: PeopleMode; onClose: (
   const fe = fieldErrors(err);
   const emailTaken = code === "conflict" && !sentPaid;
   const short = code === "insufficient_balance";
+  const used = code === "reference_already_used";
   const errs: Errs = {
     email: fe.email ?? (emailTaken ? t("people.emailTaken") : undefined),
     name: fe.name,
     password: fe.password,
     plan: fe.plan ?? fe["plan.plan_id"] ?? fe["plan.sale"] ?? fe.plan_id ?? (short ? t("people.insufficientBalance") : undefined),
     currency: fe["plan.currency"],
-    reference: fe["plan.reference"],
+    reference: fe["plan.reference"] ?? (used ? t("errors.reference_already_used") : undefined),
     note: fe["plan.note"],
     reason: fe["plan.reason"],
   };
   const onFields =
     emailTaken ||
     short ||
+    used ||
     (code === "validation_failed" && err instanceof ApiError && err.details.length > 0 && err.details.every((d) => FIELDS.has(d.field)));
 
   const label = !f.password
@@ -392,7 +394,7 @@ function AdminSale({
                 </Select>
               )}
             </Field>
-            <Field label={t("admin.reference")} error={errs.reference}>
+            <Field label={t("adminWallet.reference")} error={errs.reference}>
               {(a) => <Input {...a} value={f.reference} onChange={(e) => set({ reference: e.target.value })} maxLength={200} required autoComplete="off" className="font-mono" />}
             </Field>
           </div>

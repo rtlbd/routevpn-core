@@ -78,6 +78,7 @@ func TestCustomerWalletsMigration(t *testing.T) {
 	must(topup, b, "bkash", "9KD3XY71QD", 100, "cancelled", nil)
 	must(topup, b, "bkash", "9KD3XY71QD", 100, "pending", nil)
 	refused("wallet_topups_reference_format", topup, a, "bkash", "9kd3xy71qa", 100, "pending", nil)
+	refused("wallet_topups_reference_format", topup, a, "bank", "FT 2026-1", 100, "pending", nil)
 	refused("wallet_topups_method_valid", topup, a, "card", "9KD3XY71QB", 100, "pending", nil)
 	refused("wallet_topups_amount_range", topup, a, "bkash", "9KD3XY71QB", 0, "pending", nil)
 	refused("wallet_topups_reason_consistency", topup, a, "bkash", "9KD3XY71QB", 100, "rejected", nil)
@@ -94,6 +95,17 @@ func TestCustomerWalletsMigration(t *testing.T) {
 	refused("customer_wallet_transactions_topup_consistency", ledger, a, "topup", 100, 200, false)
 	refused("customer_wallet_transactions_payment_consistency", ledger, a, "purchase", -100, 0, false)
 	refused("customer_wallet_transactions_wallet_fk", ledger, b, "adjustment", 100, 100, false)
+
+	for raw, want := range map[string]string{
+		"9KD3XY71QA": "9KD3XY71QA", " 9kd3 xy71-qa\u200b": "9KD3XY71QA", "TrxID: 9KD3XY71QA": "9KD3XY71QA",
+		"bKash TrxID 9KD3XY71QA": "9KD3XY71QA", "৯KD৩XY৭১QA": "9KD3XY71QA", "9KD3\u00a0XY71\u202fQA": "9KD3XY71QA",
+		"FT/2026.1": "FT20261", "a-1": "", "নগদ": "", "": "",
+	} {
+		var got *string
+		if err := pool.QueryRow(ctx, `SELECT payment_reference_key($1)`, raw).Scan(&got); err != nil || (got == nil) != (want == "") || (got != nil && *got != want) {
+			t.Errorf("payment_reference_key(%q) = %v, want %q (%v)", raw, got, want, err)
+		}
+	}
 
 	asApp := func(q string) error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
@@ -116,7 +128,7 @@ func TestCustomerWalletsMigration(t *testing.T) {
 		}
 	}
 	for _, q := range []string{
-		`SELECT 1 FROM customer_wallets FOR UPDATE`, `SELECT 1 FROM wallet_topups FOR UPDATE`, `UPDATE customer_wallets SET balance_minor = 100`,
+		`SELECT payment_reference_key('x')`, `SELECT 1 FROM customer_wallets FOR UPDATE`, `SELECT 1 FROM wallet_topups FOR UPDATE`, `UPDATE customer_wallets SET balance_minor = 100`,
 		`UPDATE wallet_topups SET status = 'rejected', reject_reason = 'x', decided_at = now(), decided_by = user_id WHERE status = 'pending'`,
 		`UPDATE wallet_settings SET bkash_number = NULL, nagad_number = '01812345678', updated_at = now()`,
 	} {

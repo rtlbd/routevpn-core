@@ -49,6 +49,7 @@ token in the body) is not 400 `invalid_request` (a malformed request).
 | `insufficient_balance` | 409 | Phase 6. A reseller's wallet cannot pay the wholesale price of a sale or card batch, or an administrator's adjustment would take it below zero. ADR-0054: the same for a customer's wallet: `POST /api/v1/wallet/purchases` costs more than the balance, or `POST /api/v1/admin/users/{userID}/wallet/adjust` would take it below zero. Nothing was debited. | Credit the wallet (a customer: add money, `POST /api/v1/wallet/topups`), then retry with a **new** `Idempotency-Key`. |
 | `wallet_limit_reached` | 409 | ADR-0054. Approving or recording a top-up, or an adjustment, would take a customer's wallet over its limit (`topup.max_balance_minor` of `GET /api/v1/wallet`). A pending top-up stays pending. Refunds are not limited. | Approve it after the customer has bought something, or reject it and return the money. |
 | `price_changed` | 409 | ADR-0054. `POST /api/v1/wallet/purchases` with an `amount_minor` that is not the plan's current price for this customer. Nothing was bought. | Read `GET /api/v1/plans` again, show the new price and let the customer confirm, with a **new** `Idempotency-Key`. |
+| `reference_already_used` | 409 | ADR-0054. A top-up with a TrxID or reference that a pending or approved top-up of anybody has, or that belongs to a manual payment; or a manual payment with a reference that was credited to a wallet. No balance changed. | Let the user check the TrxID. A rejected or cancelled top-up frees it. |
 | `spend_limit_reached` | 409 | ADR-0052. A purchase with a reseller API key that would take the key, or all of the reseller's keys together, over the 24-hour spending limit. Nothing was debited. | Wait until earlier purchases are more than 24 hours old, buy in the dashboard (not limited), or ask the administrator for a higher limit. |
 | `bandwidth_limit_reached` | 403 | Phase 6. `POST /api/v1/vpn/connect` when the plan's data limit for the current term is used up. | Show `GET /api/v1/usage` (the term's `ends_at`). Connecting works again from the next term. |
 | `card_in_use` | 409 | ADR-0031. `POST /api/v1/cards/activate` with a scratch card that an e-mail account redeemed. (Since the amendment of 2026-12-12, a card of a card account signs that account in instead.) | Tell the user to sign in to the e-mail account the card was added to. |
@@ -73,4 +74,4 @@ ADR-0032 renamed `invalid_voucher` to `invalid_card` when scratch cards
 replaced vouchers. Core-held device keys (ADR-0034) added
 `config_unavailable`. Reseller API keys (ADR-0052) added
 `spend_limit_reached`. Customer wallets (ADR-0054) added
-`wallet_limit_reached` and `price_changed`.
+`wallet_limit_reached`, `price_changed` and `reference_already_used`.

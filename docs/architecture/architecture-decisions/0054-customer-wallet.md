@@ -29,8 +29,11 @@ renewal and plan changes, planned next, need money that is already there.
    - **A TrxID is accepted once.** Every payment has its own, so while a
      top-up with it is open or approved, nobody can submit it again, the
      same customer or another, with any method. A reference used for a
-     manual payment is refused too, and the other way round. Rejecting or
-     cancelling a top-up frees its TrxID.
+     manual payment is refused too, and the other way round, and between
+     manual payments. References are compared as capital letters and digits
+     only (`payment_reference_key`), so spaces, dashes, hidden characters
+     and a "TrxID:" in front make no difference. Rejecting or cancelling a
+     top-up frees its TrxID.
 3. **A purchase is an ordinary invoice and payment**, with the provider
    `wallet`: debit, invoice, payment, subscription term, ledger row,
    receipt and audit entry commit together through the existing
@@ -42,11 +45,13 @@ renewal and plan changes, planned next, need money that is already there.
    the money is the customer's.
 6. **Permissions are those of payments:** `payments:read` to look,
    `payments:write` to approve, reject, record, correct and to set the
-   numbers. Nobody can act on their own wallet or on an account with equal
-   or higher roles (`users.CheckManage`).
+   numbers. Nobody can act on their own wallet or on an account with more
+   rights than their own (`users.CheckManage`).
 7. **The numbers money is sent to are payment settings**, not app texts:
    changing them needs `payments:write`, and the audit log records the old
-   and the new number. Only signed-in customers see them.
+   and the new number. The caller confirms with their password and an
+   authenticator code, so a stolen session cannot redirect customers'
+   money. Only signed-in customers see them.
 8. **Deleting an account forfeits its balance.** The ledger gets a
    `forfeit` row and stays; open requests are cancelled. The dashboard
    warns first. Customers cannot withdraw money; staff correct the balance

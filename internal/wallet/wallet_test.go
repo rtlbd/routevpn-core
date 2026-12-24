@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -33,6 +36,27 @@ func (l *limiter) Hit(context.Context, ratelimit.Rule, string) (ratelimit.Decisi
 	return ratelimit.Decision{Allowed: l.err == nil}, l.err
 }
 
+// reauther accepts the password "right" with the code "123456".
+type reauther struct{ asked atomic.Int64 }
+
+func (r *reauther) Reauthenticate(_ context.Context, _ *authctx.Principal, re auth.Reauth) error {
+	r.asked.Add(1)
+	if re.Password != "right" {
+		return auth.ErrInvalidCredentials
+	}
+	if re.Code != "123456" {
+		return auth.ErrInvalidMFACode
+	}
+	return nil
+}
+
+func (r *reauther) LockLiveSession(ctx context.Context, tx pgx.Tx, p *authctx.Principal) error {
+	_, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
+	return err
+}
+
+func right() auth.Reauth { return auth.Reauth{Password: "right", Code: "123456"} }
+
 func ptr[T any](v T) *T { return &v }
 
 type fixture struct {
@@ -40,6 +64,7 @@ type fixture struct {
 	ctx     context.Context
 	pool    *pgxpool.Pool
 	limiter *limiter
+	reauth  *reauther
 	users   *users.Service
 	subs    *subscriptions.Service
 	plans   *plans.Service
@@ -59,7 +84,7 @@ func newFixture(t *testing.T, pools ...*pgxpool.Pool) *fixture {
 	} else {
 		pool, _ = dbtest.NewMigratedPool(t)
 	}
-	f := &fixture{t: t, ctx: context.Background(), pool: pool, limiter: &limiter{}}
+	f := &fixture{t: t, ctx: context.Background(), pool: pool, limiter: &limiter{}, reauth: &reauther{}}
 	rbac := admin.Repository{}
 	f.users = users.NewService(pool, rbac, auth.Repository{}, rbac)
 	f.subs = subscriptions.NewService(pool, f.users, logger.Discard(), nil)
@@ -69,6 +94,7 @@ func newFixture(t *testing.T, pools ...*pgxpool.Pool) *fixture {
 		ManualPaymentExists: payments.ManualReferenceUsed, Registerer: prometheus.NewRegistry()}); err != nil {
 		t.Fatal(err)
 	}
+	f.svc.WithReauth(f.reauth)
 	if f.pay, err = payments.NewService(pool, nil, f.subs, f.users, f.svc, f.limiter, logger.Discard(), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -113,9 +139,19 @@ func (f *fixture) staff(role string) *authctx.Principal {
 
 func (f *fixture) offer() {
 	f.t.Helper()
-	if _, err := f.svc.SetSettings(f.ctx, f.boss, ptr("01712345678"), ptr("01898765432")); err != nil {
+	if _, err := f.setNumbers(f.boss, ptr("01712345678"), ptr("01898765432")); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+// setNumbers reads the settings and saves them with other numbers.
+func (f *fixture) setNumbers(p *authctx.Principal, bkash, nagad *string) (*wallet.Settings, error) {
+	f.t.Helper()
+	old, err := f.svc.Settings(f.ctx, f.boss)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return f.svc.SetSettings(f.ctx, p, wallet.NewSettings{BkashNumber: bkash, NagadNumber: nagad, UpdatedAt: old.UpdatedAt}, right())
 }
 
 func (f *fixture) submit(p *authctx.Principal, amount int64, ref string) *wallet.Topup {
@@ -236,7 +272,7 @@ func TestSubmitValidatesAndApproveCreditsOnce(t *testing.T) {
 		_, err := f.svc.Submit(f.ctx, c, "bkash", amount, "ABC123XYZ9")
 		wantInvalid(t, fmt.Sprint("amount ", amount), err, "amount_minor")
 	}
-	for _, ref := range []string{"", "AB12", "ABC-123", "এবিসি১২৩৪", strings.Repeat("A", 41)} {
+	for _, ref := range []string{"", "AB12", "ABC-12", "TrxID: ABC12", "এবিসি১২৩৪", strings.Repeat("A", 41)} {
 		_, err := f.svc.Submit(f.ctx, c, "nagad", 50_000, ref)
 		wantInvalid(t, "reference "+ref, err, "reference")
 	}
@@ -481,13 +517,13 @@ func TestStaffTopUpsAndManualPaymentsShareReferences(t *testing.T) {
 	f.offer()
 	c := f.customer()
 	got, err := f.svc.TopUp(f.ctx, f.boss, c.UserID, "bank", 50_000, "ft 12-34/a")
-	if err != nil || got.Reference != "FT12-34/A" || got.Status != wallet.StatusApproved || got.BalanceMinor != 50_000 ||
+	if err != nil || got.Reference != "FT1234A" || got.Status != wallet.StatusApproved || got.BalanceMinor != 50_000 ||
 		*got.RecordedBy != f.boss.UserID || *got.DecidedBy != f.boss.UserID {
 		t.Fatalf("staff top-up: %+v %v", got, err)
 	}
 	_, err = f.svc.TopUp(f.ctx, f.boss, f.customer().UserID, "bank", 50_000, "FT12-34/A")
 	wantErr(t, "the reference again", err, wallet.ErrAlreadySubmitted)
-	_, err = f.svc.TopUp(f.ctx, f.boss, c.UserID, "bkash", 50_000, "FT-1234")
+	_, err = f.svc.TopUp(f.ctx, f.boss, c.UserID, "bkash", 50_000, "FT-123")
 	wantInvalid(t, "no TrxID", err, "reference")
 	_, err = f.svc.TopUp(f.ctx, f.boss, c.UserID, "card", 50_000, "FT1234")
 	wantInvalid(t, "unknown method", err, "method")
@@ -497,7 +533,7 @@ func TestStaffTopUpsAndManualPaymentsShareReferences(t *testing.T) {
 	wantErr(t, "unknown account", err, users.ErrNotFound)
 
 	// Credited to a wallet: no manual payment, however it is typed.
-	for _, ref := range []string{"FT12-34/A", "ft 12-34 / a"} {
+	for _, ref := range []string{"FT12-34/A", "ft 12-34 / a", "FT1234A"} {
 		_, err = f.pay.RecordManual(f.ctx, f.boss, c.UserID, f.plan.ID, "BDT", ref, "")
 		wantErr(t, "manual payment of "+ref, err, payments.ErrReferenceCredited)
 	}
@@ -533,6 +569,139 @@ func TestStaffTopUpsAndManualPaymentsShareReferences(t *testing.T) {
 		if n := onlyOK(t, errs, wallet.ErrReferenceUsed, payments.ErrReferenceCredited); n != 1 {
 			t.Fatalf("%s counted %d times: %v", ref, n, errs)
 		}
+	}
+	f.booksBalance()
+}
+
+// variants are other ways to type or paste one TrxID.
+var variants = map[string]func(ref string) string{
+	"as it is":       func(ref string) string { return ref },
+	"small letters":  strings.ToLower,
+	"no-break space": func(ref string) string { return ref[:4] + "\u00a0" + ref[4:] },
+	"narrow space":   func(ref string) string { return ref[:4] + "\u202f" + ref[4:] },
+	"zero width":     func(ref string) string { return ref + "\u200b" },
+	"left-to-right":  func(ref string) string { return ref + "\u200e" },
+	"Bangla digit":   func(ref string) string { return strings.Replace(ref, "7", "৭", 1) },
+	"dash":           func(ref string) string { return ref[:4] + "-" + ref[4:] },
+	"prefix":         func(ref string) string { return "TrxID: " + ref },
+	"Bangla prefix":  func(ref string) string { return "বিকাশ " + ref },
+}
+
+// TestOnePaymentHoweverItIsTyped: money of one reference is counted once,
+// as a top-up or as a manual payment, whichever comes first.
+func TestOnePaymentHoweverItIsTyped(t *testing.T) {
+	f := newFixture(t)
+	f.offer()
+	a, b := f.customer(), f.customer()
+	manual := func(p *authctx.Principal, ref string) error {
+		_, err := f.pay.RecordManual(f.ctx, f.boss, p.UserID, f.plan.ID, "BDT", ref, "")
+		return err
+	}
+	i := 0
+	next := func() string { i++; return fmt.Sprintf("9KD7XY%04d", i) }
+	for name, typed := range variants {
+		// Credited to a wallet first.
+		ref := next()
+		if _, err := f.svc.TopUp(f.ctx, f.boss, a.UserID, wallet.MethodBkash, 1_000, ref); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, name+": manual payment after the top-up", manual(b, typed(ref)), payments.ErrReferenceCredited)
+		_, err := f.svc.Submit(f.ctx, b, wallet.MethodNagad, 1_000, typed(ref))
+		wantErr(t, name+": another top-up", err, wallet.ErrAlreadySubmitted)
+
+		// The same, typed differently the first time.
+		ref = next()
+		got, err := f.svc.TopUp(f.ctx, f.boss, a.UserID, wallet.MethodCash, 1_000, typed(ref))
+		if err != nil || got.Reference != ref {
+			t.Fatalf("%s: stored %+v %v", name, got, err)
+		}
+		wantErr(t, name+": manual payment after it", manual(b, ref), payments.ErrReferenceCredited)
+
+		// A manual payment first, typed differently.
+		ref = next()
+		if err := manual(b, typed(ref)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, err = f.svc.TopUp(f.ctx, f.boss, a.UserID, wallet.MethodBkash, 1_000, ref)
+		wantErr(t, name+": top-up after the manual payment", err, wallet.ErrReferenceUsed)
+		_, err = f.svc.Submit(f.ctx, a, wallet.MethodBkash, 1_000, ref)
+		wantErr(t, name+": submission after the manual payment", err, wallet.ErrReferenceUsed)
+		wantErr(t, name+": another manual payment", manual(a, ref), payments.ErrDuplicateReference)
+
+		// And the other way round.
+		ref = next()
+		if err := manual(b, ref); err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.svc.TopUp(f.ctx, f.boss, a.UserID, wallet.MethodBank, 1_000, typed(ref))
+		wantErr(t, name+": top-up, typed differently", err, wallet.ErrReferenceUsed)
+		wantErr(t, name+": manual payment, typed differently", manual(a, typed(ref)), payments.ErrDuplicateReference)
+	}
+
+	// Two manual payments at once, for two customers.
+	for range 6 {
+		ref := next()
+		errs := parallel(2, func(k int) error {
+			return manual([]*authctx.Principal{a, b}[k], []string{ref, "bKash " + strings.ToLower(ref)}[k])
+		})
+		if n := onlyOK(t, errs, payments.ErrDuplicateReference); n != 1 {
+			t.Fatalf("%s was recorded %d times: %v", ref, n, errs)
+		}
+	}
+
+	// A reference that names no payment is only compared as it was typed.
+	for _, ref := range []string{"নগদ", "নগদ ২", "a-1", "A1"} {
+		if err := manual(a, ref); err != nil {
+			t.Fatalf("%q: %v", ref, err)
+		}
+		wantErr(t, "again "+ref, manual(b, ref), payments.ErrDuplicateReference)
+		_, err := f.svc.TopUp(f.ctx, f.boss, a.UserID, wallet.MethodCash, 1_000, ref)
+		wantInvalid(t, "top-up with "+ref, err, "reference")
+	}
+	f.booksBalance()
+
+	// The check of a top-up finds manual payments by the index.
+	var plan strings.Builder
+	if err := pgx.BeginFunc(f.ctx, f.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(f.ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+			return err
+		}
+		rows, err := tx.Query(f.ctx, `EXPLAIN SELECT 1 FROM payments WHERE provider = 'manual' AND payment_reference_key(provider_ref) = $1`, "9KD7XY0001")
+		if err != nil {
+			return err
+		}
+		lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		plan.WriteString(strings.Join(lines, "\n"))
+		return err
+	}); err != nil || !strings.Contains(plan.String(), "payments_manual_reference_key_idx") {
+		t.Fatalf("plan: %v\n%s", err, plan.String())
+	}
+}
+
+// TestSuspendedSubscriptionIsNotExtended: a customer does not pay for days
+// they cannot use.
+func TestSuspendedSubscriptionIsNotExtended(t *testing.T) {
+	f := newFixture(t)
+	c := f.customer()
+	f.fund(c, 100_000)
+	got, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.subs.Suspend(f.ctx, f.boss, got.Subscription.ID, "abuse"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+	wantErr(t, "suspended subscription", err, payments.ErrSubscriptionSuspended)
+	f.balance(c, 70_000)
+	if n := f.count(`SELECT count(*) FROM invoices WHERE user_id = $1`, c.UserID); n != 1 {
+		t.Fatalf("%d invoices", n)
+	}
+	if _, err := f.subs.Reactivate(f.ctx, f.boss, got.Subscription.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); err != nil {
+		t.Fatal(err)
 	}
 	f.booksBalance()
 }
@@ -727,7 +896,7 @@ func TestPermissions(t *testing.T) {
 			return err
 		},
 		"adjust":   func(p *authctx.Principal) error { _, err := f.svc.Adjust(f.ctx, p, c.UserID, 1, "x"); return err },
-		"settings": func(p *authctx.Principal) error { _, err := f.svc.SetSettings(f.ctx, p, nil, nil); return err },
+		"settings": func(p *authctx.Principal) error { _, err := f.setNumbers(p, nil, nil); return err },
 	} {
 		wantErr(t, "support: "+name, call(support), wallet.ErrForbidden)
 		wantErr(t, "customer: "+name, call(c), wallet.ErrForbidden)
@@ -763,6 +932,59 @@ func TestPermissions(t *testing.T) {
 	wantErr(t, "unknown account", err, users.ErrNotFound)
 }
 
+// TestChangingTheNumbersNeedsConfirmation: the password, a code and the
+// settings as they are now.
+func TestChangingTheNumbersNeedsConfirmation(t *testing.T) {
+	f := newFixture(t)
+	set := func(n wallet.NewSettings, re auth.Reauth) (*wallet.Settings, error) {
+		return f.svc.SetSettings(f.ctx, f.boss, n, re)
+	}
+	n := wallet.NewSettings{BkashNumber: ptr("01712345678")}
+	unchanged := func(what string, want int) {
+		t.Helper()
+		if got := f.count(`SELECT count(*) FROM audit_logs WHERE action = 'admin.wallet_settings_updated'`); got != want {
+			t.Fatalf("%s: %d changes, want %d", what, got, want)
+		}
+	}
+	_, err := set(n, auth.Reauth{Password: "wrong", Code: "123456"})
+	wantErr(t, "wrong password", err, auth.ErrInvalidCredentials)
+	_, err = set(n, auth.Reauth{Password: "right"})
+	wantErr(t, "no code", err, auth.ErrInvalidMFACode)
+	asked := f.reauth.asked.Load()
+	stale := n
+	stale.UpdatedAt = ptr(time.Now())
+	_, err = set(stale, right())
+	wantErr(t, "a time although never saved", err, wallet.ErrSettingsChanged)
+	if f.reauth.asked.Load() != asked {
+		t.Fatal("a stale request used up a code")
+	}
+	unchanged("refused", 0)
+	first, err := set(n, right())
+	if err != nil || first.UpdatedAt == nil || *first.BkashNumber != "01712345678" {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	_, err = set(n, right())
+	wantErr(t, "saved meanwhile", err, wallet.ErrSettingsChanged)
+
+	// Two administrators who read the same settings: one of them wins.
+	errs := parallel(4, func(k int) error {
+		_, err := set(wallet.NewSettings{NagadNumber: ptr(fmt.Sprintf("0181234567%d", k)), UpdatedAt: first.UpdatedAt}, right())
+		return err
+	})
+	if ok := onlyOK(t, errs, wallet.ErrSettingsChanged); ok != 1 {
+		t.Fatalf("%d saved over each other", ok)
+	}
+	unchanged("saved", 2)
+	if got := f.count(`SELECT count(*) FROM audit_logs WHERE metadata::text LIKE '%right%' OR metadata::text LIKE '%123456"%'`); got != 0 {
+		t.Fatal("the audit log has the password or the code")
+	}
+
+	// Without anything to confirm with, nothing can be changed.
+	f.svc.WithReauth(nil)
+	_, err = set(wallet.NewSettings{}, right())
+	wantErr(t, "no reauthentication", err, wallet.ErrForbidden)
+}
+
 func TestSettingsAndSummary(t *testing.T) {
 	f := newFixture(t)
 	c := f.customer()
@@ -770,11 +992,11 @@ func TestSettingsAndSummary(t *testing.T) {
 		t.Fatalf("a new wallet: %+v %v", w, err)
 	}
 	for _, n := range []string{"", "0171234567", "01212345678", "+8801712345678", "01712345678 "} {
-		_, err := f.svc.SetSettings(f.ctx, f.boss, nil, ptr(n))
+		_, err := f.setNumbers(f.boss, nil, ptr(n))
 		wantInvalid(t, "number "+n, err, "nagad_number")
 	}
 	f.offer()
-	s, err := f.svc.SetSettings(f.ctx, f.boss, ptr("01999999999"), nil)
+	s, err := f.setNumbers(f.boss, ptr("01999999999"), nil)
 	if err != nil || *s.BkashNumber != "01999999999" || s.NagadNumber != nil || *s.UpdatedBy != f.boss.UserID || s.UpdatedAt == nil {
 		t.Fatalf("settings: %+v %v", s, err)
 	}

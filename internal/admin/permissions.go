@@ -90,7 +90,7 @@ var catalogue = []Definition{
 	{PermPeersRead, "View VPN peers (device connections on nodes), their history and VPN sessions"},
 	{PermPeersRevoke, "Revoke VPN peers"},
 	{PermPaymentsRead, "View invoices, payments and the transaction ledger"},
-	{PermPaymentsWrite, "Record manual payments and approve payments held for review"},
+	{PermPaymentsWrite, "Record manual payments, approve payments held for review, top up and correct customers' wallets, and set the numbers customers send money to"},
 	{PermPaymentsRefund, "Refund payments"},
 	{PermCardsRead, "View scratch card batches, cards and their statistics"},
 	{PermCardsWrite, "Create, approve, suspend, reactivate and remove card batches, and reset cards"},

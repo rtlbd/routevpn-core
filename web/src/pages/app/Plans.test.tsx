@@ -127,6 +127,16 @@ describe("buying a plan from the wallet", () => {
     expect(call(m.POST).body).toEqual({ plan_id: "s", amount_minor: 25_000 });
   });
 
+  it("does not renew a suspended plan", async () => {
+    current = { id: "x", status: "suspended", plan: { id: "s", name: "Standard" } };
+    show(<Plans />);
+    expect(await screen.findByText("আপনার প্ল্যান স্থগিত। সাপোর্টে যোগাযোগ করুন।")).toBeTruthy();
+    expect(screen.queryByText(/প্ল্যান বদলানো এখনো সম্ভব নয়/)).toBeNull();
+    await waitFor(() => expect(m.GET).toHaveBeenCalledWith("/api/v1/wallet"));
+    expect((within(await card("Standard")).getByRole("button", { name: "মেয়াদ বাড়ান" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(await card("Premium")).getByRole("button", { name: "কিনুন" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("sells neither a free plan nor one without a price in taka", async () => {
     plans = [plan("f", "Trial", 0), plan("d", "Dollar", 500, "USD"), plan("n", "Granted", null)];
     show(<Plans />);

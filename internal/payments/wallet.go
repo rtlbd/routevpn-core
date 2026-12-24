@@ -39,30 +39,44 @@ var errNoWallet = errors.New("payments: this needs the wallet (API process only)
 
 var ruleWalletPurchase = ratelimit.Rule{Name: "wallet.purchase.user", Limit: 20, Window: time.Hour}
 
-// refuseCredited refuses a manual payment whose reference was credited to a
-// wallet, and keeps the reference locked so that none is meanwhile.
-func (s *Service) refuseCredited(ctx context.Context, tx pgx.Tx, reference string) error {
+// refuseUsed refuses a manual payment whose reference was credited to a
+// wallet or belongs to another manual payment, however it was typed, and
+// keeps the reference locked so that neither happens meanwhile. A
+// reference without a key (too short, or no Latin letters and digits, such
+// as "নগদ") is only compared as it was typed (payments_provider_ref_uq).
+func (s *Service) refuseUsed(ctx context.Context, tx pgx.Tx, reference string) error {
 	if s.wallet == nil {
 		return errNoWallet
 	}
 	ref := billing.NormalizeReference(reference)
+	if ref == "" {
+		return nil
+	}
 	if err := billing.LockReference(ctx, tx, ref); err != nil {
 		return err
 	}
 	used, err := s.wallet.ReferenceCredited(ctx, tx, ref)
-	if err == nil && used {
+	if err != nil {
+		return err
+	}
+	if used {
 		return ErrReferenceCredited
+	}
+	used, err = ManualReferenceUsed(ctx, tx, ref)
+	if err == nil && used {
+		return ErrDuplicateReference
 	}
 	return err
 }
 
 // ManualReferenceUsed reports whether a manual payment has the normalised
-// reference (billing.NormalizeReference), however it was typed. The wallet
-// module asks before it credits a top-up.
+// reference (billing.NormalizeReference, not ""), however it was typed. The
+// wallet module asks before it credits a top-up. The query uses
+// payments_manual_reference_key_idx.
 func ManualReferenceUsed(ctx context.Context, tx pgx.Tx, reference string) (bool, error) {
 	var used bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payments
-		WHERE provider = 'manual' AND upper(regexp_replace(provider_ref, '\s', '', 'g')) = $1)`, reference).Scan(&used); err != nil {
+		WHERE provider = 'manual' AND payment_reference_key(provider_ref) = $1)`, reference).Scan(&used); err != nil {
 		return false, fmt.Errorf("payments: look up manual reference: %w", err)
 	}
 	return used, nil
@@ -109,7 +123,8 @@ func purchaseOutcome(err error) string {
 		return "insufficient_balance"
 	case errors.Is(err, ErrPriceChanged):
 		return "price_changed"
-	case errors.Is(err, ErrPlanUnavailable), errors.Is(err, ErrAccountInactive), errors.Is(err, subscriptions.ErrPlanChange):
+	case errors.Is(err, ErrPlanUnavailable), errors.Is(err, ErrAccountInactive), errors.Is(err, subscriptions.ErrPlanChange),
+		errors.Is(err, ErrSubscriptionSuspended):
 		return "refused"
 	}
 	return "error"
@@ -142,6 +157,15 @@ func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Princ
 	}
 	if err := refusePlanChange(ctx, tx, p.UserID, planID); err != nil {
 		return nil, err
+	}
+	// Staff suspended it: the customer would pay for days they cannot use.
+	var suspended bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM subscriptions WHERE user_id = $1 AND status = 'suspended')`, p.UserID).
+		Scan(&suspended); err != nil {
+		return nil, fmt.Errorf("payments: read subscription: %w", err)
+	}
+	if suspended {
+		return nil, ErrSubscriptionSuspended
 	}
 	// Checked before the invoice, so that a purchase that cannot be paid
 	// uses up no invoice number. Debit checks again.

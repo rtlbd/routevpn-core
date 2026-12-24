@@ -1,21 +1,27 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/rtlbd/routevpn-core/internal/admin"
+	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
 // TestWalletHTTPFlow: a customer adds money, buys a plan and gets a refund
 // (ADR-0054), and what each caller may do and see.
 func TestWalletHTTPFlow(t *testing.T) {
 	s := newStack(t)
-	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	// boss confirms with the code after the one that turned the second
+	// factor on, which is used up.
+	enabled := time.Now()
+	boss, bossSecret := s.bossWithSecret("boss", enabled)
 	support, _ := s.staffWithMFA("support", admin.RoleSupport)
 	adm, _ := s.staffWithMFA("adm", admin.RoleAdmin)
 	custEmail, cust, _ := s.signUp("cust")
@@ -79,11 +85,28 @@ func TestWalletHTTPFlow(t *testing.T) {
 	topup := map[string]any{"method": "bkash", "amount_minor": 50000, "reference": "ab12 cd34 ef"}
 	s.expect(s.do("POST", "/api/v1/wallet/topups", cust, topup), 409, "conflict")
 	settings := "/api/v1/admin/wallet/settings"
-	s.expect(s.do("PUT", settings, boss, map[string]any{"bkash_number": "01712345678"}), 422, "validation_failed")
-	s.expect(s.do("PUT", settings, boss, map[string]any{"bkash_number": 1712345678, "nagad_number": nil}), 422, "validation_failed")
-	s.expect(s.do("PUT", settings, boss, map[string]any{"bkash_number": "1712345678", "nagad_number": nil}), 422, "validation_failed")
-	set := s.do("PUT", settings, boss, map[string]any{"bkash_number": "01712345678", "nagad_number": nil})
+	code := totpNow(t, bossSecret, enabled.Add(30*time.Second))
+	put := func(change map[string]any) response {
+		body := map[string]any{"bkash_number": "01712345678", "nagad_number": nil, "updated_at": nil, "password": pw, "code": code}
+		for k, v := range change {
+			if body[k] = v; v == "missing" {
+				delete(body, k)
+			}
+		}
+		return s.do("PUT", settings, boss, body)
+	}
+	for _, field := range []string{"bkash_number", "nagad_number", "updated_at", "password", "code"} {
+		s.expectFields(put(map[string]any{field: "missing"}), field)
+	}
+	s.expectFields(put(map[string]any{"bkash_number": 1712345678}), "bkash_number")
+	s.expectFields(put(map[string]any{"bkash_number": "1712345678"}), "bkash_number")
+	s.expectFields(put(map[string]any{"updated_at": "yesterday"}), "updated_at")
+	s.expect(put(map[string]any{"password": "not the passphrase"}), 401, "invalid_credentials")
+	s.expect(put(map[string]any{"code": "000000"}), 401, "invalid_mfa_code")
+	s.expect(put(map[string]any{"updated_at": "2026-12-24T10:00:00Z"}), 409, "conflict")
+	set := put(nil)
 	s.expect(set, 200, "")
+	s.expect(put(nil), 409, "conflict") // read before that change
 	if set.data()["bkash_number"] != "01712345678" || set.data()["nagad_number"] != nil || set.data()["updated_by"] == nil {
 		t.Fatalf("settings: %s", set.raw)
 	}
@@ -110,7 +133,7 @@ func TestWalletHTTPFlow(t *testing.T) {
 	s.expect(s.do("GET", "/api/v1/wallet/topups?status=paid", cust, nil), 422, "validation_failed")
 	s.expect(s.do("POST", "/api/v1/wallet/topups/"+topID+"/cancel", other, nil), 404, "not_found")
 	s.expect(s.do("POST", "/api/v1/wallet/topups/x/cancel", cust, nil), 400, "invalid_request")
-	s.expect(s.do("POST", "/api/v1/wallet/topups", other, map[string]any{"method": "bkash", "amount_minor": 50000, "reference": "AB12 cd34ef"}), 409, "conflict")
+	s.expect(s.do("POST", "/api/v1/wallet/topups", other, map[string]any{"method": "bkash", "amount_minor": 50000, "reference": "AB12 cd34ef"}), 409, "reference_already_used")
 	if len(list(s.do("GET", "/api/v1/wallet/topups", other, nil))) != 0 {
 		t.Fatal("another customer's top-ups are listed")
 	}
@@ -129,7 +152,7 @@ func TestWalletHTTPFlow(t *testing.T) {
 	s.expect(s.do("POST", "/api/v1/admin/wallet/topups/"+topID+"/reject", adm, map[string]string{"reason": "x"}), 409, "conflict")
 	s.expect(s.do("POST", "/api/v1/admin/wallet/topups/"+id+"/approve", adm, nil), 404, "not_found")
 	// The reference is used up, for a manual payment too.
-	s.expect(s.do("POST", "/api/v1/admin/payments", boss, map[string]string{"user_id": custID, "plan_id": planID, "currency": "BDT", "reference": "ab12cd34ef"}), 409, "conflict")
+	s.expect(s.do("POST", "/api/v1/admin/payments", boss, map[string]string{"user_id": custID, "plan_id": planID, "currency": "BDT", "reference": "ab12cd34ef"}), 409, "reference_already_used")
 
 	// Staff record and correct; nobody for themselves.
 	staffTop := map[string]any{"method": "cash", "amount_minor": 1000000, "reference": "R-0001"}
@@ -142,7 +165,7 @@ func TestWalletHTTPFlow(t *testing.T) {
 	if again := s.doH("POST", "/api/v1/admin/users/"+custID+"/wallet/topups", adm, staffTop, idem); again.header.Get("Idempotent-Replayed") != "true" {
 		t.Fatalf("replay: %d %s", again.code, again.raw)
 	}
-	s.expect(s.do("POST", "/api/v1/admin/users/"+custID+"/wallet/topups", adm, staffTop), 409, "conflict")
+	s.expect(s.do("POST", "/api/v1/admin/users/"+custID+"/wallet/topups", adm, staffTop), 409, "reference_already_used")
 	s.expect(s.do("POST", "/api/v1/admin/users/"+admID+"/wallet/topups", adm, staffTop), 403, "forbidden")
 	s.expect(s.do("POST", "/api/v1/admin/users/"+id+"/wallet/topups", adm, staffTop), 404, "not_found")
 	adjust := "/api/v1/admin/users/" + custID + "/wallet/adjust"
@@ -214,7 +237,7 @@ func TestWalletHTTPFlow(t *testing.T) {
 		}
 	}
 	staffRows := list(s.do("GET", "/api/v1/admin/users/"+custID+"/wallet/transactions", support, nil))
-	if len(staffRows) != 5 || staffRows[3]["reference"] != "R-0001" || staffRows[3]["actor_email"] != s.email("adm") ||
+	if len(staffRows) != 5 || staffRows[3]["reference"] != "R0001" || staffRows[3]["actor_email"] != s.email("adm") ||
 		staffRows[1]["actor_email"] != nil {
 		t.Fatalf("admin ledger: %v", staffRows)
 	}
@@ -247,6 +270,25 @@ func TestWalletHTTPFlow(t *testing.T) {
 		t.Fatalf("after deletion: %v", got)
 	}
 	s.expect(s.do("POST", adjust, adm, map[string]any{"amount_minor": 1, "reason": "x"}), 409, "conflict")
+}
+
+// bossWithSecret is staffWithMFA for a superadmin whose authenticator secret
+// the test knows; the code of at is used up.
+func (s *stack) bossWithSecret(name string, at time.Time) (token, secret string) {
+	s.t.Helper()
+	email, token, _ := s.signUp(name)
+	u, err := users.GetByEmail(context.Background(), s.pool, email)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if err := (admin.Repository{}).GrantRole(context.Background(), s.pool, u.ID, admin.RoleSuperadmin, nil); err != nil {
+		s.t.Fatal(err)
+	}
+	r := s.do("POST", "/api/v1/profile/2fa/setup", token, nil)
+	s.expect(r, 200, "")
+	secret = r.data()["secret"].(string)
+	s.expect(s.do("POST", "/api/v1/profile/2fa/enable", token, map[string]string{"password": pw, "code": totpNow(s.t, secret, at)}), 200, "")
+	return token, secret
 }
 
 func keysOf(m map[string]any) string {

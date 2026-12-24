@@ -1562,11 +1562,11 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `adminTopUpUserWallet` |
 
-Permission: `payments:write`. 
+Permission: `payments:write`.
 Records money staff received and credits it at once, as an approved
 top-up. `reference` is the TrxID, bank transfer ID or receipt number;
 one already submitted by anybody or used for a manual payment is `409
-conflict`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+reference_already_used`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
 when the balance would pass its limit. Not for your own account. Accepts
 `Idempotency-Key`.
 
@@ -1640,7 +1640,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/w
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
@@ -1657,7 +1657,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
 | Operation ID | `adminAdjustUserWallet` |
 
-Permission: `payments:write`. 
+Permission: `payments:write`.
 Signed correction (not 0). The balance never goes below zero (`409
 insufficient_balance`) nor, for a positive one, above its limit (`409
 wallet_limit_reached`). The reason is recorded in the audit log and is
@@ -1730,7 +1730,7 @@ curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/w
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 

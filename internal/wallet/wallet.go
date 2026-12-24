@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -82,21 +83,35 @@ var (
 	ErrInvalidState        = errors.New("wallet: the top-up is no longer pending")
 	ErrInsufficientBalance = errors.New("wallet: the balance is too low")
 	ErrLimitReached        = errors.New("wallet: the balance would pass its limit")
+	// ErrSettingsChanged: somebody saved the settings after they were read.
+	ErrSettingsChanged = errors.New("wallet: the settings changed meanwhile")
 )
 
 var ruleSubmit = ratelimit.Rule{Name: "wallet.topup.user", Limit: 10, Window: time.Hour}
 
-// Reference formats, applied after billing.NormalizeReference. A TrxID is
-// letters and digits, whoever types it.
-var (
-	trxIDPattern     = regexp.MustCompile(`^[A-Z0-9]{6,40}$`)
-	referencePattern = regexp.MustCompile(`^[A-Z0-9][A-Z0-9./_-]{3,63}$`)
-	numberPattern    = regexp.MustCompile(`^01[3-9][0-9]{8}$`)
+// Lengths of a reference, after billing.NormalizeReference.
+const (
+	minTrxID     = 6
+	maxTrxID     = 40
+	minReference = 4
+	maxReference = 64
 )
+
+var numberPattern = regexp.MustCompile(`^01[3-9][0-9]{8}$`)
 
 // Manager authorises administrative actions on a user (*users.Service).
 type Manager interface {
 	CheckManage(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, target uuid.UUID, perm authctx.Permission) (*users.User, error)
+}
+
+// Reauther confirms who is asking before the numbers customers send money
+// to are changed: the password, and an authenticator code when two-factor
+// authentication is on (*auth.Passkeys).
+type Reauther interface {
+	Reauthenticate(ctx context.Context, p *authctx.Principal, re auth.Reauth) error
+	// LockLiveSession locks the caller's users row and refuses a session
+	// that ended meanwhile.
+	LockLiveSession(ctx context.Context, tx pgx.Tx, p *authctx.Principal) error
 }
 
 // Config holds what the service needs.
@@ -117,6 +132,7 @@ type Service struct {
 	pool         *pgxpool.Pool
 	manager      Manager
 	limiter      ratelimit.Hitter
+	reauth       Reauther
 	manualExists func(ctx context.Context, tx pgx.Tx, reference string) (bool, error)
 	topups       *prometheus.CounterVec
 }
@@ -138,6 +154,13 @@ func NewService(c Config) (*Service, error) {
 	return s, nil
 }
 
+// WithReauth sets what confirms the caller of SetSettings. Without it the
+// settings cannot be changed.
+func (s *Service) WithReauth(r Reauther) *Service {
+	s.reauth = r
+	return s
+}
+
 func (s *Service) count(t *Topup, outcome string) { s.topups.WithLabelValues(t.Method, outcome).Inc() }
 
 // invalid is a validation error of one field.
@@ -145,18 +168,18 @@ func invalid(field, reason string) error {
 	return &users.ValidationError{Fields: []users.FieldError{{Field: field, Reason: reason}}}
 }
 
-// normalizeReference returns the stored form of a reference: without
-// spaces, in upper case.
+// normalizeReference returns the stored form of a reference
+// (billing.NormalizeReference), the same for every method.
 func normalizeReference(method, raw string) (string, error) {
 	ref := billing.NormalizeReference(raw)
 	if method == MethodBkash || method == MethodNagad {
-		if !trxIDPattern.MatchString(ref) {
-			return "", invalid("reference", "must be the transaction ID (TrxID): 6-40 letters and digits")
+		if len(ref) < minTrxID || len(ref) > maxTrxID {
+			return "", invalid("reference", fmt.Sprintf("must be the transaction ID (TrxID): %d-%d letters (A-Z) and digits", minTrxID, maxTrxID))
 		}
 		return ref, nil
 	}
-	if !referencePattern.MatchString(ref) {
-		return "", invalid("reference", "must be 4-64 letters, digits or . / _ -, starting with a letter or digit")
+	if len(ref) < minReference || len(ref) > maxReference {
+		return "", invalid("reference", fmt.Sprintf("must have %d-%d letters (A-Z) and digits; other characters are left out", minReference, maxReference))
 	}
 	return ref, nil
 }

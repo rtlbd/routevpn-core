@@ -410,7 +410,7 @@ groups:
 
       - alert: RouteVPNWalletUnreconciled
         # wallet_reconcile (daily and at start-up) found customer wallets
-        # whose balance is not the sum of their ledger rows: a bug, or
+        # whose balance, ledger, top-ups and payments do not match: a bug, or
         # somebody changed the database. keep_firing_for keeps the alert
         # through the start of a worker, which reports 0 until its first run.
         expr: max(routevpn_wallet_unreconciled) > 0

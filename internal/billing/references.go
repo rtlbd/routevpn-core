@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -16,15 +15,42 @@ import (
 // one after the other, so that one transfer is never counted twice
 // (ADR-0054).
 
-// NormalizeReference is the form references are compared in: without
-// white space, in upper case.
+// referencePrefixes are the words people type in front of a TrxID.
+var referencePrefixes = []string{"BKASH", "NAGAD", "TRXID", "TXNID"}
+
+// minReferenceKey is the fewest characters that say which payment it is.
+const minReferenceKey = 4
+
+// NormalizeReference is the form references are compared in: capital
+// letters and digits (A-Z, 0-9) only, with Bangla digits as digits and
+// without "bKash", "Nagad", "TrxID" or "TxnID" in front. Spaces, dashes,
+// hidden characters and other letters make no difference. "" when fewer
+// than 4 characters are left. It equals the SQL function
+// payment_reference_key (migration 00076), which returns NULL for "".
 func NormalizeReference(ref string) string {
-	return strings.ToUpper(strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
+	key := strings.Map(func(r rune) rune {
+		switch {
+		case r >= '০' && r <= '৯':
+			return '0' + r - '০'
+		case r >= 'a' && r <= 'z':
+			return r - 'a' + 'A'
+		case r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			return r
 		}
-		return r
-	}, ref))
+		return -1
+	}, ref)
+	for again := true; again; {
+		again = false
+		for _, p := range referencePrefixes {
+			if rest, found := strings.CutPrefix(key, p); found {
+				key, again = rest, true
+			}
+		}
+	}
+	if len(key) < minReferenceKey {
+		return ""
+	}
+	return key
 }
 
 // LockReference holds a normalised reference until tx ends. Take it after

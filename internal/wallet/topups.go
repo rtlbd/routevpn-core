@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
@@ -367,41 +369,90 @@ func (s *Service) Adjust(ctx context.Context, actor *authctx.Principal, userID u
 	return out, err
 }
 
-// SetSettings replaces the numbers customers send money to
-// (payments:write). The audit log keeps the old and the new ones: a wrong
-// number sends customers' money to a stranger.
-func (s *Service) SetSettings(ctx context.Context, actor *authctx.Principal, bkash, nagad *string) (*Settings, error) {
-	if !actor.Has(PermWrite) {
-		return nil, ErrForbidden
-	}
+// NewSettings replaces the numbers customers send money to; nil takes the
+// method off offer.
+type NewSettings struct {
+	BkashNumber *string
+	NagadNumber *string
+	// UpdatedAt is the one of the settings that were read (nil: never
+	// saved).
+	UpdatedAt *time.Time
+}
+
+func (n NewSettings) validate() error {
 	var fields []users.FieldError
-	for _, n := range []struct {
+	for _, v := range []struct {
 		field string
 		value *string
-	}{{"bkash_number", bkash}, {"nagad_number", nagad}} {
-		if n.value != nil && !numberPattern.MatchString(*n.value) {
-			fields = append(fields, users.FieldError{Field: n.field, Reason: "must be a mobile number of 11 digits such as 01712345678, or null"})
+	}{{"bkash_number", n.BkashNumber}, {"nagad_number", n.NagadNumber}} {
+		if v.value != nil && !numberPattern.MatchString(*v.value) {
+			fields = append(fields, users.FieldError{Field: v.field, Reason: "must be a mobile number of 11 digits such as 01712345678, or null"})
 		}
 	}
 	if len(fields) > 0 {
-		return nil, &users.ValidationError{Fields: fields}
+		return &users.ValidationError{Fields: fields}
+	}
+	return nil
+}
+
+// unchanged refuses settings that somebody saved after the caller read
+// them.
+func (n NewSettings) unchanged(s *Settings) error {
+	if (n.UpdatedAt == nil) != (s.UpdatedAt == nil) || (n.UpdatedAt != nil && !n.UpdatedAt.Equal(*s.UpdatedAt)) {
+		return ErrSettingsChanged
+	}
+	return nil
+}
+
+// SetSettings replaces the numbers customers send money to
+// (payments:write). A wrong number sends customers' money to a stranger, so
+// the caller confirms with their password (and an authenticator code when
+// two-factor authentication is on), and the audit log keeps the old and
+// the new numbers.
+func (s *Service) SetSettings(ctx context.Context, actor *authctx.Principal, n NewSettings, re auth.Reauth) (*Settings, error) {
+	if !actor.Has(PermWrite) || s.reauth == nil {
+		return nil, ErrForbidden
+	}
+	if err := n.validate(); err != nil {
+		return nil, err
+	}
+	// Checked again under the lock; here first, so that an authenticator
+	// code is not used up for nothing.
+	now, err := readSettings(ctx, s.pool, "")
+	if err != nil {
+		return nil, err
+	}
+	if err := n.unchanged(now); err != nil {
+		return nil, err
+	}
+	if err := s.reauth.Reauthenticate(ctx, actor, re); err != nil {
+		return nil, err
 	}
 	var out *Settings
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := s.reauth.LockLiveSession(ctx, tx, actor); err != nil {
+			return err
+		}
 		old, err := readSettings(ctx, tx, " FOR UPDATE")
 		if err != nil {
 			return err
 		}
+		if err := n.unchanged(old); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE wallet_settings SET bkash_number = $1, nagad_number = $2, updated_at = now(), updated_by = $3`,
-			bkash, nagad, actor.UserID); err != nil {
+			n.BkashNumber, n.NagadNumber, actor.UserID); err != nil {
 			return fmt.Errorf("wallet: save settings: %w", err)
 		}
 		if out, err = readSettings(ctx, tx, ""); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.wallet_settings_updated").Target("wallet_settings", "default").
-			With("bkash_number", bkash).With("previous_bkash_number", old.BkashNumber).
-			With("nagad_number", nagad).With("previous_nagad_number", old.NagadNumber))
+			With("bkash_number", n.BkashNumber).With("previous_bkash_number", old.BkashNumber).
+			With("nagad_number", n.NagadNumber).With("previous_nagad_number", old.NagadNumber))
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

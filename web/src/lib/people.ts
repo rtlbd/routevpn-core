@@ -1,17 +1,14 @@
 /*
  * Pure helpers for creating an account with a password (ADR-0045): the
- * generated password, a reference suggestion for a manual payment, the
- * sign-in details handed to the new user and the request bodies.
+ * generated password, the sign-in details handed to the new user and the
+ * request bodies.
  *
  * Nothing here stores anything: the password only ever lives in the
  * creating dialog's state.
  */
 
 /** Letters and digits without the ones read alike (0/O/o, 1/l/I/i). */
-const UPPER = "ABCDEFGHJKLMNPQRSTUVWXYZ";
-export const PASSWORD_ALPHABET = UPPER + "abcdefghjkmnpqrstuvwxyz" + "23456789";
-/** Upper-case letters and digits without 0/O and 1/I, for references. */
-export const REFERENCE_ALPHABET = UPPER + "23456789";
+export const PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ" + "abcdefghjkmnpqrstuvwxyz" + "23456789";
 
 type RandomBytes = (n: number) => Uint8Array;
 const cryptoBytes: RandomBytes = (n) => crypto.getRandomValues(new Uint8Array(n));
@@ -38,9 +35,6 @@ export function randomString(length: number, alphabet: string, bytes: RandomByte
 
 /** A 16-character password without ambiguous characters. */
 export const generatePassword = (bytes?: RandomBytes) => randomString(16, PASSWORD_ALPHABET, bytes);
-
-/** A prefilled, editable payment reference such as "BK-8F3K2Q". */
-export const suggestReference = (bytes?: RandomBytes) => `BK-${randomString(6, REFERENCE_ALPHABET, bytes)}`;
 
 /** Labels of the sign-in details, in the operator's language. */
 export interface SignInLabels {

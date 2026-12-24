@@ -127,8 +127,8 @@ Permission: `payments:write`.
         one term of an active plan at its price in `currency`, and applies it
         at once: invoice, payment (`manual`), ledger row, subscription term,
         receipt. `reference` must be unique (for example the bank transfer
-        ID; reuse is `409`, and so is one already credited to a customer's
-        wallet). Not for your own account. Accepts
+        ID; reuse is `409`, also when typed differently, and so is one already credited to a customer's
+        wallet, with `reference_already_used`). Not for your own account. Accepts
         `Idempotency-Key`.
 
 ### Parameters
@@ -636,9 +636,15 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `payments:write` |
 | Operation ID | `adminSetWalletSettings` |
 
-Permission: `payments:write`. 
+Permission: `payments:write`.
 Replaces both numbers; `null` takes the method off offer. The audit log
 records the old and the new numbers.
+
+A wrong number sends customers' money to a stranger, so the caller
+confirms with their password and an authenticator code (`401
+invalid_credentials`, `invalid_mfa_code`); a session started with a
+passkey needs only the password. `updated_at` is the one of
+the settings that were read: `409 conflict` if they changed since.
 
 ### Request body
 
@@ -646,6 +652,9 @@ records the old and the new numbers.
 |---|---|---|---|
 | `bkash_number` | string, nullable | yes |  |
 | `nagad_number` | string, nullable | yes |  |
+| `updated_at` | string (date-time), nullable | yes |  |
+| `password` | string (password) | yes |  |
+| `code` | string | no | An authenticator or recovery code. Required unless the session was started with a passkey. |
 
 ### Example request
 
@@ -655,7 +664,10 @@ curl -sS -X PUT "$API/api/v1/admin/wallet/settings" \
   -H "Content-Type: application/json" \
   -d '{
   "bkash_number": "01712345678",
-  "nagad_number": "01812345678"
+  "nagad_number": "01812345678",
+  "updated_at": "2026-12-11T09:30:00Z",
+  "password": "correct horse battery staple",
+  "code": "123456"
 }'
 ```
 
@@ -686,10 +698,13 @@ curl -sS -X PUT "$API/api/v1/admin/wallet/settings" \
 | Status | When |
 |---|---|
 | `400 Bad Request` | Malformed request. |
-| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `401 Unauthorized` | `unauthenticated` (missing or invalid access token), `invalid_credentials` (the password in the body is wrong) or `invalid_mfa_code` (the code in the body is wrong, or missing while two-factor authentication is enabled). The access token is still valid in the last two cases. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -776,12 +791,12 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `payments:write` |
 | Operation ID | `adminApproveWalletTopup` |
 
-Permission: `payments:write`. 
+Permission: `payments:write`.
 Credits the amount to the customer's wallet, once. Check the TrxID and
 the amount in the bKash or Nagad account first: the Core cannot.
 
-`409` `conflict`: no longer pending, the reference was used for a manual
-payment, or the account is deleted. `409`
+`409` `conflict`: no longer pending, or the account is deleted. `409`
+`reference_already_used`: used for a manual payment meanwhile. `409`
 `wallet_limit_reached`: the balance would pass its limit. Not for your
 own account.
 
@@ -839,7 +854,7 @@ curl -sS -X POST "$API/api/v1/admin/wallet/topups/0193adc2-3bb0-7472-848e-b6d295
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -853,7 +868,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `payments:write` |
 | Operation ID | `adminRejectWalletTopup` |
 
-Permission: `payments:write`. 
+Permission: `payments:write`.
 No balance changes. The customer is told, with the reason. `409` if it is
 no longer pending. Not for your own account.
 

@@ -3199,14 +3199,15 @@ export interface paths {
          * Submit a top-up
          * @description The customer sent money to the number of `method` (`GET /wallet`) and
          *     gives the amount and the transaction ID (TrxID). The top-up is `pending`
-         *     and changes no balance until staff approve it. `reference` is stored in
-         *     upper case without spaces. The amount must be a whole number of taka
+         *     and changes no balance until staff approve it. `reference` is stored as
+         *     capital letters and digits only. The amount must be a whole number of taka
          *     between `topup.min_minor` and `topup.max_minor`.
          *
-         *     A TrxID is accepted once: `409 conflict` when anybody submitted it and
-         *     that top-up is pending or approved, or it was used for a manual
-         *     payment. Also `409 conflict` when 3 top-ups are pending already or the
-         *     method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+         *     A TrxID is accepted once: `409 reference_already_used` when anybody
+         *     submitted it and that top-up is pending or approved, or it was used for
+         *     a manual payment. `409 conflict` when 3 top-ups are pending already or
+         *     the method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10
+         *     per hour per account.
          */
         post: operations["submitWalletTopup"];
         delete?: never;
@@ -3257,9 +3258,9 @@ export interface paths {
          *
          *     `409` `insufficient_balance`: the balance is too low. `409`
          *     `price_changed`: the price is no longer `amount_minor`; read the
-         *     catalogue again. `409` `conflict`: the current subscription is for
-         *     another plan, or the plan is not on sale. Nothing is bought in any of
-         *     these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+         *     catalogue again. `409` `conflict`: the current subscription is
+         *     suspended or for another plan, or the plan is not on sale. Nothing is
+         *     bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
          *     account.
          */
         post: operations["buyWithWallet"];
@@ -3845,8 +3846,8 @@ export interface paths {
          *             one term of an active plan at its price in `currency`, and applies it
          *             at once: invoice, payment (`manual`), ledger row, subscription term,
          *             receipt. `reference` must be unique (for example the bank transfer
-         *             ID; reuse is `409`, and so is one already credited to a customer's
-         *             wallet). Not for your own account. Accepts
+         *             ID; reuse is `409`, also when typed differently, and so is one already credited to a customer's
+         *             wallet, with `reference_already_used`). Not for your own account. Accepts
          *             `Idempotency-Key`.
          */
         post: operations["adminRecordPayment"];
@@ -3978,6 +3979,12 @@ export interface paths {
          * @description Permission: `payments:write`.
          *     Replaces both numbers; `null` takes the method off offer. The audit log
          *     records the old and the new numbers.
+         *
+         *     A wrong number sends customers' money to a stranger, so the caller
+         *     confirms with their password and an authenticator code (`401
+         *     invalid_credentials`, `invalid_mfa_code`); a session started with a
+         *     passkey needs only the password. `updated_at` is the one of
+         *     the settings that were read: `409 conflict` if they changed since.
          */
         put: operations["adminSetWalletSettings"];
         post?: never;
@@ -4024,8 +4031,8 @@ export interface paths {
          *     Credits the amount to the customer's wallet, once. Check the TrxID and
          *     the amount in the bKash or Nagad account first: the Core cannot.
          *
-         *     `409` `conflict`: no longer pending, the reference was used for a manual
-         *     payment, or the account is deleted. `409`
+         *     `409` `conflict`: no longer pending, or the account is deleted. `409`
+         *     `reference_already_used`: used for a manual payment meanwhile. `409`
          *     `wallet_limit_reached`: the balance would pass its limit. Not for your
          *     own account.
          */
@@ -4122,7 +4129,7 @@ export interface paths {
          *     Records money staff received and credits it at once, as an approved
          *     top-up. `reference` is the TrxID, bank transfer ID or receipt number;
          *     one already submitted by anybody or used for a manual payment is `409
-         *     conflict`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+         *     reference_already_used`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
          *     when the balance would pass its limit. Not for your own account. Accepts
          *     `Idempotency-Key`.
          */
@@ -6043,7 +6050,7 @@ export interface components {
          * @description Stable machine-readable error code. See docs/api/error-codes.md.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "wallet_limit_reached" | "price_changed" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
+        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "wallet_limit_reached" | "price_changed" | "reference_already_used" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
         FieldError: {
             /** @example email */
             field: string;
@@ -8913,8 +8920,8 @@ export interface components {
             };
         };
         /**
-         * @description `insufficient_balance`, `wallet_limit_reached`, `price_changed` or
-         *     `conflict`, as the endpoint's description says. No balance changed.
+         * @description `insufficient_balance`, `wallet_limit_reached`, `price_changed`,
+         *     `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed.
          */
         WalletConflict: {
             headers: {
@@ -14899,6 +14906,12 @@ export interface operations {
                     bkash_number: string | null;
                     /** @example 01812345678 */
                     nagad_number: string | null;
+                    /** Format: date-time */
+                    updated_at: string | null;
+                    /** Format: password */
+                    password: string;
+                    /** @description An authenticator or recovery code. Required unless the session was started with a passkey. */
+                    code?: string;
                 };
             };
         };
@@ -14916,10 +14929,13 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            401: components["responses"]["Unauthenticated"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
             403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminListWalletTopups: {

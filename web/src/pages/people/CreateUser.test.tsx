@@ -79,15 +79,19 @@ describe("Create user (staff)", () => {
     fireEvent.change(screen.getByLabelText("Plan (optional)"), { target: { value: "p1" } });
     expect(screen.getByRole("radio", { name: /Paid/ }).getAttribute("aria-checked")).toBe("true");
     fireEvent.change(screen.getByLabelText("Currency"), { target: { value: "USD" } });
-    const ref = (screen.getByLabelText("Reference") as HTMLInputElement).value;
-    expect(ref).toMatch(/^BK-[A-Z2-9]{6}$/);
+    // Never filled in: staff type the real one, and it is required.
+    const ref = screen.getByLabelText("TrxID or receipt number") as HTMLInputElement;
+    expect(ref.value).toBe("");
+    fireEvent.click(screen.getByRole("button", { name: "Create and start plan" }));
+    expect(m.POST).not.toHaveBeenCalled();
+    fireEvent.change(ref, { target: { value: "9KD3XY71QA" } });
     fireEvent.click(screen.getByRole("button", { name: "Create and start plan" }));
 
     const done = await screen.findByRole("dialog", { name: "User created" });
     expect(m.POST).toHaveBeenCalledTimes(1);
     expect(m.POST.mock.calls[0]![0]).toBe("/api/v1/admin/users");
     expect(keyOf(0)).toMatch(UUID);
-    expect(bodyOf(0)).toEqual({ email: "rafiq@example.com", name: "Rafiq Hasan", password: pw, plan: { plan_id: "p1", sale: "paid", currency: "USD", reference: ref } });
+    expect(bodyOf(0)).toEqual({ email: "rafiq@example.com", name: "Rafiq Hasan", password: pw, plan: { plan_id: "p1", sale: "paid", currency: "USD", reference: "9KD3XY71QA" } });
     expect(onClose).toHaveBeenCalled();
     expect(within(done).getByText(/Monthly is active until/)).toBeTruthy();
     expect(within(done).getByText(`RouteVPN account Email: rafiq@example.com Password: ${pw} Sign in: ${window.location.origin}/login`, { normalizer: (s) => s.replace(/\s+/g, " ").trim() })).toBeTruthy();
@@ -160,6 +164,21 @@ describe("Create user (staff)", () => {
     fill("Email", "taken@example.com");
     fireEvent.click(screen.getByRole("button", { name: "Create and send invitation" }));
     expect(await screen.findByText("An account with this address already exists.")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows a used TrxID on its field", async () => {
+    m.perms.add("plans:read").add("payments:write");
+    m.POST.mockImplementation(() => fail(409, "reference_already_used"));
+    show("admin");
+    fill("Email", "g@example.com");
+    fill("Password", "a long passphrase");
+    await screen.findByRole("option", { name: /Monthly/ });
+    fill("Plan (optional)", "p1");
+    fill("TrxID or receipt number", "9KD3XY71QA");
+    fireEvent.click(screen.getByRole("button", { name: "Create and start plan" }));
+    expect(await screen.findByText("This TrxID was already used.")).toBeTruthy();
+    expect(screen.getByLabelText("TrxID or receipt number").getAttribute("aria-invalid")).toBe("true");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

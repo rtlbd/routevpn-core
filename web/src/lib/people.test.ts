@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PASSWORD_ALPHABET,
-  REFERENCE_ALPHABET,
   adminBody,
   generatePassword,
   planEndsAt,
   randomString,
   resellerBody,
   signInText,
-  suggestReference,
   type AdminForm,
 } from "./people";
 
@@ -57,13 +55,6 @@ describe("randomString", () => {
 
   it("rejects an unusable alphabet", () => {
     expect(() => randomString(4, "a")).toThrow();
-  });
-});
-
-describe("suggestReference", () => {
-  it("looks like BK- and six characters", () => {
-    const re = new RegExp(`^BK-[${REFERENCE_ALPHABET}]{6}$`);
-    for (let i = 0; i < 50; i++) expect(suggestReference()).toMatch(re);
   });
 });
 

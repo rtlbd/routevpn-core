@@ -360,6 +360,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		return v1.Deps{}, err
 	}
 	resellerSvc.WithReauth(passkeys)
+	walletSvc.WithReauth(passkeys)
 	return v1.Deps{Passkeys: passkeys, System: system, Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Engines:  engines.NewService(pool, log),

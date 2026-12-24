@@ -42,7 +42,7 @@
 | `peers:read` | View VPN peers (connections), their history and VPN sessions (Phase 5) |
 | `peers:revoke` | Revoke a user's VPN peer (Phase 5; also needs the right to manage the owner) |
 | `payments:read` | View invoices, payments and the transaction ledger (Phase 6) |
-| `payments:write` | Record manual payments and approve payments held for review (Phase 6) |
+| `payments:write` | Record manual payments, approve payments held for review, top up and correct customers' wallets, and set the numbers customers send money to (Phase 6; wallets: ADR-0054) |
 | `payments:refund` | Refund payments, or return payments held for review (Phase 6) |
 | `cards:read` | View scratch card batches, cards and their statistics, and which card made a card account; never numbers (ADR-0032; was `vouchers:read`) |
 | `cards:write` | Create, approve, suspend, reactivate and remove card batches; reset, suspend and reactivate one card (ADR-0032, ADR-0041; was `vouchers:write`). A staff batch needs a second holder to approve it (migration 00032), unless its creator holds `cards:approve_own`. Suspending a card in use also suspends its subscription, which needs `subscriptions:write`. |

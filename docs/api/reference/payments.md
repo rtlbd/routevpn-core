@@ -720,14 +720,15 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 
 The customer sent money to the number of `method` (`GET /wallet`) and
 gives the amount and the transaction ID (TrxID). The top-up is `pending`
-and changes no balance until staff approve it. `reference` is stored in
-upper case without spaces. The amount must be a whole number of taka
+and changes no balance until staff approve it. `reference` is stored as
+capital letters and digits only. The amount must be a whole number of taka
 between `topup.min_minor` and `topup.max_minor`.
 
-A TrxID is accepted once: `409 conflict` when anybody submitted it and
-that top-up is pending or approved, or it was used for a manual
-payment. Also `409 conflict` when 3 top-ups are pending already or the
-method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+A TrxID is accepted once: `409 reference_already_used` when anybody
+submitted it and that top-up is pending or approved, or it was used for
+a manual payment. `409 conflict` when 3 top-ups are pending already or
+the method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10
+per hour per account.
 
 ### Parameters
 
@@ -880,9 +881,9 @@ own price where they have one, `GET /profile/prices`).
 
 `409` `insufficient_balance`: the balance is too low. `409`
 `price_changed`: the price is no longer `amount_minor`; read the
-catalogue again. `409` `conflict`: the current subscription is for
-another plan, or the plan is not on sale. Nothing is bought in any of
-these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+catalogue again. `409` `conflict`: the current subscription is
+suspended or for another plan, or the plan is not on sale. Nothing is
+bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
 account.
 
 ### Parameters
@@ -974,7 +975,7 @@ curl -sS -X POST "$API/api/v1/wallet/purchases" \
 | `400 Bad Request` | Malformed request. |
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | Authenticated but not permitted. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `429 Too Many Requests` | Too many requests. |

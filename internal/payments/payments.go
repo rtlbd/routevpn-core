@@ -87,6 +87,9 @@ var (
 	ErrPriceChanged        = errors.New("payments: the price is not the one the customer agreed to")
 	ErrInsufficientBalance = errors.New("payments: the wallet balance is too low")
 	ErrAccountDeleted      = errors.New("payments: the account is deleted")
+	// ErrSubscriptionSuspended: no term is sold with the wallet while the
+	// current subscription is suspended.
+	ErrSubscriptionSuspended = errors.New("payments: the current subscription is suspended")
 )
 
 // Payment is one payment of an invoice.
@@ -498,7 +501,8 @@ func cleanText(s string, max int) (string, bool) {
 // RecordManual records a payment an administrator received by other means
 // (bank transfer, cash) for one term of a plan at its price, and applies it.
 // reference must be unique among manual payments (for example the bank
-// transfer ID), and not one that was credited to a wallet.
+// transfer ID), however it is typed (billing.NormalizeReference), and not
+// one that was credited to a wallet.
 func (s *Service) RecordManual(ctx context.Context, actor *authctx.Principal, userID, planID uuid.UUID, currency, reference, note string) (*Payment, error) {
 	if _, _, err := manualInput(actor, reference, note); err != nil {
 		return nil, err
@@ -541,7 +545,7 @@ func (s *Service) RecordManualTx(ctx context.Context, tx pgx.Tx, actor *authctx.
 	if _, err := s.manager.CheckManage(ctx, tx, actor, userID, PermWrite); err != nil {
 		return nil, err
 	}
-	if err := s.refuseCredited(ctx, tx, ref); err != nil {
+	if err := s.refuseUsed(ctx, tx, ref); err != nil {
 		return nil, err
 	}
 	plan, err := sellable(ctx, tx, userID, planID, currency, false)

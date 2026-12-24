@@ -34,7 +34,7 @@ export function PaymentTable({
       columns={[
         { key: "amt", header: t("billing.amount"), primary: true, cell: (p) => <span className="num font-medium">{money(p.amount_minor, p.currency)}</span> },
         { key: "when", header: t("common.date"), cell: (p) => dateTime(p.created_at) },
-        { key: "prov", header: t("admin.provider"), cell: (p) => p.provider },
+        { key: "prov", header: t("admin.provider"), cell: (p) => (p.provider === "wallet" || p.provider === "manual" ? t(`admin.providers.${p.provider}`) : p.provider) },
         { key: "s", header: t("common.status"), cell: (p) => <span className="flex flex-col items-end gap-0.5 md:items-start"><Status value={p.status} />{p.refunded_minor > 0 && <span className="text-[12px] text-muted">{t("admin.refundedAmount", { amount: money(p.refunded_minor, p.currency) })}</span>}</span> },
         {
           key: "x",
