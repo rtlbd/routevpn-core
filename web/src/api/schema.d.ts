@@ -3255,13 +3255,14 @@ export interface paths {
         get: operations["getAutoRenew"];
         /**
          * Turn automatic renewal on or off
-         * @description With `enabled` true, `plan_id` and `amount_minor` are required: the
-         *     current plan and the price the customer saw (`AutoRenew`). They agree
-         *     to that price and the plan's term; a dearer or shorter term is not
-         *     bought until they agree again with the same call. The balance need not
-         *     cover it yet. With `enabled` false, both are left out.
+         * @description With `enabled` true, `plan_id`, `amount_minor` and `duration_days` are
+         *     required: the current plan, and the price and the term the customer
+         *     saw (`AutoRenew`). They agree to these; a dearer or shorter term is
+         *     not bought until they agree again with the same call. The balance need
+         *     not cover it yet. With `enabled` false, all three are left out.
          *
-         *     `409` `price_changed`: the price is no longer `amount_minor`. `409`
+         *     `409` `price_changed`: the price is no longer `amount_minor`, or the
+         *     term no longer `duration_days`. `409`
          *     `conflict`: there is no active subscription to this plan, it is set to
          *     end with its period, or the plan is not on sale. Nothing changes in
          *     these cases. Turning it on: 30 per hour per account.
@@ -3294,8 +3295,8 @@ export interface paths {
          *     `409` `insufficient_balance`: the balance is too low. `409`
          *     `price_changed`: the price is no longer `amount_minor`; read the
          *     catalogue again. `409` `conflict`: the current subscription is
-         *     suspended or for another plan, or the plan is not on sale. Nothing is
-         *     bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+         *     suspended or for another plan, it does not end at `expected_ends_at`,
+         *     or the plan is not on sale. Nothing is bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
          *     account.
          */
         post: operations["buyWithWallet"];
@@ -5676,6 +5677,8 @@ export interface components {
             agreed_days: number | null;
             /** @description What the balance lacks for the next term; 0 when nothing. */
             missing_minor: number;
+            /** @description The customer's top-ups that wait for approval, together. They do not count for `missing_minor`. */
+            pending_minor: number;
             /** @description Always BDT today. */
             currency: string;
             /**
@@ -13752,6 +13755,7 @@ export interface operations {
                     /** Format: uuid */
                     plan_id?: string;
                     amount_minor?: number;
+                    duration_days?: number;
                 };
             };
         };
@@ -13805,6 +13809,14 @@ export interface operations {
                     /** Format: uuid */
                     plan_id: string;
                     amount_minor: number;
+                    /**
+                     * Format: date-time
+                     * @description The `ends_at` of the subscription the customer saw, as it
+                     *     was read. Send it when extending: a term that was renewed
+                     *     meanwhile, such as automatically (ADR-0055), is then not
+                     *     bought a second time.
+                     */
+                    expected_ends_at?: string;
                 };
             };
         };

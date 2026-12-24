@@ -38,14 +38,25 @@ describe("a plan that ends soon", () => {
     ["not possible", () => ok(renewal({ status: "unavailable" })), "/app/plans", "নবায়ন করুন"],
     ["unread", () => fail(500, "internal_error"), "/app/plans", "নবায়ন করুন"],
     ["short of money", () => ok(renewal({ status: "needs_money", missing_minor: 25_000 })), "/app/billing", "টাকা যোগ করুন"],
+    ["short beside a top-up", () => ok(renewal({ status: "needs_money", missing_minor: 35_000, pending_minor: 10_000 })), "/app/billing", "টাকা যোগ করুন"],
     ["not agreed", () => ok(renewal({ status: "needs_agreement", amount_minor: 35_000 })), "/app/billing", "দেখে নিন"],
   ])("warns when the renewal is %s", async (state, answer, href, link) => {
     auto = answer;
     show(<Overview />);
     const warning = await screen.findByText(WARNING);
     expect(screen.getByRole("link", { name: link }).getAttribute("href")).toBe(href);
-    expect(warning.textContent!.includes("রিনিউ হতে আরো ২৫০৳ লাগবে।")).toBe(state === "short of money");
+    expect(warning.textContent!.includes("রিনিউ হতে আরো ২৫০৳ লাগবে।")).toBe(state.startsWith("short"));
+    expect(warning.textContent!.includes("১০০৳ টপআপ অনুমোদনের অপেক্ষায় আছে।")).toBe(state === "short beside a top-up");
     expect(warning.textContent!.includes("রিনিউ চালু রাখতে আপনার সম্মতি লাগবে।")).toBe(state === "not agreed");
+  });
+
+  it("asks for nothing when the money waits for approval", async () => {
+    auto = () => ok(renewal({ status: "needs_money", missing_minor: 25_000, pending_minor: 25_000 }));
+    show(<Overview />);
+    const warning = await screen.findByText(WARNING);
+    expect(warning.textContent).toContain("২৫০৳ টপআপ অনুমোদনের অপেক্ষায় আছে।");
+    expect(warning.textContent).not.toContain("লাগবে");
+    expect(warning.querySelector("a")).toBeNull();
   });
 
   it("does not warn when it renews by itself, nor before that is known", async () => {

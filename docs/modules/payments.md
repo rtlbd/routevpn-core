@@ -95,7 +95,8 @@ customer's prepaid balance ([wallet.md](wallet.md#buying)). No provider is
 involved: the payment (`provider` `wallet`) is made and settled in the
 transaction that debits the wallet, so it is never `pending` or in
 `review`. It is audited as `payments.wallet_purchase`. Unlike a checkout it
-is refused while the current subscription is suspended.
+is refused while the current subscription is suspended, or when it does not
+end at the optional `expected_ends_at` any more (`409 conflict`).
 
 ### Automatic renewal (worker)
 

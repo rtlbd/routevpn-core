@@ -99,9 +99,14 @@ func (f *fixture) block(p *authctx.Principal, on bool) {
 		WHERE id = $1`, p.UserID, on)
 }
 
+// days is the plan's term now.
+func (f *fixture) days(plan *plans.Plan) int {
+	return int(f.num(`SELECT duration_days FROM plans WHERE id = $1`, plan.ID))
+}
+
 func (f *fixture) agree(p *authctx.Principal, plan *plans.Plan, amount int64) {
 	f.t.Helper()
-	if _, err := f.svc.SetAutoRenew(f.ctx, p, true, plan.ID, amount); err != nil {
+	if _, err := f.svc.SetAutoRenew(f.ctx, p, true, plan.ID, amount, f.days(plan)); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -162,7 +167,7 @@ const walletPayments = `SELECT count(*) FROM payments WHERE user_id = $1 AND pro
 func TestSetAutoRenew(t *testing.T) {
 	f := newFixture(t, false)
 	set := func(p *authctx.Principal, plan uuid.UUID, amount int64) error {
-		_, err := f.svc.SetAutoRenew(f.ctx, p, true, plan, amount)
+		_, err := f.svc.SetAutoRenew(f.ctx, p, true, plan, amount, 30)
 		return err
 	}
 	audits := func(p *authctx.Principal, action string) int64 {
@@ -177,7 +182,7 @@ func TestSetAutoRenew(t *testing.T) {
 		t.Fatalf("no subscription: %+v", a)
 	}
 	wantErr(t, "no subscription", set(none, f.plan.ID, 30_000), payments.ErrNotRenewable)
-	if a, err := f.svc.SetAutoRenew(f.ctx, none, false, uuid.Nil, 0); err != nil || a.Enabled {
+	if a, err := f.svc.SetAutoRenew(f.ctx, none, false, uuid.Nil, 0, 0); err != nil || a.Enabled {
 		t.Fatalf("off without a row: %+v %v", a, err)
 	}
 	if n := f.num(`SELECT count(*) FROM wallet_auto_renewals`) + audits(none, "payments.auto_renew_disabled"); n != 0 {
@@ -209,12 +214,29 @@ func TestSetAutoRenew(t *testing.T) {
 
 	// On, without the money yet; the same again changes nothing.
 	for range 2 {
-		a, err := f.svc.SetAutoRenew(f.ctx, c, true, f.plan.ID, 30_000)
+		a, err := f.svc.SetAutoRenew(f.ctx, c, true, f.plan.ID, 30_000, 30)
 		if err != nil || !a.Enabled || a.Status != payments.AutoRenewNeedsMoney || a.MissingMinor != 30_000 || *a.AgreedMinor != 30_000 ||
 			!a.RenewsAt.Equal(f.endsAt(c).Add(-24*time.Hour)) {
 			t.Fatalf("turned on: %+v %v", a, err)
 		}
 	}
+	if n := audits(c, "payments.auto_renew_enabled"); n != 1 {
+		t.Fatalf("%d audit records", n)
+	}
+	// They agree to the term they saw, not to a shorter one that came
+	// meanwhile; the old agreement stays as it was.
+	setDays := func(n int) {
+		t.Helper()
+		if _, err := f.plans.Update(f.ctx, f.boss, f.plan.ID, plans.Fields{DurationDays: &n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDays(7)
+	wantErr(t, "a term not seen", set(c, f.plan.ID, 30_000), payments.ErrPriceChanged)
+	if a := f.state(c, payments.AutoRenewNeedsAgreement); *a.AgreedDays != 30 || *a.DurationDays != 7 {
+		t.Fatalf("after the refusal: %+v", a)
+	}
+	setDays(30)
 	if n := audits(c, "payments.auto_renew_enabled"); n != 1 {
 		t.Fatalf("%d audit records", n)
 	}
@@ -232,10 +254,10 @@ func TestSetAutoRenew(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = down.SetAutoRenew(f.ctx, c, true, f.plan.ID, 40_000)
+	_, err = down.SetAutoRenew(f.ctx, c, true, f.plan.ID, 40_000, 30)
 	wantErr(t, "limiter down", err, errLimiter)
 	for range 2 {
-		if a, err := down.SetAutoRenew(f.ctx, c, false, uuid.Nil, 0); err != nil || a.Enabled || a.Status != payments.AutoRenewOff || *a.AgreedMinor != 40_000 {
+		if a, err := down.SetAutoRenew(f.ctx, c, false, uuid.Nil, 0, 0); err != nil || a.Enabled || a.Status != payments.AutoRenewOff || *a.AgreedMinor != 40_000 {
 			t.Fatalf("turned off: %+v %v", a, err)
 		}
 	}
@@ -308,7 +330,7 @@ func TestRenewal(t *testing.T) {
 	f.booksBalance()
 
 	// A purchase by hand is not automatic and has its receipt.
-	if _, err := f.svc.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); err != nil {
+	if _, err := f.svc.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil); err != nil {
 		t.Fatal(err)
 	}
 	if rows, err = f.purse.Transactions(f.ctx, c, 0, 1); err != nil || rows[0].Automatic() {
@@ -360,10 +382,10 @@ func TestWorkerRenewsWithTheLedgerAlone(t *testing.T) {
 	`), "routevpn_wallet_auto_renewals_total"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); err == nil {
+	if _, err := w.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil); err == nil {
 		t.Fatal("the worker sold to a customer without a rate limit")
 	}
-	if _, err := w.SetAutoRenew(f.ctx, c, true, f.plan.ID, 30_000); err == nil {
+	if _, err := w.SetAutoRenew(f.ctx, c, true, f.plan.ID, 30_000, 30); err == nil {
 		t.Fatal("the worker changed the setting")
 	}
 	bare, err := payments.NewService(f.pool, nil, f.subs, f.users, nil, nil, logger.Discard(), nil)
@@ -410,7 +432,7 @@ func TestRenewalWaitsForMoneyUntilTheEnd(t *testing.T) {
 		t.Fatalf("the setting did not stay: %+v", a)
 	}
 	// They come back by hand: the setting stays on for the new term.
-	if _, err := f.svc.PayWithWallet(f.ctx, late, f.plan.ID, 30_000); err != nil {
+	if _, err := f.svc.PayWithWallet(f.ctx, late, f.plan.ID, 30_000, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.state(late, payments.AutoRenewScheduled)
@@ -536,7 +558,7 @@ func TestRenewalKeepsToTheAgreement(t *testing.T) {
 	f.agree(c, plan, 30_000)
 	f.setPrice(plan, 45_000)
 	for _, p := range []*authctx.Principal{c, off} {
-		if _, err := f.svc.PayWithWallet(f.ctx, p, plan.ID, 45_000); err != nil {
+		if _, err := f.svc.PayWithWallet(f.ctx, p, plan.ID, 45_000, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -609,7 +631,7 @@ func TestNothingToRenew(t *testing.T) {
 	check(err)
 	f.block(blocked, true)
 	check(f.users.AdminDelete(f.ctx, f.boss, deleted.UserID))
-	_, err = f.svc.SetAutoRenew(f.ctx, turnedOff, false, uuid.Nil, 0)
+	_, err = f.svc.SetAutoRenew(f.ctx, turnedOff, false, uuid.Nil, 0, 0)
 	check(err)
 
 	f.renews(0)
@@ -700,7 +722,7 @@ func TestConcurrentRenewals(t *testing.T) {
 	fns := []func() error{renew, renew}
 	for _, c := range all {
 		before[c.UserID] = f.endsAt(c)
-		fns = append(fns, func() error { _, err := f.svc.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); return err })
+		fns = append(fns, func() error { _, err := f.svc.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil); return err })
 	}
 	run(fns...)
 	for _, c := range all {
@@ -719,7 +741,7 @@ func TestConcurrentRenewals(t *testing.T) {
 	c := f.subscriber(f.plan, time.Hour, 30_000)
 	f.agree(c, f.plan, 30_000)
 	run(renew, renew, func() error {
-		if _, err := f.svc.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); err != nil && !errors.Is(err, payments.ErrInsufficientBalance) {
+		if _, err := f.svc.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil); err != nil && !errors.Is(err, payments.ErrInsufficientBalance) {
 			return err
 		}
 		return nil
@@ -876,4 +898,168 @@ func TestRemindersOfRenewals(t *testing.T) {
 	if sub, err := f.subs.Current(f.ctx, poor.UserID); err != nil || sub.Status != subscriptions.StatusActive {
 		t.Fatalf("%+v %v", sub, err)
 	}
+}
+
+// TestPurchaseFromAnOldPage: the customer read the end of the subscription,
+// the automatic renewal moved it, and then they press the button.
+func TestPurchaseFromAnOldPage(t *testing.T) {
+	f := newFixture(t, false)
+	reg := prometheus.NewRegistry()
+	var err error
+	if f.svc, err = payments.NewService(f.pool, nil, f.subs, f.users, f.purse, allow{}, logger.Discard(), reg); err != nil {
+		t.Fatal(err)
+	}
+	c := f.subscriber(f.plan, time.Hour, 200_000)
+	f.agree(c, f.plan, 30_000)
+	seen := f.endsAt(c)
+	buy := func(p *authctx.Principal, end *time.Time) error {
+		_, err := f.svc.PayWithWallet(f.ctx, p, f.plan.ID, 30_000, end)
+		return err
+	}
+	f.renews(1)
+	wantErr(t, "the end before the renewal", buy(c, &seen), payments.ErrSubscriptionChanged)
+	f.wantBalance(c, 170_000)
+	if n := f.num(`SELECT count(*) FROM invoices WHERE user_id = $1`, c.UserID); n != 1 {
+		t.Fatalf("%d invoices", n)
+	}
+	if err := testutil.GatherAndCompare(reg, strings.NewReader(`
+		# HELP routevpn_wallet_purchases_total Purchases with a customer's wallet by outcome (succeeded, insufficient_balance, price_changed, refused: the plan, its price or the subscription does not allow it, error).
+		# TYPE routevpn_wallet_purchases_total counter
+		routevpn_wallet_purchases_total{outcome="refused"} 1
+	`), "routevpn_wallet_purchases_total"); err != nil {
+		t.Fatal(err)
+	}
+	// With the end of now it is bought; from the same page not again.
+	now := f.endsAt(c)
+	if err := buy(c, &now); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, "the same page again", buy(c, &now), payments.ErrSubscriptionChanged)
+	f.wantBalance(c, 140_000)
+	// Without it, as before.
+	if err := buy(c, nil); err != nil {
+		t.Fatal(err)
+	}
+	none := f.customer()
+	f.fund(none, 50_000)
+	wantErr(t, "no subscription any more", buy(none, &now), payments.ErrSubscriptionChanged)
+	f.wantBalance(none, 50_000)
+
+	// At the same moment: one of the two buys the term, whichever is first.
+	for range 5 {
+		both := f.subscriber(f.plan, time.Hour, 90_000)
+		f.agree(both, f.plan, 30_000)
+		end := f.endsAt(both)
+		var wg sync.WaitGroup
+		var renewErr, buyErr error
+		wg.Add(2)
+		go func() { defer wg.Done(); _, renewErr = f.svc.RenewDue(f.ctx) }()
+		go func() { defer wg.Done(); buyErr = buy(both, &end) }()
+		wg.Wait()
+		if renewErr != nil || (buyErr != nil && !errors.Is(buyErr, payments.ErrSubscriptionChanged)) {
+			t.Fatalf("renewal: %v, purchase: %v", renewErr, buyErr)
+		}
+		f.wantBalance(both, 60_000)
+	}
+	f.booksBalance()
+}
+
+// TestReminderWhenTheRenewalKeepsFailing: nothing is missing for an hour,
+// but the term was not bought: the customer is told that it ends. Money that
+// arrived on the last day only has to wait for the next run.
+func TestReminderWhenTheRenewalKeepsFailing(t *testing.T) {
+	f := newFixture(t, false)
+	c := f.subscriber(f.plan, 23*time.Hour+time.Minute, 30_000)
+	f.agree(c, f.plan, 30_000)
+	queue := func(want int) {
+		t.Helper()
+		if n, err := notifications.QueueReminders(f.ctx, f.pool, f.svc.Renewals); err != nil || n != want {
+			t.Fatalf("queued %d, want %d (%v)", n, want, err)
+		}
+	}
+	queue(0) // 59 minutes late: it may still be on its way
+	owner := dbtest.OwnerPool(t, f.dsn)
+	for _, q := range []string{
+		`CREATE FUNCTION refuse_all() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$`,
+		`CREATE TRIGGER refuse_all BEFORE INSERT ON invoices FOR EACH ROW EXECUTE FUNCTION refuse_all()`,
+	} {
+		if _, err := owner.Exec(f.ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.endIn(c, 23*time.Hour-time.Minute)
+	if _, err := f.svc.RenewDue(f.ctx); err == nil {
+		t.Fatal("the renewal did not fail")
+	}
+	f.state(c, payments.AutoRenewScheduled)
+	queue(0) // the money came just now
+	for _, table := range []string{"customer_wallets", "wallet_auto_renewals"} {
+		if _, err := owner.Exec(f.ctx, `ALTER TABLE `+table+` DISABLE TRIGGER `+table+`_set_updated_at`); err != nil {
+			t.Fatal(err)
+		}
+		queue(0)
+		if _, err := owner.Exec(f.ctx, `UPDATE `+table+` SET updated_at = now() - interval '61 minutes' WHERE user_id = $1`, c.UserID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queue(1)
+	queue(0)
+	if n := f.num(`SELECT count(*) FROM notifications WHERE user_id = $1 AND template = 'subscription_expiring' AND dedup_key LIKE '%:1d'`, c.UserID); n != 1 {
+		t.Fatalf("%d ordinary reminders", n)
+	}
+}
+
+// TestPendingTopups: money that waits for approval is shown and told, but
+// buys nothing.
+func TestPendingTopups(t *testing.T) {
+	f := newFixture(t, false)
+	f.exec(`UPDATE wallet_settings SET bkash_number = '01712345678'`)
+	submit := func(p *authctx.Principal, amount int64) *wallet.Topup {
+		t.Helper()
+		top, err := f.purse.Submit(f.ctx, p, wallet.MethodBkash, amount, "T"+strings.ToUpper(strings.ReplaceAll(uuid.NewString(), "-", ""))[:12])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return top
+	}
+	lonely := f.customer()
+	submit(lonely, 5_000)
+	if a := f.state(lonely, payments.AutoRenewUnavailable); a.PendingMinor != 5_000 {
+		t.Fatalf("without a subscription: %+v", a)
+	}
+	none, part, all := f.subscriber(f.plan, time.Hour, 0), f.subscriber(f.plan, time.Hour, 10_000), f.subscriber(f.plan, time.Hour, 10_000)
+	for _, p := range []*authctx.Principal{none, part, all} {
+		f.agree(p, f.plan, 30_000)
+	}
+	submit(part, 5_000)
+	submit(all, 5_000)
+	enough := submit(all, 15_000)
+	if _, err := f.purse.Reject(f.ctx, f.boss, submit(none, 30_000).ID, "No such payment"); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []struct {
+		p                *authctx.Principal
+		missing, pending int64
+	}{{none, 30_000, 0}, {part, 20_000, 5_000}, {all, 20_000, 20_000}} {
+		if a := f.state(w.p, payments.AutoRenewNeedsMoney); a.MissingMinor != w.missing || a.PendingMinor != w.pending {
+			t.Fatalf("%+v, want %d missing, %d pending", a, w.missing, w.pending)
+		}
+	}
+	f.renews(0)
+	if n, err := notifications.QueueReminders(f.ctx, f.pool, f.svc.Renewals); err != nil || n != 3 {
+		t.Fatalf("queued %d (%v)", n, err)
+	}
+	for p, want := range map[*authctx.Principal]string{none: "none", part: "5000", all: "20000"} {
+		if n := f.num(`SELECT count(*) FROM notifications WHERE user_id = $1 AND template = 'renewal_needs_money'
+			AND COALESCE(data->>'pending_minor', 'none') = $2`, p.UserID, want); n != 1 {
+			t.Fatalf("no message with pending_minor %s", want)
+		}
+	}
+	if _, err := f.purse.Approve(f.ctx, f.boss, enough.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a := f.state(all, payments.AutoRenewNeedsMoney); a.MissingMinor != 5_000 || a.PendingMinor != 5_000 {
+		t.Fatalf("after one approval: %+v", a)
+	}
+	f.booksBalance()
 }

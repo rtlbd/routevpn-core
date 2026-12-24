@@ -40,9 +40,10 @@ const (
 type Renewal struct {
 	State RenewalState
 	// AmountMinor is the price of the next term, MissingMinor what the
-	// wallet lacks for it.
+	// wallet lacks for it, PendingMinor the top-ups that wait for approval.
 	AmountMinor  int64
 	MissingMinor int64
+	PendingMinor int64
 	Currency     string
 }
 
@@ -97,6 +98,9 @@ func (d *dueReminder) reminder(r Renewal, renews bool) (Template, map[string]str
 		return "", nil
 	case RenewalWaitsForMoney:
 		data["missing_minor"] = strconv.FormatInt(r.MissingMinor, 10)
+		if r.PendingMinor > 0 {
+			data["pending_minor"] = strconv.FormatInt(r.PendingMinor, 10)
+		}
 		return RenewalNeedsMoney, data
 	case RenewalWaitsForApproval:
 		data["amount_minor"] = strconv.FormatInt(r.AmountMinor, 10)

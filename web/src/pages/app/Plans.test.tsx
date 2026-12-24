@@ -11,20 +11,20 @@ vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<ty
 const plan = (id: string, name: string, minor: number | null, currency = "BDT") => ({
   id, code: id, name, description: "", duration_days: 30, device_limit: 3, bandwidth_limit_bytes: null, tier: "standard", allowed_regions: [], prices: minor === null ? [] : [{ currency, amount_minor: minor }],
 });
-let auto: unknown, pending: unknown, plans: unknown[], own: unknown[], current: unknown, balance: number;
+let auto: unknown, plans: unknown[], own: unknown[], current: unknown, balance: number;
+const END = "2027-02-20T05:00:00.123456Z", NEXT = "2027-03-22T05:00:00.123456Z";
+const sub = (ends_at: string) => ({ id: "x", status: "active", ends_at, plan: { id: "s", name: "Standard" } });
 const get = (path: string) => {
   if (path === "/api/v1/plans") return ok(plans);
   if (path === "/api/v1/profile/prices") return ok(own);
-  if (path === "/api/v1/subscriptions/current") return ok(current);
+  if (path === "/api/v1/subscriptions/current") return current === undefined ? fail(500, "internal_error") : ok(current);
   if (path === "/api/v1/wallet") return ok({ balance_minor: balance, currency: "BDT", topup: OFFER });
   if (path === "/api/v1/wallet/auto-renew") return ok(auto);
-  if (path === "/api/v1/wallet/topups") return pending === null ? fail(500, "internal_error") : ok(pending);
   return ok([]);
 };
 beforeEach(async () => {
   plans = [plan("s", "Standard", 30_000), plan("p", "Premium", 70_050)];
   auto = NO_PLAN;
-  pending = [];
   own = [];
   current = null;
   balance = 55_000;
@@ -143,16 +143,71 @@ describe("buying a plan from the wallet", () => {
     expect((within(add).getByLabelText("টাকার পরিমাণ") as HTMLInputElement).value).toBe("10");
   });
 
-  it.each([
-    ["counts what waits for approval", [topup({ amount_minor: 20_000 })], "৫০৳ যোগ করুন"],
-    ["asks for all when that cannot be read", null, "২৫০৳ যোগ করুন"],
-  ])("%s in the money the renewal needs", async (_, sent, label) => {
+  it("counts what waits for approval in the money the renewal needs", async () => {
     current = { id: "x", plan: { id: "s", name: "Standard" } };
-    auto = renewal({ status: "needs_money", missing_minor: 25_000 });
-    pending = sent;
+    auto = renewal({ status: "needs_money", missing_minor: 25_000, pending_minor: 20_000 });
     show(<Plans />);
-    expect(await screen.findByRole("button", { name: label })).toBeTruthy();
-    expect(!!screen.queryByText("২০০৳ টপআপ অনুমোদনের অপেক্ষায় আছে।")).toBe(!!sent);
+    expect(await screen.findByRole("button", { name: "৫০৳ যোগ করুন" })).toBeTruthy();
+    expect(screen.getByText("২০০৳ টপআপ অনুমোদনের অপেক্ষায় আছে।")).toBeTruthy();
+  });
+
+  it("extends the term it showed, exactly as it was read", async () => {
+    current = sub(END);
+    m.POST.mockImplementation(() => ok({}, 201));
+    show(<Plans />);
+    const d = await buy("Standard", "মেয়াদ বাড়ান");
+    fireEvent.click(within(d).getByRole("button", { name: "মেয়াদ বাড়ান" }));
+    await screen.findByText("মেয়াদ বেড়েছে।");
+    expect(call(m.POST).body).toEqual({ plan_id: "s", amount_minor: 30_000, expected_ends_at: END });
+  });
+
+  it("buys nothing when the plan was renewed meanwhile, and says so", async () => {
+    current = sub(END);
+    m.POST.mockImplementationOnce(() => {
+      current = sub(NEXT);
+      balance = 35_000;
+      return fail(409, "conflict");
+    }).mockImplementation(() => ok({}, 201));
+    show(<Plans />);
+    const d = await buy("Standard", "মেয়াদ বাড়ান");
+    m.GET.mockClear();
+    fireEvent.click(within(d).getByRole("button", { name: "মেয়াদ বাড়ান" }));
+    expect(await screen.findByText("এর মধ্যে প্ল্যান রিনিউ হয়েছে বা বদলেছে, তাই কিছু কেনা হয়নি।")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    for (const p of ["/api/v1/subscriptions/current", "/api/v1/wallet", "/api/v1/wallet/auto-renew"]) await waitFor(() => expect(m.GET.mock.calls.some(([c]) => c === p)).toBe(true));
+    await screen.findByText("৩৫০৳");
+    // Asked again, it is a new purchase, of the term after the new end.
+    fireEvent.click(within(await buy("Standard", "মেয়াদ বাড়ান")).getByRole("button", { name: "মেয়াদ বাড়ান" }));
+    await screen.findByText("মেয়াদ বেড়েছে।");
+    expect(call(m.POST, 1).body).toMatchObject({ expected_ends_at: NEXT });
+    expect(call(m.POST, 1).key).not.toBe(call(m.POST, 0).key);
+  });
+
+  it("stays the same purchase after a lost answer, also when it did extend the plan", async () => {
+    current = sub(END);
+    m.POST.mockImplementationOnce(() => {
+      current = sub(NEXT);
+      return Promise.reject(new TypeError("network"));
+    }).mockImplementationOnce(() => fail(409, "conflict", [], { "Retry-After": "1" })).mockImplementation(() => ok({}, 201));
+    show(<Plans />);
+    let d = await buy("Standard", "মেয়াদ বাড়ান");
+    fireEvent.click(within(d).getByRole("button", { name: "মেয়াদ বাড়ান" }));
+    await within(d).findByText(/সার্ভারে পৌঁছানো যাচ্ছে না/);
+    fireEvent.click(within(d).getByRole("button", { name: "বাতিল" }));
+    d = await buy("Standard", "মেয়াদ বাড়ান");
+    fireEvent.click(within(d).getByRole("button", { name: "মেয়াদ বাড়ান" }));
+    // The first try still runs: nobody knows yet whether it buys.
+    expect(await within(d).findByText(/সার্ভিস এখন ব্যস্ত/)).toBeTruthy();
+    fireEvent.click(within(d).getByRole("button", { name: "মেয়াদ বাড়ান" }));
+    await screen.findByText("মেয়াদ বেড়েছে।");
+    for (const n of [1, 2]) expect(call(m.POST, n)).toEqual(call(m.POST, 0));
+  });
+
+  it("sells nothing while it is not known whether there is a plan", async () => {
+    current = undefined;
+    show(<Plans />);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect((within(await card("Standard")).getByRole("button", { name: "কিনুন" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("does not renew a suspended plan", async () => {

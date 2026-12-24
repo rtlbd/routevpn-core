@@ -902,6 +902,7 @@ curl -sS -X GET "$API/api/v1/wallet/auto-renew" \
     "agreed_minor": 50000,
     "agreed_days": 30,
     "missing_minor": 50000,
+    "pending_minor": 50000,
     "currency": "BDT",
     "renews_at": "2027-01-10T09:30:00Z",
     "ends_at": "2027-01-10T09:30:00Z"
@@ -933,13 +934,14 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token |
 | Operation ID | `setAutoRenew` |
 
-With `enabled` true, `plan_id` and `amount_minor` are required: the
-current plan and the price the customer saw (`AutoRenew`). They agree
-to that price and the plan's term; a dearer or shorter term is not
-bought until they agree again with the same call. The balance need not
-cover it yet. With `enabled` false, both are left out.
+With `enabled` true, `plan_id`, `amount_minor` and `duration_days` are
+required: the current plan, and the price and the term the customer
+saw (`AutoRenew`). They agree to these; a dearer or shorter term is
+not bought until they agree again with the same call. The balance need
+not cover it yet. With `enabled` false, all three are left out.
 
-`409` `price_changed`: the price is no longer `amount_minor`. `409`
+`409` `price_changed`: the price is no longer `amount_minor`, or the
+term no longer `duration_days`. `409`
 `conflict`: there is no active subscription to this plan, it is set to
 end with its period, or the plan is not on sale. Nothing changes in
 these cases. Turning it on: 30 per hour per account.
@@ -951,6 +953,7 @@ these cases. Turning it on: 30 per hour per account.
 | `enabled` | boolean | yes |  |
 | `plan_id` | string (uuid) | no |  |
 | `amount_minor` | integer | no |  |
+| `duration_days` | integer | no |  |
 
 ### Example request
 
@@ -961,7 +964,8 @@ curl -sS -X PUT "$API/api/v1/wallet/auto-renew" \
   -d '{
   "enabled": false,
   "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
-  "amount_minor": 50000
+  "amount_minor": 50000,
+  "duration_days": 30
 }'
 ```
 
@@ -981,6 +985,7 @@ curl -sS -X PUT "$API/api/v1/wallet/auto-renew" \
     "agreed_minor": 50000,
     "agreed_days": 30,
     "missing_minor": 50000,
+    "pending_minor": 50000,
     "currency": "BDT",
     "renews_at": "2027-01-10T09:30:00Z",
     "ends_at": "2027-01-10T09:30:00Z"
@@ -1029,8 +1034,8 @@ own price where they have one, `GET /profile/prices`).
 `409` `insufficient_balance`: the balance is too low. `409`
 `price_changed`: the price is no longer `amount_minor`; read the
 catalogue again. `409` `conflict`: the current subscription is
-suspended or for another plan, or the plan is not on sale. Nothing is
-bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+suspended or for another plan, it does not end at `expected_ends_at`,
+or the plan is not on sale. Nothing is bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
 account.
 
 ### Parameters
@@ -1045,6 +1050,7 @@ account.
 |---|---|---|---|
 | `plan_id` | string (uuid) | yes |  |
 | `amount_minor` | integer | yes |  |
+| `expected_ends_at` | string (date-time) | no | The `ends_at` of the subscription the customer saw, as it was read. Send it when extending: a term that was renewed meanwhile, such as automatically (ADR-0055), is then not bought a second time. |
 
 ### Example request
 
@@ -1055,7 +1061,8 @@ curl -sS -X POST "$API/api/v1/wallet/purchases" \
   -H "Content-Type: application/json" \
   -d '{
   "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
-  "amount_minor": 50000
+  "amount_minor": 50000,
+  "expected_ends_at": "2026-12-11T09:30:00Z"
 }'
 ```
 

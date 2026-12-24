@@ -16,12 +16,13 @@ one term.
 
 1. **The customer turns it on, for themselves only.** It is off for
    everybody at first. Staff see it and cannot change it.
-2. **The customer agrees to a price.** Turning it on names the plan and the
-   price shown; the Core keeps them with the length of the term. A lower
+2. **The customer agrees to a price.** Turning it on names the plan, the
+   price and the length of the term shown; if one has changed, nothing is
+   saved. A lower
    price is simply charged. With a higher price, a shorter term or another
    plan nothing is bought until the customer agrees again. Buying a term by
-   hand with the wallet while it is on counts as agreeing to that plan and
-   price.
+   hand with the wallet while it is on counts as agreeing to that plan,
+   its price and its term.
 3. **It renews one day before the end**, so that the VPN never stops and
    there is time to add money. The new term starts where the old one ends:
    no day is lost. Terms shorter than four days renew in their last
@@ -32,7 +33,8 @@ one term.
 5. **Once per term.** The worker decides again under the lock of the user
    row: the subscription must still end when it was due to. A renewal moves
    the end, so a second run, another worker or a purchase by hand at the
-   same moment finds nothing to do.
+   same moment finds nothing to do. A purchase by hand can name the end the
+   customer saw; if it moved, nothing is bought.
 6. **Without enough money it keeps trying** every few minutes until the
    term ends, so a top-up approved in time is enough. After the end it buys
    nothing: the customer decides whether to come back.
@@ -41,8 +43,10 @@ one term.
    that is not active. The setting stays as it is.
 8. **Messages:** a renewal sends its own message in place of the receipt.
    The reminders 7 days and 1 day before the end say how much money is
-   missing, or that the price needs agreement; when all is ready there is
-   none. A customer whose plan cannot renew gets the ordinary reminder.
+   missing and what waits for approval, or that the renewal needs
+   agreement; when all is ready there is none. A customer whose plan cannot
+   renew, or whose renewal is due and lacks nothing for more than an hour,
+   gets the ordinary reminder.
 
 ## Consequences
 

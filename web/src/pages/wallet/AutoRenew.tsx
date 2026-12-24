@@ -6,7 +6,7 @@ import { ApiError, api, unwrap, type Schemas } from "@/api/client";
 import { dayMonth, moneyShort, num } from "@/lib/format";
 import { topupFor } from "@/lib/wallet";
 import { Button, Switch, cx, useErrorText, useToast } from "@/ui";
-import { autoRenewKey, renewalDue, useAutoRenew, type useWallet } from "./data";
+import { autoRenewKey, renewalDue, useAutoRenew } from "./data";
 
 type Auto = Schemas["AutoRenew"];
 
@@ -26,8 +26,9 @@ function sentence(a: Auto): string {
       return due ? "wallet.auto.shortNow" : "wallet.auto.short";
     case "needs_agreement":
       if (a.agreed_minor === null) return "wallet.auto.otherPlan";
-      // Named first: the price is in that sentence too, whether it rose or not.
-      return (a.duration_days ?? 0) < (a.agreed_days ?? 0) ? "wallet.auto.shorterTerm" : "wallet.auto.dearer";
+      // A changed term is always named, with the price: the customer agrees to both.
+      if (a.duration_days === a.agreed_days) return "wallet.auto.dearer";
+      return (a.duration_days ?? 0) < (a.agreed_days ?? 0) ? "wallet.auto.shorterTerm" : "wallet.auto.otherPlan";
     case "unavailable":
       return "wallet.auto.cannot";
   }
@@ -39,15 +40,12 @@ function sentence(a: Auto): string {
  */
 export function AutoRenew({
   offer,
-  pending,
   onTopUp,
   noted,
   className,
 }: {
   /** The top-ups on offer, once known. */
   offer?: Schemas["Wallet"]["topup"];
-  /** The query of the top-ups that wait for staff (`useWallet`). */
-  pending: Pick<ReturnType<typeof useWallet>["pending"], "data" | "isPending" | "isFetching">;
   onTopUp: (minor: number) => void;
   /** The page itself says when top-ups are not available. */
   noted?: boolean;
@@ -59,7 +57,7 @@ export function AutoRenew({
   const text = useErrorText();
   const auto = useAutoRenew();
   const m = useMutation({
-    mutationFn: async (body: { enabled: boolean; plan_id?: string; amount_minor?: number }) => {
+    mutationFn: async (body: { enabled: boolean; plan_id?: string; amount_minor?: number; duration_days?: number }) => {
       // An older answer must not replace the one to this change.
       await qc.cancelQueries({ queryKey: autoRenewKey });
       return unwrap(api.PUT("/api/v1/wallet/auto-renew", { body }));
@@ -67,8 +65,8 @@ export function AutoRenew({
     onSuccess: (r) => qc.setQueryData(autoRenewKey, r.data),
     onError: async (e) => {
       const code = e instanceof ApiError ? e.code : undefined;
-      toast(code === "conflict" ? t("wallet.auto.changed") : text(e), "danger");
-      // Busy until the new price is here: a second tap must not agree to the old one.
+      toast(code === "conflict" ? t("wallet.auto.changed") : code === "price_changed" ? t("wallet.auto.repriced") : text(e), "danger");
+      // Busy until the new price and term are here: a second tap must not agree to the old ones.
       await Promise.all([autoRenewKey, ["catalogue"], ["subscription"]].map((queryKey) => qc.invalidateQueries({ queryKey })));
     },
   });
@@ -108,13 +106,13 @@ export function AutoRenew({
     return qc.getQueryData(["subscription", "current"]) ? box(false, false, plain("…")) : null;
   }
 
-  const { plan_id, amount_minor } = a;
+  const { plan_id, amount_minor, duration_days } = a;
   const stuck = a.status === "unavailable";
   // A plan without a price has a name only.
-  if (stuck ? !a.enabled || !a.plan_name : !plan_id || amount_minor === null || !a.renews_at) return null;
+  if (stuck ? !a.enabled || !a.plan_name : !plan_id || amount_minor === null || duration_days === null || !a.renews_at) return null;
 
   const taka = (minor: number) => moneyShort(minor, a.currency);
-  const days = a.duration_days ?? 0;
+  const days = duration_days ?? 0;
   const v = {
     plan: a.plan_name,
     date: a.renews_at && dayMonth(a.renews_at),
@@ -125,8 +123,8 @@ export function AutoRenew({
     term: t("plans.term", { count: days, n: num(days) }),
   };
   const warn = stuck || a.status === "needs_money" || a.status === "needs_agreement";
-  // The plan and the price on the screen are what the customer agrees to.
-  const agree = () => plan_id && amount_minor !== null && m.mutate({ enabled: true, plan_id, amount_minor });
+  // The plan, the price and the term on the screen are what the customer agrees to.
+  const agree = () => plan_id && amount_minor !== null && duration_days !== null && m.mutate({ enabled: true, plan_id, amount_minor, duration_days });
   const wide = "num mt-3 h-10 w-full sm:w-auto";
   let action: ReactNode;
   if (a.status === "needs_agreement")
@@ -135,9 +133,9 @@ export function AutoRenew({
         {t("wallet.auto.accept", v)}
       </Button>
     );
-  else if (a.status === "needs_money" && offer && !pending.isPending) {
-    // Money already sent is not asked for again. Unknown after a failure: then it counts as none.
-    const waiting = (pending.data ?? []).reduce((sum, x) => sum + x.amount_minor, 0);
+  else if (a.status === "needs_money" && offer) {
+    // Money already sent is not asked for again.
+    const waiting = a.pending_minor;
     const rest = a.missing_minor - waiting;
     const add = topupFor(rest, offer);
     const note = "num mt-2 text-[13px] text-muted";
@@ -146,7 +144,7 @@ export function AutoRenew({
         {waiting > 0 && <p className={note}>{t("wallet.auto.waiting", { amount: taka(waiting) })}</p>}
         {rest > 0 && offer.methods.length > 0 && (
           // Not while a top-up just sent or approved is being read.
-          <Button variant="primary" className={wide} disabled={pending.isFetching || auto.isFetching} onClick={() => onTopUp(add)}>
+          <Button variant="primary" className={wide} disabled={auto.isFetching} onClick={() => onTopUp(add)}>
             {t("wallet.addAmount", { amount: taka(add) })}
           </Button>
         )}

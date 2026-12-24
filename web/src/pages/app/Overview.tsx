@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, date, daysUntil, moneyShort, num, relative } from "@/lib/format";
+import { WALLET_CURRENCY } from "@/lib/wallet";
 import { Button, DataTable, Empty, PageHeader, Panel, Stat, StatRow } from "@/ui";
 import { Status } from "../status";
 import { useAutoRenew } from "../wallet/data";
@@ -29,6 +30,10 @@ export default function Overview() {
   const ending = !!s && left <= 7 && s.status === "active" && !s.cancel_at_period_end;
   const auto = useAutoRenew(ending);
   const renewal = auto.data?.status;
+  const taka = (minor: number) => moneyShort(minor, auto.data?.currency ?? WALLET_CURRENCY);
+  const waiting = renewal === "needs_money" ? auto.data!.pending_minor : 0;
+  // What is missing beside the top-ups that wait for approval.
+  const rest = renewal === "needs_money" ? auto.data!.missing_minor - waiting : 0;
 
   return (
     <>
@@ -56,16 +61,18 @@ export default function Overview() {
           {ending && !auto.isPending && renewal !== "scheduled" && (
             <p className="mb-4 rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
               {t("overview.endingSoon", { count: left, n: num(left), date: date(s.ends_at) })}{" "}
-              {renewal === "needs_money" && t("overview.autoShort", { missing: moneyShort(auto.data!.missing_minor, auto.data!.currency) })}
+              {waiting > 0 && t("wallet.auto.waiting", { amount: taka(waiting) })} {rest > 0 && t("overview.autoShort", { missing: taka(rest) })}
               {renewal === "needs_agreement" && t("overview.autoAgree")}{" "}
-              {renewal === "needs_money" || renewal === "needs_agreement" ? (
+              {rest > 0 || renewal === "needs_agreement" ? (
                 <Link to="/app/billing" className="font-medium underline underline-offset-2">
-                  {renewal === "needs_money" ? t("wallet.add") : t("overview.autoCheck")}
+                  {rest > 0 ? t("wallet.add") : t("overview.autoCheck")}
                 </Link>
               ) : (
-                <Link to="/app/plans" className="font-medium underline underline-offset-2">
-                  {t("overview.renew")}
-                </Link>
+                !waiting && (
+                  <Link to="/app/plans" className="font-medium underline underline-offset-2">
+                    {t("overview.renew")}
+                  </Link>
+                )
               )}
             </p>
           )}

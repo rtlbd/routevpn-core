@@ -45,6 +45,11 @@ const (
 // shorter than four days renews in its last quarter.
 const maxRenewalLeadHours = 24
 
+// renewalOverdue is how long a renewal that is due and lacks nothing may
+// still be on its way (RenewDue runs every few minutes). Later the customer
+// gets the ordinary reminder.
+const renewalOverdue = time.Hour
+
 var ruleAutoRenew = ratelimit.Rule{Name: "wallet.auto_renew.user", Limit: 30, Window: time.Hour}
 
 // errTermEnded: the term ended while it was being renewed. Everything rolls
@@ -68,6 +73,9 @@ type AutoRenew struct {
 	AgreedDays  *int
 	// MissingMinor is what the balance lacks for the next term, on or off.
 	MissingMinor int64
+	// PendingMinor is the sum of the customer's top-ups that wait for
+	// approval. MissingMinor does not count on them.
+	PendingMinor int64
 	// RenewsAt is when the next term is bought; nil when unavailable.
 	RenewsAt *time.Time
 	// EndsAt is the end of the current subscription, also when unavailable.
@@ -135,6 +143,7 @@ type renewalFacts struct {
 	plan    *plans.Plan                 // of sub
 	price   int64                       // of one term for this customer; 0 when not for sale
 	balance int64
+	pending int64     // top-ups that wait for approval
 	now     time.Time // the database's clock
 }
 
@@ -148,6 +157,9 @@ func (s *Service) readFacts(ctx context.Context, db database.DBTX, u *users.User
 		return nil, err
 	}
 	if f.balance, err = s.wallet.Balance(ctx, db, u.ID); err != nil {
+		return nil, err
+	}
+	if f.pending, err = s.wallet.Pending(ctx, db, u.ID); err != nil {
 		return nil, err
 	}
 	if f.sub, err = subscriptions.GetCurrent(ctx, db, u.ID); err != nil {
@@ -178,7 +190,7 @@ func renewalLead(sub *subscriptions.Subscription) time.Duration {
 
 // decide says whether and how the plan renews. It reads nothing.
 func (f *renewalFacts) decide() *AutoRenew {
-	a := &AutoRenew{Enabled: f.agreed != nil && f.agreed.enabled, Status: AutoRenewUnavailable}
+	a := &AutoRenew{Enabled: f.agreed != nil && f.agreed.enabled, Status: AutoRenewUnavailable, PendingMinor: f.pending}
 	if f.sub == nil {
 		return a
 	}
@@ -247,10 +259,11 @@ func (s *Service) UserAutoRenew(ctx context.Context, actor *authctx.Principal, u
 }
 
 // SetAutoRenew turns the caller's automatic renewal on or off. Turning it
-// on agrees to amountMinor, the price of planID the customer saw, and to
-// the length of its term; planID must be the plan of their subscription.
+// on agrees to amountMinor and days, the price and the term of planID the
+// customer saw (ErrPriceChanged when one of them is another now); planID
+// must be the plan of their subscription.
 // Turning it off is always possible, also when the rate limiter is down.
-func (s *Service) SetAutoRenew(ctx context.Context, p *authctx.Principal, enabled bool, planID uuid.UUID, amountMinor int64) (*AutoRenew, error) {
+func (s *Service) SetAutoRenew(ctx context.Context, p *authctx.Principal, enabled bool, planID uuid.UUID, amountMinor int64, days int) (*AutoRenew, error) {
 	if s.wallet == nil || s.limiter == nil {
 		return nil, errNoWallet
 	}
@@ -266,7 +279,7 @@ func (s *Service) SetAutoRenew(ctx context.Context, p *authctx.Principal, enable
 			return err
 		}
 		if enabled {
-			out, err = s.enableAutoRenew(ctx, tx, u, planID, amountMinor)
+			out, err = s.enableAutoRenew(ctx, tx, u, planID, amountMinor, days)
 		} else {
 			out, err = s.disableAutoRenew(ctx, tx, u)
 		}
@@ -289,7 +302,7 @@ func lockTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (*subscriptions.
 	return sub, err
 }
 
-func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User, planID uuid.UUID, amountMinor int64) (*AutoRenew, error) {
+func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User, planID uuid.UUID, amountMinor int64, days int) (*AutoRenew, error) {
 	if u.Status != users.StatusActive {
 		return nil, ErrAccountInactive
 	}
@@ -307,7 +320,7 @@ func (s *Service) enableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User,
 	if f.decide().Status == AutoRenewUnavailable {
 		return nil, ErrNotRenewable
 	}
-	if f.price != amountMinor {
+	if f.price != amountMinor || f.plan.DurationDays != days {
 		return nil, ErrPriceChanged
 	}
 	old, agreed := f.agreed, agreementTo(f.plan, f.price)
@@ -340,7 +353,9 @@ func (s *Service) disableAutoRenew(ctx context.Context, tx pgx.Tx, u *users.User
 }
 
 // Renewals returns the renewals of those of the users who turned automatic
-// renewal on and whose plan can renew (notifications.Renewals).
+// renewal on and whose plan can renew (notifications.Renewals). One that
+// is due and lacks nothing for more than an hour is left out: it keeps
+// failing, and the customer must hear that the plan ends.
 func (s *Service) Renewals(ctx context.Context, db database.DBTX, userIDs []uuid.UUID) (map[uuid.UUID]notifications.Renewal, error) {
 	if s.wallet == nil {
 		return nil, errNoWallet
@@ -364,9 +379,18 @@ func (s *Service) Renewals(ctx context.Context, db database.DBTX, userIDs []uuid
 			return nil, err
 		}
 		a := f.decide()
-		r := notifications.Renewal{AmountMinor: f.price, MissingMinor: a.MissingMinor, Currency: WalletCurrency}
+		r := notifications.Renewal{AmountMinor: f.price, MissingMinor: a.MissingMinor, PendingMinor: a.PendingMinor, Currency: WalletCurrency}
 		switch a.Status {
 		case AutoRenewScheduled:
+			if f.now.Sub(*a.RenewsAt) > renewalOverdue {
+				failing, err := readyFor(ctx, db, id, renewalOverdue)
+				if err != nil {
+					return nil, err
+				}
+				if failing {
+					continue
+				}
+			}
 			r.State = notifications.RenewalScheduled
 		case AutoRenewNeedsMoney:
 			r.State = notifications.RenewalWaitsForMoney
@@ -378,6 +402,18 @@ func (s *Service) Renewals(ctx context.Context, db database.DBTX, userIDs []uuid
 		out[id] = r
 	}
 	return out, nil
+}
+
+// readyFor reports whether neither the balance nor the agreement of a
+// customer changed for d: money approved or a price agreed to on the last
+// day is not a renewal that fails.
+func readyFor(ctx context.Context, db database.DBTX, userID uuid.UUID, d time.Duration) (bool, error) {
+	var ready bool
+	if err := db.QueryRow(ctx, `SELECT GREATEST(w.updated_at, r.updated_at) < clock_timestamp() - make_interval(secs => $2)
+		FROM wallet_auto_renewals r JOIN customer_wallets w USING (user_id) WHERE r.user_id = $1`, userID, d.Seconds()).Scan(&ready); err != nil {
+		return false, fmt.Errorf("payments: read since when a renewal is ready: %w", err)
+	}
+	return ready, nil
 }
 
 // dueRenewal is a term that is due to renew, as it was listed.

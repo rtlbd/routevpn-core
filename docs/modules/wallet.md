@@ -85,6 +85,12 @@ commit together. A free plan, or one without a BDT price, is not on sale. A
 customer whose current subscription is for another plan, or suspended, is
 refused (`409 conflict`): they would pay for days they cannot use.
 
+`expected_ends_at` is optional: the end of the subscription the customer
+saw. If the subscription does not end exactly then any more, nothing is
+bought (`409 conflict`, counted as `refused`). So a customer who presses the
+button on an old page does not buy a second term after an automatic renewal.
+Without it there is no such check.
+
 **Refunds.** `POST /admin/payments/{id}/refund` of a `wallet` payment puts
 the money back into the wallet in the same transaction. The subscription
 stays, as for every refund.
@@ -95,9 +101,10 @@ A customer can let their plan renew by itself. It is off until they turn it
 on, and only they can change it; staff see it.
 
 **Agreement.** `PUT /wallet/auto-renew {enabled: true, plan_id,
-amount_minor}` agrees to the price the customer saw and to the length of
-the term (`agreed_minor`, `agreed_days`). Both are kept in
-`wallet_auto_renewals`. A lower price or a longer term is bought without
+amount_minor, duration_days}` agrees to the price and the length of the term
+the customer saw. If one of them is another now, nothing changes
+(`price_changed`). Both are kept in `wallet_auto_renewals` (`agreed_minor`,
+`agreed_days`). A lower price or a longer term is bought without
 asking; anything else waits until they agree again. Buying a term by hand
 while it is on agrees to that plan, price and term. `{enabled: false}`
 always works, also without Valkey.
@@ -111,7 +118,7 @@ use it. The first line that applies counts:
 | `unavailable` | no current subscription, or it is suspended, over or set to end with its period; the plan is archived, hidden or has no BDT price above 0; the account is not active |
 | `off` | turned off, or never turned on |
 | `needs_agreement` | another plan, a higher price or a shorter term than agreed |
-| `needs_money` | the balance is lower than the price; `missing_minor` is the difference |
+| `needs_money` | the balance is lower than the price; `missing_minor` is the difference. Top-ups that wait for approval do not count; `pending_minor` is their sum |
 | `scheduled` | it renews at `renews_at` |
 
 **When.** `renews_at` is 24 hours before `ends_at`, the end of the current
@@ -235,7 +242,9 @@ Corrections send nothing.
 An automatic renewal sends `subscription_renewed` in place of
 `payment_receipt`. When it waits for the customer, the reminders 7 days and
 1 day before the end are `renewal_needs_money` or `renewal_needs_agreement`
-in place of `subscription_expiring`; when all is ready there is none.
+in place of `subscription_expiring`; when all is ready there is none. A
+renewal that is due and lacks nothing for more than an hour keeps failing:
+its customer gets the ordinary reminder.
 
 ## Metrics
 

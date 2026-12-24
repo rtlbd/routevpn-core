@@ -334,6 +334,19 @@ func TestEveryTemplateRenders(t *testing.T) {
 			t.Fatalf("restore %s: %+v %v", outcome, m, err)
 		}
 	}
+	// Money that waits for approval is not asked for again.
+	for pending, want := range map[string]struct{ has, lacks string }{
+		"5000":  {"Your top-up of BDT 50.00 waits for our approval. Please do not send that money again.\n\nAdd the other BDT 70.00 at", "nothing more to pay"},
+		"12000": {"Your top-up of BDT 120.00 waits for our approval. Please do not send that money again. It is enough, so there is nothing more to pay.", "Add"},
+		"20000": {"Your top-up of BDT 200.00 waits for our approval.", "Add"},
+	} {
+		m, err := s.Render(&notifications.Notification{Template: notifications.RenewalNeedsMoney, Data: map[string]string{
+			"plan_name": "Gold", "missing_minor": "12000", "pending_minor": pending, "currency": "BDT", "ends_at": at}})
+		if err != nil || !strings.Contains(m.Text, want.has) || strings.Contains(m.Subject+m.Text, want.lacks) ||
+			!strings.Contains(m.Text, "https://app.example.test/app/billing") {
+			t.Fatalf("pending %s: %+v %v", pending, m, err)
+		}
+	}
 	if _, err := s.Render(&notifications.Notification{Template: "nope"}); err == nil {
 		t.Fatal("unknown template rendered")
 	}

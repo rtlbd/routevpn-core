@@ -90,6 +90,9 @@ var (
 	// ErrSubscriptionSuspended: no term is sold with the wallet while the
 	// current subscription is suspended.
 	ErrSubscriptionSuspended = errors.New("payments: the current subscription is suspended")
+	// ErrSubscriptionChanged: the current subscription does not end when the
+	// customer who buys another term saw it end.
+	ErrSubscriptionChanged = errors.New("payments: the subscription was renewed or changed meanwhile")
 	// ErrNotRenewable: the plan is not the one of an active subscription
 	// that goes on, or is not on sale (ADR-0055).
 	ErrNotRenewable = errors.New("payments: there is no current subscription to this plan that can renew")

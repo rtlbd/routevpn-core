@@ -79,6 +79,7 @@ describe("the customer's wallet", () => {
     auto = renewal({ status: "needs_money", missing_minor: 25_000 });
     m.POST.mockImplementation(() => {
       pending = [topup({ amount_minor: 25_000 })];
+      auto = renewal({ status: "needs_money", missing_minor: 25_000, pending_minor: 25_000 });
       return ok(pending[0], 201);
     });
     show(<Wallet />);
@@ -193,7 +194,7 @@ describe("the customer's wallet", () => {
   it("reads the balance again every 30 s while a top-up waits, and stops after", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     pending = [topup()];
-    auto = renewal({ status: "needs_money", missing_minor: 25_000 });
+    auto = renewal({ status: "needs_money", missing_minor: 25_000, pending_minor: 50_000 });
     show(<Wallet />);
     await screen.findByText("৫০০৳ টপআপ পেন্ডিং");
     await waitFor(() => expect(screen.getByTestId("balance").textContent).toBe("৫৫০৳"));

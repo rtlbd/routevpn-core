@@ -52,7 +52,7 @@ export default function Wallet() {
             </div>
           )}
         </section>
-        <AutoRenew offer={w?.topup} pending={pending} onTopUp={(minor) => setAdding({ minor })} noted />
+        <AutoRenew offer={w?.topup} onTopUp={(minor) => setAdding({ minor })} noted />
         {pending.data?.map((x) => <TopupRow key={x.id} topup={x} />)}
         {no && <TopupRow topup={no} />}
         <Panel title={t("wallet.moves")} flush>

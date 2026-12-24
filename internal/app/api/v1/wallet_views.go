@@ -133,6 +133,7 @@ type autoRenewView struct {
 	AgreedMinor  *int64     `json:"agreed_minor"`
 	AgreedDays   *int       `json:"agreed_days"`
 	MissingMinor int64      `json:"missing_minor"`
+	PendingMinor int64      `json:"pending_minor"`
 	Currency     string     `json:"currency"`
 	RenewsAt     *time.Time `json:"renews_at"`
 	EndsAt       *time.Time `json:"ends_at"`
@@ -140,7 +141,7 @@ type autoRenewView struct {
 
 func newAutoRenewView(a *payments.AutoRenew) autoRenewView {
 	return autoRenewView{Enabled: a.Enabled, Status: a.Status, PlanID: a.PlanID, PlanName: a.PlanName, DurationDays: a.DurationDays,
-		AmountMinor: a.AmountMinor, AgreedMinor: a.AgreedMinor, AgreedDays: a.AgreedDays, MissingMinor: a.MissingMinor, Currency: payments.WalletCurrency,
+		AmountMinor: a.AmountMinor, AgreedMinor: a.AgreedMinor, AgreedDays: a.AgreedDays, MissingMinor: a.MissingMinor, PendingMinor: a.PendingMinor, Currency: payments.WalletCurrency,
 		RenewsAt: utcPtr(a.RenewsAt), EndsAt: utcPtr(a.EndsAt)}
 }
 

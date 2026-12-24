@@ -167,6 +167,16 @@ func (Ledger) Balance(ctx context.Context, db database.DBTX, userID uuid.UUID) (
 	return b, nil
 }
 
+// Pending returns the sum of a customer's top-ups that wait for approval.
+func (Ledger) Pending(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error) {
+	var sum int64
+	if err := db.QueryRow(ctx, `SELECT COALESCE(sum(amount_minor), 0)::bigint FROM wallet_topups WHERE user_id = $1 AND status = 'pending'`,
+		userID).Scan(&sum); err != nil {
+		return 0, fmt.Errorf("wallet: read pending top-ups: %w", err)
+	}
+	return sum, nil
+}
+
 // Settings are the numbers customers send money to; nil: the method is not
 // on offer.
 type Settings struct {

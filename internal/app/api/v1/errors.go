@@ -333,6 +333,8 @@ func apiError(err error) error {
 		return httpx.NewError(http.StatusConflict, httpx.CodePriceChanged, "the price of the plan has changed; read the catalogue again")
 	case errors.Is(err, payments.ErrSubscriptionSuspended):
 		return conflict("the current subscription is suspended")
+	case errors.Is(err, payments.ErrSubscriptionChanged):
+		return conflict("the subscription was renewed or changed meanwhile; read it again")
 	case errors.Is(err, payments.ErrNotRenewable):
 		return conflict("there is no active subscription to this plan, it ends with its period, or the plan is not on sale")
 	case errors.Is(err, payments.ErrAccountDeleted), errors.Is(err, wallet.ErrAccountDeleted):

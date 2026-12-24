@@ -1522,6 +1522,7 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wa
     "agreed_minor": 50000,
     "agreed_days": 30,
     "missing_minor": 50000,
+    "pending_minor": 50000,
     "currency": "BDT",
     "renews_at": "2027-01-10T09:30:00Z",
     "ends_at": "2027-01-10T09:30:00Z"

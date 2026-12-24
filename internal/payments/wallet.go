@@ -27,6 +27,8 @@ const WalletCurrency = "BDT"
 // change until its transaction ends.
 type Wallet interface {
 	Balance(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error)
+	// Pending is the sum of the top-ups that wait for approval.
+	Pending(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error)
 	// Debit pays for a purchase and returns the balance left. A nil actorID
 	// is an automatic renewal.
 	Debit(ctx context.Context, tx pgx.Tx, actorID *uuid.UUID, userID, paymentID uuid.UUID, amountMinor int64, description string) (int64, error)
@@ -96,8 +98,11 @@ type WalletPurchase struct {
 // the invoice, the payment (ProviderWallet), the debit, the subscription
 // term, the money ledger, the receipt and the audit event commit together
 // or not at all. amountMinor is the price the customer saw; if it is no
-// longer the price, nothing is bought (ErrPriceChanged).
-func (s *Service) PayWithWallet(ctx context.Context, p *authctx.Principal, planID uuid.UUID, amountMinor int64) (*WalletPurchase, error) {
+// longer the price, nothing is bought (ErrPriceChanged). expectedEndsAt is
+// the end of the subscription they saw, or nil: if it no longer ends then,
+// nothing is bought (ErrSubscriptionChanged), so that a term the automatic
+// renewal just bought is not bought again from an old page.
+func (s *Service) PayWithWallet(ctx context.Context, p *authctx.Principal, planID uuid.UUID, amountMinor int64, expectedEndsAt *time.Time) (*WalletPurchase, error) {
 	if s.wallet == nil || s.limiter == nil {
 		return nil, errNoWallet
 	}
@@ -107,7 +112,7 @@ func (s *Service) PayWithWallet(ctx context.Context, p *authctx.Principal, planI
 	var out *WalletPurchase
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		out, err = s.payWithWallet(ctx, tx, p, planID, amountMinor)
+		out, err = s.payWithWallet(ctx, tx, p, planID, amountMinor, expectedEndsAt)
 		return err
 	})
 	s.purchases.WithLabelValues(purchaseOutcome(err)).Inc()
@@ -126,19 +131,28 @@ func purchaseOutcome(err error) string {
 	case errors.Is(err, ErrPriceChanged):
 		return "price_changed"
 	case errors.Is(err, ErrPlanUnavailable), errors.Is(err, ErrAccountInactive), errors.Is(err, subscriptions.ErrPlanChange),
-		errors.Is(err, ErrSubscriptionSuspended):
+		errors.Is(err, ErrSubscriptionSuspended), errors.Is(err, ErrSubscriptionChanged):
 		return "refused"
 	}
 	return "error"
 }
 
-func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Principal, planID uuid.UUID, amountMinor int64) (*WalletPurchase, error) {
+func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Principal, planID uuid.UUID, amountMinor int64, expectedEndsAt *time.Time) (*WalletPurchase, error) {
 	u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
 	if err != nil {
 		return nil, err
 	}
 	if u.Status != users.StatusActive {
 		return nil, ErrAccountInactive
+	}
+	if expectedEndsAt != nil {
+		sub, err := subscriptions.CurrentForUpdate(ctx, tx, p.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if sub == nil || !sub.EndsAt.Equal(*expectedEndsAt) {
+			return nil, ErrSubscriptionChanged
+		}
 	}
 	plan, err := sellable(ctx, tx, p.UserID, planID, WalletCurrency, true)
 	if errors.Is(err, billing.ErrNoPrice) {

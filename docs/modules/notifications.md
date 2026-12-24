@@ -34,7 +34,7 @@
 | `wallet_topped_up` | staff approve a wallet top-up or record one (00076, ADR-0054): `amount_minor`, `currency`, `balance_minor` |
 | `wallet_topup_rejected` | staff reject a wallet top-up: `amount_minor`, `currency`, `reference`, `reason` |
 | `subscription_renewed` | a plan renewed by itself from the wallet, in place of `payment_receipt` (00077, ADR-0055): `invoice_number`, `amount_minor`, `currency`, `plan_name`, `ends_at` |
-| `renewal_needs_money` | in place of `subscription_expiring`: the wallet lacks money for the renewal: `plan_name`, `missing_minor`, `currency`, `ends_at` |
+| `renewal_needs_money` | in place of `subscription_expiring`: the wallet lacks money for the renewal: `plan_name`, `missing_minor`, `currency`, `ends_at`, and `pending_minor` only when top-ups wait for approval: their sum. The e-mail then says not to send that money again, and asks for the rest only, or for nothing when it is enough |
 | `renewal_needs_agreement` | in place of `subscription_expiring`: the plan, the price or the term is not what the customer agreed to: `plan_name`, `amount_minor` (the price now), `currency`, `ends_at` |
 
 ## Delivery
@@ -68,7 +68,7 @@ For a customer with automatic renewal on
 
 | State | Message |
 |---|---|
-| `scheduled` | none |
+| `scheduled` | none; `subscription_expiring` when it is due and lacks nothing for more than an hour (the renewal keeps failing) |
 | `needs_money` | `renewal_needs_money` |
 | `needs_agreement` | `renewal_needs_agreement` |
 | `unavailable` | `subscription_expiring` |
