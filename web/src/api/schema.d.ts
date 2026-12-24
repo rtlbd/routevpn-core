@@ -3385,7 +3385,9 @@ export interface paths {
          *             `409`) and debits the wholesale price from the wallet in the same
          *             transaction. Not enough balance: `409 insufficient_balance`, nothing
          *             changes. The customer's account must be active. Accepts
-         *             `Idempotency-Key`.
+         *             `Idempotency-Key`, which an API key must send (`422` without
+         *             it). A purchase over the key's or the reseller's 24-hour limit is
+         *             `409 spend_limit_reached`.
          *              Requires an active reseller account.
          */
         post: operations["resellerSellTerm"];
@@ -3431,6 +3433,14 @@ export interface paths {
         /**
          * Buy a batch of scratch cards
          * @description Creates `count` cards for an offered plan and debits `count` x the wholesale price from the wallet; the answer has the balance before and the transaction (balance after). Cards never expire with their batch: a card's term starts when it is activated. The numbers are stored only as a keyed hash and sealed; this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /reseller/card-batches/{batchID}/export`. Requires an active reseller account.
+         *
+         *     **`reference`** is the reseller's own name for the order. Sending the
+         *     same order again with the same reference answers `200` with the batch
+         *     bought the first time and debits nothing, so it is safe to repeat an
+         *     order whose answer was lost. `numbers` then holds only the cards that
+         *     are still unused, and counts as an export (30 in an hour). The same
+         *     reference with another name, plan or count, or from another API key,
+         *     is `409 conflict`. An API key must send one.
          */
         post: operations["resellerBuyCards"];
         delete?: never;
@@ -3477,7 +3487,8 @@ export interface paths {
          *     before numbers were stored sealed (migration 00031) cannot be
          *     exported and are counted in `unavailable`. Audited
          *     (`cards.numbers_exported`). Rate limit: 30 per hour per caller. No
-         *     request body.
+         *     request body. An API key exports only batches it bought itself;
+         *     others are `404`.
          */
         post: operations["resellerExportCards"];
         delete?: never;
@@ -3495,7 +3506,7 @@ export interface paths {
         };
         /**
          * Cards of the reseller's batches
-         * @description States and last digits, never numbers. Requires an active reseller account.
+         * @description States and last digits, never numbers. Requires an active reseller account. With an API key `q` takes only the last 1-4 digits.
          */
         get: operations["resellerCards"];
         put?: never;
@@ -3582,6 +3593,65 @@ export interface paths {
          *     be kept by a client. Requires an active reseller account.
          */
         post: operations["resellerRevealCard"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/api-keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The reseller's API settings and keys
+         * @description Whether an administrator turned the API on, the 24-hour spending
+         *     limit, what the keys spent in the last 24 hours, and the keys (those in
+         *     use first, at most 100). A key itself is never shown again. Requires an
+         *     active reseller account and a session: an API key gets `403`.
+         */
+        get: operations["resellerAPIKeys"];
+        put?: never;
+        /**
+         * Make an API key
+         * @description The answer holds the key, once: it is stored only as a hash. The
+         *     caller confirms with their password, and an authenticator code when
+         *     two-factor authentication is on (not after signing in with a passkey),
+         *     and is told by e-mail. Every key may read; `scopes` adds `cards` (make
+         *     cards, export the unused ones) and `customers` (add customers, sell
+         *     plans), and a key with either needs `daily_limit_minor`, at most the
+         *     reseller's own limit. At most 10 keys in use. Does not accept
+         *     `Idempotency-Key`. Requires an active reseller account and a session.
+         *     Audited `reseller.key_created`.
+         */
+        post: operations["resellerCreateAPIKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reseller/api-keys/{keyID}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                keyID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn an API key off for good
+         * @description Works at once and cannot be undone; make a new key instead. Repeating
+         *     it changes nothing. Requires an active reseller account and a session.
+         *     Audited `reseller.key_revoked`.
+         */
+        post: operations["resellerRevokeAPIKey"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4377,6 +4447,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/resellers/{resellerID}/api": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * A reseller's API settings and keys
+         * @description Permission: `resellers:read`. Never the keys themselves (ADR-0052).
+         */
+        get: operations["adminResellerAPI"];
+        /**
+         * Turn a reseller's use of the API on or off
+         * @description Permission: `resellers:write`. Off, none of the reseller's keys works,
+         *     at once; they work again when it is turned on. `daily_limit_minor` is
+         *     the most all the reseller's keys together may spend in any 24 hours,
+         *     in the wallet's currency: required to turn the API on, and left as it
+         *     was when it is absent. Purchases in the dashboard do not count. Audited
+         *     `admin.reseller_api_changed`.
+         */
+        put: operations["adminSetResellerAPI"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/resellers/{resellerID}/api-keys/{keyID}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+                keyID: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Turn a reseller's API key off for good
+         * @description Permission: `resellers:write`. Works at once and cannot be undone.
+         *     Audited `admin.reseller_key_revoked`.
+         */
+        post: operations["adminRevokeResellerAPIKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users/{userID}/prices": {
         parameters: {
             query?: never;
@@ -4958,7 +5083,7 @@ export interface components {
         CardBatchCreated: {
             data: {
                 batch: components["schemas"]["CardBatch"];
-                /** @description The 12-digit card numbers; the card with numbers[i] has serial i+1. Stored only as a hash and sealed; the unused ones can be exported again (`.../card-batches/{batchID}/export`). */
+                /** @description The 12-digit card numbers; the card with numbers[i] has serial i+1 (except in a repeated order, which lists only the unused cards). Stored only as a hash and sealed; the unused ones can be exported again (`.../card-batches/{batchID}/export`). */
                 numbers: string[];
                 /** @description Reseller batches only. The wallet balance before the purchase. */
                 balance_before_minor?: number;
@@ -5160,9 +5285,78 @@ export interface components {
             customer_id: string | null;
             /** Format: uuid */
             card_batch_id: string | null;
+            /**
+             * Format: uuid
+             * @description The API key that made the purchase; null for one made in the dashboard.
+             */
+            api_key_id: string | null;
             description: string;
             /** Format: date-time */
             created_at: string;
+        };
+        ResellerAPI: {
+            /** @description An administrator turned the API on for this reseller. */
+            enabled: boolean;
+            /**
+             * Format: int64
+             * @description The most all keys together may spend in any 24 hours. Null until an administrator set it.
+             */
+            daily_limit_minor: number | null;
+            /**
+             * Format: int64
+             * @description What all keys spent in the last 24 hours.
+             */
+            spent_24h_minor: number;
+            currency: string;
+            /** @description The most keys that can be in use. */
+            max_keys: number;
+            keys: components["schemas"]["ResellerAPIKey"][];
+        };
+        ResellerAPIKey: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** @description The key's last four characters. */
+            hint: string;
+            scopes: components["schemas"]["ResellerAPIKeyScopes"];
+            /**
+             * Format: int64
+             * @description The most the key may spend in any 24 hours. Null for a key that only reads.
+             */
+            daily_limit_minor: number | null;
+            /** Format: int64 */
+            spent_24h_minor: number;
+            /** @description Networks the key may be used from (CIDR). Empty means any address. */
+            allowed_ips: string[];
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description At most a minute behind.
+             */
+            last_used_at: string | null;
+            last_used_ip: string | null;
+            /**
+             * Format: date-time
+             * @description When the key was turned off for good.
+             */
+            revoked_at: string | null;
+        };
+        /** @description What the key may do besides reading. */
+        ResellerAPIKeyScopes: ("cards" | "customers")[];
+        NewResellerAPIKey: {
+            name: string;
+            scopes?: components["schemas"]["ResellerAPIKeyScopes"];
+            /**
+             * Format: int64
+             * @description Required with a scope and not allowed without one.
+             */
+            daily_limit_minor?: number | null;
+            /** @description Addresses or networks the key may be used from. Empty or absent means any address. */
+            allowed_ips?: string[];
+            password?: string;
+            /** @description An authenticator code, when two-factor authentication is on. */
+            code?: string;
         };
         ResellerSaleEnvelope: {
             data: {
@@ -5265,7 +5459,7 @@ export interface components {
          * @description Stable machine-readable error code. See docs/api/error-codes.md.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
+        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
         FieldError: {
             /** @example email */
             field: string;
@@ -13130,10 +13324,22 @@ export interface operations {
                     /** Format: uuid */
                     plan_id: string;
                     count: number;
+                    /** @description The reseller's own unique name for the order. Required with an API key. */
+                    reference?: string;
                 };
             };
         };
         responses: {
+            /** @description The `reference` was used before. The earlier batch with its cards that are still unused; nothing was debited. */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardBatchCreated"];
+                };
+            };
             /** @description The batch with its card numbers. */
             201: {
                 headers: {
@@ -13147,7 +13353,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
             404: components["responses"]["NotFound"];
-            /** @description `insufficient_balance`, `conflict` (archived plan, plan not offered to the reseller), or `forbidden`-like reseller states. */
+            /** @description `insufficient_balance`, `spend_limit_reached` (API keys), `conflict` (archived plan, plan not offered to the reseller, or the reference was used for another order), or `forbidden`-like reseller states. */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13158,6 +13364,7 @@ export interface operations {
             };
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -13372,6 +13579,109 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resellerAPIKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerAPI"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resellerCreateAPIKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewResellerAPIKey"];
+            };
+        };
+        responses: {
+            /** @description The key. Copy it now; it is not shown again. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: {
+                            /** @example rvk_EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE-EXAMPLE-EXA */
+                            key: string;
+                            api_key: components["schemas"]["ResellerAPIKey"];
+                        };
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
+            403: components["responses"]["ResellerForbidden"];
+            /** @description `conflict`: 10 keys are in use, or the account has no password or no confirmed e-mail address. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    resellerRevokeAPIKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                keyID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key, turned off. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerAPIKey"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -14835,6 +15145,111 @@ export interface operations {
             403: components["responses"]["AdminForbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminResellerAPI: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerAPI"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminSetResellerAPI: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                    /** Format: int64 */
+                    daily_limit_minor?: number | null;
+                    /** @description Recorded in the audit log. */
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerAPI"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminRevokeResellerAPIKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+                keyID: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The key, turned off. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerAPIKey"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     adminCustomerPrices: {

@@ -1952,6 +1952,7 @@ const bn: Dict = {
     invalid_login_code: "কোডটি ঠিক নয় বা মেয়াদ শেষ। নতুন কোড চান।",
     config_unavailable: "কনফিগারেশন দেখানো যাচ্ছে না: ডিভাইসটি এখনো কানেক্ট হয়নি, অথবা এর কী ডিভাইসেই তৈরি হয়েছিল। “নতুন কনফিগারেশন” দিন।",
     insufficient_balance: "ওয়ালেটে যথেষ্ট টাকা নেই।",
+    spend_limit_reached: "API key-র ২৪ ঘণ্টার খরচের সীমা শেষ।",
     bandwidth_limit_reached: "এই মেয়াদের ডেটা শেষ।",
     payload_too_large: "এটা অনেক বড়।",
     unsupported_media_type: "অনুরোধটা গ্রহণ করা হয়নি।",

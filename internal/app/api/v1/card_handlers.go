@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -11,6 +12,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 )
 
@@ -651,7 +653,10 @@ func (h *handlers) resellerBuyCards(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	var req cardBatchRequest
+	var req struct {
+		cardBatchRequest
+		Reference *string `json:"reference"`
+	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
@@ -659,11 +664,24 @@ func (h *handlers) resellerBuyCards(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	buy, err := h.Reseller.BuyCards(r.Context(), p, req.Name, planID, req.Count)
+	o := reseller.CardOrder{Name: req.Name, PlanID: planID, Count: req.Count}
+	if req.Reference != nil {
+		if o.Reference = *req.Reference; strings.TrimSpace(o.Reference) == "" {
+			return validation("reference", "must not be empty")
+		}
+	}
+	buy, err := h.Reseller.OrderCards(r.Context(), p, o)
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusCreated, newCardPurchaseView(buy.Batch, buy.Numbers, buy))
+	w.Header().Set("Cache-Control", "no-store")
+	status := http.StatusCreated
+	if buy.Replayed {
+		// The order was made before: nothing was created or paid now.
+		w.Header().Set(idempotency.HeaderReplayed, "true")
+		status = http.StatusOK
+	}
+	return writeData(w, r, status, newCardPurchaseView(buy.Batch, buy.Numbers, buy))
 }
 
 func (h *handlers) resellerCardBatch(w http.ResponseWriter, r *http.Request) error {

@@ -213,6 +213,7 @@ type walletTransactionView struct {
 	SubscriptionID     *uuid.UUID `json:"subscription_id"`
 	CustomerID         *uuid.UUID `json:"customer_id"`
 	CardBatchID        *uuid.UUID `json:"card_batch_id"`
+	APIKeyID           *uuid.UUID `json:"api_key_id"`
 	Description        string     `json:"description"`
 	CreatedAt          time.Time  `json:"created_at"`
 }
@@ -220,7 +221,7 @@ type walletTransactionView struct {
 func newWalletTransactionView(t *reseller.Transaction) walletTransactionView {
 	return walletTransactionView{ID: t.ID, Kind: t.Kind, AmountMinor: t.AmountMinor, BalanceAfter: t.BalanceAfter, Currency: t.Currency,
 		PlanID: t.PlanID, Quantity: t.Quantity, UnitWholesaleMinor: t.UnitWholesaleMinor, RetailMinor: t.RetailMinor, MarginMinor: t.MarginMinor,
-		SubscriptionID: t.SubscriptionID, CustomerID: t.CustomerID, CardBatchID: t.CardBatchID, Description: t.Description, CreatedAt: t.CreatedAt}
+		SubscriptionID: t.SubscriptionID, CustomerID: t.CustomerID, CardBatchID: t.CardBatchID, APIKeyID: t.APIKeyID, Description: t.Description, CreatedAt: t.CreatedAt}
 }
 
 func newWalletTransactionViews(list []*reseller.Transaction) []walletTransactionView {

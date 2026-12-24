@@ -223,6 +223,10 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPut, "/resellers/{resellerID}/plans/{planID}", admin.PermResellersWrite, h.adminSetResellerPlan},
 		{http.MethodDelete, "/resellers/{resellerID}/plans/{planID}", admin.PermResellersWrite, h.adminRemoveResellerPlan},
 		{http.MethodGet, "/resellers/{resellerID}/customers", admin.PermResellersRead, h.adminResellerCustomers},
+		// The reseller's use of the API (ADR-0052).
+		{http.MethodGet, "/resellers/{resellerID}/api", admin.PermResellersRead, h.adminResellerAPI},
+		{http.MethodPut, "/resellers/{resellerID}/api", admin.PermResellersWrite, h.adminSetResellerAPI},
+		{http.MethodPost, "/resellers/{resellerID}/api-keys/{keyID}/revoke", admin.PermResellersWrite, h.adminRevokeResellerKey},
 
 		{http.MethodGet, "/users/{userID}/usage", admin.PermUsageRead, h.adminUserUsage},
 
@@ -257,6 +261,57 @@ func (h *handlers) adminRoutes() []AdminRoute {
 	}
 }
 
+// ResellerRoute is one of the reseller's own endpoints and what an API key
+// needs to use it.
+type ResellerRoute struct {
+	Method  string
+	Pattern string // relative to /api/v1/reseller
+	// KeyScope is the scope a reseller API key needs (ADR-0052). Empty: the
+	// endpoint needs a session, no key can use it.
+	KeyScope string
+	handler  func(w http.ResponseWriter, r *http.Request) error
+}
+
+// resellerRoutes is the single table of the reseller's own endpoints: one
+// that does not name a scope is closed to API keys.
+func (h *handlers) resellerRoutes() []ResellerRoute {
+	const (
+		session   = ""
+		read      = authctx.ScopeRead
+		cardKeys  = reseller.ScopeCards
+		customers = reseller.ScopeCustomers
+	)
+	return []ResellerRoute{
+		{http.MethodGet, "/account", read, h.resellerMe},
+		{http.MethodGet, "/transactions", read, h.resellerTransactions},
+		{http.MethodGet, "/plans", read, h.resellerPlans},
+		{http.MethodGet, "/customers", read, h.resellerCustomers},
+		{http.MethodPost, "/customers", customers, h.resellerInviteCustomer},
+		{http.MethodGet, "/customers/{userID}", read, h.resellerGetCustomer},
+		{http.MethodPost, "/customers/{userID}/subscriptions", customers, h.resellerSellTerm},
+		{http.MethodGet, "/card-stats", read, h.resellerCardStats},
+		{http.MethodGet, "/card-batches", read, h.resellerCardBatches},
+		{http.MethodPost, "/card-batches", cardKeys, h.resellerBuyCards},
+		{http.MethodGet, "/card-batches/{batchID}", read, h.resellerCardBatch},
+		{http.MethodPost, "/card-batches/{batchID}/export", cardKeys, h.resellerExportCards},
+		{http.MethodGet, "/cards", read, h.resellerCards},
+		{http.MethodPost, "/cards/reset", session, h.resellerResetCard},
+		{http.MethodPost, "/cards/{cardID}/reset", session, h.resellerResetCardByID},
+		// Not idempotent: the answer holds a card number.
+		{http.MethodPost, "/cards/{cardID}/reveal", session, h.resellerRevealCard},
+		// API keys (ADR-0052). Making one is not idempotent: the answer
+		// holds the key.
+		{http.MethodGet, "/api-keys", session, h.resellerAPIAccess},
+		{http.MethodPost, "/api-keys", session, h.resellerCreateKey},
+		{http.MethodPost, "/api-keys/{keyID}/revoke", session, h.resellerRevokeKey},
+	}
+}
+
+// ResellerRoutes lists the reseller's own endpoints (for tests and docs).
+func ResellerRoutes() []ResellerRoute {
+	return (&handlers{}).resellerRoutes()
+}
+
 // idempotentRoutes are the endpoints that honour Idempotency-Key: every POST
 // that creates a resource or adds time or capacity. Keyed by method and full
 // route pattern.
@@ -284,10 +339,11 @@ var idempotentRoutes = map[string]bool{
 	// Not POST .../enrolment-token, POST /admin/nodes/setup, POST
 	// .../setup-command, POST /admin/card-batches, POST
 	// /reseller/card-batches, POST .../card-batches/{batchID}/export, POST
-	// /admin/cards/{cardID}/reveal, POST /reseller/cards/{cardID}/reveal or
-	// POST /cards/activate: their responses hold
-	// secrets (an enrolment token, card numbers, session tokens) that must
-	// never be stored. Not POST /admin/backups/restores or
+	// /admin/cards/{cardID}/reveal, POST /reseller/cards/{cardID}/reveal,
+	// POST /reseller/api-keys or POST /cards/activate: their responses hold
+	// secrets (an enrolment token, card numbers, an API key, session tokens)
+	// that must never be stored. POST /reseller/card-batches takes a
+	// reference instead (ADR-0052). Not POST /admin/backups/restores or
 	// /admin/backups/verifications: they are confirmed with a one-time
 	// authenticator code, so a retry needs a new code anyway.
 }
@@ -407,27 +463,14 @@ func Mount(r chi.Router, d Deps) {
 
 		// The reseller's own endpoints: authorised by the caller's
 		// reseller record. Two-factor authentication is optional for
-		// resellers (ADR-0046), unlike staff (the /admin group below).
+		// resellers (ADR-0046), unlike staff (the /admin group below). An
+		// API key works where resellerRoutes names a scope (ADR-0052).
 		r.Route("/reseller", func(r chi.Router) {
-			r.Use(requireAuth)
-			r.Get("/account", h.wrap(h.resellerMe))
-			r.Get("/transactions", h.wrap(h.resellerTransactions))
-			r.Get("/plans", h.wrap(h.resellerPlans))
-			r.Get("/customers", h.wrap(h.resellerCustomers))
-			r.Method(http.MethodPost, "/customers", idem(http.MethodPost, "/api/v1/reseller/customers", h.wrap(h.resellerInviteCustomer)))
-			r.Get("/customers/{userID}", h.wrap(h.resellerGetCustomer))
-			r.Method(http.MethodPost, "/customers/{userID}/subscriptions",
-				idem(http.MethodPost, "/api/v1/reseller/customers/{userID}/subscriptions", h.wrap(h.resellerSellTerm)))
-			r.Get("/card-stats", h.wrap(h.resellerCardStats))
-			r.Get("/card-batches", h.wrap(h.resellerCardBatches))
-			r.Post("/card-batches", h.wrap(h.resellerBuyCards))
-			r.Get("/card-batches/{batchID}", h.wrap(h.resellerCardBatch))
-			r.Post("/card-batches/{batchID}/export", h.wrap(h.resellerExportCards))
-			r.Get("/cards", h.wrap(h.resellerCards))
-			r.Post("/cards/reset", h.wrap(h.resellerResetCard))
-			r.Post("/cards/{cardID}/reset", h.wrap(h.resellerResetCardByID))
-			// Not idempotent: the answer holds a card number.
-			r.Post("/cards/{cardID}/reveal", h.wrap(h.resellerRevealCard))
+			r.Use(RequireAuthOrKey(d.Auth, d.Reseller, d.Log))
+			for _, rr := range h.resellerRoutes() {
+				r.With(requireKeyScope(rr.KeyScope, d.Log)).Method(rr.Method, rr.Pattern,
+					idem(rr.Method, "/api/v1/reseller"+rr.Pattern, h.wrap(rr.handler)))
+			}
 		})
 
 		// Scratch card activation (ADR-0031): no account needed; the

@@ -60,6 +60,9 @@ const (
 	// from an e-mail account (ADR-0043). name is the name its owner gave it.
 	PasskeyAdded   Template = "passkey_added"
 	PasskeyRemoved Template = "passkey_removed"
+	// ResellerAPIKeyCreated: a reseller made an API key (ADR-0052). name is
+	// the key's name, never the key.
+	ResellerAPIKeyCreated Template = "reseller_api_key_created" //nolint:gosec // G101: a template name, not a credential
 )
 
 // params lists the parameters each template accepts (all required).
@@ -78,6 +81,7 @@ var params = map[Template][]string{
 	DatabaseRestore:         {"occurred_at", "outcome", "method", "requested_by", "operation_id"},
 	PasskeyAdded:            {"occurred_at", "name"},
 	PasskeyRemoved:          {"occurred_at", "name"},
+	ResellerAPIKeyCreated:   {"occurred_at", "name"},
 }
 
 // KindSend delivers one notification.

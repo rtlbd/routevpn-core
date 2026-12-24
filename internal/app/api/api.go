@@ -309,6 +309,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	}
 	resellerSvc := reseller.NewService(pool, subsSvc, cardsSvc, usersSvc, authSvc, rbac, limiter, log)
 	usersSvc.AddLifecycleHook(resellerSvc)
+	authSvc.AddPasswordResetHook(resellerSvc)
 	// The API only reads usage; the node gateway records it.
 	usageSvc, err := usage.NewService(pool, log, nil)
 	if err != nil {
@@ -349,6 +350,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 	if err != nil {
 		return v1.Deps{}, err
 	}
+	resellerSvc.WithReauth(passkeys)
 	return v1.Deps{Passkeys: passkeys, System: system, Log: log, Auth: authSvc, Users: usersSvc, Admin: adminSvc, Audit: pool,
 		Plans: plansSvc, Subscriptions: subsSvc, Devices: devicesSvc, Nodes: nodesSvc, VPN: vpnSvc,
 		Engines:  engines.NewService(pool, log),

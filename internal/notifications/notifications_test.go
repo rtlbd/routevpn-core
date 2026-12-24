@@ -254,8 +254,9 @@ func TestEveryTemplateRenders(t *testing.T) {
 		notifications.VPNConfigurationChanged: {"occurred_at": at},
 		notifications.DatabaseRestore: {"occurred_at": at, "outcome": "failed", "method": "pitr",
 			"requested_by": "admin@example.test", "operation_id": "0b5c"},
-		notifications.PasskeyAdded:   {"occurred_at": at, "name": "iPhone"},
-		notifications.PasskeyRemoved: {"occurred_at": at, "name": "iPhone"},
+		notifications.PasskeyAdded:          {"occurred_at": at, "name": "iPhone"},
+		notifications.PasskeyRemoved:        {"occurred_at": at, "name": "iPhone"},
+		notifications.ResellerAPIKeyCreated: {"occurred_at": at, "name": "My shop"},
 	} {
 		m, err := s.Render(&notifications.Notification{Template: tmpl, Data: data})
 		if err != nil || m.Subject == "" || m.Text == "" {
@@ -290,6 +291,10 @@ func TestEveryTemplateRenders(t *testing.T) {
 		case notifications.PasskeyAdded, notifications.PasskeyRemoved:
 			if !strings.Contains(m.Text, `"iPhone"`) || !strings.Contains(m.Text, "/forgot-password") || !strings.Contains(m.Subject, "passkey") {
 				t.Fatalf("passkey notice: %+v", m)
+			}
+		case notifications.ResellerAPIKeyCreated:
+			if !strings.Contains(m.Text, `"My shop"`) || !strings.Contains(m.Text, "https://app.example.test/reseller/api") {
+				t.Fatalf("API key notice: %+v", m)
 			}
 		case notifications.DatabaseRestore:
 			if !strings.Contains(m.Subject, "FAILED") || !strings.Contains(m.Text, "point-in-time") ||

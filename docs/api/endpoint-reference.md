@@ -2612,18 +2612,25 @@ The notification object has:
   - suspended reseller: 403 `forbidden` on invites, sales and purchases.
 - **Customers.** A customer of another reseller, or any other account, is
   `404`.
+- **API keys (ADR-0052).** A reseller API key (`rvk_…`) works on the
+  endpoints whose "Key" column names a permission; `—` needs a session.
 
-| Endpoint | Success | Idempotency-Key |
-|---|---|---|
-| `GET /api/v1/reseller/account` | 200 reseller with `balance_minor` | — |
-| `GET /api/v1/reseller/transactions` | 200 wallet ledger | — |
-| `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor`, `price_source` (`custom`, `default` or `retail`; ADR-0046) | — |
-| `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — |
-| `POST /api/v1/reseller/customers` `{email, name?, password?, plan_id?}` | 201 new customer: `active` with a password (and one term of `plan_id` sold from the wallet in the same transaction; 409 `insufficient_balance` creates nothing), otherwise invited by e-mail (409 if the address exists; 50/hour; ADR-0045) | yes |
-| `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes |
-| Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | | |
+| Endpoint | Success | Idempotency-Key | Key |
+|---|---|---|---|
+| `GET /api/v1/reseller/account` | 200 reseller with `balance_minor` | — | `read` |
+| `GET /api/v1/reseller/transactions` | 200 wallet ledger | — | `read` |
+| `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor`, `price_source` (`custom`, `default` or `retail`; ADR-0046) | — | `read` |
+| `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — | `read` |
+| `POST /api/v1/reseller/customers` `{email, name?, password?, plan_id?}` | 201 new customer: `active` with a password (and one term of `plan_id` sold from the wallet in the same transaction; 409 `insufficient_balance` creates nothing), otherwise invited by e-mail (409 if the address exists; 50/hour; ADR-0045) | yes | `customers` |
+| `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes; required with a key | `customers` |
+| `GET /api/v1/reseller/api-keys` | 200 `{enabled, daily_limit_minor, spent_24h_minor, currency, max_keys, keys}` | — | — |
+| `POST /api/v1/reseller/api-keys` `{name, scopes?, daily_limit_minor?, allowed_ips?, password, code?}` | 201 `{key, api_key}`: the key, once; 409 with 10 in use; 403 while the API is off | **no** | — |
+| `POST /api/v1/reseller/api-keys/{keyID}/revoke` | 200 the key, off for good | — | — |
+| Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | | | |
 
 - **409 `insufficient_balance`:** the wallet cannot pay the wholesale price.
+- **409 `spend_limit_reached`:** the API key, or all of the reseller's keys,
+  would spend more than allowed in 24 hours.
 - **409 `conflict`:** the customer has not accepted the invitation yet,
   or has another plan.
 - **404:** the plan is not offered to this reseller.
@@ -2660,6 +2667,9 @@ Sale:
 | `POST …/suspend` `{reason}`, `POST …/reactivate` | `resellers:write` | 200 | — |
 | `POST …/credit` `{amount_minor, reason}`, `POST …/adjust` `{amount_minor, reason}` | `resellers:write` | 201 ledger row | yes |
 | `PUT …/plans/{planID}` `{wholesale_minor, retail_minor?}` (the reseller's own price, overriding the plan's default), `DELETE …/plans/{planID}` (back to the default) | `resellers:write` | 200 / 204 | — |
+| `GET …/{resellerID}/api` | `resellers:read` | 200 the reseller's API settings and keys, never a key itself (ADR-0052) | — |
+| `PUT …/{resellerID}/api` `{enabled, daily_limit_minor?, reason}` | `resellers:write` | 200; the limit is required to turn it on | — |
+| `POST …/{resellerID}/api-keys/{keyID}/revoke` | `resellers:write` | 200 the key, off for good | — |
 | `GET /api/v1/admin/users/{userID}/usage?from=&to=` | `usage:read` | 200 as `/usage` | — |
 | `GET /api/v1/admin/users/{userID}/prices` | `plans:read` | 200 the customer's own prices ([pricing.md](../modules/pricing.md)) | — |
 | `PUT /api/v1/admin/users/{userID}/prices/{planID}` `{currency, amount_minor}`, `DELETE …/prices/{planID}?currency=` | `plans:write` | 200 the list / 204 | — |
@@ -2705,9 +2715,9 @@ the legacy vouchers. Rules: [cards.md](../modules/cards.md).
 | `POST …/{batchID}/suspend`, `…/reactivate`, `…/remove` `{reason}` | `cards:write` | 200 the batch; 409 in the wrong state (a pending batch cannot be suspended; removing it rejects it) | — |
 | `GET /api/v1/admin/cards?reseller_id=&batch_id=&status=&q=&serial=` | `cards:read` | 200 cards (last 4 digits, state, activation, subscription) | — |
 | `POST /api/v1/admin/cards/reset` `{code, reason}`, `POST …/cards/{cardID}/reset` `{reason}` | `cards:write` | 200 `{card_id, hint, user_id, reset_count, devices_revoked}` | — |
-| `GET /api/v1/reseller/card-stats`, `…/card-batches[/{batchID}]`, `…/cards` | reseller (own batches) | 200 | — |
-| `POST /api/v1/reseller/card-batches` `{name, plan_id, count}` | reseller | 201 `{batch, numbers, balance_before_minor, transaction}` | **no** |
-| `POST /api/v1/reseller/card-batches/{batchID}/export` | active reseller (own batches, 30/hour) | 200 as the admin export | — |
+| `GET /api/v1/reseller/card-stats`, `…/card-batches[/{batchID}]`, `…/cards` | reseller, or any key (own batches) | 200 | — |
+| `POST /api/v1/reseller/card-batches` `{name, plan_id, count, reference?}` | reseller, or a key with `cards` (which must send `reference`) | 201 `{batch, numbers, balance_before_minor, transaction}`; 200 with the earlier batch and its unused numbers when the `reference` was used for the same order | **no** (`reference`) |
+| `POST /api/v1/reseller/card-batches/{batchID}/export` | active reseller, or a key with `cards` (own batches, 30/hour) | 200 as the admin export | — |
 | `POST /api/v1/reseller/cards/reset`, `…/cards/{cardID}/reset` | reseller (own batches) | 200 | — |
 
 Card `status`: `not_active`, `active`, `expired`, `pending`, `suspended`,

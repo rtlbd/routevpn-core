@@ -25,6 +25,8 @@ Use this for every pull request, and fully before each release. Items marked
 - [ ] Staff reads of another account's personal data (addresses, locations, histories) apply the privilege hierarchy (`checkTarget` / the users module's check), as sessions do
 - [ ] A change to a hashed canonical form (the audit chain) keeps the previous release's verifier working, or is switched on separately after the release (`AUDIT_RECORD_LOCATION`)
 - [ ] Code that confirms an e-mail address, signs in or writes credentials keeps the rules of `internal/auth/claim.go` (ADR-0031, amendment of 2026-12-13): proof of the mailbox (a code, a link) is not proof of who set the account up; the `users` row is locked first; and what was verified before the transaction (the password hash, the caller's session) is checked again under that lock
+- [ ] A new reseller endpoint is a row in `resellerRoutes`; it names a scope only when an API key may use it (ADR-0052), money it spends goes through `checkSpend`, its answer never holds the number of an activated card, and a key gets only the numbers of cards it bought
+- [ ] A new long-lived credential is revoked by a password reset (`auth.PasswordResetHook`)
 - [ ] Errors returned to clients are `httpx.Error` values with safe messages
 - [ ] New background work is idempotent and uses the durable queue
 - [ ] New dependencies are justified, maintained and pinned. govulncheck is clean.

@@ -58,5 +58,6 @@ ADR-NNNN*.
 | [0049](0049-client-ip-and-location-records.md) | Recording where a customer signs in and connects from (supersedes 0040 §2 in part) | Accepted |
 | [0050](0050-login-screen-notice-and-banner.md) | A notice and a banner on the apps' login screen | Accepted |
 | [0051](0051-main-screen-banner.md) | A banner on the apps' main screen | Accepted |
+| [0052](0052-reseller-api-keys.md) | API keys for resellers, with spending limits | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

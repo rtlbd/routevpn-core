@@ -32,6 +32,26 @@ type Principal struct {
 	// Permissions is the union of the permissions of all the user's roles,
 	// loaded from the database on every request (so revocation is immediate).
 	Permissions []Permission
+	// APIKey is set when the caller used a reseller API key instead of a
+	// session (ADR-0052). Such a principal has no session and none of the
+	// account's permissions; only the reseller endpoints accept it.
+	APIKey *APIKey
+}
+
+// ScopeRead is what every reseller API key may do.
+const ScopeRead = "read"
+
+// APIKey is the reseller API key a request was made with.
+type APIKey struct {
+	ID uuid.UUID
+	// Scopes are what it may do besides reading.
+	Scopes []string
+}
+
+// KeyAllows reports whether p may do what scope covers as far as an API key
+// is concerned: always for a session, and for a key when it has the scope.
+func (p *Principal) KeyAllows(scope string) bool {
+	return p != nil && (p.APIKey == nil || scope == ScopeRead || (scope != "" && slices.Contains(p.APIKey.Scopes, scope)))
 }
 
 // Has reports whether the principal holds p.

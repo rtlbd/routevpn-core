@@ -75,6 +75,14 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - Two-factor authentication is optional for resellers (ADR-0046); there
     is no switch to require it for one reseller, or only for showing card
     numbers (threat model A28).
+  - API keys (ADR-0052) are managed over the API only; the dashboard pages
+    are the next change. Keys do not expire, there are no webhooks and no
+    alert on unusual use, and a refunded or removed batch still counts
+    towards the 24-hour limit.
+  - If a sale's request is cut off (a timeout or a lost connection) while
+    the database commits it, the sale can be recorded although the answer is
+    an error, and a retry with the same `Idempotency-Key` sells a second term. Card orders
+    are safe: their `reference` is stored with the purchase.
 - **Scratch cards** (ADR-0032).
   - One plan term per card. Removing a reseller's batch does not refund the
     wallet; adjust it by hand.

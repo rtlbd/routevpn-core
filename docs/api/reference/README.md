@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (212)
+## All endpoints (218)
 
 ### [Operations](operations.md)
 
@@ -195,6 +195,9 @@ item.
 | `POST` | `/api/v1/reseller/cards/reset` | [Reset a card from the reseller's batches, by number](reseller.md#reset-a-card-from-the-resellers-batches-by-number) | reseller |
 | `POST` | `/api/v1/reseller/cards/{cardID}/reset` | [Reset a card from the reseller's batches, by ID](reseller.md#reset-a-card-from-the-resellers-batches-by-id) | reseller |
 | `POST` | `/api/v1/reseller/cards/{cardID}/reveal` | [Show the full number of one of the reseller's unused cards](reseller.md#show-the-full-number-of-one-of-the-resellers-unused-cards) | reseller |
+| `GET` | `/api/v1/reseller/api-keys` | [The reseller's API settings and keys](reseller.md#the-resellers-api-settings-and-keys) | reseller |
+| `POST` | `/api/v1/reseller/api-keys` | [Make an API key](reseller.md#make-an-api-key) | reseller |
+| `POST` | `/api/v1/reseller/api-keys/{keyID}/revoke` | [Turn an API key off for good](reseller.md#turn-an-api-key-off-for-good) | reseller |
 
 ### [Node setup](node-setup.md)
 
@@ -348,6 +351,9 @@ item.
 | `PUT` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Set a reseller's own price for a plan](admin-resellers.md#set-a-resellers-own-price-for-a-plan) | `resellers:write` |
 | `DELETE` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Remove a reseller's own price](admin-resellers.md#remove-a-resellers-own-price) | `resellers:write` |
 | `GET` | `/api/v1/admin/resellers/{resellerID}/customers` | [A reseller's customers](admin-resellers.md#a-resellers-customers) | `resellers:read` |
+| `GET` | `/api/v1/admin/resellers/{resellerID}/api` | [A reseller's API settings and keys](admin-resellers.md#a-resellers-api-settings-and-keys) | `resellers:read` |
+| `PUT` | `/api/v1/admin/resellers/{resellerID}/api` | [Turn a reseller's use of the API on or off](admin-resellers.md#turn-a-resellers-use-of-the-api-on-or-off) | `resellers:write` |
+| `POST` | `/api/v1/admin/resellers/{resellerID}/api-keys/{keyID}/revoke` | [Turn a reseller's API key off for good](admin-resellers.md#turn-a-resellers-api-key-off-for-good) | `resellers:write` |
 
 ### [Admin: mobile app](admin-app.md)
 

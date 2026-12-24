@@ -347,7 +347,7 @@ func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, f Lis
 		}
 	}
 	limit := limitOf(f.Limit)
-	q := `SELECT r.id, r.user_id, u.email, r.name, r.status, r.currency, r.balance_minor, r.suspended_at, r.suspend_reason, r.created_by,
+	q := `SELECT r.id, r.user_id, u.email, r.name, r.status, r.currency, r.balance_minor, r.suspended_at, r.suspend_reason, r.api_enabled, r.api_daily_limit_minor, r.created_by,
 		r.created_at, r.updated_at FROM resellers r JOIN users u ON u.id = r.user_id`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
