@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { watchProblems } from "./support/console";
 
 /*
  * The Backups page (ADR-0042) as a superadmin uses it, made with
@@ -67,11 +68,7 @@ async function signIn(page: Page, secret: Buffer) {
 test("staff add an off-host destination, save the schedule, open the restore dialog and the System page", async ({ page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_BACKUPS_EMAIL / ROUTEVPN_E2E_BACKUPS_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account; the phone layout is looked at below");
-  const problems: string[] = [];
-  page.on("pageerror", (e) => problems.push(String(e)));
-  // Chrome's notice that an HTTP origin other than localhost (such as CI's
-  // http://nginx:8080) cannot use COOP is about the test's address, not the app.
-  page.on("console", (m) => m.type() === "error" && !/Cross-Origin-Opener-Policy header has been ignored/.test(m.text()) && problems.push(m.text()));
+  const problems = watchProblems(page);
 
   const secret = await enableMfa(request);
   await signIn(page, secret);

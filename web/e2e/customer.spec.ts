@@ -1,18 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
+import { watchProblems } from "./support/console";
 
 const MAIL = process.env.ROUTEVPN_MAIL_URL ?? "http://127.0.0.1:8025";
 const PASSWORD = "e2e dashboard passphrase";
 
-/** Fails the test on console errors, page errors and CSP violations. */
-function watch(page: Page) {
-  const problems: string[] = [];
-  page.on("console", (m) => {
-    // A refresh attempt without a session answers 401/422: expected, not a fault.
-    if (m.type() === "error" && !/status of (401|422)/.test(m.text())) problems.push(m.text());
-  });
-  page.on("pageerror", (e) => problems.push(String(e)));
-  return problems;
-}
+/**
+ * Fails the test on console errors, page errors and CSP violations. A
+ * refresh attempt without a session answers 401/422: expected, not a fault.
+ */
+const watch = (page: Page) => watchProblems(page, [], /status of (401|422)/);
 
 async function mailLink(to: string, path: string): Promise<string> {
   for (let i = 0; i < 60; i++) {

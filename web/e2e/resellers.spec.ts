@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { devices, expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { resellerApi } from "./support/resellerApi";
+import { watchProblems } from "./support/console";
 
 /*
  * Reseller onboarding (ADR-0046) as staff and the new reseller see it: a
@@ -69,8 +70,7 @@ test("staff create a reseller in one step, and the reseller works without two-fa
   test.setTimeout(150_000);
   const problems: string[] = [];
   const watch = (p: Page) => {
-    p.on("pageerror", (e) => problems.push(String(e)));
-    p.on("console", (m) => m.type() === "error" && !/Cross-Origin-Opener-Policy header has been ignored/.test(m.text()) && problems.push(m.text()));
+    watchProblems(p, problems);
   };
   watch(page);
 
