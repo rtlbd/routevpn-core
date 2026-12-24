@@ -366,7 +366,7 @@ func TestBusinessLedgersAreAppendOnly(t *testing.T) {
 var appendOnly = map[string]bool{
 	"audit_logs": true, "subscription_history": true, "transactions": true,
 	"invoice_lines": true, "reseller_transactions": true, "usage_ledger": true,
-	"reseller_card_orders": true,
+	"reseller_card_orders": true, "customer_wallet_transactions": true,
 }
 
 // readOnly lists the tables the application may only read: the schema
@@ -376,8 +376,8 @@ var readOnly = map[string]bool{"goose_db_version": true, "backup_runs": true, "b
 
 // updateOnly lists the tables the application may read and update but
 // never insert into or delete from: the seeded rows of app_info (00037),
-// backup_settings (00043) and app_pages (00075).
-var updateOnly = map[string]bool{"app_info": true, "app_pages": true, "backup_settings": true}
+// backup_settings (00043), app_pages (00075) and wallet_settings (00076).
+var updateOnly = map[string]bool{"app_info": true, "app_pages": true, "backup_settings": true, "wallet_settings": true}
 
 // noDelete lists the tables the application may read, insert into and
 // update but never delete from: the backup operations queue (00043), whose
@@ -405,15 +405,19 @@ var fixedColumns = map[string][]string{"vpn_node_changes": {"id", "node_id", "pe
 // never delete from, and update only in the named columns: the fleet pools
 // (00050), whose range is fixed; last_allocated_at is updatable so the
 // allocator can lock the row (SELECT ... FOR UPDATE needs a column UPDATE
-// grant); and the reseller API keys (00073), which can only be used and
-// revoked.
+// grant); the reseller API keys (00073), which can only be used and
+// revoked; and the customer wallets and their top-ups (00076).
 var insertColumns = map[string][]string{"vpn_fleet_pools": {"last_allocated_at"},
-	"reseller_api_keys": {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"}}
+	"reseller_api_keys": {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"},
+	"customer_wallets":  {"balance_minor"},
+	"wallet_topups":     {"status", "reject_reason", "decided_by", "decided_at"}}
 
 // insertFixedColumns are the columns of the insertColumns tables the
 // application may never update.
 var insertFixedColumns = map[string][]string{"vpn_fleet_pools": {"id", "family", "cidr", "created_at"},
-	"reseller_api_keys": {"id", "reseller_id", "name", "key_hash", "key_hint", "scopes", "daily_limit_minor", "allowed_ips", "created_at"}}
+	"reseller_api_keys": {"id", "reseller_id", "name", "key_hash", "key_hint", "scopes", "daily_limit_minor", "allowed_ips", "created_at"},
+	"customer_wallets":  {"user_id", "currency", "created_at", "updated_at"},
+	"wallet_topups":     {"id", "user_id", "method", "reference", "amount_minor", "currency", "recorded_by", "created_at"}}
 
 // TestAppRolePrivileges pins the application role's privileges on every
 // table (ADR-0022). A new append-only table must be added to appendOnly and

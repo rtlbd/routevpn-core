@@ -1430,8 +1430,8 @@ Indexes:
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `invoice_id`, `user_id` | uuid | no | | FKs **RESTRICT** |
-| `provider` | text | no | | `^[a-z][a-z0-9_]{1,31}$`; `manual` for payments recorded by administrators |
-| `provider_ref` | text | yes | | 1…200 characters; the provider's payment ID, or the administrator's reference. Unique per provider (`payments_provider_ref_uq`). |
+| `provider` | text | no | | `^[a-z][a-z0-9_]{1,31}$`; `manual` for payments recorded by administrators, `wallet` for those paid with the customer's balance (ADR-0054) |
+| `provider_ref` | text | yes | | 1…200 characters; the provider's payment ID, or the administrator's reference as it was typed. Unique per provider (`payments_provider_ref_uq`). |
 | `amount_minor`, `currency` | | no | | what the invoice expects |
 | `status` | text | no | `'pending'` | `pending`, `succeeded`, `failed`, `review`, `refunded`, `returned` (money held for review, refunded in full without being applied) |
 | `checkout_url` | text | yes | | 1…2000 characters |
@@ -1450,6 +1450,9 @@ Indexes:
 - Lists: `payments_user_idx`, `payments_list_idx`, `payments_invoice_idx`.
 - Work queues: `payments_review_idx`, `payments_pending_idx`.
 - `payments_recorded_by_idx`.
+- `payments_manual_reference_key_idx` (00076): `(payment_reference_key(provider_ref))
+  WHERE provider = 'manual'`. Not unique: the application refuses a second
+  manual payment with the same key.
 
 ### `payment_events`
 
@@ -1647,7 +1650,7 @@ File: `migrations/00018_notifications.sql`. Design:
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `user_id` | uuid | no | | FK **RESTRICT** |
-| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026); `vpn_configuration_changed` (00035) |
+| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026); `vpn_configuration_changed` (00035); `wallet_topped_up`, `wallet_topup_rejected` (00076) |
 | `channel` | text | no | `'email'` | `email`, `push` |
 | `dedup_key` | text | no | | 1…200 characters. UNIQUE with `user_id` and `template` (`notifications_dedup_uq`). |
 | `data` | jsonb | no | `'{}'` | a JSON object, at most 4096 bytes as text |
@@ -1671,7 +1674,7 @@ Seeded permissions (8, 30 in total):
 | Permission | Description |
 |---|---|
 | `payments:read` | View invoices, payments and the transaction ledger |
-| `payments:write` | Record manual payments and approve payments held for review |
+| `payments:write` | Record manual payments, approve payments held for review, top up and correct customers' wallets, and set the numbers customers send money to (the wallets since 00076) |
 | `payments:refund` | Refund payments |
 | `vouchers:read` | View voucher batches and voucher status |
 | `vouchers:write` | Create and revoke voucher batches |
@@ -3729,3 +3732,106 @@ insert or delete them.
 **Down** drops the table and the texts. Tests: `TestAppPagesConstraints`,
 `TestAppRolePrivileges` (`migrations/`), `TestSavePage`
 (`internal/appinfo`).
+
+## 00076_customer_wallets
+
+File: `migrations/00076_customer_wallets.sql`. Design:
+[wallet.md](../modules/wallet.md),
+[ADR-0054](../architecture/architecture-decisions/0054-customer-wallet.md).
+It also lets `notifications.template` be `wallet_topped_up` and
+`wallet_topup_rejected` (`notifications_template_valid`, `NOT VALID`), and
+extends the description of the permission `payments:write`.
+
+### `payment_reference_key(text)`
+
+The form payment references are compared in, so that one transfer is not
+counted twice. Immutable; NULL for NULL.
+
+1. Bangla digits become `0`–`9`, and `a`–`z` become `A`–`Z`.
+2. Everything but `A`–`Z` and `0`–`9` is dropped: spaces, dashes, hidden
+   characters, letters of other scripts.
+3. `BKASH`, `NAGAD`, `TRXID` and `TXNID` in front are dropped, repeatedly.
+4. Fewer than four characters left: NULL. Such a reference names no payment.
+
+`billing.NormalizeReference` does the same in Go (`""` for NULL);
+`TestNormalizeReferenceEqualsTheDatabase` compares them. The index
+`payments_manual_reference_key_idx` on `payments` uses it, so the function
+must not change without rebuilding the index.
+
+### `wallet_settings`
+
+Where customers send money. One seeded row (`singleton`, PK, always true);
+the application role may read and update it, not insert or delete.
+
+| Column | Type | Notes |
+|---|---|---|
+| `bkash_number`, `nagad_number` | text | `^01[3-9][0-9]{8}$`; NULL: the method is not on offer |
+| `updated_at` | timestamptz | NULL until staff save |
+| `updated_by` | uuid | FK `users`, `ON DELETE SET NULL` |
+
+### `customer_wallets`
+
+One row per customer with a wallet, made with the first ledger row. The
+application role may update only `balance_minor`, and delete nothing.
+
+| Column | Type | Notes |
+|---|---|---|
+| `user_id` | uuid | PK, FK `users` **RESTRICT** |
+| `balance_minor` | bigint | 0…10¹² (`customer_wallets_balance_range`); equals the sum of the ledger rows |
+| `currency` | text | `^[A-Z]{3}$`; the application uses `BDT` only |
+| `created_at`, `updated_at` | timestamptz | trigger `customer_wallets_set_updated_at` |
+
+### `wallet_topups`
+
+Money a customer says they sent, or staff received, and what was decided.
+Never deleted; the application role may update only `status`,
+`reject_reason`, `decided_by` and `decided_at`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | uuid | PK (UUIDv7) |
+| `user_id` | uuid | FK `users` **RESTRICT** |
+| `method` | text | `bkash`, `nagad`, `bank`, `cash` |
+| `reference` | text | `^[A-Z0-9]{4,64}$` (`wallet_topups_reference_format`): the form `payment_reference_key` returns, whatever the method |
+| `amount_minor`, `currency` | bigint, text | 1…10¹² |
+| `status` | text | `pending` (default), `approved`, `rejected`, `cancelled` |
+| `reject_reason` | text | 1…500 characters, exactly when `rejected` |
+| `recorded_by` | uuid | the administrator who entered it; NULL when the customer submitted it. FK `users`, `ON DELETE SET NULL` |
+| `decided_by`, `decided_at` | uuid, timestamptz | `decided_at` is set exactly when it is not pending; `decided_by` only for approved and rejected ones |
+| `created_at` | timestamptz | |
+
+Indexes:
+- **`wallet_topups_reference_uq`:** UNIQUE `(reference) WHERE status IN
+  ('pending', 'approved')`: one top-up at a time has a reference, whatever
+  the customer and the method; a rejected or cancelled one frees it;
+- `wallet_topups_user_idx`, `wallet_topups_status_idx`,
+  `wallet_topups_recorded_by_idx`, `wallet_topups_decided_by_idx`.
+
+### `customer_wallet_transactions`
+
+The append-only ledger: `ledger_reject_change()` rejects `UPDATE`, `DELETE`
+and `TRUNCATE`, and the application role has no `UPDATE` or `DELETE`.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | bigint | identity, PK; the order of the rows |
+| `user_id` | uuid | FK `customer_wallets` **RESTRICT** |
+| `kind` | text | `topup`, `refund` (> 0); `purchase`, `forfeit` (< 0); `adjustment` (not 0) (`customer_wallet_transactions_sign`) |
+| `amount_minor` | bigint | ±10¹² |
+| `balance_after` | bigint | 0…10¹² |
+| `currency` | text | |
+| `topup_id` | uuid | FK `wallet_topups` **RESTRICT**; exactly for `topup` |
+| `payment_id` | uuid | FK `payments` **RESTRICT**; exactly for `purchase` and `refund` |
+| `description` | text | 1…600 characters; staff only |
+| `actor_id` | uuid | who acted; no foreign key, as in `audit_logs` |
+| `created_at` | timestamptz | |
+
+Indexes: `customer_wallet_transactions_topup_uq` (a top-up is credited
+once), `customer_wallet_transactions_purchase_uq` (a payment is debited
+once), `customer_wallet_transactions_user_idx`,
+`customer_wallet_transactions_payment_idx`,
+`customer_wallet_transactions_topped_up_idx` (the summary).
+
+**Down** deletes the notifications with the new templates and drops the
+four tables, the index on `payments` and the function: the balances and
+their history are lost.

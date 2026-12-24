@@ -2500,6 +2500,7 @@ Design: [payments.md](../modules/payments.md), [billing.md](../modules/billing.m
 | `GET /api/v1/payments`, `GET /api/v1/payments/{paymentID}` | 200 | — | — |
 | `GET /api/v1/invoices`, `GET /api/v1/invoices/{invoiceID}` | 200 invoices with their lines | — | — |
 | `GET /api/v1/transactions` | 200 own ledger rows | — | — |
+| Wallet: see [Customer wallets](#customer-wallets-adr-0054) | | | |
 | `POST /api/v1/cards/redeem` | 200 redemption | yes | 10/hour/account and 30/hour/IP |
 | `GET /api/v1/usage?from=&to=` | 200 current term and daily traffic | — | — |
 | `GET /api/v1/notifications` | 200 | — | — |
@@ -2655,9 +2656,10 @@ Sale:
 | `GET /api/v1/admin/payments/{paymentID}` | `payments:read` | 200 with `events` | — |
 | `POST /api/v1/admin/payments` `{user_id, plan_id, currency, reference, note?}` | `payments:write` | 201 succeeded manual payment | yes |
 | `POST /api/v1/admin/payments/{paymentID}/approve` `{note?}` | `payments:write` | 200 | — |
-| `POST /api/v1/admin/payments/{paymentID}/refund` `{amount_minor, reason}` | `payments:refund` | 200. A `succeeded` payment is refunded in part or in full; a `review` payment is returned in full (`amount_minor` must equal the amount received) and becomes `returned`. | yes |
+| `POST /api/v1/admin/payments/{paymentID}/refund` `{amount_minor, reason}` | `payments:refund` | 200. A `succeeded` payment is refunded in part or in full; a `review` payment is returned in full (`amount_minor` must equal the amount received) and becomes `returned`. A payment with the wallet is refunded into the wallet (409 when the account is deleted). | yes |
 | `GET /api/v1/admin/invoices?user_id=&status=`, `GET …/{invoiceID}` | `payments:read` | 200 | — |
 | `GET /api/v1/admin/transactions?user_id=` | `payments:read` | 200 | — |
+| Wallets: see [Customer wallets](#customer-wallets-adr-0054) | `payments:read`, `payments:write` | | |
 | Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | `cards:read`, `cards:write` | | |
 | `GET /api/v1/admin/resellers?q=&status=&balance=zero&currency=&sort=name\|balance\|newest&cursor=` | `resellers:read` | 200, cursor-paginated; `q` matches the shop name or the e-mail | — |
 | `GET /api/v1/admin/resellers/summary` | `resellers:read` | 200 `{total, active, suspended, zero_balance}` | — |
@@ -2683,6 +2685,8 @@ Errors on the write endpoints:
 - 409:
   - `conflict` for the wrong state, a duplicate manual reference, a plan
     change or an existing reseller;
+  - `reference_already_used` for a manual payment whose reference was
+    credited to a wallet;
   - `insufficient_balance` for an adjustment below zero;
 - 422: validation, including a refund above the amount not yet refunded.
 
@@ -2696,6 +2700,59 @@ Wallet credit (`POST /api/v1/admin/resellers/{id}/credit`):
 
 ```json
 {"data":{"id":1,"kind":"credit","amount_minor":30000,"balance_after":30000,"currency":"BDT","plan_id":null,"quantity":null,"unit_wholesale_minor":null,"retail_minor":null,"margin_minor":null,"subscription_id":null,"customer_id":null,"card_batch_id":null,"description":"Wallet credit: deposit","created_at":"2026-11-27T19:53:52.370387Z"},"meta":{"request_id":"01a21e92-45f1-72d8-937b-5e600807c1e1"}}
+```
+
+## Customer wallets (ADR-0054)
+
+A customer's prepaid balance in BDT. Rules: [wallet.md](../modules/wallet.md).
+Every field is in the [endpoint reference by tag](reference/README.md).
+
+| Endpoint | Who | Success | Idempotency-Key |
+|---|---|---|---|
+| `GET /api/v1/wallet` | signed in | 200 `{balance_minor, currency, topup{min_minor, max_minor, max_balance_minor, methods[{method, number}]}}`; no methods: top-ups are not on offer | — |
+| `GET /api/v1/wallet/transactions?before=&limit=` | signed in | 200 own ledger rows, without who acted and why | — |
+| `GET /api/v1/wallet/topups?status=&before=&limit=` | signed in | 200 own top-ups | — |
+| `POST /api/v1/wallet/topups` `{method, amount_minor, reference}` | signed in (10/hour/account) | 201 a `pending` top-up; the balance does not change yet | yes |
+| `POST /api/v1/wallet/topups/{topupID}/cancel` | the owner | 200, while it is pending | — |
+| `POST /api/v1/wallet/purchases` `{plan_id, amount_minor}` | signed in (20/hour/account) | 201 `{payment, subscription, balance_minor}` | yes |
+| `GET /api/v1/admin/wallet/summary` | `payments:read` | 200 pending top-ups, the sum of all balances, money added today and this month (Asia/Dhaka) | — |
+| `GET /api/v1/admin/wallet/settings` | `payments:read` | 200 the numbers customers send money to | — |
+| `PUT /api/v1/admin/wallet/settings` `{bkash_number, nagad_number, updated_at, password, code}` | `payments:write` | 200; a number is `null` for none, `updated_at` the one that was read (`null` at first); 401 `invalid_credentials` or `invalid_mfa_code`, 409 `conflict` when the settings changed since | — |
+| `GET /api/v1/admin/wallet/topups?status=&user_id=&before=&limit=` | `payments:read` | 200 with the customer and their balance | — |
+| `POST /api/v1/admin/wallet/topups/{topupID}/approve` | `payments:write` | 200; the money is in the wallet | — |
+| `POST /api/v1/admin/wallet/topups/{topupID}/reject` `{reason}` | `payments:write` | 200; the customer is told the reason (at most 200 characters) | — |
+| `GET /api/v1/admin/users/{userID}/wallet`, `…/wallet/transactions` | `payments:read` | 200 | — |
+| `POST /api/v1/admin/users/{userID}/wallet/topups` `{method, amount_minor, reference}` | `payments:write` | 201 an `approved` top-up | yes |
+| `POST /api/v1/admin/users/{userID}/wallet/adjust` `{amount_minor, reason}` | `payments:write` | 201 the ledger row | yes |
+
+Errors:
+- 403 `forbidden`: the permission is missing, or the account is the
+  caller's own or a more privileged one;
+- 404: another customer's top-up, an unknown top-up or account;
+- 409 `conflict`: the account is not active or is deleted, the method is
+  not on offer, three top-ups wait already, the top-up was decided
+  meanwhile, the plan is not on sale, or the current subscription is for
+  another plan or suspended;
+- 409 `reference_already_used`: a top-up of any customer with this
+  reference is pending or approved, or it was used for a manual payment;
+- 409 `insufficient_balance`, `wallet_limit_reached` and `price_changed`
+  ([error-codes.md](error-codes.md));
+- 422: a wrong amount (10 to 10,000 BDT in whole taka), reference or
+  number;
+- 429, and 503 `service_unavailable` while the rate limiter cannot be
+  reached.
+
+```http
+POST /api/v1/wallet/purchases
+Idempotency-Key: 0b9f4c0e-2f3b-4f0e-9d5e-6f1f0d6f9b11
+
+{"plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","amount_minor":30000}
+```
+
+```http
+HTTP/1.1 409 Conflict
+
+{"error":{"code":"price_changed","message":"the price of the plan has changed; read the catalogue again","request_id":"01a21e92-46a2-7c5a-a275-949edeb416d3"}}
 ```
 
 ## Scratch cards (ADR-0031, ADR-0032)

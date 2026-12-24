@@ -35,6 +35,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/sysinfo"
 	"github.com/rtlbd/routevpn-core/internal/telemetry"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
 	"github.com/rtlbd/routevpn-core/migrations"
 )
 
@@ -164,7 +165,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	paySvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, nil, log, reg)
+	paySvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, nil, nil, log, reg)
 	if err != nil {
 		return err
 	}
@@ -210,7 +211,11 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	// The System page's samples of the server (ADR-0044).
 	sampler := sysinfo.NewSampler(pool, cfg.System, log)
-	observers := append([]periodic.Task{auditVerify, backupStatus, sampler.Task()}, syncer.Tasks()...)
+	wallets, err := wallet.Tasks(pool, log, reg)
+	if err != nil {
+		return err
+	}
+	observers := append(append([]periodic.Task{auditVerify, backupStatus, sampler.Task()}, syncer.Tasks()...), wallets...)
 	// The connection probe (ADR-0030) commands Agents through the same
 	// mailbox as provisioning; its permanent peers' keys are sealed under
 	// their own label of the server secret (ADR-0039).

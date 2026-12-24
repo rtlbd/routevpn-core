@@ -27,6 +27,10 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/permissions` | [List the permission catalogue](#list-the-permission-catalogue) |
 | `GET` | `/api/v1/admin/audit-logs` | [Search the audit log](#search-the-audit-log) |
 | `GET` | `/api/v1/admin/users/{userID}/devices` | [List a user's devices](#list-a-users-devices) |
+| `GET` | `/api/v1/admin/users/{userID}/wallet` | [An account's wallet](#an-accounts-wallet) |
+| `GET` | `/api/v1/admin/users/{userID}/wallet/transactions` | [An account's wallet ledger](#an-accounts-wallet-ledger) |
+| `POST` | `/api/v1/admin/users/{userID}/wallet/topups` | [Add money to an account's wallet](#add-money-to-an-accounts-wallet) |
+| `POST` | `/api/v1/admin/users/{userID}/wallet/adjust` | [Correct an account's wallet](#correct-an-accounts-wallet) |
 | `GET` | `/api/v1/admin/users/{userID}/prices` | [A customer's own prices](#a-customers-own-prices) |
 | `PUT` | `/api/v1/admin/users/{userID}/prices/{planID}` | [Set a customer's own price for a plan](#set-a-customers-own-price-for-a-plan) |
 | `DELETE` | `/api/v1/admin/users/{userID}/prices/{planID}` | [Remove a customer's own price](#remove-a-customers-own-price) |
@@ -1414,6 +1418,320 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/de
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## An account's wallet
+
+`GET /api/v1/admin/users/{userID}/wallet`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `payments:read` |
+| Operation ID | `adminGetUserWallet` |
+
+Permission: `payments:read`. Balance 0 for an account without a wallet
+yet.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `userID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The wallet.
+
+```json
+{
+  "data": {
+    "balance_minor": 50000,
+    "currency": "BDT"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## An account's wallet ledger
+
+`GET /api/v1/admin/users/{userID}/wallet/transactions`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `payments:read` |
+| Operation ID | `adminUserWalletTransactions` |
+
+Permission: `payments:read`. Newest first, with who acted.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `before` | query | integer | no | Keyset cursor, the last ID of the previous page. |
+| `limit` | query | integer | no | Page size. |
+| `userID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet/transactions" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): Ledger rows.
+
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "kind": "topup",
+      "amount_minor": 50000,
+      "balance_after": 0,
+      "currency": "BDT",
+      "method": "bkash",
+      "plan_name": "Monthly 2 devices",
+      "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+      "created_at": "2026-12-11T09:30:00Z",
+      "description": "Monthly plan, 2 devices",
+      "reference": "BKASH-TRX-8F3K2Q",
+      "actor_id": "0193905d-7eff-7cfa-813b-61d230764eac",
+      "actor_email": "customer@example.com"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Add money to an account's wallet
+
+`POST /api/v1/admin/users/{userID}/wallet/topups`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `payments:write` |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
+| Operation ID | `adminTopUpUserWallet` |
+
+Permission: `payments:write`.
+Records money staff received and credits it at once, as an approved
+top-up. `reference` is the TrxID, bank transfer ID or receipt number;
+one already submitted by anybody or used for a manual payment is `409
+reference_already_used`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+when the balance would pass its limit. Not for your own account. Accepts
+`Idempotency-Key`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
+| `userID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `method` | enum: `bkash`, `nagad`, `bank`, `cash` | yes | `bank` and `cash`: recorded by staff only. |
+| `amount_minor` | integer | yes |  |
+| `reference` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet/topups" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "method": "bkash",
+  "amount_minor": 50000,
+  "reference": "BKASH-TRX-8F3K2Q"
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): The top-up, approved.
+
+```json
+{
+  "data": {
+    "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+    "method": "bkash",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "amount_minor": 50000,
+    "currency": "BDT",
+    "status": "pending",
+    "reject_reason": null,
+    "decided_at": "2026-12-11T09:30:00Z",
+    "created_at": "2026-12-11T09:30:00Z",
+    "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "user_email": "customer@example.com",
+    "user_card_last4": "example user card last4",
+    "balance_minor": 50000,
+    "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
+    "decided_by": "01936517-5f67-711d-8a71-12010145e731"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Correct an account's wallet
+
+`POST /api/v1/admin/users/{userID}/wallet/adjust`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `payments:write` |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
+| Operation ID | `adminAdjustUserWallet` |
+
+Permission: `payments:write`.
+Signed correction (not 0). The balance never goes below zero (`409
+insufficient_balance`) nor, for a positive one, above its limit (`409
+wallet_limit_reached`). The reason is recorded in the audit log and is
+not shown to the customer. Not for your own account. Accepts
+`Idempotency-Key`.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
+| `userID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `amount_minor` | integer | yes |  |
+| `reason` | string | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wallet/adjust" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "amount_minor": 50000,
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): The ledger row.
+
+```json
+{
+  "data": {
+    "id": 1,
+    "kind": "topup",
+    "amount_minor": 50000,
+    "balance_after": 0,
+    "currency": "BDT",
+    "method": "bkash",
+    "plan_name": "Monthly 2 devices",
+    "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+    "created_at": "2026-12-11T09:30:00Z",
+    "description": "Monthly plan, 2 devices",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "actor_id": "0193905d-7eff-7cfa-813b-61d230764eac",
+    "actor_email": "customer@example.com"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

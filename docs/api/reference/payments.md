@@ -18,6 +18,12 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/invoices` | [The caller's invoices](#the-callers-invoices) |
 | `GET` | `/api/v1/invoices/{invoiceID}` | [One of the caller's invoices](#one-of-the-callers-invoices) |
 | `GET` | `/api/v1/transactions` | [The caller's ledger](#the-callers-ledger) |
+| `GET` | `/api/v1/wallet` | [The caller's wallet](#the-callers-wallet) |
+| `GET` | `/api/v1/wallet/transactions` | [The caller's wallet ledger](#the-callers-wallet-ledger) |
+| `GET` | `/api/v1/wallet/topups` | [The caller's top-ups](#the-callers-top-ups) |
+| `POST` | `/api/v1/wallet/topups` | [Submit a top-up](#submit-a-top-up) |
+| `POST` | `/api/v1/wallet/topups/{topupID}/cancel` | [Withdraw a pending top-up](#withdraw-a-pending-top-up) |
+| `POST` | `/api/v1/wallet/purchases` | [Buy a plan with the wallet](#buy-a-plan-with-the-wallet) |
 
 ## The caller's payments
 
@@ -511,5 +517,468 @@ curl -sS -X GET "$API/api/v1/transactions" \
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The caller's wallet
+
+`GET /api/v1/wallet`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `getWallet` |
+
+The prepaid balance (ADR-0054), and how to add money: the methods on
+offer with the number to send it to, and the limits. `topup.methods` is
+empty while staff have set no number; top-ups cannot be submitted then.
+An account without a wallet yet has balance 0.
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/wallet" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The wallet.
+
+```json
+{
+  "data": {
+    "balance_minor": 50000,
+    "currency": "BDT",
+    "topup": {
+      "min_minor": 50000,
+      "max_minor": 50000,
+      "max_balance_minor": 50000,
+      "methods": [
+        {
+          "method": "bkash",
+          "number": "482915734821"
+        }
+      ]
+    }
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The caller's wallet ledger
+
+`GET /api/v1/wallet/transactions`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `listWalletTransactions` |
+
+Every change of the balance with the balance after it, newest first.
+Page with `before` (the last ID of the previous page).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `before` | query | integer | no | Keyset cursor, the last ID of the previous page. |
+| `limit` | query | integer | no | Page size. |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/wallet/transactions" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): Ledger rows.
+
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "kind": "topup",
+      "amount_minor": 50000,
+      "balance_after": 0,
+      "currency": "BDT",
+      "method": "bkash",
+      "plan_name": "Monthly 2 devices",
+      "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+      "created_at": "2026-12-11T09:30:00Z"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The caller's top-ups
+
+`GET /api/v1/wallet/topups`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `listWalletTopups` |
+
+Newest first. Page with `before` (the last ID of the previous page).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `status` | query | enum: `pending`, `approved`, `rejected`, `cancelled` | no |  |
+| `before` | query | string (uuid) | no | Keyset cursor, the last ID of the previous page. |
+| `limit` | query | integer | no | Page size. |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/wallet/topups" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): Top-ups.
+
+```json
+{
+  "data": [
+    {
+      "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+      "method": "bkash",
+      "reference": "BKASH-TRX-8F3K2Q",
+      "amount_minor": 50000,
+      "currency": "BDT",
+      "status": "pending",
+      "reject_reason": null,
+      "decided_at": "2026-12-11T09:30:00Z",
+      "created_at": "2026-12-11T09:30:00Z"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Submit a top-up
+
+`POST /api/v1/wallet/topups`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
+| Operation ID | `submitWalletTopup` |
+
+The customer sent money to the number of `method` (`GET /wallet`) and
+gives the amount and the transaction ID (TrxID). The top-up is `pending`
+and changes no balance until staff approve it. `reference` is stored as
+capital letters and digits only. The amount must be a whole number of taka
+between `topup.min_minor` and `topup.max_minor`.
+
+A TrxID is accepted once: `409 reference_already_used` when anybody
+submitted it and that top-up is pending or approved, or it was used for
+a manual payment. `409 conflict` when 3 top-ups are pending already or
+the method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10
+per hour per account.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `method` | enum: `bkash`, `nagad` | yes |  |
+| `amount_minor` | integer | yes |  |
+| `reference` | string | yes | The TrxID, letters and digits. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/wallet/topups" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "method": "bkash",
+  "amount_minor": 50000,
+  "reference": "BKASH-TRX-8F3K2Q"
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): The top-up, pending.
+
+```json
+{
+  "data": {
+    "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+    "method": "bkash",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "amount_minor": 50000,
+    "currency": "BDT",
+    "status": "pending",
+    "reject_reason": null,
+    "decided_at": "2026-12-11T09:30:00Z",
+    "created_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | Authenticated but not permitted. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Withdraw a pending top-up
+
+`POST /api/v1/wallet/topups/{topupID}/cancel`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `cancelWalletTopup` |
+
+Only the caller's own (`404` otherwise) and only while `pending`
+(`409`).
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `topupID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/wallet/topups/0193adc2-3bb0-7472-848e-b6d2951f62f9/cancel" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The top-up, cancelled.
+
+```json
+{
+  "data": {
+    "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+    "method": "bkash",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "amount_minor": 50000,
+    "currency": "BDT",
+    "status": "pending",
+    "reject_reason": null,
+    "decided_at": "2026-12-11T09:30:00Z",
+    "created_at": "2026-12-11T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Buy a plan with the wallet
+
+`POST /api/v1/wallet/purchases`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Idempotency-Key | Supported: a retry with the same key returns the first answer ([conventions](../api-conventions.md#idempotency)) |
+| Operation ID | `buyWithWallet` |
+
+Buys one term of a public plan with the balance: starts a subscription,
+or extends the current one to the same plan by one term. The debit, the
+invoice, the payment (`provider` `wallet`) and the subscription commit
+together. `amount_minor` is the price the customer saw, in BDT (their
+own price where they have one, `GET /profile/prices`).
+
+`409` `insufficient_balance`: the balance is too low. `409`
+`price_changed`: the price is no longer `amount_minor`; read the
+catalogue again. `409` `conflict`: the current subscription is
+suspended or for another plan, or the plan is not on sale. Nothing is
+bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+account.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `Idempotency-Key` | header | string | no | Client-generated unique key (UUID recommended, 8-200 printable ASCII characters) making a POST safe to retry. The first request runs and its response is stored for 24 hours, scoped to the caller, method and path; a repeat with the same body returns the stored response with `Idempotent-Replayed: true`. The same key with a different body, or while the first request is still running (or its outcome is unknown), returns 409 `conflict`. 5xx responses are not stored, so retrying them is safe. Only operations that list this parameter honour it. A key with spaces or other characters outside printable ASCII is rejected with 400 `invalid_request`. |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `plan_id` | string (uuid) | yes |  |
+| `amount_minor` | integer | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/wallet/purchases" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+  "amount_minor": 50000
+}'
+```
+
+### Example response
+
+`201 Created` (`application/json`): What was bought.
+
+```json
+{
+  "data": {
+    "payment": {
+      "id": "0193c2f4-7160-7757-81d4-efd0f07591fe",
+      "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+      "provider": "manual",
+      "amount_minor": 50000,
+      "currency": "BDT",
+      "status": "pending",
+      "checkout_url": "https://api.routevpn.example/",
+      "failure_reason": null,
+      "refunded_minor": 50000,
+      "created_at": "2026-12-11T09:30:00Z",
+      "succeeded_at": "2026-12-11T09:30:00Z",
+      "failed_at": null
+    },
+    "subscription": {
+      "id": "01938840-1532-76b2-80f6-59e584cd94b7",
+      "status": "active",
+      "plan": {
+        "id": "0193ceef-b97b-7e6c-8862-53cb70221868",
+        "code": "123456",
+        "name": "Monthly 2 devices"
+      },
+      "duration_days": 30,
+      "device_limit": 2,
+      "bandwidth_limit_bytes": 10737418240,
+      "tier": "standard",
+      "allowed_regions": [
+        "sg"
+      ],
+      "starts_at": "2026-12-11T09:30:00Z",
+      "ends_at": "2027-01-10T09:30:00Z",
+      "cancel_at_period_end": false,
+      "suspended_at": null,
+      "ended_at": null,
+      "end_reason": "expired",
+      "created_at": "2026-12-11T09:30:00Z"
+    },
+    "balance_minor": 50000
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | Authenticated but not permitted. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).

@@ -18,13 +18,18 @@ import (
 // fakeSales records plan starts; with err set, they fail after writing an
 // audit row in the caller's transaction (which must then roll back).
 type fakeSales struct {
-	calls   []string
+	calls []string
+	// before runs first, inside the transaction that creates the account.
+	before  func()
 	err     error
 	granted int
 }
 
 func (f *fakeSales) start(ctx context.Context, tx pgx.Tx, actor *authctx.Principal, call string) error {
 	f.calls = append(f.calls, call)
+	if f.before != nil {
+		f.before()
+	}
 	if err := audit.Record(ctx, tx, audit.User(actor.UserID, "test.plan_started")); err != nil {
 		return err
 	}
@@ -219,5 +224,38 @@ func TestCreateUserOnAPlan(t *testing.T) {
 	}
 	if sales.granted != 1 {
 		t.Fatal("a failed creation was counted")
+	}
+}
+
+// TestCreateUserAuditsAfterThePlan: a paid plan waits for the lock of its
+// payment reference (billing.LockReference). The approval of a wallet
+// top-up with the same reference holds that lock and needs the one of the
+// audit log next, so the account's transaction must not hold it yet: they
+// would wait for each other.
+func TestCreateUserAuditsAfterThePlan(t *testing.T) {
+	e := newEnv(t)
+	boss := staff(t, e, "boss@example.com", admin.RoleAdmin)
+	ctx := ctxFrom(nextIP())
+	ran := false
+	e.svc.plans = &fakeSales{before: func() {
+		ran = true
+		// The other transaction, while this one is where it would wait.
+		if err := pgx.BeginFunc(ctx, e.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '3s'`); err != nil {
+				return err
+			}
+			return audit.Record(ctx, tx, audit.User(boss.UserID, "test.other"))
+		}); err != nil {
+			t.Errorf("the audit log is locked before the plan is sold: %v", err)
+		}
+	}}
+	for _, plan := range []*PlanStart{
+		{PlanID: uuid.New(), Sale: SalePaid, Currency: "BDT", Reference: "BK-1"},
+		{PlanID: uuid.New(), Sale: SaleFree, Reason: "promo"},
+	} {
+		ran = false
+		if _, err := e.svc.CreateUser(ctx, boss, NewUser{Email: string(plan.Sale) + "@example.com", Password: "a handed over passphrase", Plan: plan}); err != nil || !ran {
+			t.Fatalf("%s: ran %t, %v", plan.Sale, ran, err)
+		}
 	}
 }

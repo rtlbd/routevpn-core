@@ -28,6 +28,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
 )
 
 // Deps are the services behind the v1 endpoints.
@@ -48,6 +49,8 @@ type Deps struct {
 	// Backups manages backups, destinations and restores (ADR-0042).
 	Backups  *backups.Manager
 	Payments *payments.Service
+	// Wallet keeps the customers' prepaid balances (ADR-0054).
+	Wallet   *wallet.Service
 	Cards    *cards.Service
 	Reseller *reseller.Service
 	Usage    *usage.Service
@@ -191,6 +194,18 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodGet, "/invoices/{invoiceID}", admin.PermPaymentsRead, h.adminGetInvoice},
 		{http.MethodGet, "/transactions", admin.PermPaymentsRead, h.adminListTransactions},
 
+		// Customers' prepaid wallets (ADR-0054).
+		{http.MethodGet, "/wallet/summary", admin.PermPaymentsRead, h.adminWalletSummary},
+		{http.MethodGet, "/wallet/settings", admin.PermPaymentsRead, h.adminGetWalletSettings},
+		{http.MethodPut, "/wallet/settings", admin.PermPaymentsWrite, h.adminSetWalletSettings},
+		{http.MethodGet, "/wallet/topups", admin.PermPaymentsRead, h.adminListWalletTopups},
+		{http.MethodPost, "/wallet/topups/{topupID}/approve", admin.PermPaymentsWrite, h.adminApproveWalletTopup},
+		{http.MethodPost, "/wallet/topups/{topupID}/reject", admin.PermPaymentsWrite, h.adminRejectWalletTopup},
+		{http.MethodGet, "/users/{userID}/wallet", admin.PermPaymentsRead, h.adminGetUserWallet},
+		{http.MethodGet, "/users/{userID}/wallet/transactions", admin.PermPaymentsRead, h.adminUserWalletTransactions},
+		{http.MethodPost, "/users/{userID}/wallet/topups", admin.PermPaymentsWrite, h.adminTopUpUserWallet},
+		{http.MethodPost, "/users/{userID}/wallet/adjust", admin.PermPaymentsWrite, h.adminAdjustUserWallet},
+
 		// Card manager (ADR-0032). Creating a reseller's batch also needs
 		// resellers:write, which the reseller service checks.
 		{http.MethodGet, "/card-stats", admin.PermCardsRead, h.adminCardStats},
@@ -331,6 +346,10 @@ var idempotentRoutes = map[string]bool{
 	"POST /api/v1/admin/nodes":                                 true,
 	"POST /api/v1/vpn/connect":                                 true,
 	"POST /api/v1/payments":                                    true,
+	"POST /api/v1/wallet/topups":                               true,
+	"POST /api/v1/wallet/purchases":                            true,
+	"POST /api/v1/admin/users/{userID}/wallet/topups":          true,
+	"POST /api/v1/admin/users/{userID}/wallet/adjust":          true,
 	"POST /api/v1/cards/redeem":                                true,
 	"POST /api/v1/reseller/customers":                          true,
 	"POST /api/v1/reseller/customers/{userID}/subscriptions":   true,
@@ -453,6 +472,13 @@ func Mount(r chi.Router, d Deps) {
 			r.Get("/invoices", h.wrap(h.listInvoices))
 			r.Get("/invoices/{invoiceID}", h.wrap(h.getInvoice))
 			r.Get("/transactions", h.wrap(h.listTransactions))
+			// The caller's prepaid wallet (ADR-0054).
+			r.Get("/wallet", h.wrap(h.getWallet))
+			r.Get("/wallet/transactions", h.wrap(h.listWalletTransactions))
+			r.Get("/wallet/topups", h.wrap(h.listWalletTopups))
+			r.Method(http.MethodPost, "/wallet/topups", idem(http.MethodPost, "/api/v1/wallet/topups", h.wrap(h.submitWalletTopup)))
+			r.Post("/wallet/topups/{topupID}/cancel", h.wrap(h.cancelWalletTopup))
+			r.Method(http.MethodPost, "/wallet/purchases", idem(http.MethodPost, "/api/v1/wallet/purchases", h.wrap(h.buyWithWallet)))
 			r.Method(http.MethodPost, "/cards/redeem", idem(http.MethodPost, "/api/v1/cards/redeem", h.wrap(h.redeemCard)))
 			r.Get("/usage", h.wrap(h.ownUsage))
 			r.Get("/notifications", h.wrap(h.listNotifications))

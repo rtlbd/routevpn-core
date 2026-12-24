@@ -146,6 +146,13 @@ Phase 6 metrics:
   `routevpn_usage_samples_ignored_total{reason}` and
   `routevpn_usage_limits_reached_total` (nodegw).
 
+Customer wallets (ADR-0054, [wallet.md](wallet.md#metrics)):
+- `routevpn_wallet_topups_total{method,outcome}` and
+  `routevpn_wallet_purchases_total{outcome}` (api);
+- `routevpn_wallet_unreconciled`, set by the daily `wallet_reconcile` task,
+  and `routevpn_wallet_oldest_pending_topup_seconds`, set every minute by
+  `wallet_status` (worker; the alerts use `max()` across replicas).
+
 The periodic tasks `payments_expire` (every 10 minutes) and
 `subscription_reminders` (every 15 minutes) report through
 `routevpn_periodic_runs_total`. Labels never carry user input: an

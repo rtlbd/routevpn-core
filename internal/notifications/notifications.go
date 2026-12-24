@@ -63,6 +63,11 @@ const (
 	// ResellerAPIKeyCreated: a reseller made an API key (ADR-0052). name is
 	// the key's name, never the key.
 	ResellerAPIKeyCreated Template = "reseller_api_key_created" //nolint:gosec // G101: a template name, not a credential
+	// WalletToppedUp: money was added to the customer's wallet, and the
+	// balance after it. WalletTopupRejected: staff refused a top-up the
+	// customer submitted; reason is what they wrote for them (ADR-0054).
+	WalletToppedUp      Template = "wallet_topped_up"
+	WalletTopupRejected Template = "wallet_topup_rejected"
 )
 
 // params lists the parameters each template accepts (all required).
@@ -82,12 +87,15 @@ var params = map[Template][]string{
 	PasskeyAdded:            {"occurred_at", "name"},
 	PasskeyRemoved:          {"occurred_at", "name"},
 	ResellerAPIKeyCreated:   {"occurred_at", "name"},
+	WalletToppedUp:          {"amount_minor", "currency", "balance_minor"},
+	WalletTopupRejected:     {"amount_minor", "currency", "reference", "reason"},
 }
 
 // KindSend delivers one notification.
 const KindSend = "notifications.send"
 
-// maxParam bounds one parameter value.
+// maxParam bounds one parameter value (characters, so that a text in
+// Bengali is not cut shorter than one in English).
 const maxParam = 200
 
 // ErrInvalid reports a malformed notification request (a programming error).
@@ -103,12 +111,8 @@ func sanitise(s string) string {
 		return r
 	}, s)
 	s = strings.TrimSpace(s)
-	if len(s) > maxParam {
-		cut := maxParam
-		for cut > 0 && !utf8RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut]
+	if r := []rune(s); len(r) > maxParam {
+		s = string(r[:maxParam])
 	}
 	return s
 }

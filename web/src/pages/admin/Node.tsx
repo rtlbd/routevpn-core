@@ -9,7 +9,7 @@ import { isFleetNode } from "@/lib/nodefleet";
 import { diskPercent, isDiskHigh, isLoadHigh } from "@/lib/nodemetrics";
 import { inSetup } from "@/lib/nodesetup";
 import { Badge, Button, Copy, cx, DataTable, DefList, Dialog, DialogActions, Empty, ErrorNote, Field, Input, PageHeader, Panel, Stat, StatRow, useToast } from "@/ui";
-import { BackLink } from "../reseller/Customer";
+import { BackLink } from "../BackLink";
 import { Status } from "../status";
 import { ActionButton } from "./common";
 import { NodeCharts } from "./NodeCharts";

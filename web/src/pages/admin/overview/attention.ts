@@ -7,10 +7,11 @@ import type { Schemas } from "@/api/client";
  *
  * Every figure comes from a complete answer of the API: the node list is
  * not paginated (at most 1000), and payments in review are fetched as one
- * page whose fullness says whether there may be more.
+ * page whose fullness says whether there may be more. Pending wallet
+ * top-ups are counted by the API.
  */
 
-export type AttentionSource = "nodes" | "payments";
+export type AttentionSource = "nodes" | "payments" | "topups";
 
 /** One query as the list needs it. `allowed` is `can(permission)`. */
 export interface SourceInput<T> {
@@ -25,6 +26,7 @@ export type AttentionPayment = Pick<Schemas["AdminPayment"], "id" | "created_at"
 export interface AttentionInput {
   nodes: SourceInput<AttentionNode[]>;
   payments: SourceInput<AttentionPayment[]>;
+  topups: SourceInput<Pick<Schemas["WalletSummary"], "pending_topups">>;
   /** The `limit` the payments query asked for; a full page may have more behind it. */
   paymentsPageSize: number;
 }
@@ -34,7 +36,8 @@ export type AttentionItem =
   /** Unhealthy nodes beyond the ones listed by name. */
   | { kind: "nodesMore"; key: string; count: number }
   /** Payments in review, summarised: `more` when the page was full. `oldest` only when the list is complete. */
-  | { kind: "payments"; key: string; count: number; more: boolean; oldest: string | null };
+  | { kind: "payments"; key: string; count: number; more: boolean; oldest: string | null }
+  | { kind: "topups"; key: string; count: number };
 
 export type AttentionSection =
   | { source: AttentionSource; state: "loading" }
@@ -90,6 +93,7 @@ export function buildAttention(input: AttentionInput): Attention {
   const sections = [
     section("nodes", input.nodes, nodeItems),
     section("payments", input.payments, (d) => paymentItems(d, input.paymentsPageSize)),
+    section("topups", input.topups, (d) => (d.pending_topups ? [{ kind: "topups", key: "topups:pending", count: d.pending_topups }] : [])),
   ].filter((s): s is AttentionSection => s !== null);
   return {
     visible: sections.length > 0,

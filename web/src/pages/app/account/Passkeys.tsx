@@ -8,6 +8,7 @@ import { cardDigits, formatCard } from "@/lib/card";
 import { dateTime, relative } from "@/lib/format";
 import { PasskeyError, createPasskey, deviceKind, passkeysSupported, type DeviceKind } from "@/lib/webauthn";
 import { Badge, Button, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, Panel, useToast } from "@/ui";
+import { CodeField, PasswordField, useReauthErrors } from "./Reauth";
 
 type Passkey = Schemas["Passkey"];
 
@@ -134,21 +135,6 @@ function useDeviceName(): string {
 
 type Reauth = Schemas["PasskeyReauth"];
 
-/** Where an error of the re-check belongs: under a field, or in the note below the form. */
-function useReauthErrors(err: unknown, card: boolean) {
-  const { t } = useTranslation();
-  const fe = fieldErrors(err);
-  const secret = card ? "card_code" : "password";
-  const fields: Record<string, string | undefined> = { name: fe.name, [secret]: fe[secret], code: fe.code };
-  if (err instanceof ApiError) {
-    if (err.code === "invalid_credentials" && err.status === 401) fields[secret] = card ? t("passkeys.wrongCard") : t("passkeys.wrongPassword");
-    if (err.code === "invalid_card") fields.card_code = t("passkeys.wrongCard");
-    if (err.code === "invalid_mfa_code") fields.code = t("errors.invalid_mfa_code");
-  }
-  const placed = Object.values(fields).some(Boolean);
-  return { fields, secret: fields[secret], note: placed ? undefined : err };
-}
-
 /** The password, or the card number, that proves who is asking. */
 function SecretField({ card, value, onChange, error }: { card: boolean; value: string; onChange: (v: string) => void; error?: string }) {
   const { t } = useTranslation();
@@ -169,9 +155,7 @@ function SecretField({ card, value, onChange, error }: { card: boolean; value: s
       )}
     </Field>
   ) : (
-    <Field label={t("auth.password")} hint={t("passkeys.passwordHint")} error={error}>
-      {(p) => <Input {...p} type="password" autoComplete="current-password" value={value} onChange={(e) => onChange(e.target.value)} required />}
-    </Field>
+    <PasswordField label={t("auth.password")} hint={t("passkeys.passwordHint")} value={value} onChange={onChange} error={error} />
   );
 }
 
@@ -240,22 +224,7 @@ export function AddPasskey({ profile, onClose, onAdded }: { profile: Profile; on
           {(p) => <Input {...p} value={name} onChange={(e) => setName(e.target.value)} maxLength={64} autoComplete="off" required />}
         </Field>
         <SecretField card={card} value={secret} onChange={setSecret} error={fields[card ? "card_code" : "password"]} />
-        {needCode && (
-          <Field label={t("auth.code")} hint={t("passkeys.codeHint")} error={fields.code}>
-            {(p) => (
-              <Input
-                {...p}
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={8}
-                className="font-mono tracking-[0.2em]"
-                required
-              />
-            )}
-          </Field>
-        )}
+        {needCode && <CodeField label={t("auth.code")} hint={t("passkeys.codeHint")} value={code} onChange={setCode} error={fields.code} />}
         {note}
         <DialogActions>
           <Button onClick={onClose} disabled={m.isPending}>

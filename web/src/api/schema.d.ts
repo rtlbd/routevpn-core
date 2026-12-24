@@ -3138,6 +3138,138 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wallet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's wallet
+         * @description The prepaid balance (ADR-0054), and how to add money: the methods on
+         *     offer with the number to send it to, and the limits. `topup.methods` is
+         *     empty while staff have set no number; top-ups cannot be submitted then.
+         *     An account without a wallet yet has balance 0.
+         */
+        get: operations["getWallet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wallet/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's wallet ledger
+         * @description Every change of the balance with the balance after it, newest first.
+         *     Page with `before` (the last ID of the previous page).
+         */
+        get: operations["listWalletTransactions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wallet/topups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller's top-ups
+         * @description Newest first. Page with `before` (the last ID of the previous page).
+         */
+        get: operations["listWalletTopups"];
+        put?: never;
+        /**
+         * Submit a top-up
+         * @description The customer sent money to the number of `method` (`GET /wallet`) and
+         *     gives the amount and the transaction ID (TrxID). The top-up is `pending`
+         *     and changes no balance until staff approve it. `reference` is stored as
+         *     capital letters and digits only. The amount must be a whole number of taka
+         *     between `topup.min_minor` and `topup.max_minor`.
+         *
+         *     A TrxID is accepted once: `409 reference_already_used` when anybody
+         *     submitted it and that top-up is pending or approved, or it was used for
+         *     a manual payment. `409 conflict` when 3 top-ups are pending already or
+         *     the method is not on offer. Accepts `Idempotency-Key`. Rate limit: 10
+         *     per hour per account.
+         */
+        post: operations["submitWalletTopup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wallet/topups/{topupID}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topupID: components["parameters"]["TopupID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Withdraw a pending top-up
+         * @description Only the caller's own (`404` otherwise) and only while `pending`
+         *     (`409`).
+         */
+        post: operations["cancelWalletTopup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wallet/purchases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Buy a plan with the wallet
+         * @description Buys one term of a public plan with the balance: starts a subscription,
+         *     or extends the current one to the same plan by one term. The debit, the
+         *     invoice, the payment (`provider` `wallet`) and the subscription commit
+         *     together. `amount_minor` is the price the customer saw, in BDT (their
+         *     own price where they have one, `GET /profile/prices`).
+         *
+         *     `409` `insufficient_balance`: the balance is too low. `409`
+         *     `price_changed`: the price is no longer `amount_minor`; read the
+         *     catalogue again. `409` `conflict`: the current subscription is
+         *     suspended or for another plan, or the plan is not on sale. Nothing is
+         *     bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+         *     account.
+         */
+        post: operations["buyWithWallet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/cards/activate": {
         parameters: {
             query?: never;
@@ -3714,7 +3846,8 @@ export interface paths {
          *             one term of an active plan at its price in `currency`, and applies it
          *             at once: invoice, payment (`manual`), ledger row, subscription term,
          *             receipt. `reference` must be unique (for example the bank transfer
-         *             ID; reuse is `409`). Not for your own account. Accepts
+         *             ID; reuse is `409`, also when typed differently, and so is one already credited to a customer's
+         *             wallet, with `reference_already_used`). Not for your own account. Accepts
          *             `Idempotency-Key`.
          */
         post: operations["adminRecordPayment"];
@@ -3790,7 +3923,9 @@ export interface paths {
          * @description Permission: `payments:refund`.
          *             Refunds part or all of a succeeded payment through its provider; for
          *             a manual payment the money was returned by other means and is only
-         *             recorded. A full refund makes the payment and invoice `refunded`.
+         *             recorded, and for a payment with the wallet it goes back into the
+         *             customer's wallet at once (`409 conflict` when the account is
+         *             deleted). A full refund makes the payment and invoice `refunded`.
          *             The subscription is not changed (cancel it separately).
          *
          *             A payment held for `review` is **returned** instead: `amount_minor`
@@ -3799,6 +3934,233 @@ export interface paths {
          *             Accepts `Idempotency-Key`.
          */
         post: operations["adminRefundPayment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/wallet/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The wallets in numbers
+         * @description Permission: `payments:read`. How many top-ups wait, what all wallets
+         *     hold together, and the top-ups credited today and this month
+         *     (Asia/Dhaka).
+         */
+        get: operations["adminWalletSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/wallet/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Where customers send money
+         * @description Permission: `payments:read`.
+         */
+        get: operations["adminGetWalletSettings"];
+        /**
+         * Set where customers send money
+         * @description Permission: `payments:write`.
+         *     Replaces both numbers; `null` takes the method off offer. The audit log
+         *     records the old and the new numbers.
+         *
+         *     A wrong number sends customers' money to a stranger, so the caller
+         *     confirms with their password and an authenticator code (`401
+         *     invalid_credentials`, `invalid_mfa_code`); a session started with a
+         *     passkey needs only the password. `updated_at` is the one of
+         *     the settings that were read: `409 conflict` if they changed since.
+         */
+        put: operations["adminSetWalletSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/wallet/topups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List top-ups
+         * @description Permission: `payments:read`. Newest first.
+         */
+        get: operations["adminListWalletTopups"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/wallet/topups/{topupID}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topupID: components["parameters"]["TopupID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a top-up
+         * @description Permission: `payments:write`.
+         *     Credits the amount to the customer's wallet, once. Check the TrxID and
+         *     the amount in the bKash or Nagad account first: the Core cannot.
+         *
+         *     `409` `conflict`: no longer pending, or the account is deleted. `409`
+         *     `reference_already_used`: used for a manual payment meanwhile. `409`
+         *     `wallet_limit_reached`: the balance would pass its limit. Not for your
+         *     own account.
+         */
+        post: operations["adminApproveWalletTopup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/wallet/topups/{topupID}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topupID: components["parameters"]["TopupID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject a top-up
+         * @description Permission: `payments:write`.
+         *     No balance changes. The customer is told, with the reason. `409` if it is
+         *     no longer pending. Not for your own account.
+         */
+        post: operations["adminRejectWalletTopup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/wallet": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * An account's wallet
+         * @description Permission: `payments:read`. Balance 0 for an account without a wallet
+         *     yet.
+         */
+        get: operations["adminGetUserWallet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/wallet/transactions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * An account's wallet ledger
+         * @description Permission: `payments:read`. Newest first, with who acted.
+         */
+        get: operations["adminUserWalletTransactions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/wallet/topups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add money to an account's wallet
+         * @description Permission: `payments:write`.
+         *     Records money staff received and credits it at once, as an approved
+         *     top-up. `reference` is the TrxID, bank transfer ID or receipt number;
+         *     one already submitted by anybody or used for a manual payment is `409
+         *     reference_already_used`. The limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+         *     when the balance would pass its limit. Not for your own account. Accepts
+         *     `Idempotency-Key`.
+         */
+        post: operations["adminTopUpUserWallet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/wallet/adjust": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Correct an account's wallet
+         * @description Permission: `payments:write`.
+         *     Signed correction (not 0). The balance never goes below zero (`409
+         *     insufficient_balance`) nor, for a positive one, above its limit (`409
+         *     wallet_limit_reached`). The reason is recorded in the audit log and is
+         *     not shown to the customer. Not for your own account. Accepts
+         *     `Idempotency-Key`.
+         */
+        post: operations["adminAdjustUserWallet"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5069,7 +5431,7 @@ export interface components {
             id: string;
             /** Format: uuid */
             invoice_id: string;
-            /** @description The provider, or manual. */
+            /** @description The provider, `manual` (recorded by staff) or `wallet` (paid with the balance, ADR-0054). */
             provider: string;
             amount_minor: number;
             currency: string;
@@ -5121,6 +5483,131 @@ export interface components {
             actor_id: string | null;
             /** Format: date-time */
             created_at: string;
+        };
+        /**
+         * @description `pending`: waiting for staff. `cancelled`: withdrawn by the customer, or the account was deleted.
+         * @enum {string}
+         */
+        WalletTopupStatus: "pending" | "approved" | "rejected" | "cancelled";
+        /**
+         * @description `bank` and `cash`: recorded by staff only.
+         * @enum {string}
+         */
+        WalletTopupMethod: "bkash" | "nagad" | "bank" | "cash";
+        WalletBalance: {
+            /** @description Integer minor units (paisa). */
+            balance_minor: number;
+            /** @description Always BDT today. */
+            currency: string;
+        };
+        Wallet: {
+            /** @description Integer minor units (paisa). */
+            balance_minor: number;
+            /** @description Always BDT today. */
+            currency: string;
+            topup: {
+                min_minor: number;
+                max_minor: number;
+                /** @description A top-up that would take the balance above this is not approved. */
+                max_balance_minor: number;
+                /** @description Empty while staff have set no number. */
+                methods: {
+                    /** @enum {string} */
+                    method: "bkash" | "nagad";
+                    /** @description Send the money to this number. */
+                    number: string;
+                }[];
+            };
+        };
+        WalletTopup: {
+            /** Format: uuid */
+            id: string;
+            method: components["schemas"]["WalletTopupMethod"];
+            reference: string;
+            amount_minor: number;
+            currency: string;
+            status: components["schemas"]["WalletTopupStatus"];
+            reject_reason: string | null;
+            /** Format: date-time */
+            decided_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        AdminWalletTopup: components["schemas"]["WalletTopup"] & {
+            /** Format: uuid */
+            user_id: string;
+            /** @description Null for an account opened with a scratch card. */
+            user_email: string | null;
+            /** @description The last digits of the card that opened the account. */
+            user_card_last4: string | null;
+            /** @description The customer's balance now. */
+            balance_minor: number;
+            /**
+             * Format: uuid
+             * @description The administrator who entered it; null when the customer submitted it.
+             */
+            recorded_by: string | null;
+            /** Format: uuid */
+            decided_by: string | null;
+        };
+        CustomerWalletTransaction: {
+            id: number;
+            /**
+             * @description `refund`: a plan bought with the wallet was refunded. `adjustment`: a correction by staff. `forfeit`: the balance left when the account was deleted.
+             * @enum {string}
+             */
+            kind: "topup" | "purchase" | "refund" | "adjustment" | "forfeit";
+            /** @description Money in positive, money out negative. */
+            amount_minor: number;
+            balance_after: number;
+            currency: string;
+            /**
+             * @description Top-ups only.
+             * @enum {string|null}
+             */
+            method: "bkash" | "nagad" | "bank" | "cash" | null;
+            /** @description Purchases and refunds only. */
+            plan_name: string | null;
+            /**
+             * Format: uuid
+             * @description Purchases and refunds only.
+             */
+            invoice_id: string | null;
+            /** Format: date-time */
+            created_at: string;
+        };
+        AdminCustomerWalletTransaction: components["schemas"]["CustomerWalletTransaction"] & {
+            /** @description With the reason, for a correction. */
+            description: string;
+            /** @description Top-ups only. */
+            reference: string | null;
+            /** Format: uuid */
+            actor_id: string | null;
+            /** @description Null for the customer themselves and for the system. */
+            actor_email: string | null;
+        };
+        WalletPurchase: {
+            payment: components["schemas"]["Payment"];
+            subscription: components["schemas"]["Subscription"];
+            /** @description What is left in the wallet. */
+            balance_minor: number;
+        };
+        WalletSummary: {
+            pending_topups: number;
+            pending_minor: number;
+            /** @description What all customers hold together. */
+            balance_minor: number;
+            topped_up_today_minor: number;
+            topped_up_month_minor: number;
+            currency: string;
+        };
+        WalletSettings: {
+            bkash_number: string | null;
+            nagad_number: string | null;
+            /** Format: date-time */
+            updated_at: string | null;
+            /** Format: uuid */
+            updated_by: string | null;
         };
         CardCounts: {
             /** @description Not activated yet. */
@@ -5512,7 +5999,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore" | "wallet_topped_up" | "wallet_topup_rejected" | "passkey_added" | "passkey_removed" | "reseller_api_key_created";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -5563,7 +6050,7 @@ export interface components {
          * @description Stable machine-readable error code. See docs/api/error-codes.md.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
+        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "wallet_limit_reached" | "price_changed" | "reference_already_used" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
         FieldError: {
             /** @example email */
             field: string;
@@ -8433,6 +8920,18 @@ export interface components {
             };
         };
         /**
+         * @description `insufficient_balance`, `wallet_limit_reached`, `price_changed`,
+         *     `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed.
+         */
+        WalletConflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /**
          * @description A dependency of a security control (the rate limiter) is unavailable;
          *     the request was refused rather than processed unprotected.
          */
@@ -8823,6 +9322,7 @@ export interface components {
         NodeID: string;
         CertificateID: string;
         ConnectionID: string;
+        TopupID: string;
         PeerID: string;
     };
     requestBodies: never;
@@ -12941,6 +13441,230 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    getWallet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The wallet. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["Wallet"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+        };
+    };
+    listWalletTransactions: {
+        parameters: {
+            query?: {
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeSeq"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ledger rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["CustomerWalletTransaction"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    listWalletTopups: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["WalletTopupStatus"];
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeID"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Top-ups. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletTopup"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    submitWalletTopup: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @enum {string} */
+                    method: "bkash" | "nagad";
+                    amount_minor: number;
+                    /** @description The TrxID, letters and digits. */
+                    reference: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The top-up, pending. */
+            201: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletTopup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelWalletTopup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topupID: components["parameters"]["TopupID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The top-up, cancelled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletTopup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    buyWithWallet: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    plan_id: string;
+                    amount_minor: number;
+                };
+            };
+        };
+        responses: {
+            /** @description What was bought. */
+            201: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletPurchase"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["WalletConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     activateCard: {
         parameters: {
             query?: never;
@@ -14116,6 +14840,377 @@ export interface operations {
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
             503: components["responses"]["PaymentProviderUnavailable"];
+        };
+    };
+    adminWalletSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletSummary"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminGetWalletSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletSettings"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminSetWalletSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @example 01712345678 */
+                    bkash_number: string | null;
+                    /** @example 01812345678 */
+                    nagad_number: string | null;
+                    /** Format: date-time */
+                    updated_at: string | null;
+                    /** Format: password */
+                    password: string;
+                    /** @description An authenticator or recovery code. Required unless the session was started with a passkey. */
+                    code?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The settings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletSettings"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["UnauthenticatedOrInvalidSecret"];
+            403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    adminListWalletTopups: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["WalletTopupStatus"];
+                user_id?: components["parameters"]["FilterUserID"];
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeID"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Top-ups. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminWalletTopup"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminApproveWalletTopup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topupID: components["parameters"]["TopupID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The top-up, approved. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminWalletTopup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["WalletConflict"];
+        };
+    };
+    adminRejectWalletTopup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                topupID: components["parameters"]["TopupID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Shown to the customer. */
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The top-up, rejected. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminWalletTopup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminGetUserWallet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The wallet. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["WalletBalance"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    adminUserWalletTransactions: {
+        parameters: {
+            query?: {
+                /** @description Keyset cursor, the last ID of the previous page. */
+                before?: components["parameters"]["BeforeSeq"];
+                /** @description Page size. */
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ledger rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminCustomerWalletTransaction"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminTopUpUserWallet: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    method: components["schemas"]["WalletTopupMethod"];
+                    amount_minor: number;
+                    reference: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The top-up, approved. */
+            201: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminWalletTopup"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["WalletConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminAdjustUserWallet: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    amount_minor: number;
+                    reason: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The ledger row. */
+            201: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminCustomerWalletTransaction"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["WalletConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
         };
     };
     adminListInvoices: {

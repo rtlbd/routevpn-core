@@ -14,12 +14,12 @@ const ready = <T>(data: T) => ({ allowed: true, error: null, data });
 const off = { allowed: false, error: null, data: undefined };
 
 function input(over: Partial<AttentionInput>): AttentionInput {
-  return { nodes: ready<AttentionNode[]>([]), payments: ready<AttentionPayment[]>([]), paymentsPageSize: 100, ...over };
+  return { nodes: ready<AttentionNode[]>([]), payments: ready<AttentionPayment[]>([]), topups: ready({ pending_topups: 0 }), paymentsPageSize: 100, ...over };
 }
 
 describe("buildAttention", () => {
   it("is hidden when no source is permitted", () => {
-    const a = buildAttention(input({ nodes: off, payments: off }));
+    const a = buildAttention(input({ nodes: off, payments: off, topups: off }));
     expect(a.visible).toBe(false);
     expect(a.allClear).toBe(false);
     expect(a.sections).toEqual([]);
@@ -71,5 +71,11 @@ describe("buildAttention", () => {
   it("marks a full page of payments as possibly more and claims no oldest", () => {
     const s = buildAttention(input({ paymentsPageSize: 2, payments: ready([pay("2", "2026-12-10T00:00:00Z"), pay("1", "2026-12-08T00:00:00Z")]) })).sections[1];
     expect(s).toMatchObject({ state: "ready", items: [{ count: 2, more: true, oldest: null }] });
+  });
+
+  it("shows pending top-ups as one line, and nothing when none wait", () => {
+    expect(buildAttention(input({ topups: ready({ pending_topups: 3 }) })).sections[2]).toEqual({ source: "topups", state: "ready", items: [{ kind: "topups", key: "topups:pending", count: 3 }] });
+    expect(buildAttention(input({})).sections[2]).toEqual({ source: "topups", state: "ready", items: [] });
+    expect(buildAttention(input({ topups: ready({ pending_topups: 1 }) })).allClear).toBe(false);
   });
 });

@@ -5,9 +5,10 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { date, dateTime, money } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { DataTable, DefList, Dialog, Empty, LoadMore, PageHeader, Panel } from "@/ui";
+import { BackLink } from "../BackLink";
 import { Status } from "../status";
 
-export default function Billing() {
+export default function BillingHistory() {
   const { t } = useTranslation();
   const [open, setOpen] = useState<Schemas["Invoice"] | null>(null);
   const subs = useQuery({ queryKey: ["subscriptions"], queryFn: () => unwrap(api.GET("/api/v1/subscriptions")).then((r) => r.data) });
@@ -16,7 +17,7 @@ export default function Billing() {
   );
   return (
     <>
-      <PageHeader title={t("nav.billing")} />
+      <PageHeader back={<BackLink to="/app/billing" label={t("nav.wallet")} />} title={t("wallet.history")} />
       <div className="grid gap-5">
         <Panel title={t("billing.invoices")} flush>
           <DataTable

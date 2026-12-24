@@ -408,6 +408,26 @@ groups:
         annotations:
           summary: "Agents report usage for unknown or foreign peers ({{ $labels.reason }}): a buggy or misbehaving Agent"
 
+      - alert: RouteVPNWalletUnreconciled
+        # wallet_reconcile (daily and at start-up) found customer wallets
+        # whose balance, ledger, top-ups and payments do not match: a bug, or
+        # somebody changed the database. keep_firing_for keeps the alert
+        # through the start of a worker, which reports 0 until its first run.
+        expr: max(routevpn_wallet_unreconciled) > 0
+        keep_firing_for: 1h
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} customer wallets do not match their ledger; the worker log names them (wallet_reconcile)"
+
+      - alert: RouteVPNWalletTopupsWaiting
+        # Customers sent money and wait for it. Each replica measures every
+        # minute; max() so that one that skipped a run does not hide it.
+        expr: max(routevpn_wallet_oldest_pending_topup_seconds) > 7200
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "A wallet top-up has waited over two hours for approval (GET /api/v1/admin/wallet/topups?status=pending)"
+
   - name: routevpn-hardening
     rules:
       - alert: RouteVPNAuditChainBroken

@@ -84,10 +84,11 @@ const appR0 = createRoute({ getParentRoute: () => app, path: "/", component: laz
 const appR1 = createRoute({ getParentRoute: () => app, path: "/devices", component: lazyRouteComponent(() => import("@/pages/app/Devices")) });
 const appR2 = createRoute({ getParentRoute: () => app, path: "/servers", component: lazyRouteComponent(() => import("@/pages/app/Servers")) });
 const appR3 = createRoute({ getParentRoute: () => app, path: "/plans", component: lazyRouteComponent(() => import("@/pages/app/Plans")) });
-const appR4 = createRoute({ getParentRoute: () => app, path: "/billing", component: lazyRouteComponent(() => import("@/pages/app/Billing")) });
+const appR4 = createRoute({ getParentRoute: () => app, path: "/billing", component: lazyRouteComponent(() => import("@/pages/app/Wallet")) });
+const appR7 = createRoute({ getParentRoute: () => app, path: "/billing/history", component: lazyRouteComponent(() => import("@/pages/app/BillingHistory")) });
 const appR5 = createRoute({ getParentRoute: () => app, path: "/notifications", component: lazyRouteComponent(() => import("@/pages/app/Notifications")) });
 const appR6 = createRoute({ getParentRoute: () => app, path: "/account", component: lazyRouteComponent(() => import("@/pages/app/Account")) });
-const appRoutes = [appR0, appR1, appR2, appR3, appR4, appR5, appR6] as const;
+const appRoutes = [appR0, appR1, appR2, appR3, appR4, appR5, appR6, appR7] as const;
 
 // Reseller area.
 const reseller = createRoute({

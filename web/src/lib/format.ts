@@ -9,6 +9,13 @@ export function money(minor: number, currency: string): string {
   return fmt.format(minor / 10 ** digits);
 }
 
+/** As `money`, without the decimals of a whole amount: "৫৫০৳", "৳550". */
+export function moneyShort(minor: number, currency: string): string {
+  const fmt = (o?: Intl.NumberFormatOptions) => new Intl.NumberFormat(locale(), { style: "currency", currency, currencyDisplay: "narrowSymbol", ...o });
+  const unit = 10 ** (fmt().resolvedOptions().maximumFractionDigits ?? 2);
+  return minor % unit === 0 ? fmt({ maximumFractionDigits: 0 }).format(minor / unit) : money(minor, currency);
+}
+
 /** Major-unit string ("12.50") to minor units, for forms. */
 export function toMinor(major: string, currency: string): number {
   const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
@@ -47,6 +54,12 @@ export function bytes(n: number | null | undefined): string {
 export function date(iso: string | null | undefined): string {
   if (!iso) return "—";
   return new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", year: "numeric" }).format(new Date(iso));
+}
+
+/** "22 December"; with the year when it is not this one. */
+export function dayMonth(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  return new Intl.DateTimeFormat(locale(), { day: "numeric", month: "long", ...(d.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" }) }).format(d);
 }
 
 export function dateTime(iso: string | null | undefined): string {

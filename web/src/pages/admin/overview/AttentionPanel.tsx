@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { num, relative } from "@/lib/format";
 import { Button, cx, Empty, ErrorNote, Panel } from "@/ui";
-import { Status } from "../../status";
+import { Status, TopupStatus } from "../../status";
 import type { Attention, AttentionItem, AttentionSection, AttentionSource } from "./attention";
 
 // Same bars as DataTable's skeleton.
@@ -64,12 +64,22 @@ function Item({ item }: { item: AttentionItem }) {
           {item.oldest && <span className="shrink-0 text-[12.5px] text-muted">{t("attention.oldest", { when: relative(item.oldest) })}</span>}
         </Link>
       );
+    case "topups":
+      return (
+        <Link to="/admin/payments" search={{ tab: "topups" }} className={row}>
+          <span className="flex min-w-0 flex-wrap items-center gap-2">
+            <TopupStatus value="pending" />
+            <span className="font-medium">{t("attention.topupsWaiting", { count: item.count, n: num(item.count) })}</span>
+          </span>
+        </Link>
+      );
   }
 }
 
-const failed: Record<AttentionSource, "attention.nodesFailed" | "attention.paymentsFailed"> = {
+const failed: Record<AttentionSource, "attention.nodesFailed" | "attention.paymentsFailed" | "attention.topupsFailed"> = {
   nodes: "attention.nodesFailed",
   payments: "attention.paymentsFailed",
+  topups: "attention.topupsFailed",
 };
 
 function Section({ section, onRetry }: { section: AttentionSection; onRetry: (s: AttentionSource) => void }) {
@@ -98,8 +108,8 @@ function Section({ section, onRetry }: { section: AttentionSection; onRetry: (s:
 }
 
 /**
- * One compact list of what is waiting on staff: unhealthy nodes by name and
- * payments in review. Each source shows its own loading and error state.
+ * One compact list of what is waiting on staff: unhealthy nodes by name,
+ * payments in review and pending top-ups. Each source shows its own loading and error state.
  */
 export function AttentionPanel({ attention, onRetry, className }: { attention: Attention; onRetry: (s: AttentionSource) => void; className?: string }) {
   const { t } = useTranslation();

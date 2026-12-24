@@ -25,6 +25,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
 )
 
 type allow struct{}
@@ -67,7 +68,11 @@ func newFixture(t *testing.T, withProvider bool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.svc, err = payments.NewService(pool, reg, f.subs, usersv, allow{}, logger.Discard(), nil); err != nil {
+	purse, err := wallet.NewService(wallet.Config{Pool: pool, Manager: usersv, Limiter: allow{}, ManualPaymentExists: payments.ManualReferenceUsed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.svc, err = payments.NewService(pool, reg, f.subs, usersv, purse, allow{}, logger.Discard(), nil); err != nil {
 		t.Fatal(err)
 	}
 	f.boss = f.staff(admin.RoleSuperadmin)

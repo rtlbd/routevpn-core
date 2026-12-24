@@ -4,7 +4,9 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { cardDigits, formatCard } from "@/lib/card";
+import { moneyShort } from "@/lib/format";
 import { Button, Dialog, DialogActions, ErrorNote, Field, Input, Panel } from "@/ui";
+import { useBalance } from "../../wallet/data";
 
 export function DangerPanel() {
   const { t } = useTranslation();
@@ -12,6 +14,7 @@ export function DangerPanel() {
   const card = profile?.kind === "card";
   const [open, setOpen] = useState(false);
   const [password, setPassword] = useState("");
+  const wallet = useBalance(open).data;
   const m = useMutation({
     mutationFn: () => unwrap(api.POST("/api/v1/profile/delete", { body: card ? { card_code: cardDigits(password) } : { password } })),
     onSuccess: () => void signOut(),
@@ -31,6 +34,7 @@ export function DangerPanel() {
             m.mutate();
           }}
         >
+          {!!wallet?.balance_minor && <p className="mb-4 text-sm font-medium text-danger">{t("wallet.lost", { amount: moneyShort(wallet.balance_minor, wallet.currency) })}</p>}
           {card ? (
             <Field label={t("auth.cardNumber")} hint={t("account.deleteCardHint")}>
               {(p) => (

@@ -41,12 +41,18 @@ the plan's price in the requested currency:
   - `refund`: negative, money returned.
 
   Each row references its invoice and payment.
+- **Not the money that came in.** A plan bought with the customer's wallet
+  has a `payment` row too (provider `wallet`), but its money came in
+  earlier, with a top-up. Money received is the wallet top-ups plus the
+  payments of other providers ([wallet.md](wallet.md#the-ledger)).
 - **Append-only.** The `ledger_reject_change()` trigger rejects `UPDATE`,
   `DELETE` and `TRUNCATE`. A correction is a new row.
 - **Once per payment.** `transactions_one_payment_uq` records each payment
   in the ledger at most once.
 - **Actor.** `actor_id` is kept without a foreign key (as in `audit_logs`),
-  so the ledger never depends on the actor's account row.
+  so the ledger never depends on the actor's account row. It names the
+  administrator who recorded, approved or refunded; it is null when the
+  customer paid.
 
 ## Reconciliation
 
@@ -64,7 +70,7 @@ the plan's price in the requested currency:
 - any other payment has no rows: `pending`, `failed`, `review`, and
   `returned`, which was never applied.
 
-It returns every difference. The payments tests run it after every
+It returns every difference. The payments and wallet tests run it after every
 scenario and expect none. One test also inserts a stray row and checks
 that both levels report it.
 

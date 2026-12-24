@@ -104,12 +104,20 @@ export function validateSubscriptionsSearch(raw: Raw): SubscriptionsSearch {
   return { status: omitDefault(enumParam(raw.status, [...SUB_STATUSES, "any"] as const), SUB_STATUS_DEFAULT) };
 }
 
-// Admin payments and invoices.
+// Admin payments: top-ups first, then payments and invoices. The top-ups open
+// on the pending ones; "any" lifts the filter. A payment status without a tab
+// (links made before top-ups existed) means the payments.
 export const PAYMENT_STATUSES = ["review", "pending", "succeeded", "failed", "refunded", "returned"] as const satisfies readonly Schemas["PaymentStatus"][];
-export const PAYMENT_TABS = ["payments", "invoices"] as const;
-export type PaymentsSearch = { status?: (typeof PAYMENT_STATUSES)[number]; tab?: (typeof PAYMENT_TABS)[number] };
+export const TOPUP_STATUSES = ["pending", "approved", "rejected", "cancelled"] as const satisfies readonly Schemas["WalletTopupStatus"][];
+export const TOPUP_STATUS_DEFAULT = "pending";
+export const PAYMENT_TABS = ["topups", "payments", "invoices"] as const;
+export type PaymentsTab = (typeof PAYMENT_TABS)[number];
+export type PaymentsSearch = { status?: (typeof PAYMENT_STATUSES)[number] | (typeof TOPUP_STATUSES)[number] | "any"; tab?: PaymentsTab };
 export function validatePaymentsSearch(raw: Raw): PaymentsSearch {
-  return { status: enumParam(raw.status, PAYMENT_STATUSES), tab: omitDefault(enumParam(raw.tab, PAYMENT_TABS), "payments") };
+  const payment = enumParam(raw.status, PAYMENT_STATUSES);
+  const tab = enumParam(raw.tab, PAYMENT_TABS) ?? (payment ? "payments" : "topups");
+  if (tab !== "topups") return { status: payment, tab };
+  return { status: omitDefault(enumParam(raw.status, [...TOPUP_STATUSES, "any"] as const), TOPUP_STATUS_DEFAULT), tab: undefined };
 }
 
 // Admin app info: one tab per part of the record, named as the API names it,

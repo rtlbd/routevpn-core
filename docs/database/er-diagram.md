@@ -540,6 +540,11 @@ erDiagram
   users ||--o{ usage_daily : "user_id, RESTRICT"
   devices ||--o{ usage_daily : "device_id, RESTRICT"
   subscriptions ||--o{ usage_terms : "subscription_id, RESTRICT"
+  users ||--o| customer_wallets : "user_id, RESTRICT (00076)"
+  users ||--o{ wallet_topups : "user_id, RESTRICT"
+  customer_wallets ||--o{ customer_wallet_transactions : "user_id, RESTRICT (append-only)"
+  wallet_topups |o--o| customer_wallet_transactions : "topup_id, RESTRICT (credited once)"
+  payments |o--o{ customer_wallet_transactions : "payment_id, RESTRICT (purchase, refunds)"
   users ||--o{ notifications : "user_id, RESTRICT"
   invoices {
     uuid id PK

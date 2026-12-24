@@ -54,6 +54,13 @@ const (
 	CodeSpendLimitReached     ErrorCode = "spend_limit_reached"
 	CodeBandwidthLimitReached ErrorCode = "bandwidth_limit_reached"
 
+	// Customer wallets (ADR-0054). CodePriceChanged: the price is no longer
+	// the one the customer agreed to. CodeReferenceAlreadyUsed: a TrxID or
+	// other payment reference is accepted once.
+	CodeWalletLimitReached   ErrorCode = "wallet_limit_reached"
+	CodePriceChanged         ErrorCode = "price_changed"
+	CodeReferenceAlreadyUsed ErrorCode = "reference_already_used"
+
 	// Scratch cards and e-mail sign-in codes (ADR-0031).
 	CodeCardInUse        ErrorCode = "card_in_use"
 	CodeInvalidLoginCode ErrorCode = "invalid_login_code"

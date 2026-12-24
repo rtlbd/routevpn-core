@@ -26,6 +26,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/httpx"
+	"github.com/rtlbd/routevpn-core/internal/platform/money"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
@@ -33,6 +34,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/usage"
 	"github.com/rtlbd/routevpn-core/internal/users"
 	"github.com/rtlbd/routevpn-core/internal/vpn"
+	"github.com/rtlbd/routevpn-core/internal/wallet"
 )
 
 func errInvalidCredentials() *httpx.Error {
@@ -323,6 +325,37 @@ func apiError(err error) error {
 		return validation("amount_minor", "must be at least 1 and at most the amount not yet refunded; a payment held for review is returned in full")
 	case errors.Is(err, payments.ErrDuplicateReference):
 		return conflict("a payment with this reference was already recorded")
+	case errors.Is(err, payments.ErrReferenceCredited):
+		return httpx.NewError(http.StatusConflict, httpx.CodeReferenceAlreadyUsed, "the money with this reference was already added to a customer's wallet")
+	case errors.Is(err, payments.ErrInsufficientBalance), errors.Is(err, wallet.ErrInsufficientBalance):
+		return httpx.NewError(http.StatusConflict, httpx.CodeInsufficientBalance, "the wallet balance is too low")
+	case errors.Is(err, payments.ErrPriceChanged):
+		return httpx.NewError(http.StatusConflict, httpx.CodePriceChanged, "the price of the plan has changed; read the catalogue again")
+	case errors.Is(err, payments.ErrSubscriptionSuspended):
+		return conflict("the current subscription is suspended")
+	case errors.Is(err, payments.ErrAccountDeleted), errors.Is(err, wallet.ErrAccountDeleted):
+		return conflict("the account is deleted")
+	case errors.Is(err, wallet.ErrLimitReached):
+		return httpx.NewError(http.StatusConflict, httpx.CodeWalletLimitReached,
+			"the wallet can hold at most "+money.Format(wallet.MaxBalance, wallet.Currency))
+	case errors.Is(err, wallet.ErrAccountInactive):
+		return conflict("the account must be active (e-mail verified, not suspended)")
+	case errors.Is(err, wallet.ErrSettingsChanged):
+		return conflict("the settings were changed meanwhile; read them again")
+	case errors.Is(err, wallet.ErrMethodUnavailable):
+		return conflict("this payment method is not on offer now")
+	case errors.Is(err, wallet.ErrTooManyPending):
+		return conflict(fmt.Sprintf("%d top-ups are waiting for approval already", wallet.MaxPending))
+	case errors.Is(err, wallet.ErrAlreadySubmitted):
+		return httpx.NewError(http.StatusConflict, httpx.CodeReferenceAlreadyUsed, "this transaction ID or reference was already submitted")
+	case errors.Is(err, wallet.ErrReferenceUsed):
+		return httpx.NewError(http.StatusConflict, httpx.CodeReferenceAlreadyUsed, "this transaction ID or reference was already used for a payment")
+	case errors.Is(err, wallet.ErrInvalidState):
+		return conflict("the top-up is no longer pending")
+	case errors.Is(err, wallet.ErrNotFound):
+		return httpx.ErrNotFound()
+	case errors.Is(err, wallet.ErrForbidden):
+		return httpx.ErrForbidden()
 	case errors.Is(err, payments.ErrInvalidReference):
 		return validation("reference", "is required: at most 200 characters without control characters")
 	case errors.Is(err, payments.ErrNotFound), errors.Is(err, billing.ErrNotFound), errors.Is(err, cards.ErrNotFound),
