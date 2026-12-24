@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Schemas } from "@/api/client";
+import { TEXT_PAGES, type TextPageName } from "@/lib/textpages";
 
 /*
  * URL search parameters for list filters.
@@ -111,12 +112,14 @@ export function validatePaymentsSearch(raw: Raw): PaymentsSearch {
   return { status: enumParam(raw.status, PAYMENT_STATUSES), tab: omitDefault(enumParam(raw.tab, PAYMENT_TABS), "payments") };
 }
 
-// Admin app info: one tab per part of the record, named as the API names it.
-export const APP_INFO_TABS = ["links", "about", "login", "home"] as const;
+// Admin app info: one tab per part of the record, named as the API names it,
+// and `pages` with the text page that is open in it.
+export const APP_INFO_TABS = ["links", "about", "pages", "login", "home"] as const;
 export type AppInfoTab = (typeof APP_INFO_TABS)[number];
-export type AppInfoSearch = { tab?: AppInfoTab };
+export type AppInfoSearch = { tab?: AppInfoTab; page?: TextPageName };
 export function validateAppInfoSearch(raw: Raw): AppInfoSearch {
-  return { tab: omitDefault(enumParam(raw.tab, APP_INFO_TABS), "links") };
+  const tab = omitDefault(enumParam(raw.tab, APP_INFO_TABS), "links");
+  return { tab, page: tab === "pages" ? omitDefault(enumParam(raw.page, TEXT_PAGES), "faq") : undefined };
 }
 
 // The reseller's API page (ADR-0052): the tab and the guide's page.

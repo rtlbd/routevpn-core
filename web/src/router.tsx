@@ -51,6 +51,12 @@ const verify = createRoute({
   component: lazyRouteComponent(() => import("@/pages/auth/Recovery"), "VerifyEmail"),
 });
 
+// The FAQ, privacy policy and terms of service, for everyone (ADR-0053).
+// Older apps and the stores open these addresses: do not rename them.
+const faq = createRoute({ getParentRoute: () => root, path: "/faq", component: lazyRouteComponent(() => import("@/pages/TextPage"), "FaqPage") });
+const privacy = createRoute({ getParentRoute: () => root, path: "/privacy", component: lazyRouteComponent(() => import("@/pages/TextPage"), "PrivacyPage") });
+const terms = createRoute({ getParentRoute: () => root, path: "/terms", component: lazyRouteComponent(() => import("@/pages/TextPage"), "TermsPage") });
+
 // Signed-in pages.
 const authed = createRoute({ getParentRoute: () => root, id: "authed", component: Authed });
 function Authed() {
@@ -122,6 +128,9 @@ const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, adm
 
 const tree = root.addChildren([
   guest.addChildren([login, card, register, forgot]),
+  faq,
+  privacy,
+  terms,
   home,
   reset,
   verify,

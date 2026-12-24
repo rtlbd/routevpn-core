@@ -86,19 +86,19 @@ describe("App info tabs", () => {
     expect(await screen.findByLabelText("Company")).toBeTruthy();
     expect(router.state.location.search).toEqual({ tab: "about" });
     fireEvent.click(tab(/Links/));
-    expect(await screen.findByLabelText("FAQ")).toBeTruthy();
+    expect(await screen.findByLabelText("Support")).toBeTruthy();
     expect(router.state.location.searchStr).toBe("");
   });
 
   it("fall back to the links for an unknown tab", async () => {
     show("?tab=vpn");
-    expect(await screen.findByLabelText("FAQ")).toBeTruthy();
+    expect(await screen.findByLabelText("Support")).toBeTruthy();
     expect(tab(/Links/).getAttribute("aria-selected")).toBe("true");
   });
 
   it("move with the arrow keys", async () => {
     show();
-    await screen.findByLabelText("FAQ");
+    await screen.findByLabelText("Support");
     const links = tab(/Links/);
     links.focus();
     fireEvent.keyDown(links, { key: "ArrowLeft" });
@@ -125,15 +125,15 @@ describe("App info saves", () => {
   it("the links without the login screen and the VPN page", async () => {
     m.PUT.mockImplementation(() => ok(record(3)));
     show();
-    await screen.findByLabelText("FAQ");
+    await screen.findByLabelText("Support");
     expect(saveButton().disabled).toBe(true);
-    type("FAQ", "https://routevpn.example/faq ");
+    type("Support", "https://routevpn.example/faq ");
     fireEvent.click(saveButton());
     expect(await screen.findByText("Saved. The app shows the new values the next time it checks.")).toBeTruthy();
     const { links, about } = record(2);
-    expect(body()).toEqual({ base_generation: 2, links: { ...links, faq: "https://routevpn.example/faq" }, about });
+    expect(body()).toEqual({ base_generation: 2, links: { ...links, support: "https://routevpn.example/faq" }, about });
     // The form follows the saved record; nothing is left to save.
-    expect(input("FAQ").value).toBe("");
+    expect(input("Support").value).toBe("");
     expect(saveButton().disabled).toBe(true);
   });
 
@@ -237,18 +237,18 @@ describe("App info saves", () => {
     m.GET.mockImplementationOnce(() => ok(record(2))).mockImplementation(() => ok(newer));
     m.PUT.mockImplementationOnce(() => fail(409, "conflict")).mockImplementation(() => ok({ ...newer, generation: 4 }));
     show();
-    await screen.findByLabelText("FAQ");
-    type("FAQ", "https://routevpn.example/help");
+    await screen.findByLabelText("Support");
+    type("Support", "https://routevpn.example/help");
     fireEvent.click(saveButton());
     expect(await screen.findByText(/The form now shows the latest values/)).toBeTruthy();
     expect(input("Renew a plan").value).toBe("https://routevpn.example/buy");
-    expect(input("FAQ").value).toBe("");
+    expect(input("Support").value).toBe("");
     // Nothing to save until the edit is made again.
     expect(saveButton().disabled).toBe(true);
-    type("FAQ", "https://routevpn.example/faq");
+    type("Support", "https://routevpn.example/faq");
     fireEvent.click(saveButton());
     await waitFor(() => expect(m.PUT).toHaveBeenCalledTimes(2));
-    expect(body(1)).toMatchObject({ base_generation: 3, links: { renew: "https://routevpn.example/buy", faq: "https://routevpn.example/faq" } });
+    expect(body(1)).toMatchObject({ base_generation: 3, links: { renew: "https://routevpn.example/buy", support: "https://routevpn.example/faq" } });
     await waitFor(() => expect(screen.queryByText(/The form now shows the latest values/)).toBeNull());
   });
 
@@ -257,39 +257,39 @@ describe("App info saves", () => {
     m.GET.mockImplementationOnce(() => ok(record(2))).mockImplementationOnce(() => fail(500, "internal_error")).mockImplementation(() => ok(record(3)));
     m.PUT.mockImplementation(() => fail(409, "conflict"));
     show();
-    await screen.findByLabelText("FAQ");
-    type("FAQ", "https://routevpn.example/help");
+    await screen.findByLabelText("Support");
+    type("Support", "https://routevpn.example/help");
     fireEvent.click(saveButton());
     fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/The form now shows the latest values/)).toBeTruthy();
-    expect(input("FAQ").value).toBe("");
+    expect(input("Support").value).toBe("");
   });
 });
 
 describe("App info unsaved changes", () => {
   it("ask before the tab changes", async () => {
     const { router } = show();
-    await screen.findByLabelText("FAQ");
-    type("FAQ", "https://routevpn.example/faq");
+    await screen.findByLabelText("Support");
+    type("Support", "https://routevpn.example/faq");
     fireEvent.click(tab(/About/));
     expect(await screen.findByRole("dialog", { name: "Leave without saving?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(input("FAQ").value).toBe("https://routevpn.example/faq");
+    expect(input("Support").value).toBe("https://routevpn.example/faq");
     expect(router.state.location.searchStr).toBe("");
 
     fireEvent.click(tab(/About/));
     fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
     expect(await screen.findByLabelText("Company")).toBeTruthy();
     fireEvent.click(tab(/Links/));
-    expect((await screen.findByLabelText<HTMLInputElement>("FAQ")).value).toBe("");
+    expect((await screen.findByLabelText<HTMLInputElement>("Support")).value).toBe("");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("ask before leaving the page, but not on a sign-out", async () => {
     const { go } = show();
-    await screen.findByLabelText("FAQ");
-    type("FAQ", "https://routevpn.example/faq");
+    await screen.findByLabelText("Support");
+    type("Support", "https://routevpn.example/faq");
     await go("/admin/users");
     expect(await screen.findByRole("dialog", { name: "Leave without saving?" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
@@ -304,7 +304,7 @@ describe("App info unsaved changes", () => {
     type("Company", "  Route Technologies ");
     expect(saveButton().disabled).toBe(true);
     fireEvent.click(tab(/Links/));
-    expect(await screen.findByLabelText("FAQ")).toBeTruthy();
+    expect(await screen.findByLabelText("Support")).toBeTruthy();
   });
 });
 

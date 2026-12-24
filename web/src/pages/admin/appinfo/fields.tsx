@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { chars } from "@/lib/appinfo";
 import { isPast, localToUtc } from "@/lib/backups";
 import { num } from "@/lib/format";
-import { cx, Field, Input } from "@/ui";
+import { cx, Field, Input, Textarea } from "@/ui";
 
 interface Props {
   label: string;
@@ -19,12 +19,18 @@ export const PAIR = "grid items-start gap-4 sm:grid-cols-2";
 
 const LOCKED = "read-only:bg-surface-2 read-only:text-ink-2";
 
-/** One line of text with its length against the Core's limit. */
-export function TextField({ label, value, onChange, locked, error, max, lang }: Props & { max: number; lang?: "en" | "bn" }) {
+/** A text with its length against the Core's limit; one line, or several with `rows`. */
+export function TextField({ label, value, onChange, locked, error, max, lang, rows }: Props & { max: number; lang?: "en" | "bn"; rows?: number }) {
   const n = chars(value);
   return (
     <Field label={label} hint={<span className={cx("num", n > max && "text-danger")}>{num(n)}/{num(max)}</span>} error={error}>
-      {(p) => <Input {...p} lang={lang} value={value} onChange={(e) => onChange(e.target.value)} readOnly={locked} autoComplete="off" className={LOCKED} />}
+      {(p) =>
+        rows ? (
+          <Textarea {...p} rows={rows} lang={lang} value={value} onChange={(e) => onChange(e.target.value)} readOnly={locked} className={cx("field-sizing-content max-h-[60vh]", LOCKED)} />
+        ) : (
+          <Input {...p} lang={lang} value={value} onChange={(e) => onChange(e.target.value)} readOnly={locked} autoComplete="off" className={LOCKED} />
+        )
+      }
     </Field>
   );
 }

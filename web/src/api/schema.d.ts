@@ -1197,6 +1197,14 @@ export interface paths {
          *     the same rules as `login`; it is separate from the login screen's.
          *     An older Core does not send `home`.
          *
+         *     `pages` names the current version of each page the app shows itself
+         *     (ADR-0053): fetch `GET /api/v1/app/pages/{page}` when it differs from
+         *     the stored copy's `version`. `null` for a page that is not written;
+         *     `null` as a whole means "not available now". An older Core does not
+         *     send `pages`. For apps that do not know it, `links.faq`,
+         *     `links.privacy` and `links.terms` are the page's address on the
+         *     website once it is written, and the stored link until then.
+         *
          *     `features.local_switching` is `true` when every account may switch
          *     servers locally with `GET /api/v1/devices/{deviceID}/network`
          *     (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -1208,6 +1216,34 @@ export interface paths {
          *     accepts `country_code` (an older Core rejects the field with `422`).
          */
         get: operations["appConfig"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/app/pages/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The FAQ, privacy policy or terms of service
+         * @description Public. The texts the app and the website's public pages show
+         *     (ADR-0053). `version` is the one `GET /api/v1/app/config` names in
+         *     `pages`: an app keeps its copy until that number changes. `404` for
+         *     a page that is not written.
+         *
+         *     A title is one line. A text is plain, with line breaks; a line that
+         *     starts with `- ` is a bullet. Nothing in it is a link or markup.
+         *     A section has its title and its text in at least one language: show
+         *     the other language when the reader's is `null`.
+         */
+        get: operations["appPage"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4639,6 +4675,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/app-pages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The FAQ, privacy policy and terms of service
+         * @description Permission: `app:read`. All three pages (ADR-0053), always in the
+         *     order `faq`, `privacy`, `terms`. A page without sections is not
+         *     written: apps and the website do not show it.
+         */
+        get: operations["adminListAppPages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/app-pages/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Write the FAQ, privacy policy or terms of service
+         * @description Permission: `app:write`. Replaces every section of the page; an
+         *     empty list takes the page off. Apps read the new texts the next time
+         *     they ask for `GET /api/v1/app/config`; no release is needed.
+         *
+         *     Values are trimmed; an empty one is `null`. Each section needs its
+         *     title and its text in at least one language:
+         *     - a title is one line of at most 120 characters;
+         *     - a text has at most 4000 characters and may have several lines
+         *       (stored with `\n`);
+         *     - neither holds control or format characters, except the zero-width
+         *       joiner and non-joiner (U+200D, U+200C) that Bengali needs.
+         *
+         *     A page has at most 50 sections and 256 KiB of text (UTF-8). Failures
+         *     answer `422` with one entry in `details` per value, named by the
+         *     section's position from 0 (`sections.2.title.bn`).
+         *
+         *     `base_generation` is the `generation` the edit started from: if
+         *     someone saved in the meantime, `409` and nothing is written. Saving
+         *     the current sections again changes nothing (same generation, no
+         *     audit entry). A change is audited as `admin.app_page_changed` with
+         *     the new generation and the number of sections.
+         */
+        put: operations["adminSaveAppPage"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/backups": {
         parameters: {
             query?: never;
@@ -7524,6 +7622,79 @@ export interface components {
              */
             updated_by: string | null;
         };
+        /** @description The current `version` of each page; `null` for one that is not written. */
+        AppPageVersions: {
+            /**
+             * Format: int64
+             * @example 4
+             */
+            faq: number | null;
+            /**
+             * Format: int64
+             * @example 2
+             */
+            privacy: number | null;
+            /**
+             * Format: int64
+             * @example 2
+             */
+            terms: number | null;
+        };
+        /** @description Questions and answers, or headings and texts, in display order. */
+        AppPageSections: components["schemas"]["AppPageSection"][];
+        AppPageSection: {
+            /** @description One line, in at least one language. */
+            title: {
+                /** @example How many devices can I use? */
+                en: string | null;
+                /** @example একসাথে কয়টা ডিভাইসে চলবে? */
+                bn: string | null;
+            };
+            /** @description Plain text with line breaks, in at least one language; a line that starts with `- ` is a bullet. */
+            text: {
+                /** @example As many as your plan includes. */
+                en: string | null;
+                /** @example আপনার প্ল্যানে যতটা আছে। */
+                bn: string | null;
+            };
+        };
+        AppPage: {
+            /** @enum {string} */
+            page: "faq" | "privacy" | "terms";
+            /**
+             * Format: int64
+             * @description Grows by one with every change.
+             * @example 4
+             */
+            version: number;
+            /**
+             * Format: date-time
+             * @description When the page was last changed.
+             */
+            updated_at: string | null;
+            sections: components["schemas"]["AppPageSections"];
+        };
+        AdminAppPage: {
+            /** @enum {string} */
+            page: "faq" | "privacy" | "terms";
+            sections: components["schemas"]["AppPageSections"];
+            /**
+             * Format: int64
+             * @description Grows by one with every change.
+             * @example 4
+             */
+            generation: number;
+            /**
+             * Format: date-time
+             * @description When an administrator last changed it; null until then.
+             */
+            updated_at: string | null;
+            /**
+             * Format: uuid
+             * @description Who changed it last; null until then and once that account is deleted.
+             */
+            updated_by: string | null;
+        };
         NodeEngine: {
             /** @description `default` for an Agent with one engine. */
             engine_id: string;
@@ -10317,6 +10488,8 @@ export interface operations {
                             login?: components["schemas"]["AppLogin"] | null;
                             /** @description Null when the stored values could not be read. */
                             home?: components["schemas"]["AppHome"] | null;
+                            /** @description Null when the stored values could not be read. */
+                            pages?: components["schemas"]["AppPageVersions"] | null;
                             /** @description Optional capabilities of this deployment; new members may be added. */
                             features?: {
                                 /** @description Every account may use `GET /api/v1/devices/{deviceID}/network` (`VPN_FLEET_MODE=all`). */
@@ -10330,6 +10503,32 @@ export interface operations {
                 };
             };
             422: components["responses"]["ValidationFailed"];
+        };
+    };
+    appPage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page: "faq" | "privacy" | "terms";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AppPage"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            404: components["responses"]["NotFound"];
         };
     };
     listCatalogue: {
@@ -15439,6 +15638,75 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["AdminForbidden"];
+            409: components["responses"]["Conflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+        };
+    };
+    adminListAppPages: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The pages. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminAppPage"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+        };
+    };
+    adminSaveAppPage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                page: "faq" | "privacy" | "terms";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description The `generation` of the page the edit started from (as `GET` returned it).
+                     * @example 2
+                     */
+                    base_generation: number;
+                    sections: components["schemas"]["AppPageSections"];
+                };
+            };
+        };
+        responses: {
+            /** @description The stored page. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AdminAppPage"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];

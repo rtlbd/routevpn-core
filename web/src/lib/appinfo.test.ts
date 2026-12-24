@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chars, clean, LINK_KEYS, storedBody, toAbout, toAboutForm, toLinks, toLinksForm, type AppInfo } from "./appinfo";
+import { chars, clean, storedBody, toAbout, toAboutForm, toLinks, toLinksForm, type AppInfo } from "./appinfo";
 
 const info: AppInfo = {
   links: { renew: "https://routevpn.example/renew", support: null, faq: null, privacy: "https://routevpn.example/privacy", terms: null, website: null },
@@ -16,17 +16,15 @@ describe("app info forms", () => {
     const links = toLinksForm(info.links);
     expect(links.support).toBe("");
     expect(links.renew).toBe("https://routevpn.example/renew");
-    expect(toLinks(links)).toEqual(info.links);
+    expect(toLinks(links, info.links)).toEqual(info.links);
     const about = toAboutForm(info.about);
     expect(about.taglineBn).toBe("");
     expect(toAbout(about)).toEqual(info.about);
   });
 
   it("send every member, trimmed, with null for empty values", () => {
-    const links = toLinks({ ...toLinksForm(info.links), faq: "  https://routevpn.example/faq \n", renew: "   " });
-    expect(Object.keys(links)).toEqual([...LINK_KEYS]);
-    expect(links.faq).toBe("https://routevpn.example/faq");
-    expect(links.renew).toBeNull();
+    const links = toLinks({ ...toLinksForm(info.links), support: "  https://routevpn.example/help \n", renew: "   " }, info.links);
+    expect(links).toEqual({ ...info.links, support: "https://routevpn.example/help", renew: null });
     expect(toAbout({ taglineEn: "Fast and private", taglineBn: " যেখানেই থাকুন ", company: "" })).toEqual({
       tagline: { en: "Fast and private", bn: "যেখানেই থাকুন" }, company: null,
     });

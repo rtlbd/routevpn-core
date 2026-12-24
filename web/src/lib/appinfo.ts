@@ -11,8 +11,12 @@ export type AppInfo = Schemas["AppInfo"];
 type Links = Schemas["AppLinks"];
 type About = Schemas["AppAbout"];
 
-/** The links in the order the API lists them. */
-export const LINK_KEYS = ["renew", "support", "faq", "privacy", "terms", "website"] as const satisfies readonly (keyof Links)[];
+/**
+ * The links the Links tab edits. `faq`, `privacy` and `terms` are the Pages
+ * tab's (ADR-0053): the stored ones are served only until the page is
+ * written, and every save sends them back as they are.
+ */
+export const LINK_KEYS = ["renew", "support", "website"] as const satisfies readonly (keyof Links)[];
 export type LinkKey = (typeof LINK_KEYS)[number];
 
 /** Limits the Core enforces, in Unicode code points. */
@@ -54,8 +58,8 @@ export function toLinksForm(links: Links): LinksForm {
 }
 
 /** Every member present, null for a link not set. */
-export function toLinks(f: LinksForm): Links {
-  const links = {} as Links;
+export function toLinks(f: LinksForm, stored: Links): Links {
+  const links = { ...stored };
   for (const k of LINK_KEYS) links[k] = clean(f[k]);
   return links;
 }
