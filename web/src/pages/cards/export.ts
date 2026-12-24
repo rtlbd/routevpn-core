@@ -64,162 +64,174 @@ export function saveCsv(s: CardSheet, id: string) {
 
 // --- PDF ----------------------------------------------------------------------------------
 //
-// A4 portrait, 10 cards per page (2 x 5), each the size of a bank card
-// (85.6 x 54 mm), with light cut guides between them. Each card has the
-// logo, the plan and its duration, and the number inside a framed area
-// meant to be covered with a scratch-off label after printing.
+// A4 portrait, 60 cards per page (4 x 15) of 48 x 18 mm, edge to edge with
+// dashed tear lines between them, to be cut or perforated after printing.
+// Each card has the logo, the plan and its duration on a dark band, the
+// number in a white area to be covered with a scratch-off layer, and the
+// batch name and serial below it, so a card can be named without its
+// number. Card text is English whatever the dashboard's language.
 
-const INK: [number, number, number] = [22, 25, 28];
-const SIGNAL: [number, number, number] = [62, 207, 142];
-const MUTED: [number, number, number] = [110, 116, 124];
-const LINE: [number, number, number] = [200, 204, 210];
+type RGB = [number, number, number];
+const NAVY: RGB = [21, 33, 47];
+const BLUE_NAVY: RGB = [30, 68, 104];
+const WHITE: RGB = [255, 255, 255];
+const PALE: RGB = [195, 204, 216];
+const SLATE: RGB = [74, 85, 99];
+const TINT: RGB = [230, 241, 236];
+const TEAR: RGB = [139, 147, 157];
+const GREEN: RGB = [59, 126, 95];
+const GREEN_DARK: RGB = [42, 94, 77];
+const RED: RGB = [214, 78, 88];
+const BLUE: RGB = [59, 130, 240];
+const BLUE_LIGHT: RGB = [91, 155, 255];
 
-const CARD_W = 85.6;
-const CARD_H = 54;
-const COLS = 2;
-const ROWS = 5;
-const GAP_X = 8;
-const GAP_Y = 2.5;
+const CARD_W = 48;
+const CARD_H = 18;
+const COLS = 4;
+const ROWS = 15;
+const PAD = 4;
+const BAND = 5.8;
+const STRIPE = 0.4;
+const SCRATCH = { y: 7.3, h: 6.6 };
 
 type Doc = import("jspdf").jsPDF;
 
-/** The RouteVPN mark (the favicon), drawn as vectors at x, y with size s (mm). */
-function logo(doc: Doc, x: number, y: number, s: number) {
-  const k = s / 32; // the mark is drawn on a 32-unit grid
-  doc.setFillColor(...INK);
-  doc.roundedRect(x, y, s, s, 6 * k, 6 * k, "F");
-  doc.setDrawColor(...SIGNAL);
-  doc.setLineWidth(2.6 * k);
-  doc.setLineCap("round");
-  doc.setLineJoin("round");
-  const c = 4.5 * 0.5523; // a quarter circle of radius 4.5 as a Bézier curve
-  // M8 23 V9 H15.5 a4.5 4.5 0 0 1 0 9 H8
-  doc.lines(
-    [
-      [0, -14],
-      [7.5, 0],
-      [c, 0, 4.5, 4.5 - c, 4.5, 4.5],
-      [0, c, -(4.5 - c), 4.5, -4.5, 4.5],
-      [-7.5, 0],
-    ].map((seg) => seg.map((v) => v * k)),
-    x + 8 * k,
-    y + 23 * k,
-    [1, 1],
-    "S",
-    false,
-  );
-  // m7 0 l6 5 (from 15,18)
-  doc.line(x + 15 * k, y + 18 * k, x + 21 * k, y + 23 * k);
+function font(doc: Doc, family: "PlexSans" | "PlexMono", style: "normal" | "bold", mm: number, color: RGB) {
+  doc.setFont(family, style);
+  doc.setFontSize((mm * 72) / 25.4);
+  doc.setTextColor(...color);
 }
 
-function card(doc: Doc, x: number, y: number, number: string, s: CardSheet, serial: number) {
-  // Outline.
-  doc.setDrawColor(...LINE);
-  doc.setLineWidth(0.3);
-  doc.roundedRect(x, y, CARD_W, CARD_H, 3, 3, "S");
-  // Header: logo, name, plan.
-  logo(doc, x + 5, y + 4.5, 7);
-  doc.setTextColor(...INK);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  doc.text("RouteVPN", x + 14, y + 9.6);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(6.5);
-  doc.setTextColor(...MUTED);
-  doc.text("PREPAID VPN CARD", x + 14, y + 12.4);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(15);
-  doc.setTextColor(...INK);
-  doc.text(`${s.planDays} DAYS`, x + CARD_W - 5, y + 10, { align: "right" });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(6.5);
-  doc.setTextColor(...MUTED);
-  doc.text(cardText(s.planName, 32), x + CARD_W - 5, y + 13, { align: "right" });
+/** The RouteVPN app's mark (a shield, a disc and a keyhole), drawn as
+ *  vectors on a 100-unit grid; the shield is h mm high from x, y. */
+function mark(doc: Doc, x: number, y: number, h: number) {
+  const k = h / 89; // the shield spans 15..85 by 6..95
+  const at = (gx: number, gy: number): [number, number] => [x + (gx - 15) * k, y + (gy - 6) * k];
+  const shape = (color: RGB, start: [number, number], segs: number[][]) => {
+    doc.setFillColor(...color);
+    doc.lines(segs.map((g) => g.map((v) => v * k)), ...at(...start), [1, 1], "F", true);
+  };
+  const leftTop = [[-8, 7, -20, 11, -32, 12], [-2, 0.2, -3, 1.2, -3, 3.5], [0, 26.5], [0, 24, 15, 40, 35, 47]];
+  const right = [[8, 7, 20, 11, 32, 12], [2, 0.2, 3, 1.2, 3, 3.5], [0, 26.5], [0, 24, -15, 40, -35, 47]];
+  // The dark half reaches under the light one, so no gap shows between them.
+  shape(GREEN_DARK, [50, 6], [...right, [-2, 0], [0, -86], [2, -3]]);
+  shape(GREEN, [50, 6], leftTop);
+  doc.setFillColor(...RED);
+  doc.circle(...at(50, 46), 20 * k, "F");
+  doc.setFillColor(...WHITE);
+  doc.circle(...at(50, 41), 6 * k, "F");
+  shape(WHITE, [46.8, 45], [[6.4, 0], [1.8, 11], [0.3, 1.5, -1.2, 1.5, -1.2, 1.5], [-7.6, 0], [-1.5, 0, -1.2, -1.5, -1.2, -1.5]]);
+}
 
-  // The scratch-off area: a framed band with the number inside.
-  const zx = x + 5;
-  const zy = y + 17;
-  const zw = CARD_W - 10;
-  const zh = 13;
-  doc.setFillColor(242, 243, 245);
-  doc.setDrawColor(...MUTED);
-  doc.setLineWidth(0.25);
-  doc.setLineDashPattern([1, 0.8], 0);
-  doc.roundedRect(zx, zy, zw, zh, 2, 2, "FD");
-  doc.setLineDashPattern([], 0);
-  doc.setFont("courier", "bold");
-  doc.setFontSize(17);
-  doc.setTextColor(...INK);
+/** The dark band, navy turning blue to the right. Each step is drawn up to
+ *  the right edge, over the one before, so no seams show between them. */
+function band(doc: Doc, x: number, y: number) {
+  const steps = 24;
+  const from = 0.35;
+  doc.setFillColor(...NAVY);
+  doc.rect(x, y, CARD_W, BAND, "F");
+  for (let i = 1; i <= steps; i++) {
+    const mix = (c: 0 | 1 | 2) => Math.round(NAVY[c] + ((BLUE_NAVY[c] - NAVY[c]) * i) / steps);
+    const left = CARD_W * (from + ((1 - from) * (i - 0.5)) / steps);
+    doc.setFillColor(mix(0), mix(1), mix(2));
+    doc.rect(x + left, y, CARD_W - left, BAND, "F");
+  }
+  let sx = x;
+  for (const [color, share] of [[GREEN, 0.6], [RED, 0.1], [BLUE, 0.3]] as const) {
+    doc.setFillColor(...color);
+    doc.rect(sx, y + BAND, CARD_W * share, STRIPE, "F");
+    sx += CARD_W * share;
+  }
+}
+
+function card(doc: Doc, x: number, y: number, c: SheetCard, s: CardSheet) {
+  const right = x + CARD_W - PAD;
+  doc.setFillColor(...TINT);
+  doc.rect(x, y, CARD_W, CARD_H, "F");
+  band(doc, x, y);
+
+  // Logo and name on the left; the plan's name and duration on the right.
+  mark(doc, x + PAD, y + 1, 3.8);
+  const name = x + 7.8;
+  font(doc, "PlexSans", "bold", 2.4, WHITE);
+  doc.text("Route", name, y + 3.74);
+  const vpn = name + doc.getTextWidth("Route");
+  doc.setTextColor(...BLUE_LIGHT);
+  doc.text("VPN", vpn, y + 3.74);
+  const nameEnd = vpn + doc.getTextWidth("VPN");
+  const days = `${s.planDays} DAYS`;
+  font(doc, "PlexSans", "bold", 2.2, WHITE);
+  doc.text(days, right, y + 3.67, { align: "right" });
+  const planEnd = right - doc.getTextWidth(days) - 0.8;
+  font(doc, "PlexSans", "normal", 1.8, PALE);
+  doc.text(cardText(s.planName, (t) => doc.getTextWidth(t) <= planEnd - nameEnd - 2), planEnd, y + 3.67, { align: "right" });
+
+  // The scratch-off area with the number, in groups of four.
+  doc.setFillColor(...WHITE);
+  doc.roundedRect(x + PAD, y + SCRATCH.y, CARD_W - 2 * PAD, SCRATCH.h, 1, 1, "F");
+  font(doc, "PlexMono", "bold", 2.7, NAVY);
   // Centred by hand: jsPDF leaves character spacing out of its centring.
-  const spacing = 0.9;
+  const number = c.number.replace(/(\d{4})(?=\d)/g, "$1 ");
+  const spacing = 0.5;
   const width = doc.getTextWidth(number) + spacing * (number.length - 1);
-  doc.text(number, x + (CARD_W - width) / 2, zy + zh / 2 + 2.1, { charSpace: spacing });
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(5.8);
-  doc.setTextColor(...MUTED);
-  doc.text("SCRATCH GENTLY TO REVEAL YOUR 12-DIGIT CARD NUMBER", x + CARD_W / 2, zy + zh + 3, { align: "center" });
+  doc.text(number, x + (CARD_W - width) / 2, y + SCRATCH.y + SCRATCH.h / 2 + 0.94, { charSpace: spacing });
 
-  // How to use.
-  doc.setFontSize(6.3);
-  doc.setTextColor(...INK);
-  const steps = [
-    "1. Open the RouteVPN app and choose Activate card.",
-    "2. Enter the 12-digit number. Your plan starts on activation.",
-    "Keep this card private: its number signs you in, in the app or on the web.",
-  ];
-  steps.forEach((line, i) => doc.text(line, x + 5, y + 37.5 + i * 3.1));
-  // Footer: batch and serial.
-  doc.setDrawColor(...SIGNAL);
-  doc.setLineWidth(0.8);
-  doc.line(x + 5, y + CARD_H - 5.2, x + 14, y + CARD_H - 5.2);
-  doc.setFontSize(5.5);
-  doc.setTextColor(...MUTED);
-  doc.text(cardText(s.batchName, 40), x + 16, y + CARD_H - 4.6);
-  doc.text(serialText(serial), x + CARD_W - 5, y + CARD_H - 4.6, { align: "right" });
+  // Batch and serial, outside the scratch-off area.
+  const serial = serialText(c.serial);
+  font(doc, "PlexSans", "bold", 1.75, NAVY);
+  doc.text(serial, right, y + 16.35, { align: "right" });
+  const room = right - doc.getTextWidth(serial) - 2 - (x + PAD);
+  font(doc, "PlexSans", "normal", 1.75, SLATE);
+  doc.text(cardText(s.batchName, (t) => doc.getTextWidth(t) <= room), x + PAD, y + 16.35);
 }
 
-/** Shortens text for the card. The standard PDF fonts cover Latin-1 only,
- *  so other characters (a Bangla batch name, say) are left out. */
-export function cardText(text: string, max: number): string {
+/** Shortens text until it fits on the card. The embedded fonts cover
+ *  Latin-1 only, so other characters (a Bangla batch name, say) are left
+ *  out. */
+export function cardText(text: string, fits: (t: string) => boolean): string {
   const latin = text.replace(/[^\x20-\x7e\xa0-\xff]/g, "").replace(/\s+/g, " ").trim();
-  return latin.length > max ? latin.slice(0, max - 3) + "..." : latin;
+  if (fits(latin)) return latin;
+  for (let n = latin.length - 1; n > 0; n--) {
+    const cut = latin.slice(0, n).trimEnd() + "...";
+    if (fits(cut)) return cut;
+  }
+  return "";
 }
 
-function cutGuides(doc: Doc, left: number, top: number) {
-  doc.setDrawColor(...LINE);
-  doc.setLineWidth(0.15);
-  doc.setLineDashPattern([0.6, 1.2], 0);
-  const width = COLS * CARD_W + (COLS - 1) * GAP_X;
-  const height = ROWS * CARD_H + (ROWS - 1) * GAP_Y;
-  const midX = left + CARD_W + GAP_X / 2;
-  doc.line(midX, top - 4, midX, top + height + 4);
-  for (let r = 1; r < ROWS; r++) {
-    const yy = top + r * CARD_H + (r - 0.5) * GAP_Y;
-    doc.line(left - 4, yy, left + width + 4, yy);
+/** Dashed lines around and between the first n cards of a page. */
+function tearLines(doc: Doc, left: number, top: number, n: number) {
+  doc.setDrawColor(...TEAR);
+  doc.setLineWidth(0.2);
+  doc.setLineDashPattern([0.9, 0.6], 0);
+  for (let r = 0; r <= Math.ceil(n / COLS); r++) {
+    // The line under a last row that is not full spans that row's cards,
+    // and the row above it to its end.
+    const cards = Math.min(COLS, r === 0 ? n : n - (r - 1) * COLS);
+    doc.line(left, top + r * CARD_H, left + cards * CARD_W, top + r * CARD_H);
+  }
+  for (let c = 0; c <= Math.min(COLS, n); c++) {
+    const rows = Math.ceil((n - Math.max(0, c - 1)) / COLS);
+    doc.line(left + c * CARD_W, top, left + c * CARD_W, top + rows * CARD_H);
   }
   doc.setLineDashPattern([], 0);
 }
 
-/** Builds the printable PDF. jsPDF is loaded only when it is needed. */
+/** Builds the printable PDF. jsPDF and the fonts are loaded only when they
+ *  are needed. */
 export async function cardsPdf(s: CardSheet): Promise<Blob> {
-  const { jsPDF } = await import("jspdf");
+  const [{ jsPDF }, { addCardFonts }] = await Promise.all([import("jspdf"), import("./pdfFonts")]);
   const doc = new jsPDF({ unit: "mm", format: "a4", orientation: "portrait", compress: true });
+  await addCardFonts(doc);
   doc.setProperties({ title: `RouteVPN cards: ${s.batchName}`, creator: "RouteVPN", subject: `${s.cards.length} scratch cards` });
-  const pageW = doc.internal.pageSize.getWidth();
-  const pageH = doc.internal.pageSize.getHeight();
-  const left = (pageW - (COLS * CARD_W + (COLS - 1) * GAP_X)) / 2;
-  const top = (pageH - (ROWS * CARD_H + (ROWS - 1) * GAP_Y)) / 2;
+  const left = (doc.internal.pageSize.getWidth() - COLS * CARD_W) / 2;
+  const top = (doc.internal.pageSize.getHeight() - ROWS * CARD_H) / 2;
   const perPage = COLS * ROWS;
-  s.cards.forEach((c, i) => {
-    const slot = i % perPage;
-    if (slot === 0) {
-      if (i > 0) doc.addPage();
-      cutGuides(doc, left, top);
-    }
-    const col = slot % COLS;
-    const row = Math.floor(slot / COLS);
-    card(doc, left + col * (CARD_W + GAP_X), top + row * (CARD_H + GAP_Y), c.number, s, c.serial);
-  });
+  for (let start = 0; start < s.cards.length; start += perPage) {
+    if (start > 0) doc.addPage();
+    const page = s.cards.slice(start, start + perPage);
+    page.forEach((c, i) => card(doc, left + (i % COLS) * CARD_W, top + Math.floor(i / COLS) * CARD_H, c, s));
+    tearLines(doc, left, top, page.length);
+  }
   return doc.output("blob");
 }
 

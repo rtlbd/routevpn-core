@@ -1,13 +1,55 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Check, Copy as CopyIcon, Download, Plus } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { money, num } from "@/lib/format";
-import { Button, DefList, Dialog, DialogActions, ErrorNote, Field, fieldErrors, Input, Panel, Select, useToast } from "@/ui";
+import { Button, DefList, Dialog, DialogActions, ErrorNote, Field, fieldErrors, Input, Select, useToast } from "@/ui";
 import { serialText, type CardSheet, type ExportFormat } from "../export";
+import { groupNumber } from "./CardActions";
 import { saveSheet, type Mode } from "./shared";
+
+/** The name of a batch made without one. English and short, as it is
+ *  printed on the cards: "Single 23 Dec 2026 14:35". */
+export function autoBatchName(count: number, at = new Date()): string {
+  const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric" }).format(at);
+  const time = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+  return `${count === 1 ? "Single" : "Batch"} ${day} ${time}`;
+}
+
+/** One new card: its number, large, to copy and send to the customer. */
+function SingleCard({ sheet }: { sheet: CardSheet }) {
+  const { t } = useTranslation();
+  const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
+  const number = sheet.cards[0]!.number;
+  const doCopy = () => {
+    // navigator.clipboard exists only in a secure context.
+    const clip = navigator.clipboard as Clipboard | undefined;
+    if (!clip) return setCopy("failed");
+    clip.writeText(number).then(
+      () => setCopy("done"),
+      () => setCopy("failed"),
+    );
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-5 text-center">
+        <p className="font-mono text-[24px] font-medium tracking-wide select-all">{groupNumber(number)}</p>
+        <p className="mt-1.5 text-[13px] text-ink-2">
+          {sheet.planName} · {t("cards.days", { count: sheet.planDays })}
+        </p>
+      </div>
+      <Button variant="primary" className="h-11" onClick={doCopy}>
+        {copy === "done" ? <Check className="size-4" aria-hidden /> : <CopyIcon className="size-4" aria-hidden />}
+        {copy === "done" ? t("cards.numberCopied") : t("cards.copyNumber")}
+      </Button>
+      <p aria-live="polite" className={copy === "failed" ? "text-[13px] text-warn" : "sr-only"}>
+        {copy === "failed" ? t("people.copyFailed") : copy === "done" ? t("cards.numberCopied") : ""}
+      </p>
+    </div>
+  );
+}
 
 export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReseller: string }) {
   const { t } = useTranslation();
@@ -21,6 +63,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
   const [resellerId, setResellerId] = useState(defaultReseller);
   const [format, setFormat] = useState<ExportFormat>("pdf");
   const [result, setResult] = useState<{ sheet: CardSheet; id: string; pending: boolean; selfApproved: boolean } | null>(null);
+  const [open, setOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   useEffect(() => setResellerId(defaultReseller), [defaultReseller]);
 
@@ -70,7 +113,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
 
   const m = useMutation({
     mutationFn: async () => {
-      const body = { name: name.trim(), plan_id: plan!.id, count: n };
+      const body = { name: name.trim() || autoBatchName(n), plan_id: plan!.id, count: n };
       return admin
         ? unwrap(api.POST("/api/v1/admin/card-batches", { body: resellerId ? { ...body, reseller_id: resellerId } : body })).then((r) => r.data)
         : unwrap(api.POST("/api/v1/reseller/card-batches", { body })).then((r) => r.data);
@@ -80,9 +123,10 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
       void qc.invalidateQueries({ queryKey: admin ? ["admin", "resellers"] : ["reseller"] });
       const sheet: CardSheet = { cards: d.numbers.map((number, i) => ({ serial: i + 1, number })), batchName: d.batch.name, planName: d.batch.plan_name, planDays: d.batch.plan_duration_days };
       setResult({ sheet, id: d.batch.id, pending: d.batch.status === "pending", selfApproved: d.batch.self_approved });
-      toast(t("cards.created", { count: d.numbers.length }));
+      toast(t("cards.created", { count: d.numbers.length, n: num(d.numbers.length) }));
       setName("");
-      await exportAs(format, sheet, d.batch.id);
+      // One card is mostly sent as a number, so no file is saved unasked.
+      if (sheet.cards.length > 1) await exportAs(format, sheet, d.batch.id);
     },
   });
   async function exportAs(f: ExportFormat, sheet: CardSheet, id: string) {
@@ -96,111 +140,124 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
     }
   }
   const fe = fieldErrors(m.error);
+  const single = result?.sheet.cards.length === 1;
+  function close() {
+    setOpen(false);
+    setResult(null);
+    m.reset();
+  }
 
   return (
-    <Panel title={t("cards.generate")} className="mt-5">
-      <form
-        className="grid gap-4 lg:grid-cols-[1fr_280px]"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!m.isPending) m.mutate();
-        }}
-      >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t("cards.batchName")} hint={t("cards.batchNameHint")} error={fe.name}>
-            {(p) => <Input {...p} value={name} onChange={(e) => setName(e.target.value)} maxLength={100} required />}
-          </Field>
-          <Field label={t("cards.quantity")} hint={t("cards.quantityHint")} error={fe.count}>
-            {(p) => <Input {...p} type="number" inputMode="numeric" min={1} max={10000} value={count} onChange={(e) => setCount(e.target.value)} required />}
-          </Field>
-          {canIssueToReseller && (
-            <Field label={t("cards.issueTo")} error={fe.reseller_id}>
+    <>
+      <Button variant="primary" onClick={() => setOpen(true)}>
+        <Plus className="size-4" aria-hidden /> {t("cards.generate")}
+      </Button>
+      {open && !result && (
+        <Dialog open onOpenChange={(o) => !o && close()} title={t("cards.generate")}>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!m.isPending) m.mutate();
+            }}
+          >
+            <Field label={t("cards.quantity")} hint={t("cards.quantityHint")} error={fe.count}>
+              {(p) => <Input {...p} type="number" inputMode="numeric" min={1} max={10000} value={count} onChange={(e) => setCount(e.target.value)} required />}
+            </Field>
+            <Field label={t("overview.plan")} error={fe.plan_id}>
               {(p) => (
-                <Select {...p} value={resellerId} onChange={(e) => (setResellerId(e.target.value), setPlanId(""))}>
-                  <option value="">{t("cards.staffBatch")}</option>
-                  {(resellers.data ?? [])
-                    .filter((r) => r.status === "active")
-                    .map((r) => (
-                      <option key={r.id} value={r.id}>
-                        {r.name} · {money(r.balance_minor, r.currency)}
-                      </option>
-                    ))}
+                <Select {...p} value={plan?.id ?? ""} onChange={(e) => setPlanId(e.target.value)} required>
+                  {options.length === 0 && <option value="">{t("cards.noPlans")}</option>}
+                  {options.map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name} · {t("cards.days", { count: x.days })}
+                      {x.unit !== undefined ? ` · ${money(x.unit, currency)}` : ""}
+                    </option>
+                  ))}
                 </Select>
               )}
             </Field>
-          )}
-          <Field label={t("overview.plan")} error={fe.plan_id}>
-            {(p) => (
-              <Select {...p} value={plan?.id ?? ""} onChange={(e) => setPlanId(e.target.value)} required>
-                {options.length === 0 && <option value="">{t("cards.noPlans")}</option>}
-                {options.map((x) => (
-                  <option key={x.id} value={x.id}>
-                    {x.name} · {t("cards.days", { count: x.days })}
-                    {x.unit !== undefined ? ` · ${money(x.unit, currency)}` : ""}
-                  </option>
-                ))}
-              </Select>
+            {canIssueToReseller && (
+              <Field label={t("cards.issueTo")} error={fe.reseller_id}>
+                {(p) => (
+                  <Select {...p} value={resellerId} onChange={(e) => (setResellerId(e.target.value), setPlanId(""))}>
+                    <option value="">{t("cards.staffBatch")}</option>
+                    {(resellers.data ?? [])
+                      .filter((r) => r.status === "active")
+                      .map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} · {money(r.balance_minor, r.currency)}
+                        </option>
+                      ))}
+                  </Select>
+                )}
+              </Field>
             )}
-          </Field>
-          <Field label={t("cards.format")}>
-            {(p) => (
-              <Select {...p} value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
-                <option value="pdf">{t("cards.pdf")}</option>
-                <option value="csv">{t("cards.csv")}</option>
-              </Select>
+            <Field label={t("cards.batchName")} hint={t("cards.batchNameHint")} error={fe.name}>
+              {(p) => <Input {...p} value={name} onChange={(e) => setName(e.target.value)} maxLength={100} placeholder={autoBatchName(n)} />}
+            </Field>
+            {n !== 1 && (
+              <Field label={t("cards.format")}>
+                {(p) => (
+                  <Select {...p} value={format} onChange={(e) => setFormat(e.target.value as ExportFormat)}>
+                    <option value="pdf">{t("cards.pdf")}</option>
+                    <option value="csv">{t("cards.csv")}</option>
+                  </Select>
+                )}
+              </Field>
             )}
-          </Field>
-          <p className="text-[12.5px] text-muted sm:col-span-2">{t("cards.noExpiry")}</p>
-        </div>
-
-        <div className="flex flex-col gap-3 rounded-[var(--radius)] border border-line bg-surface-2 p-3.5">
-          <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-ink-2">{t("cards.summary")}</h3>
-          <DefList
-            items={[
-              [t("cards.cardsToMake"), num(n)],
-              [t("cards.unitPrice"), paid ? (plan?.unit !== undefined ? money(plan.unit, currency) : "—") : t("cards.free")],
-              [t("cards.cost"), paid ? (cost !== undefined ? money(cost, currency) : "—") : t("cards.free")],
-              ...(paid
-                ? ([
-                    [t("cards.balanceBefore"), before !== undefined ? money(before, currency) : "—"],
-                    [t("cards.balanceAfter"), after !== undefined ? <span className={short ? "font-semibold text-danger" : "font-semibold"}>{money(after, currency)}</span> : "—"],
-                  ] as [ReactNode, ReactNode][])
-                : []),
-            ]}
-          />
-          {short && <p className="text-[12.5px] text-danger">{t("cards.notEnough")}</p>}
-          {!Object.keys(fe).length && <ErrorNote error={m.error} />}
-          <Button type="submit" variant="primary" busy={m.isPending || exporting} disabled={!plan || n < 1 || n > 10000 || !name.trim() || short}>
-            {t("cards.create")}
-          </Button>
-        </div>
-      </form>
+            {paid && (
+              <DefList
+                items={[
+                  [t("cards.cost"), cost !== undefined ? money(cost, currency) : "—"],
+                  short && before !== undefined
+                    ? [t("cards.balanceNow"), <span key="b" className="font-semibold text-danger">{money(before, currency)}</span>]
+                    : [t("cards.balanceAfter"), after !== undefined ? <span className="font-semibold">{money(after, currency)}</span> : "—"],
+                ]}
+              />
+            )}
+            {short && <p className="text-[12.5px] text-danger">{t("cards.notEnough")}</p>}
+            {!Object.keys(fe).length && <ErrorNote error={m.error} />}
+            <Button type="submit" variant="primary" className="h-11" busy={m.isPending || exporting} disabled={!plan || n < 1 || n > 10000 || short}>
+              {t("cards.createN", { count: n, n: num(n) })}
+            </Button>
+          </form>
+        </Dialog>
+      )}
       {result && (
-        <Dialog open onOpenChange={(o) => !o && setResult(null)} title={t("cards.readyTitle", { count: result.sheet.cards.length })} wide>
-          <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("cards.onceOnly")}</p>
+        <Dialog open onOpenChange={(o) => !o && close()} title={t("cards.readyTitle", { count: result.sheet.cards.length, n: num(result.sheet.cards.length) })} wide={!single}>
+          {single ? (
+            <SingleCard sheet={result.sheet} />
+          ) : (
+            <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("cards.onceOnly")}</p>
+          )}
           {result.pending && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.pendingNote")}</p>}
-          {result.selfApproved && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.selfApprovedNote")}</p>}
-          <ol className="mt-3 grid max-h-64 grid-cols-2 gap-y-1 overflow-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[13px] sm:grid-cols-3">
-            {result.sheet.cards.slice(0, 300).map((c) => (
-              <li key={c.number}>
-                <span className="text-muted">{serialText(c.serial)}</span> {c.number}
-              </li>
-            ))}
-            {result.sheet.cards.length > 300 && <li className="col-span-full text-muted">{t("cards.more", { n: num(result.sheet.cards.length - 300) })}</li>}
-          </ol>
+          {result.selfApproved && !single && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.selfApprovedNote")}</p>}
+          {!single && (
+            <ol className="mt-3 grid max-h-64 grid-cols-2 gap-y-1 overflow-auto rounded-[var(--radius)] border border-line bg-surface-2 p-3 font-mono text-[13px] sm:grid-cols-3">
+              {result.sheet.cards.slice(0, 300).map((c) => (
+                <li key={c.number}>
+                  <span className="text-muted">{serialText(c.serial)}</span> {c.number}
+                </li>
+              ))}
+              {result.sheet.cards.length > 300 && <li className="col-span-full text-muted">{t("cards.more", { n: num(result.sheet.cards.length - 300) })}</li>}
+            </ol>
+          )}
           <div className="mt-3 flex flex-wrap gap-2">
-            <Button variant="primary" busy={exporting} onClick={() => void exportAs("pdf", result.sheet, result.id)}>
+            <Button variant={single ? "secondary" : "primary"} busy={exporting} onClick={() => void exportAs("pdf", result.sheet, result.id)}>
               <Download className="size-4" aria-hidden /> {t("cards.downloadPdf")}
             </Button>
-            <Button onClick={() => void exportAs("csv", result.sheet, result.id)}>
-              <Download className="size-4" aria-hidden /> {t("cards.downloadCsv")}
-            </Button>
+            {!single && (
+              <Button onClick={() => void exportAs("csv", result.sheet, result.id)}>
+                <Download className="size-4" aria-hidden /> {t("cards.downloadCsv")}
+              </Button>
+            )}
           </div>
           <DialogActions>
-            <Button onClick={() => setResult(null)}>{t("cards.saved")}</Button>
+            <Button onClick={close}>{single ? t("common.close") : t("cards.saved")}</Button>
           </DialogActions>
         </Dialog>
       )}
-    </Panel>
+    </>
   );
 }

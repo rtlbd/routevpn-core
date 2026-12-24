@@ -84,8 +84,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - **Exporting again** returns only cards that are still not active, and
     only those made after migration 00031 (older cards have no sealed copy
     of their number).
-  - The PDF uses the standard PDF fonts (Latin-1): Bangla batch or plan
-    names are left out of the printed cards.
+  - The PDF's fonts cover Latin-1 only: Bangla batch or plan names are left
+    out of the printed cards, and names too long for the card are shortened.
   - Spreadsheet programs may show 12-digit numbers in scientific notation;
     format the column as text.
   - Card states are derived on every read; lists and statistics stay quick
