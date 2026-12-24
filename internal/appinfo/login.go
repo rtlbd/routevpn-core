@@ -8,9 +8,9 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
-// Limits of the login screen's texts, in Unicode code points (mirrored by
-// CHECK constraints in migration 00071). They keep a notice and a banner
-// to the space the app has for them.
+// Limits of the texts of a notice and a banner, in Unicode code points
+// (mirrored by CHECK constraints in migrations 00071 and 00072). They keep
+// them to the space the app has for them.
 const (
 	MaxNoticeChars      = 60
 	MaxBannerTitleChars = 30
@@ -55,7 +55,7 @@ type Notice struct {
 	EndsAt *time.Time
 }
 
-// Banner is a card above the version on the login screen (an offer, news).
+// Banner is a card on the login screen or the main screen (an offer, news).
 type Banner struct {
 	Style string
 	// Icon is nil for none. Country (ISO 3166-1 alpha-2) is set exactly
@@ -79,10 +79,16 @@ func (l Login) At(now time.Time) Login {
 	if l.Notice != nil && ended(l.Notice.EndsAt, now) {
 		l.Notice = nil
 	}
-	if l.Banner != nil && ended(l.Banner.EndsAt, now) {
-		l.Banner = nil
-	}
+	l.Banner = l.Banner.at(now)
 	return l
+}
+
+// at returns b, or nil if it has ended at now.
+func (b *Banner) at(now time.Time) *Banner {
+	if b != nil && ended(b.EndsAt, now) {
+		return nil
+	}
+	return b
 }
 
 func ended(at *time.Time, now time.Time) bool { return at != nil && !now.Before(*at) }
@@ -140,40 +146,14 @@ func NormalizeLogin(l Login) (Login, error) {
 			EndsAt: toSecond(n.EndsAt),
 		}
 	}
-	if b := l.Banner; b != nil {
-		nb := &Banner{
-			Style:   b.Style,
-			Icon:    c.value("login.banner.icon", b.Icon, oneOf(bannerIcons)),
-			Country: c.value("login.banner.country_code", b.Country, checkCountry),
-			Title:   c.text("login.banner.title", b.Title, MaxBannerTitleChars, true),
-			Text:    c.text("login.banner.text", b.Text, MaxBannerTextChars, false),
-			URL:     c.value("login.banner.url", b.URL, checkLink),
-			EndsAt:  toSecond(b.EndsAt),
-		}
-		if reason := oneOf(bannerStyles)(b.Style); reason != "" {
-			c.fail("login.banner.style", reason)
-		}
-		if nb.Country != nil {
-			upper := strings.ToUpper(*nb.Country)
-			nb.Country = &upper
-		}
-		if !c.failed("login.banner.icon") && !c.failed("login.banner.country_code") {
-			switch flag := nb.Icon != nil && *nb.Icon == IconFlag; {
-			case flag && nb.Country == nil:
-				c.fail("login.banner.country_code", "is required when the icon is a flag")
-			case !flag && nb.Country != nil:
-				c.fail("login.banner.country_code", "is only for the flag icon")
-			}
-		}
-		out.Banner = nb
-	}
+	out.Banner = c.banner("login.banner", l.Banner)
 	if len(c.errs) > 0 {
 		return Login{}, &users.ValidationError{Fields: c.errs}
 	}
 	return out, nil
 }
 
-// checker collects the errors of NormalizeLogin.
+// checker collects the errors of NormalizeLogin and NormalizeHome.
 type checker struct{ errs []users.FieldError }
 
 func (c *checker) fail(field, reason string) {
@@ -204,6 +184,38 @@ func (c *checker) text(field string, t Text, maxChars int, required bool) Text {
 	out := Text{EN: c.value(field+".en", t.EN, check), BN: c.value(field+".bn", t.BN, check)}
 	if required && out.empty() {
 		c.fail(field, "is required in at least one language")
+	}
+	return out
+}
+
+// banner returns b in canonical form (nil for none); field is its API name.
+func (c *checker) banner(field string, b *Banner) *Banner {
+	if b == nil {
+		return nil
+	}
+	out := &Banner{
+		Style:   b.Style,
+		Icon:    c.value(field+".icon", b.Icon, oneOf(bannerIcons)),
+		Country: c.value(field+".country_code", b.Country, checkCountry),
+		Title:   c.text(field+".title", b.Title, MaxBannerTitleChars, true),
+		Text:    c.text(field+".text", b.Text, MaxBannerTextChars, false),
+		URL:     c.value(field+".url", b.URL, checkLink),
+		EndsAt:  toSecond(b.EndsAt),
+	}
+	if reason := oneOf(bannerStyles)(b.Style); reason != "" {
+		c.fail(field+".style", reason)
+	}
+	if out.Country != nil {
+		upper := strings.ToUpper(*out.Country)
+		out.Country = &upper
+	}
+	if !c.failed(field+".icon") && !c.failed(field+".country_code") {
+		switch flag := out.Icon != nil && *out.Icon == IconFlag; {
+		case flag && out.Country == nil:
+			c.fail(field+".country_code", "is required when the icon is a flag")
+		case !flag && out.Country != nil:
+			c.fail(field+".country_code", "is only for the flag icon")
+		}
 	}
 	return out
 }

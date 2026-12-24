@@ -31,6 +31,9 @@ type SaveRequest struct {
 	// KeepLogin keeps the stored notice and banner; Content.Login is then
 	// ignored (a client from before ADR-0050 does not send them).
 	KeepLogin bool
+	// KeepHome does the same for the main screen's banner and Content.Home
+	// (ADR-0051).
+	KeepHome bool
 }
 
 // Public returns the content the apps are shown now, without a notice or
@@ -41,7 +44,8 @@ func (s *Service) Public(ctx context.Context) (*Content, error) {
 	if err != nil || r == nil {
 		return nil, err
 	}
-	r.Login = r.Login.At(time.Now())
+	now := time.Now()
+	r.Login, r.Home = r.Login.At(now), r.Home.At(now)
 	return &r.Content, nil
 }
 
@@ -71,6 +75,9 @@ func (s *Service) Save(ctx context.Context, actor *authctx.Principal, req SaveRe
 	if req.KeepLogin {
 		req.Content.Login = Login{}
 	}
+	if req.KeepHome {
+		req.Content.Home = Home{}
+	}
 	canon, err := Normalize(req.Content)
 	if err != nil {
 		return nil, err
@@ -92,6 +99,9 @@ func (s *Service) Save(ctx context.Context, actor *authctx.Principal, req SaveRe
 		}
 		if req.KeepLogin {
 			canon.Login = cur.Login
+		}
+		if req.KeepHome {
+			canon.Home = cur.Home
 		}
 		if fields = changedFields(cur.Content, canon); len(fields) == 0 {
 			out = cur

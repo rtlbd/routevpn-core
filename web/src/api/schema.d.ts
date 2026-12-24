@@ -1193,6 +1193,10 @@ export interface paths {
          *     available now", as for `links`. A notice or banner that has ended is
          *     `null`. An older Core does not send `login`.
          *
+         *     `home` is the banner of the app's main (VPN) screen (ADR-0051), with
+         *     the same rules as `login`; it is separate from the login screen's.
+         *     An older Core does not send `home`.
+         *
          *     `features.local_switching` is `true` when every account may switch
          *     servers locally with `GET /api/v1/devices/{deviceID}/network`
          *     (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -4488,6 +4492,11 @@ export interface paths {
          *     (30 for a banner's title). From `ends_at` on, the apps no longer show
          *     it; a time in the past is accepted.
          *
+         *     `home` is the banner of the app's main (VPN) screen (ADR-0051), below
+         *     the plan. It is optional like `login`: left out, the stored one stays;
+         *     when it is sent, `banner` is required, `null` for none. The rules are
+         *     those of the login screen's banner.
+         *
          *     Failures answer `422` with one entry in `details` per field
          *     (`links.privacy`, `about.tagline.bn`, `login.banner.title`, ...).
          *
@@ -7142,6 +7151,10 @@ export interface components {
             notice: components["schemas"]["AppNotice"] | null;
             banner: components["schemas"]["AppBanner"] | null;
         };
+        /** @description What the app's main (VPN) screen shows besides the connection; `null` for nothing. */
+        AppHome: {
+            banner: components["schemas"]["AppBanner"] | null;
+        };
         /** @description One line at the top of the login screen. */
         AppNotice: {
             text: components["schemas"]["AppNoticeText"];
@@ -7164,7 +7177,7 @@ export interface components {
             /** @example আজ রাত ২টা–৩টা মেইনটেন্যান্স */
             bn: string | null;
         };
-        /** @description A card above the version on the login screen. */
+        /** @description A card on the login screen (above the version) or on the main screen (below the plan). */
         AppBanner: {
             /**
              * @description The colour: `offer` is green, `news` blue. More may be added; an app shows one it does not know as `news`.
@@ -7214,6 +7227,10 @@ export interface components {
         /** @description The notice and the banner to store; `null` removes one. */
         AppLoginInput: {
             notice: components["schemas"]["AppNoticeInput"] | null;
+            banner: components["schemas"]["AppBannerInput"] | null;
+        };
+        /** @description The main screen's banner to store; `null` removes it. */
+        AppHomeInput: {
             banner: components["schemas"]["AppBannerInput"] | null;
         };
         /** @description A member left out is not set. */
@@ -7289,6 +7306,7 @@ export interface components {
             links: components["schemas"]["AppLinks"];
             about: components["schemas"]["AppAbout"];
             login: components["schemas"]["AppLogin"];
+            home: components["schemas"]["AppHome"];
             /**
              * Format: int64
              * @description Grows by one with every change.
@@ -10097,6 +10115,8 @@ export interface operations {
                             about: components["schemas"]["AppAbout"] | null;
                             /** @description Null when the stored values could not be read. */
                             login?: components["schemas"]["AppLogin"] | null;
+                            /** @description Null when the stored values could not be read. */
+                            home?: components["schemas"]["AppHome"] | null;
                             /** @description Optional capabilities of this deployment; new members may be added. */
                             features?: {
                                 /** @description Every account may use `GET /api/v1/devices/{deviceID}/network` (`VPN_FLEET_MODE=all`). */
@@ -14975,6 +14995,7 @@ export interface operations {
                     links: components["schemas"]["AppLinks"];
                     about: components["schemas"]["AppAbout"];
                     login?: components["schemas"]["AppLoginInput"];
+                    home?: components["schemas"]["AppHomeInput"];
                 };
             };
         };

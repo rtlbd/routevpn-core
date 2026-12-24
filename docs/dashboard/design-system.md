@@ -116,13 +116,18 @@ Shared pieces outside `ui/`:
 - **Detail pages** use `PageHeader` with a back link, `Panel` and `DefList`,
   and actions in the header.
 - **Forms** sit in a `Dialog`, use `Field` with `fieldErrors(m.error)`, and
-  show `ErrorNote` only when the error has no field details.
+  show `ErrorNote` only when the error has no field details. A settings
+  page may edit in place instead (`pages/admin/appinfo/`): a card with Save
+  in its footer, disabled until something changed, and `useBlocker` with a
+  `Dialog` before unsaved changes are lost.
 - **Numbers** use `num` and the formatters. Money is always minor units
   plus currency.
 - **Permissions** decide what is shown (`useAuth().can`), but the API is
   the authority. A hidden button is a convenience, not a control.
 - **Copy** exists in `en.ts` and `bn.ts` with the same keys
   (`i18n/keys.test.ts`).
+- **Raw colours** appear only in the drawing of the mobile app
+  (`pages/admin/appinfo/preview.tsx`): they are the app's, not ours.
 - **Real data only.** Figures come from API responses. The admin overview
   counts loaded lists because no aggregate endpoint exists; label such
   figures honestly and never pad them with placeholders.

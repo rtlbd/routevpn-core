@@ -273,10 +273,14 @@ func (f *fakeSyncAgent) connect(ctx context.Context, c agentv1.AgentServiceClien
 	return stream, done
 }
 
-func (f *fakeSyncAgent) send(stream agentv1.AgentService_ConnectClient, msg *agentv1.ConnectRequest) {
+// send sends the messages in order, with none of another sender's between
+// them.
+func (f *fakeSyncAgent) send(stream agentv1.AgentService_ConnectClient, msgs ...*agentv1.ConnectRequest) {
 	f.sendMu.Lock()
 	defer f.sendMu.Unlock()
-	_ = stream.Send(msg) // a closed stream ends the receive loop
+	for _, msg := range msgs {
+		_ = stream.Send(msg) // a closed stream ends the receive loop
+	}
 }
 
 func (f *fakeSyncAgent) event(ev *agentv1.Event) {
@@ -526,14 +530,17 @@ func (f *fakeSyncAgent) answer(stream agentv1.AgentService_ConnectClient, msg *a
 	if ack != nil {
 		res.Result = &agentv1.CommandResult_SyncAck{SyncAck: ack}
 	}
-	f.send(stream, &agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Result{Result: res}})
+	// Sent as one: a test that saw the result must not get its own status in
+	// before this older one.
+	msgs := []*agentv1.ConnectRequest{{Body: &agentv1.ConnectRequest_Result{Result: res}}}
 	if len(results) > 0 {
-		f.send(stream, &agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{Event: &agentv1.Event_PeerApply{
+		msgs = append(msgs, &agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{Event: &agentv1.Event_PeerApply{
 			PeerApply: &agentv1.PeerApplyStatus{NodeId: f.node.String(), Results: results}}}}})
 	}
 	if st != nil {
-		f.send(stream, &agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{Event: &agentv1.Event_SyncStatus{SyncStatus: st}}}})
+		msgs = append(msgs, &agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{Event: &agentv1.Event_SyncStatus{SyncStatus: st}}}})
 	}
+	f.send(stream, msgs...)
 }
 
 func (f *fakeSyncAgent) state() (cursor uint64, peers map[string]uint64, modes []string, legacy int) {
@@ -757,17 +764,18 @@ func TestSyncResumeDecisions(t *testing.T) {
 		}
 	}
 
-	// Digest mismatch.
+	// Digest mismatch, in this one report only: the status after the
+	// repair's commit must match, or it counts a second mismatch.
 	f.mu.Lock()
 	f.badDigest = true
 	f.mu.Unlock()
 	f.sendStatus(nodeID.String())
-	eventually(t, "a digest mismatch", func() bool {
-		return metric(h, "routevpn_nodegw_sync_digest_checks_total", map[string]string{"outcome": "mismatch"}) == 1
-	})
 	f.mu.Lock()
 	f.badDigest = false
 	f.mu.Unlock()
+	eventually(t, "a digest mismatch", func() bool {
+		return metric(h, "routevpn_nodegw_sync_digest_checks_total", map[string]string{"outcome": "mismatch"}) == 1
+	})
 	eventually(t, "the digest_mismatch snapshot", done(provisioning.SyncReasonDigestMismatch))
 	if v := snapshots(provisioning.SyncReasonDigestMismatch); v != 1 {
 		t.Fatalf("digest_mismatch snapshots: %v", v)

@@ -79,6 +79,23 @@ curl -sS -X GET "$API/api/v1/admin/app-info" \
         "ends_at": "2027-03-21T18:00:00Z"
       }
     },
+    "home": {
+      "banner": {
+        "style": "offer",
+        "icon": "moon",
+        "country_code": null,
+        "title": {
+          "en": "Eid offer",
+          "bn": "ঈদ অফার"
+        },
+        "text": {
+          "en": "20% off all plans",
+          "bn": "সব প্ল্যানে ২০% ছাড়"
+        },
+        "url": "https://routevpn.example/eid",
+        "ends_at": "2027-03-21T18:00:00Z"
+      }
+    },
     "generation": 3,
     "updated_at": "2026-12-11T09:30:00Z",
     "updated_by": "019348eb-d0f3-7b77-8316-a4a1330328f6"
@@ -140,6 +157,11 @@ one language; texts follow the rules above, at most 60 characters
 (30 for a banner's title). From `ends_at` on, the apps no longer show
 it; a time in the past is accepted.
 
+`home` is the banner of the app's main (VPN) screen (ADR-0051), below
+the plan. It is optional like `login`: left out, the stored one stays;
+when it is sent, `banner` is required, `null` for none. The rules are
+those of the login screen's banner.
+
 Failures answer `422` with one entry in `details` per field
 (`links.privacy`, `about.tagline.bn`, `login.banner.title`, ...).
 
@@ -157,6 +179,7 @@ generation and the names of the changed fields.
 | `links` | AppLinks | yes | Links the mobile apps open. Each is an absolute `https://` URL (printable ASCII, at most 2048 bytes, no user name or password), or `null` when not set: the app then hides the entry. Every key is always present. |
 | `about` | AppAbout | yes | Texts the mobile apps show about the service. Every key is always present. |
 | `login` | AppLoginInput | no | The notice and the banner to store; `null` removes one. |
+| `home` | AppHomeInput | no | The main screen's banner to store; `null` removes it. |
 
 ### Example request
 
@@ -190,6 +213,23 @@ curl -sS -X PUT "$API/api/v1/admin/app-info" \
       "url": null,
       "ends_at": "2026-12-24T21:00:00Z"
     },
+    "banner": {
+      "style": "offer",
+      "icon": "moon",
+      "country_code": null,
+      "title": {
+        "en": "Eid offer",
+        "bn": "ঈদ অফার"
+      },
+      "text": {
+        "en": "20% off all plans",
+        "bn": "সব প্ল্যানে ২০% ছাড়"
+      },
+      "url": "https://routevpn.example/eid",
+      "ends_at": "2027-03-21T18:00:00Z"
+    }
+  },
+  "home": {
     "banner": {
       "style": "offer",
       "icon": "moon",
@@ -240,6 +280,23 @@ curl -sS -X PUT "$API/api/v1/admin/app-info" \
         "url": null,
         "ends_at": "2026-12-24T21:00:00Z"
       },
+      "banner": {
+        "style": "offer",
+        "icon": "moon",
+        "country_code": null,
+        "title": {
+          "en": "Eid offer",
+          "bn": "ঈদ অফার"
+        },
+        "text": {
+          "en": "20% off all plans",
+          "bn": "সব প্ল্যানে ২০% ছাড়"
+        },
+        "url": "https://routevpn.example/eid",
+        "ends_at": "2027-03-21T18:00:00Z"
+      }
+    },
+    "home": {
       "banner": {
         "style": "offer",
         "icon": "moon",

@@ -299,3 +299,97 @@ func TestSaveLogin(t *testing.T) {
 		t.Fatalf("removed: %+v %v", r, err)
 	}
 }
+
+// TestSaveHome: the main screen's banner is stored apart from the login
+// screen's (each kept by a save that carries only the other), audited by
+// name, and not served once it has ended.
+func TestSaveHome(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	login, home := fullLogin(), fullHome()
+	login.Notice.EndsAt, login.Banner.EndsAt = nil, nil
+	future := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	home.Banner.EndsAt = &future
+	company := About{Company: ptr("Route Technologies")}
+	save := func(req SaveRequest) *Record {
+		t.Helper()
+		r, err := f.svc.Save(ctx, f.editor, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := Load(ctx, f.pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d := changedFields(r.Content, stored.Content); len(d) != 0 || r.Generation != stored.Generation {
+			t.Fatalf("returned and stored records differ in %v", d)
+		}
+		return stored
+	}
+	audited := func(generation int64) []string {
+		t.Helper()
+		var fields []string
+		if err := f.pool.QueryRow(ctx, `SELECT ARRAY(SELECT jsonb_array_elements_text(metadata::jsonb -> 'fields'))
+			FROM audit_logs WHERE action = 'admin.app_info_changed' AND (metadata::jsonb ->> 'generation')::bigint = $1`, generation).Scan(&fields); err != nil {
+			t.Fatal(err)
+		}
+		return fields
+	}
+	same := func(r *Record, login Login, home Home) {
+		t.Helper()
+		if d := append(r.Login.changed(login), r.Home.changed(home)...); len(d) != 0 {
+			t.Fatalf("generation %d differs in %v", r.Generation, d)
+		}
+	}
+
+	// An invalid one is refused by the service itself.
+	bad := fullHome()
+	bad.Banner.Style = "red"
+	var ve *users.ValidationError
+	if _, err := f.svc.Save(ctx, f.editor, SaveRequest{BaseGeneration: 1, Content: Content{Home: bad}}); !errors.As(err, &ve) ||
+		len(ve.Fields) != 1 || ve.Fields[0].Field != "home.banner.style" {
+		t.Fatalf("invalid save: %v", err)
+	}
+
+	r := save(SaveRequest{BaseGeneration: 1, Content: Content{About: company, Home: home}})
+	same(r, Login{}, home)
+	if got := audited(2); !slices.Equal(got, []string{"home.banner"}) {
+		t.Fatalf("audit: %v", got)
+	}
+	// The same again: nothing changes.
+	if r = save(SaveRequest{BaseGeneration: 2, Content: Content{About: company, Home: home}}); r.Generation != 2 || f.auditEntries() != 1 {
+		t.Fatalf("no-op save: generation %d, audit %d", r.Generation, f.auditEntries())
+	}
+	// Only login (what Content.Home holds is then ignored): home is kept.
+	r = save(SaveRequest{BaseGeneration: 2, Content: Content{About: company, Login: login, Home: bad}, KeepHome: true})
+	same(r, login, home)
+	if got := audited(3); !slices.Equal(got, []string{"login.notice", "login.banner"}) {
+		t.Fatalf("audit: %v", got)
+	}
+	// Only home: login is kept.
+	home.Banner.Title.BN = nil
+	r = save(SaveRequest{BaseGeneration: 3, Content: Content{About: company, Home: home}, KeepLogin: true})
+	same(r, login, home)
+	// Neither (a client from before both): both are kept.
+	r = save(SaveRequest{BaseGeneration: 4, KeepLogin: true, KeepHome: true})
+	same(r, login, home)
+	if got := audited(5); !slices.Equal(got, []string{"about.company"}) {
+		t.Fatalf("audit: %v", got)
+	}
+
+	// Served now; not once ended, while staff still see it.
+	if c, err := f.svc.Public(ctx); err != nil || c.Home.Banner == nil || c.Login.Banner == nil {
+		t.Fatalf("public: %+v %v", c, err)
+	}
+	past := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
+	home.Banner.EndsAt = &past
+	save(SaveRequest{BaseGeneration: 5, Content: Content{Home: home}, KeepLogin: true})
+	if c, err := f.svc.Public(ctx); err != nil || c.Home.Banner != nil || c.Login.Banner == nil {
+		t.Fatalf("public after the end: %+v %v", c, err)
+	}
+	if r, err := f.svc.Get(ctx, f.editor); err != nil || r.Home.Banner == nil {
+		t.Fatalf("staff still see what ended: %+v %v", r, err)
+	}
+	// Removed; the login screen's stays.
+	same(save(SaveRequest{BaseGeneration: 6, KeepLogin: true}), login, Home{})
+}

@@ -3073,6 +3073,10 @@ is logged as a warning without any stored value.
 (ADR-0050), each `null` when there is none or it has ended (`ends_at`).
 `login` itself is `null` when the record could not be read, as above.
 
+`home` holds the `banner` of the app's main (VPN) screen (ADR-0051), with
+the members and rules of the login screen's, and is `null` as a whole in
+the same case.
+
 `features.local_switching` is `true` only with `VPN_FLEET_MODE=all`
 (ADR-0048): the answer is public and the same for everyone, so it is
 `false` in `staff` mode even for staff, whose app learns it from a `200`
@@ -3094,14 +3098,16 @@ GET /api/v1/app/config?platform=android HTTP/1.1
  "login":{"notice":{"text":{"en":"Maintenance tonight, 2–3 AM","bn":"আজ রাত ২টা–৩টা মেইনটেন্যান্স"},"url":null,"ends_at":"2026-12-24T21:00:00Z"},
           "banner":{"style":"offer","icon":"moon","country_code":null,"title":{"en":"Eid offer","bn":"ঈদ অফার"},
                     "text":{"en":"20% off all plans","bn":"সব প্ল্যানে ২০% ছাড়"},"url":"https://routevpn.example/eid","ends_at":"2027-03-21T18:00:00Z"}},
+ "home":{"banner":{"style":"news","icon":"flag","country_code":"JP","title":{"en":"Japan is live","bn":"জাপান চালু"},
+                   "text":{"en":"New server location","bn":null},"url":"https://routevpn.example/japan","ends_at":null}},
  "features":{"local_switching":false,"country_connect":true}},
  "meta":{"request_id":"01J..."}}
 ```
 
 ### GET /api/v1/admin/app-info
 
-The same `links`, `about` and `login` (here also a notice or banner that
-has ended), plus `generation` (1 for the seeded record,
+The same `links`, `about`, `login` and `home` (here also a notice or
+banner that has ended), plus `generation` (1 for the seeded record,
 one more with every change), `updated_at` and `updated_by` (both `null`
 until an administrator saves; `updated_by` also once that account is
 deleted). Errors: 401, 403 (no `app:read`; `support` does not have it).
@@ -3126,6 +3132,10 @@ A notice needs its `text`, a banner its `style` (`offer`, `news`) and
 `title`, in at least one language; the other members may be left out.
 `icon` is `tag`, `moon`, `flag` (with `country_code`) or `null`. Texts have
 at most 60 code points, the title 30; an `ends_at` in the past is accepted.
+
+`home` is optional too: left out, the stored banner of the main screen
+stays. When sent, it holds `banner`, an object with the same rules or
+`null` (which removes it): `"home":{"banner":null}`.
 
 ```http
 PUT /api/v1/admin/app-info HTTP/1.1

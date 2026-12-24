@@ -107,7 +107,7 @@ func TestAppInfoHTTPFlow(t *testing.T) {
 	}
 	r := s.do("GET", path, reader, nil)
 	d := r.data()
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "generation", "links", "login", "updated_at", "updated_by"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "generation", "home", "links", "login", "updated_at", "updated_by"}) {
 		t.Fatalf("admin view keys: %v", got)
 	}
 	links, about, tagline := checkAppContent(t, d)
@@ -224,7 +224,7 @@ func TestAppInfoHTTPFlow(t *testing.T) {
 	r = s.do("GET", "/api/v1/app/config?platform=android", "", nil)
 	s.expect(r, 200, "")
 	d = r.data()
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "home", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
 		t.Fatalf("app config keys: %v", got)
 	}
 	links, about, tagline = checkAppContent(t, d)
@@ -263,8 +263,9 @@ func (s *syncBuffer) String() string {
 }
 
 // TestAppConfigWhenAppInfoCannotBeRead: if reading the record fails, the
-// apps still get the version fields, with links, about and login null (so they
-// keep their stored copy), and the error is logged as a warning without any stored value. A read that
+// apps still get the version fields, with links, about, login and home null
+// (so they keep their stored copy), and the error is logged as a warning
+// without any stored value. A read that
 // stalls (a locked table here; an exhausted pool alike) gives up after
 // about two seconds, long before the app stops waiting. A client that went
 // away is not logged; a missing record gives the same null blocks.
@@ -305,7 +306,8 @@ func TestAppConfigWhenAppInfoCannotBeRead(t *testing.T) {
 		links, hasLinks := d["links"]
 		about, hasAbout := d["about"]
 		login, hasLogin := d["login"]
-		return hasLinks && hasAbout && hasLogin && links == nil && about == nil && login == nil
+		home, hasHome := d["home"]
+		return hasLinks && hasAbout && hasLogin && hasHome && links == nil && about == nil && login == nil && home == nil
 	}
 
 	if d := get(); d["links"].(map[string]any)["renew"] != "https://routevpn.example/renew-secret-path" {
@@ -477,5 +479,154 @@ func TestAppLoginNoticesHTTPFlow(t *testing.T) {
 	s.expect(s.do("PUT", path, boss, body(2, map[string]any{"notice": nil, "banner": nil})), 200, "")
 	if l := served(); l["notice"] != nil || l["banner"] != nil {
 		t.Fatalf("removed: %v", l)
+	}
+}
+
+// TestAppHomeBannerHTTPFlow sets the banner of the main screen (ADR-0051):
+// permissions, validation by field, what the apps are served, that a body
+// without it keeps it (and one without login keeps that), that an ended
+// one is not served, and that null removes it.
+func TestAppHomeBannerHTTPFlow(t *testing.T) {
+	s := newStack(t)
+	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
+	support, _ := s.staffWithMFA("support", admin.RoleSupport)
+	_, cust, _ := s.signUp("cust")
+	s.expect(s.do("POST", "/api/v1/admin/roles", boss, map[string]any{"name": "app_reader", "permissions": []string{"app:read"}}), 201, "")
+	reader, _ := s.staffWithMFA("reader", "app_reader")
+	const path = "/api/v1/admin/app-info"
+	// body has the members of extra (login, home) besides the required ones.
+	body := func(base int, extra map[string]any) map[string]any {
+		b := appInfoBody(base, allLinks(nil), map[string]any{"en": nil, "bn": nil}, nil)
+		for k, v := range extra {
+			b[k] = v
+		}
+		return b
+	}
+	home := func(v any) map[string]any { return map[string]any{"home": v} }
+	// banners returns home.banner and login.banner of a block of the answer.
+	banners := func(d map[string]any) (homeBanner, loginBanner any) {
+		t.Helper()
+		if got := keys(t, d["home"], "home"); !slices.Equal(got, []string{"banner"}) {
+			t.Fatalf("home keys: %v", got)
+		}
+		return d["home"].(map[string]any)["banner"], d["login"].(map[string]any)["banner"]
+	}
+	served := func() (homeBanner, loginBanner any) {
+		t.Helper()
+		r := s.do("GET", "/api/v1/app/config?platform=android", "", nil)
+		s.expect(r, 200, "")
+		return banners(r.data())
+	}
+	if h, l := served(); h != nil || l != nil {
+		t.Fatalf("seeded: %v %v", h, l)
+	}
+
+	end := time.Now().Add(time.Hour).UTC().Truncate(time.Second).Format(time.RFC3339)
+	japan := map[string]any{"style": "news", "icon": "flag", "country_code": "jp", "title": map[string]any{"en": " Japan is live ", "bn": "জাপান চালু"},
+		"text": map[string]any{"en": "New server location"}, "url": "https://routevpn.example/japan", "ends_at": end}
+	valid := body(1, home(map[string]any{"banner": japan}))
+
+	// Saving: app:write.
+	s.expect(s.do("PUT", path, "", valid), 401, "unauthenticated")
+	s.expect(s.do("PUT", path, cust, valid), 403, "")
+	s.expect(s.do("PUT", path, support, valid), 403, "forbidden")
+	s.expect(s.do("PUT", path, reader, valid), 403, "forbidden")
+
+	// Refused, each by its field.
+	for what, c := range map[string]struct {
+		home any
+		want []string
+	}{
+		"null":           {nil, []string{"home"}},
+		"not an object":  {5, []string{"home"}},
+		"unknown member": {map[string]any{"banner": nil, "notice": nil}, []string{"home"}},
+		"no banner":      {map[string]any{}, []string{"home.banner"}},
+		"banner no object": {map[string]any{"banner": "Japan is live"},
+			[]string{"home.banner"}},
+		"unknown in banner": {map[string]any{"banner": map[string]any{"style": "news", "title": map[string]any{"en": "x"}, "image": "x"}},
+			[]string{"home.banner"}},
+		"end not a time": {map[string]any{"banner": map[string]any{"style": "news", "title": map[string]any{"en": "x"}, "ends_at": "tonight"}},
+			[]string{"home.banner"}},
+		"empty banner": {map[string]any{"banner": map[string]any{}}, []string{"home.banner.style", "home.banner.title"}},
+		"bad values": {map[string]any{"banner": map[string]any{"style": "red", "icon": "flag", "url": "http://a.example",
+			"title": map[string]any{"en": "x", "bn": strings.Repeat("ক", 31)}, "text": map[string]any{"en": strings.Repeat("a", 61)}}},
+			[]string{"home.banner.country_code", "home.banner.style", "home.banner.text.en", "home.banner.title.bn", "home.banner.url"}},
+	} {
+		r := s.do("PUT", path, boss, body(1, home(c.home)))
+		s.expect(r, 422, "validation_failed")
+		if got := detailFields(t, r); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", what, got, c.want)
+		}
+	}
+	if r := s.do("GET", path, reader, nil); r.data()["generation"] != float64(1) {
+		t.Fatalf("a refused save changed the record: %s", r.raw)
+	}
+
+	checkJapan := func(v any) {
+		t.Helper()
+		b, ok := v.(map[string]any)
+		if !ok || !slices.Equal(keys(t, b, "banner"), []string{"country_code", "ends_at", "icon", "style", "text", "title", "url"}) {
+			t.Fatalf("home.banner: %v", v)
+		}
+		title, text := b["title"].(map[string]any), b["text"].(map[string]any)
+		if b["style"] != "news" || b["icon"] != "flag" || b["country_code"] != "JP" || title["en"] != "Japan is live" || title["bn"] != "জাপান চালু" ||
+			text["en"] != "New server location" || text["bn"] != nil || b["url"] != "https://routevpn.example/japan" || b["ends_at"] != end {
+			t.Fatalf("home.banner: %v", b)
+		}
+	}
+	r := s.do("PUT", path, boss, valid)
+	s.expect(r, 200, "")
+	h, l := banners(r.data())
+	checkJapan(h)
+	if l != nil {
+		t.Fatalf("login.banner: %v", l)
+	}
+	h, _ = served()
+	checkJapan(h)
+
+	// Only login sent: the main screen's banner stays.
+	eid := map[string]any{"style": "offer", "title": map[string]any{"en": "Eid offer"}}
+	s.expect(s.do("PUT", path, boss, body(2, map[string]any{"login": map[string]any{"notice": nil, "banner": eid}})), 200, "")
+	isEid := func(v any) bool {
+		b, ok := v.(map[string]any)
+		return ok && b["style"] == "offer" && b["title"].(map[string]any)["en"] == "Eid offer"
+	}
+	h, l = served()
+	checkJapan(h)
+	if !isEid(l) {
+		t.Fatalf("login.banner: %v", l)
+	}
+	// Neither sent (a client from before both): both stay.
+	withCompany := body(3, nil)
+	withCompany["about"].(map[string]any)["company"] = "RouteVPN"
+	s.expect(s.do("PUT", path, boss, withCompany), 200, "")
+	if h, l = served(); !isEid(l) {
+		t.Fatalf("login.banner: %v", l)
+	}
+	checkJapan(h)
+
+	// Ended: not served, still there for staff. Only home sent: login stays.
+	ended := map[string]any{"style": "offer", "title": map[string]any{"en": "Last chance"}, "ends_at": "2026-01-01T00:00:00Z"}
+	s.expect(s.do("PUT", path, boss, body(4, home(map[string]any{"banner": ended}))), 200, "")
+	if h, l = served(); h != nil || !isEid(l) {
+		t.Fatalf("after the end: %v %v", h, l)
+	}
+	r = s.do("GET", path, reader, nil)
+	s.expect(r, 200, "")
+	if h, _ = banners(r.data()); h == nil || h.(map[string]any)["ends_at"] != "2026-01-01T00:00:00Z" {
+		t.Fatalf("staff view: %s", r.raw)
+	}
+
+	// null removes it.
+	s.expect(s.do("PUT", path, boss, body(5, home(map[string]any{"banner": nil}))), 200, "")
+	r = s.do("GET", path, reader, nil)
+	if h, l = banners(r.data()); h != nil || !isEid(l) {
+		t.Fatalf("removed: %v %v", h, l)
+	}
+	var fields []string
+	if err := s.pool.QueryRow(context.Background(), `SELECT ARRAY(SELECT jsonb_array_elements_text(metadata::jsonb -> 'fields'))
+		FROM audit_logs WHERE action = 'admin.app_info_changed' AND metadata::jsonb ->> 'generation' = '6'`).Scan(&fields); err != nil ||
+		!slices.Equal(fields, []string{"home.banner"}) {
+		t.Fatalf("audit: %v %v", fields, err)
 	}
 }

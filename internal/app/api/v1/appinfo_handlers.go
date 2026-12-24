@@ -14,8 +14,9 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
-// The links and texts the mobile apps show (ADR-0038), and the notice and
-// banner on their login screen (ADR-0050): served by
+// The links and texts the mobile apps show (ADR-0038), the notice and
+// banner on their login screen (ADR-0050) and the banner on their main
+// screen (ADR-0051): served by
 // GET /api/v1/app/config, changed by the admin endpoints below. The
 // service checks app:read and app:write as well as the route table.
 
@@ -66,10 +67,17 @@ type appLoginView struct {
 	Banner *appBannerView `json:"banner"`
 }
 
+// appHomeView is what the main (VPN) screen shows besides the connection
+// (ADR-0051); null for no banner.
+type appHomeView struct {
+	Banner *appBannerView `json:"banner"`
+}
+
 type appInfoView struct {
 	Links      appLinksView `json:"links"`
 	About      appAboutView `json:"about"`
 	Login      appLoginView `json:"login"`
+	Home       appHomeView  `json:"home"`
 	Generation int64        `json:"generation"`
 	UpdatedAt  *time.Time   `json:"updated_at"`
 	UpdatedBy  *uuid.UUID   `json:"updated_by"`
@@ -90,11 +98,20 @@ func newAppLoginView(l appinfo.Login) appLoginView {
 	if n := l.Notice; n != nil {
 		v.Notice = &appNoticeView{Text: appTextView(n.Text), URL: n.URL, EndsAt: utc(n.EndsAt)}
 	}
-	if b := l.Banner; b != nil {
-		v.Banner = &appBannerView{Style: b.Style, Icon: b.Icon, CountryCode: b.Country,
-			Title: appTextView(b.Title), Text: appTextView(b.Text), URL: b.URL, EndsAt: utc(b.EndsAt)}
-	}
+	v.Banner = newAppBannerView(l.Banner)
 	return v
+}
+
+func newAppHomeView(h appinfo.Home) appHomeView {
+	return appHomeView{Banner: newAppBannerView(h.Banner)}
+}
+
+func newAppBannerView(b *appinfo.Banner) *appBannerView {
+	if b == nil {
+		return nil
+	}
+	return &appBannerView{Style: b.Style, Icon: b.Icon, CountryCode: b.Country,
+		Title: appTextView(b.Title), Text: appTextView(b.Text), URL: b.URL, EndsAt: utc(b.EndsAt)}
 }
 
 func utc(t *time.Time) *time.Time {
@@ -108,14 +125,14 @@ func utc(t *time.Time) *time.Time {
 func newAppInfoView(r *appinfo.Record) appInfoView {
 	v := appInfoView{Generation: r.Generation, UpdatedAt: r.UpdatedAt, UpdatedBy: r.UpdatedBy}
 	v.Links, v.About = appContentViews(&r.Content)
-	v.Login = newAppLoginView(r.Login)
+	v.Login, v.Home = newAppLoginView(r.Login), newAppHomeView(r.Home)
 	return v
 }
 
 // appInfoInput is the PUT body. Every member must be present (null when
 // not set): json.RawMessage tells a missing member (nil) from null. Login
-// may be missing: the stored notice and banner then stay (it was added
-// after v1 was in use, ADR-0050).
+// and Home may be missing: the stored notice and banners then stay (they
+// were added after v1 was in use, ADR-0050 and ADR-0051).
 type appInfoInput struct {
 	BaseGeneration *int64 `json:"base_generation"`
 	Links          *struct {
@@ -134,6 +151,7 @@ type appInfoInput struct {
 		Company json.RawMessage `json:"company"`
 	} `json:"about"`
 	Login json.RawMessage `json:"login"`
+	Home  json.RawMessage `json:"home"`
 }
 
 type appTextInput struct {
@@ -171,28 +189,53 @@ func (in *appInfoInput) login() (l appinfo.Login, keep bool, errs fieldCheck) {
 	if string(in.Login) == "null" || strictJSON(in.Login, &parts) != nil {
 		return l, false, fieldCheck{{Field: "login", Reason: "must be an object with notice and banner; leave it out to keep the current ones"}}
 	}
-	part := func(field string, raw json.RawMessage, dst any) bool {
-		switch {
-		case raw == nil:
-			errs = append(errs, httpx.FieldError{Field: field, Reason: "is required: an object, or null for none"})
-		case string(raw) == "null":
-		case strictJSON(raw, dst) != nil:
-			errs = append(errs, httpx.FieldError{Field: field, Reason: "must be an object with the documented members and types, or null for none"})
-		default:
-			return true
-		}
-		return false
-	}
 	var n appNoticeInput
-	if part("login.notice", parts.Notice, &n) {
+	if optionalPart(&errs, "login.notice", parts.Notice, &n) {
 		l.Notice = &appinfo.Notice{Text: appinfo.Text(n.Text), URL: n.URL, EndsAt: n.EndsAt}
 	}
-	var b appBannerInput
-	if part("login.banner", parts.Banner, &b) {
-		l.Banner = &appinfo.Banner{Style: b.Style, Icon: b.Icon, Country: b.CountryCode,
-			Title: appinfo.Text(b.Title), Text: appinfo.Text(b.Text), URL: b.URL, EndsAt: b.EndsAt}
-	}
+	l.Banner = bannerPart(&errs, "login.banner", parts.Banner)
 	return l, false, errs
+}
+
+// home returns the main screen's banner the body holds, with the same
+// rules as login; keep is true when it has no home member.
+func (in *appInfoInput) home() (h appinfo.Home, keep bool, errs fieldCheck) {
+	if in.Home == nil {
+		return h, true, nil
+	}
+	var parts struct {
+		Banner json.RawMessage `json:"banner"`
+	}
+	if string(in.Home) == "null" || strictJSON(in.Home, &parts) != nil {
+		return h, false, fieldCheck{{Field: "home", Reason: "must be an object with banner; leave it out to keep the current one"}}
+	}
+	h.Banner = bannerPart(&errs, "home.banner", parts.Banner)
+	return h, false, errs
+}
+
+// optionalPart decodes raw, the member field of login or home, into dst.
+// It returns false for null (none) and, with an entry in errs, for a
+// member that is missing or malformed.
+func optionalPart(errs *fieldCheck, field string, raw json.RawMessage, dst any) bool {
+	switch {
+	case raw == nil:
+		*errs = append(*errs, httpx.FieldError{Field: field, Reason: "is required: an object, or null for none"})
+	case string(raw) == "null":
+	case strictJSON(raw, dst) != nil:
+		*errs = append(*errs, httpx.FieldError{Field: field, Reason: "must be an object with the documented members and types, or null for none"})
+	default:
+		return true
+	}
+	return false
+}
+
+func bannerPart(errs *fieldCheck, field string, raw json.RawMessage) *appinfo.Banner {
+	var b appBannerInput
+	if !optionalPart(errs, field, raw, &b) {
+		return nil
+	}
+	return &appinfo.Banner{Style: b.Style, Icon: b.Icon, Country: b.CountryCode,
+		Title: appinfo.Text(b.Title), Text: appinfo.Text(b.Text), URL: b.URL, EndsAt: b.EndsAt}
 }
 
 // strictJSON decodes raw, one JSON value taken from a decoded body, and
@@ -269,8 +312,9 @@ func (h *handlers) adminSaveAppInfo(w http.ResponseWriter, r *http.Request) erro
 	}
 	content, errs := req.content()
 	login, keepLogin, loginErrs := req.login()
-	content.Login = login
-	errs = append(errs, loginErrs...)
+	home, keepHome, homeErrs := req.home()
+	content.Login, content.Home = login, home
+	errs = append(append(errs, loginErrs...), homeErrs...)
 	switch {
 	case req.BaseGeneration == nil:
 		errs = append(errs, httpx.FieldError{Field: "base_generation", Reason: "is required: the generation you edited"})
@@ -290,7 +334,8 @@ func (h *handlers) adminSaveAppInfo(w http.ResponseWriter, r *http.Request) erro
 	if err := errs.err(); err != nil {
 		return err
 	}
-	rec, err := h.AppInfo.Save(r.Context(), p, appinfo.SaveRequest{BaseGeneration: *req.BaseGeneration, Content: content, KeepLogin: keepLogin})
+	rec, err := h.AppInfo.Save(r.Context(), p, appinfo.SaveRequest{BaseGeneration: *req.BaseGeneration, Content: content,
+		KeepLogin: keepLogin, KeepHome: keepHome})
 	if err != nil {
 		return err
 	}

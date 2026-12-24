@@ -118,7 +118,7 @@ func TestAppConfig(t *testing.T) {
 	}
 	// The links and texts (ADR-0038): every key, as seeded by migration
 	// 00037 (only the company is set).
-	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
+	if got := keys(t, d, "data"); !slices.Equal(got, []string{"about", "features", "home", "latest_version_code", "links", "login", "min_version_code", "platform", "update_url"}) {
 		t.Fatalf("keys: %v", got)
 	}
 	// No notice and no banner on the login screen (ADR-0050).
@@ -128,6 +128,10 @@ func TestAppConfig(t *testing.T) {
 	}
 	if l := login.(map[string]any); l["notice"] != nil || l["banner"] != nil {
 		t.Fatalf("login: %s", r.raw)
+	}
+	// Nor a banner on the main screen (ADR-0051).
+	if home := d["home"]; !slices.Equal(keys(t, home, "home"), []string{"banner"}) || home.(map[string]any)["banner"] != nil {
+		t.Fatalf("home: %s", r.raw)
 	}
 	links, about, tagline := checkAppContent(t, d)
 	for k, v := range links {

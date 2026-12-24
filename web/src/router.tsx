@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { useAuth } from "@/auth/session";
 import { AppArea, AdminArea, ResellerArea } from "@/layout/areas";
 import {
+  validateAppInfoSearch,
   validateAuditSearch,
   validateNodesSearch,
   validatePaymentsSearch,
@@ -112,7 +113,7 @@ const admR13 = createRoute({ getParentRoute: () => admin, path: "/audit", valida
 const admR14 = createRoute({ getParentRoute: () => admin, path: "/pricing", component: lazyRouteComponent(() => import("@/pages/admin/Pricing")) });
 const admR15 = createRoute({ getParentRoute: () => admin, path: "/sessions", validateSearch: validateSessionsSearch, component: lazyRouteComponent(() => import("@/pages/admin/Sessions")) });
 const admR16 = createRoute({ getParentRoute: () => admin, path: "/vpn-settings", component: lazyRouteComponent(() => import("@/pages/admin/VpnSettings")) });
-const admR17 = createRoute({ getParentRoute: () => admin, path: "/app-info", component: lazyRouteComponent(() => import("@/pages/admin/AppInfo")) });
+const admR17 = createRoute({ getParentRoute: () => admin, path: "/app-info", validateSearch: validateAppInfoSearch, component: lazyRouteComponent(() => import("@/pages/admin/AppInfo")) });
 const admR18 = createRoute({ getParentRoute: () => admin, path: "/backups", component: lazyRouteComponent(() => import("@/pages/admin/Backups")) });
 const admR19 = createRoute({ getParentRoute: () => admin, path: "/system", component: lazyRouteComponent(() => import("@/pages/admin/System")) });
 const adminRoutes = [admR0, admR1, admR2, admR3, admR4, admR5, admR6, admR7, admR8, admR9, admR10, admR11, admR12, admR13, admR14, admR15, admR16, admR17, admR18, admR19] as const;

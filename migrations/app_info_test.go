@@ -164,3 +164,61 @@ func TestAppInfoLoginConstraints(t *testing.T) {
 		}
 	}
 }
+
+// TestAppInfoHomeConstraints: the CHECKs of migration 00072 refuse a
+// main-screen banner the application must never store, and leave the login
+// screen's banner alone.
+func TestAppInfoHomeConstraints(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	set := func(assignments string) string {
+		return `UPDATE app_info SET ` + assignments + ` WHERE name = 'default'`
+	}
+	const banner = `home_banner_style = 'news', home_banner_title_en = 'Japan is live'`
+	exec := func(q string) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }() // every case starts from the seeded row
+		_, err = tx.Exec(ctx, q)
+		return err
+	}
+	for constraint, q := range map[string]string{
+		"app_info_home_banner_style_valid":    set(`home_banner_style = 'red', home_banner_title_en = 'x'`),
+		"app_info_home_banner_icon_valid":     set(banner + `, home_banner_icon = 'star'`),
+		"app_info_home_banner_country_valid":  set(banner + `, home_banner_icon = 'flag', home_banner_country = 'jp'`),
+		"app_info_home_banner_flag_country":   set(banner + `, home_banner_icon = 'flag'`),
+		"app_info_home_banner_title_en_valid": set(`home_banner_style = 'news', home_banner_title_en = repeat('x', 31)`),
+		"app_info_home_banner_title_bn_valid": set(banner + `, home_banner_title_bn = ''`),
+		"app_info_home_banner_text_en_valid":  set(banner + `, home_banner_text_en = repeat('x', 61)`),
+		"app_info_home_banner_text_bn_valid":  set(banner + `, home_banner_text_bn = 'a' || chr(8232)`),
+		"app_info_home_banner_url_valid":      set(banner + `, home_banner_url = 'https://bücher.example/'`),
+		"app_info_home_banner_complete":       set(`home_banner_style = 'news'`),
+	} {
+		var pgErr *pgconn.PgError
+		if err := exec(q); !errors.As(err, &pgErr) || pgErr.ConstraintName != constraint {
+			t.Errorf("%s: got %v", constraint, err)
+		}
+	}
+	// Without a style no other value may be set.
+	for column, value := range map[string]string{
+		"home_banner_title_en": `'x'`, "home_banner_title_bn": `'x'`, "home_banner_text_en": `'x'`, "home_banner_text_bn": `'x'`,
+		"home_banner_url": `'https://a.example/'`, "home_banner_ends_at": `now()`, "home_banner_icon": `'tag'`,
+	} {
+		var pgErr *pgconn.PgError
+		if err := exec(set(column + ` = ` + value)); !errors.As(err, &pgErr) || pgErr.ConstraintName != "app_info_home_banner_complete" {
+			t.Errorf("%s without a style: got %v", column, err)
+		}
+	}
+	for what, q := range map[string]string{
+		"banner with a flag": set(banner + `, home_banner_icon = 'flag', home_banner_country = 'JP', home_banner_text_bn = 'নতুন'`),
+		"title in Bengali only, at the limits": set(`home_banner_style = 'offer', home_banner_title_bn = repeat('ক', 30),
+			home_banner_text_en = repeat('x', 60), home_banner_url = 'https://a.example/', home_banner_ends_at = now()`),
+		"both banners": set(banner + `, banner_style = 'offer', banner_title_en = 'Eid offer'`),
+	} {
+		if err := exec(q); err != nil {
+			t.Errorf("valid %s rejected: %v", what, err)
+		}
+	}
+}
