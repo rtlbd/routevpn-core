@@ -67,6 +67,7 @@ export function ResellerArea() {
     { to: "/reseller", label: t("nav.wallet"), icon: Wallet, tab: true, exact: true },
     { to: "/reseller/customers", label: t("nav.customers"), icon: Users, tab: true },
     { to: "/reseller/cards", label: t("nav.cardManager"), icon: Ticket, tab: true },
+    { to: "/reseller/api", label: t("nav.api"), icon: KeyRound, tab: true },
   ];
   return <Shell area="reseller" nav={nav} banner={<TwoFactorBanner />} />;
 }

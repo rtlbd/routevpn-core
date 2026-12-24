@@ -5298,6 +5298,12 @@ export interface components {
             /** @description An administrator turned the API on for this reseller. */
             enabled: boolean;
             /**
+             * Format: uri
+             * @description Where a program sends its requests, without a trailing slash. Null when the Core has no `PUBLIC_URL`.
+             * @example https://api.example.com/api/v1
+             */
+            base_url: string | null;
+            /**
              * Format: int64
              * @description The most all keys together may spend in any 24 hours. Null until an administrator set it.
              */
@@ -13000,11 +13006,14 @@ export interface operations {
             };
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerTransactions: {
         parameters: {
             query?: {
+                /** @description Only purchases made with this API key. */
+                api_key_id?: string;
                 /** @description Keyset cursor, the last ID of the previous page. */
                 before?: components["parameters"]["BeforeSeq"];
                 /** @description Page size. */
@@ -13031,6 +13040,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerPlans: {
@@ -13056,6 +13066,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerCustomers: {
@@ -13085,6 +13096,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerInviteCustomer: {
@@ -13179,6 +13191,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
             404: components["responses"]["NotFound"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerSellTerm: {
@@ -13246,6 +13259,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerCardStats: {
@@ -13273,6 +13287,7 @@ export interface operations {
             403: components["responses"]["ResellerForbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerCardBatches: {
@@ -13308,6 +13323,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerBuyCards: {
@@ -13395,6 +13411,7 @@ export interface operations {
             403: components["responses"]["ResellerForbidden"];
             404: components["responses"]["NotFound"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerExportCards: {
@@ -13464,6 +13481,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["ResellerForbidden"];
             422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
         };
     };
     resellerResetCard: {
@@ -14987,6 +15005,8 @@ export interface operations {
     adminResellerTransactions: {
         parameters: {
             query?: {
+                /** @description Only purchases made with this API key. */
+                api_key_id?: string;
                 /** @description Keyset cursor, the last ID of the previous page. */
                 before?: components["parameters"]["BeforeSeq"];
                 /** @description Page size. */

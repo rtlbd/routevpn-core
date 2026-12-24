@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { devices, expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { resellerApi } from "./support/resellerApi";
 
 /*
  * Reseller onboarding (ADR-0046) as staff and the new reseller see it: a
@@ -14,7 +15,8 @@ import { devices, expect, test, type APIRequestContext, type Page } from "@playw
  * the "Reseller created" window, then finds the reseller with the list's
  * search and filters. The reseller then signs in on a phone WITHOUT
  * two-factor: the reseller area opens (no gate) with the optional offer,
- * which "Later" puts away. The account is left with 2FA on: use a new one
+ * which "Later" puts away. Last, the reseller API (support/resellerApi.ts):
+ * a key, and the guide's samples run as shown. The account is left with 2FA on: use a new one
  * for each run, and not one another spec signs in with.
  */
 const EMAIL = process.env.ROUTEVPN_E2E_RESELLERS_EMAIL ?? "";
@@ -64,6 +66,7 @@ async function signIn(page: Page, secret: Buffer) {
 test("staff create a reseller in one step, and the reseller works without two-factor", async ({ browser, page, request }, info) => {
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_RESELLERS_EMAIL / ROUTEVPN_E2E_RESELLERS_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account (the reseller part runs on a phone)");
+  test.setTimeout(150_000);
   const problems: string[] = [];
   const watch = (p: Page) => {
     p.on("pageerror", (e) => problems.push(String(e)));
@@ -171,6 +174,8 @@ test("staff create a reseller in one step, and the reseller works without two-fa
   // Put away for this tab, also after moving between pages.
   await phone.getByRole("link", { name: "Customers" }).click();
   await expect(phone.getByRole("region", { name: /Turn on two-factor/ })).toHaveCount(0);
+
+  await resellerApi({ staff: page, phone, password, stamp, origin: new URL(info.project.use.baseURL!).origin, info });
   await ctx.close();
 
   expect(problems).toEqual([]);

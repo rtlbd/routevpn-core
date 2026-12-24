@@ -119,6 +119,16 @@ export function validateAppInfoSearch(raw: Raw): AppInfoSearch {
   return { tab: omitDefault(enumParam(raw.tab, APP_INFO_TABS), "links") };
 }
 
+// The reseller's API page (ADR-0052): the tab and the guide's page.
+export const RESELLER_API_TABS = ["keys", "docs"] as const;
+export const API_DOC_PAGES = ["start", "safe", "limits", "make", "again", "batch", "customer", "sell", "balance", "plans", "ledger", "errors"] as const;
+export type ApiDocPage = (typeof API_DOC_PAGES)[number];
+export type ResellerApiSearch = { tab?: (typeof RESELLER_API_TABS)[number]; page?: ApiDocPage };
+export function validateResellerApiSearch(raw: Raw): ResellerApiSearch {
+  const tab = omitDefault(enumParam(raw.tab, RESELLER_API_TABS), "keys");
+  return { tab, page: tab === "docs" ? omitDefault(enumParam(raw.page, API_DOC_PAGES), "start") : undefined };
+}
+
 // Admin resellers (ADR-0046). Limits and values follow the API: q ≤ 100,
 // currency an ISO 4217 code, sort by name unless asked otherwise.
 export const RESELLER_STATUSES = ["active", "suspended"] as const satisfies readonly Schemas["Reseller"]["status"][];

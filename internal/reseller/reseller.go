@@ -75,6 +75,12 @@ var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 var ruleInvite = ratelimit.Rule{Name: "reseller.invite.reseller", Limit: 50, Window: time.Hour}
 
+// ruleAPIKey bounds the requests of one API key from all addresses together;
+// Nginx limits each address. It only protects the server from load: money is
+// bounded by the spending limits in the database. So it fails open, and a
+// Valkey outage does not stop the shops.
+var ruleAPIKey = ratelimit.Rule{Name: "reseller.api_key", Limit: 300, Window: time.Minute, FailOpen: true}
+
 // Reseller is a partner with a wallet.
 type Reseller struct {
 	ID     uuid.UUID
@@ -948,9 +954,23 @@ func scanTransaction(row pgx.Row) (*Transaction, error) {
 	return &t, err
 }
 
-func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, before int64, limit int) ([]*Transaction, error) {
+// TransactionFilter narrows a wallet ledger. The zero value is the newest
+// page of all rows.
+type TransactionFilter struct {
+	APIKeyID uuid.UUID // purchases made with this key; uuid.Nil is every row
+	Before   int64
+	Limit    int
+}
+
+func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, f TransactionFilter) ([]*Transaction, error) {
+	q, args := "", []any{resellerID, f.Before, limitOf(f.Limit)}
+	if f.APIKeyID != uuid.Nil {
+		// Not "$4 IS NULL OR ...": only a plain comparison lets the query use
+		// the partial index on purchases made with keys.
+		q, args = " AND api_key_id = $4", append(args, f.APIKeyID)
+	}
 	rows, err := db.Query(ctx, `SELECT `+transactionColumns+`
-		FROM reseller_transactions WHERE reseller_id = $1 AND ($2 = 0 OR id < $2) ORDER BY id DESC LIMIT $3`, resellerID, before, limitOf(limit))
+		FROM reseller_transactions WHERE reseller_id = $1 AND ($2 = 0 OR id < $2)`+q+` ORDER BY id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -967,12 +987,12 @@ func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, b
 }
 
 // Transactions lists the caller's wallet ledger, newest first.
-func (s *Service) Transactions(ctx context.Context, p *authctx.Principal, before int64, limit int) ([]*Transaction, error) {
+func (s *Service) Transactions(ctx context.Context, p *authctx.Principal, f TransactionFilter) ([]*Transaction, error) {
 	r, err := me(ctx, s.pool, p, false)
 	if err != nil {
 		return nil, err
 	}
-	return transactions(ctx, s.pool, r.ID, before, limit)
+	return transactions(ctx, s.pool, r.ID, f)
 }
 
 // --- administration ------------------------------------------------------------
@@ -1161,14 +1181,14 @@ func (s *Service) AdminPlans(ctx context.Context, actor *authctx.Principal, id u
 }
 
 // AdminTransactions lists a reseller's ledger (resellers:read).
-func (s *Service) AdminTransactions(ctx context.Context, actor *authctx.Principal, id uuid.UUID, before int64, limit int) ([]*Transaction, error) {
+func (s *Service) AdminTransactions(ctx context.Context, actor *authctx.Principal, id uuid.UUID, f TransactionFilter) ([]*Transaction, error) {
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
 	}
 	if _, err := get(ctx, s.pool, id); err != nil {
 		return nil, err
 	}
-	return transactions(ctx, s.pool, id, before, limit)
+	return transactions(ctx, s.pool, id, f)
 }
 
 // AdminCustomers lists a reseller's customers (resellers:read).

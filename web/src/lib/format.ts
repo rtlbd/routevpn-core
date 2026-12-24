@@ -15,6 +15,12 @@ export function toMinor(major: string, currency: string): number {
   return Math.round(Number(major) * 10 ** digits);
 }
 
+/** Minor units to a major-unit string without grouping ("2000", "12.5"), for forms. */
+export function toMajor(minor: number, currency: string): string {
+  const digits = new Intl.NumberFormat("en", { style: "currency", currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  return String(minor / 10 ** digits);
+}
+
 export function num(n: number): string {
   return new Intl.NumberFormat(locale()).format(n);
 }

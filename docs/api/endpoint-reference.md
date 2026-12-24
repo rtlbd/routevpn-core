@@ -110,7 +110,8 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
   `rate_limited` with `Retry-After` in whole seconds (rounded up, at least
   1). The limits fail closed: when Valkey is unreachable, these endpoints
   return 503 `service_unavailable` with `Retry-After: 5` and are not
-  processed. Endpoints without a row in this table have only the Nginx
+  processed (the limit of an API key is the exception: it lets requests
+  through). Endpoints without a row in this table have only the Nginx
   limits.
 
 | Endpoint | Limit | Key |
@@ -129,6 +130,7 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
 | `POST /auth/verify-email/code`, `POST /auth/reset-password/code` | 20 per minute, and 10 requests per hour whatever their outcome (shared; a right code resets the count) | client IP, and e-mail address |
 | `POST /auth/resend-code` (`verify_email`) | 10 per hour, and 3 per 10 minutes | client IP, and e-mail address; `reset_password` uses the `forgot-password` limits |
 | `POST /cards/activate` (sign in again with a used card) | 20 per hour | card |
+| every request with a reseller API key | 300 per minute | API key |
 | `POST /profile/2fa/setup`, `/enable`, `/disable`, `/recovery-codes` | 10 per 15 minutes, **shared** by the four | account |
 
 Paths in this table omit the `/api/v1` prefix; every request uses the
@@ -2618,12 +2620,12 @@ The notification object has:
 | Endpoint | Success | Idempotency-Key | Key |
 |---|---|---|---|
 | `GET /api/v1/reseller/account` | 200 reseller with `balance_minor` | — | `read` |
-| `GET /api/v1/reseller/transactions` | 200 wallet ledger | — | `read` |
+| `GET /api/v1/reseller/transactions` | 200 wallet ledger; `api_key_id` keeps one key's purchases | — | `read` |
 | `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor`, `price_source` (`custom`, `default` or `retail`; ADR-0046) | — | `read` |
 | `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — | `read` |
 | `POST /api/v1/reseller/customers` `{email, name?, password?, plan_id?}` | 201 new customer: `active` with a password (and one term of `plan_id` sold from the wallet in the same transaction; 409 `insufficient_balance` creates nothing), otherwise invited by e-mail (409 if the address exists; 50/hour; ADR-0045) | yes | `customers` |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes; required with a key | `customers` |
-| `GET /api/v1/reseller/api-keys` | 200 `{enabled, daily_limit_minor, spent_24h_minor, currency, max_keys, keys}` | — | — |
+| `GET /api/v1/reseller/api-keys` | 200 `{enabled, base_url, daily_limit_minor, spent_24h_minor, currency, max_keys, keys}` | — | — |
 | `POST /api/v1/reseller/api-keys` `{name, scopes?, daily_limit_minor?, allowed_ips?, password, code?}` | 201 `{key, api_key}`: the key, once; 409 with 10 in use; 403 while the API is off | **no** | — |
 | `POST /api/v1/reseller/api-keys/{keyID}/revoke` | 200 the key, off for good | — | — |
 | Card manager: see [Scratch cards](#scratch-cards-adr-0031-adr-0032) | | | |

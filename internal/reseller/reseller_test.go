@@ -352,7 +352,7 @@ func TestSalesScopeAndWallet(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].UserID != cust {
 		t.Fatalf("customers: %v %v", list, err)
 	}
-	if txs, _ := f.svc.Transactions(f.ctx, rp, 0, 0); len(txs) != 3 { // credit + two sales
+	if txs, _ := f.svc.Transactions(f.ctx, rp, reseller.TransactionFilter{}); len(txs) != 3 { // credit + two sales
 		t.Fatalf("ledger: %d rows", len(txs))
 	}
 	f.reconciled()

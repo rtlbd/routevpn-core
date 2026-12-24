@@ -19,6 +19,7 @@ import {
   validateSessionsSearch,
   validateSubscriptionsSearch,
   validateUsersSearch,
+  validateResellerApiSearch,
 } from "@/lib/search";
 
 const root = createRootRoute({ component: Outlet, notFoundComponent: () => <Navigate to="/" /> });
@@ -92,7 +93,8 @@ const resR0 = createRoute({ getParentRoute: () => reseller, path: "/", component
 const resR1 = createRoute({ getParentRoute: () => reseller, path: "/customers", component: lazyRouteComponent(() => import("@/pages/reseller/Customers")) });
 const resR2 = createRoute({ getParentRoute: () => reseller, path: "/customers/$userId", component: lazyRouteComponent(() => import("@/pages/reseller/Customer")) });
 const resR3 = createRoute({ getParentRoute: () => reseller, path: "/cards", component: lazyRouteComponent(() => import("@/pages/reseller/Cards")) });
-const resellerRoutes = [resR0, resR1, resR2, resR3] as const;
+const resR4 = createRoute({ getParentRoute: () => reseller, path: "/api", validateSearch: validateResellerApiSearch, component: lazyRouteComponent(() => import("@/pages/reseller/Api")) });
+const resellerRoutes = [resR0, resR1, resR2, resR3, resR4] as const;
 
 // Staff area. List filters live in the URL (validated in lib/search.ts).
 const admin = createRoute({ getParentRoute: () => authed, path: "/admin", component: AdminArea });

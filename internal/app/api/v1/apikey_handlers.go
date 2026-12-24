@@ -41,7 +41,10 @@ func newResellerKeyView(k *reseller.APIKey) resellerKeyView {
 }
 
 type resellerAPIView struct {
-	Enabled         bool              `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// BaseURL is what a program puts before a path of the reference. Null
+	// without PUBLIC_URL: the dashboard then shows its own address.
+	BaseURL         *string           `json:"base_url"`
 	DailyLimitMinor *int64            `json:"daily_limit_minor"`
 	Spent24hMinor   int64             `json:"spent_24h_minor"`
 	Currency        string            `json:"currency"`
@@ -49,9 +52,13 @@ type resellerAPIView struct {
 	Keys            []resellerKeyView `json:"keys"`
 }
 
-func newResellerAPIView(a *reseller.APIAccess) resellerAPIView {
+func (h *handlers) resellerAPIView(a *reseller.APIAccess) resellerAPIView {
 	v := resellerAPIView{Enabled: a.Enabled, DailyLimitMinor: a.LimitMinor, Spent24hMinor: a.SpentMinor, Currency: a.Currency,
 		MaxKeys: reseller.MaxAPIKeys, Keys: make([]resellerKeyView, len(a.Keys))}
+	if u := h.NodeSetup.PublicURL; u != "" {
+		u += "/api/v1"
+		v.BaseURL = &u
+	}
 	for i, k := range a.Keys {
 		v.Keys[i] = newResellerKeyView(k)
 	}
@@ -68,7 +75,7 @@ func (h *handlers) resellerAPIAccess(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newResellerAPIView(a))
+	return writeData(w, r, http.StatusOK, h.resellerAPIView(a))
 }
 
 // resellerCreateKey is POST /api/v1/reseller/api-keys. The answer holds the
@@ -135,7 +142,7 @@ func (h *handlers) adminResellerAPI(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newResellerAPIView(a))
+	return writeData(w, r, http.StatusOK, h.resellerAPIView(a))
 }
 
 // adminSetResellerAPI is PUT /api/v1/admin/resellers/{resellerID}/api.
@@ -163,7 +170,7 @@ func (h *handlers) adminSetResellerAPI(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newResellerAPIView(a))
+	return writeData(w, r, http.StatusOK, h.resellerAPIView(a))
 }
 
 // adminRevokeResellerKey is POST

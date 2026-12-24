@@ -116,7 +116,10 @@ hidden plan with a default reseller price, creates a reseller in the
 browser with a new account, a generated password and an opening deposit,
 reads the sign-in details, uses the list's search and count filters, and
 signs the reseller in on a phone without two-factor (the area opens with
-the optional offer). It skips when the account is not set.
+the optional offer). Staff then turn the API on, the reseller makes a key,
+and every Node sample of the API guide runs as the page shows it
+(`e2e/support/resellerApi.ts`, ADR-0052), until staff turn the key off. It
+skips when the account is not set.
 
 ```bash
 docker compose up -d --wait

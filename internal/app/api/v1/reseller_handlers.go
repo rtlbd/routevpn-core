@@ -25,17 +25,23 @@ func (h *handlers) resellerMe(w http.ResponseWriter, r *http.Request) error {
 	return writeData(w, r, http.StatusOK, newResellerView(me))
 }
 
+// transactionFilter reads the query of a wallet ledger.
+func transactionFilter(r *http.Request, fc *fieldCheck) reseller.TransactionFilter {
+	return reseller.TransactionFilter{APIKeyID: optionalUUID(r, "api_key_id", fc), Before: beforeSeq(r, fc),
+		Limit: listLimit(r, reseller.MaxListed, fc)}
+}
+
 func (h *handlers) resellerTransactions(w http.ResponseWriter, r *http.Request) error {
 	p, err := principal(r)
 	if err != nil {
 		return err
 	}
 	var fc fieldCheck
-	before, limit := beforeSeq(r, &fc), listLimit(r, reseller.MaxListed, &fc)
+	f := transactionFilter(r, &fc)
 	if err := fc.err(); err != nil {
 		return err
 	}
-	list, err := h.Reseller.Transactions(r.Context(), p, before, limit)
+	list, err := h.Reseller.Transactions(r.Context(), p, f)
 	if err != nil {
 		return err
 	}
@@ -441,11 +447,11 @@ func (h *handlers) adminResellerTransactions(w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	var fc fieldCheck
-	before, limit := beforeSeq(r, &fc), listLimit(r, reseller.MaxListed, &fc)
+	f := transactionFilter(r, &fc)
 	if err := fc.err(); err != nil {
 		return err
 	}
-	list, err := h.Reseller.AdminTransactions(r.Context(), p, id, before, limit)
+	list, err := h.Reseller.AdminTransactions(r.Context(), p, id, f)
 	if err != nil {
 		return err
 	}
