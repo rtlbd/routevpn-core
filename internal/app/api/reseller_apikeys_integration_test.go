@@ -23,7 +23,7 @@ var regexpParam = regexp.MustCompile(`\{[^}]+\}`)
 // on and make keys, what a key opens (only the reseller endpoints that name
 // a scope), and buying with one.
 func TestResellerAPIKeysHTTP(t *testing.T) {
-	s := newStack(t)
+	s := newStack(t, map[string]string{"PUBLIC_URL": "https://api.example.com/"})
 	boss, _ := s.staffWithMFA("boss", admin.RoleSuperadmin)
 	support, _ := s.staffWithMFA("support", admin.RoleSupport)
 	noPerms, _ := s.staffWithMFA("noperms", admin.RoleCustomer)
@@ -69,7 +69,7 @@ func TestResellerAPIKeysHTTP(t *testing.T) {
 	s.expect(s.do("POST", keys, seller, newKey), 403, "forbidden") // not turned on yet
 	r = s.do("PUT", apiPath, boss, on)
 	s.expect(r, 200, "")
-	if d := r.data(); d["enabled"] != true || d["daily_limit_minor"].(float64) != 1000 || d["max_keys"].(float64) != 10 || len(d["keys"].([]any)) != 0 {
+	if d := r.data(); d["enabled"] != true || d["daily_limit_minor"].(float64) != 1000 || d["max_keys"].(float64) != 10 || d["base_url"] != "https://api.example.com/api/v1" || len(d["keys"].([]any)) != 0 {
 		t.Fatalf("settings: %s", r.raw)
 	}
 
@@ -171,11 +171,32 @@ func TestResellerAPIKeysHTTP(t *testing.T) {
 	if second.header.Get("Idempotent-Replayed") != "true" {
 		t.Fatal("the repeated sale was not a replay")
 	}
+	// The ledger of one key.
+	for access, path := range map[string]string{seller: "/api/v1/reseller/transactions", support: "/api/v1/admin/resellers/" + shopID + "/transactions"} {
+		r = s.do("GET", path+"?api_key_id="+keyID, access, nil)
+		s.expect(r, 200, "")
+		if n := strings.Count(r.raw, `"api_key_id":"`+keyID+`"`); n != 2 || strings.Contains(r.raw, `"api_key_id":null`) {
+			t.Fatalf("%s: %s", path, r.raw)
+		}
+		s.expectFields(s.do("GET", path+"?api_key_id=x", access, nil), "api_key_id")
+	}
 	// The scope is checked before a stored answer is replayed.
 	s.expect(s.doH("POST", sell, reader, map[string]any{"plan_id": planID}, h), 403, "forbidden")
 	if n := s.count(`SELECT count(*) FROM reseller_transactions WHERE kind = 'subscription' AND api_key_id = $1`, keyID); n != 1 {
 		t.Fatalf("%d sales", n)
 	}
+
+	// What the API guide says to do after a refusal: fix the cause, then use a
+	// new Idempotency-Key. The old one keeps the refusal.
+	wallet := "/api/v1/admin/resellers/" + shopID
+	left := int64(s.do("GET", "/api/v1/reseller/account", seller, nil).data()["balance_minor"].(float64))
+	s.expect(s.do("POST", wallet+"/adjust", boss, map[string]any{"amount_minor": -left, "reason": "empty"}), 201, "")
+	h["Idempotency-Key"] = "sale-2-" + s.suffix
+	s.expect(s.doH("POST", sell, key, map[string]any{"plan_id": planID}, h), 409, "insufficient_balance")
+	s.expect(s.do("POST", wallet+"/credit", boss, map[string]any{"amount_minor": left, "reason": "topped up"}), 201, "")
+	s.expect(s.doH("POST", sell, key, map[string]any{"plan_id": planID}, h), 409, "insufficient_balance")
+	h["Idempotency-Key"] = "sale-3-" + s.suffix
+	s.expect(s.doH("POST", sell, key, map[string]any{"plan_id": planID}, h), 200, "") // extends the term
 
 	// --- turning off -----------------------------------------------------------------------
 	revoke := func(reseller, key string) string {

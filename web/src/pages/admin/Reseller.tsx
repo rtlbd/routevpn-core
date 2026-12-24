@@ -11,6 +11,7 @@ import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Fiel
 import { BackLink } from "../reseller/Customer";
 import { Status } from "../status";
 import { ActionButton, NumberField } from "./common";
+import { ApiPanel } from "./resellers/ApiPanel";
 
 export default function Reseller() {
   const { t } = useTranslation();
@@ -99,6 +100,7 @@ export default function Reseller() {
               />
             </Panel>
           </div>
+          <ApiPanel reseller={a} />
           <Panel title={t("reseller.ledger")} flush className="mt-5">
             <DataTable
               rows={ledger.rows}

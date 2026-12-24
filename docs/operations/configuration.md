@@ -194,7 +194,7 @@ place.
 
 | Variable | Default | Range | Description |
 |---|---|---|---|
-| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Empty disables the setup. In production, the external API: `https://API_HOST` (ADR-0036). |
+| `PUBLIC_URL` | *(empty)* | absolute `http(s)` URL without credentials, query or fragment; `https` in production | The Core's public base URL. The setup command downloads its script from it, and the worker's probe fetches `PUBLIC_URL/healthz` by default. Resellers with API access see it, with `/api/v1`, as the address for their programs (ADR-0052). Empty disables the setup. In production, the external API: `https://API_HOST` (ADR-0036). |
 | `NODE_SETUP_GATEWAY` | `PUBLIC_URL`'s host and `NODEGW_PORT` | `host:port` | Where Agents dial the node gateway. **Behind Cloudflare (ADR-0036) set it**: `PUBLIC_URL`'s host is proxied, and the gateway's mTLS on 9443 cannot pass Cloudflare; use a DNS-only (grey cloud) name. |
 | `NODEGW_PORT` | `9443` | 1–65535 | Read by the API only to build the default gateway address. |
 | `NODE_SETUP_GATEWAY_SERVER_NAME` | *(empty)* | DNS name | The name in the gateway's certificate, when it is not the gateway address's host. |

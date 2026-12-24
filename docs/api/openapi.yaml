@@ -4554,6 +4554,7 @@ paths:
       description: |
         Credits, adjustments and purchases, newest first, with the balance after each row. Requires an active reseller account.
       parameters:
+        - { name: api_key_id, in: query, schema: { type: string, format: uuid }, description: Only purchases made with this API key. }
         - { $ref: "#/components/parameters/BeforeSeq" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -6513,6 +6514,7 @@ paths:
       description: |
         Permission: `resellers:read`.
       parameters:
+        - { name: api_key_id, in: query, schema: { type: string, format: uuid }, description: Only purchases made with this API key. }
         - { $ref: "#/components/parameters/BeforeSeq" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
@@ -7817,9 +7819,10 @@ components:
     ResellerAPI:
       type: object
       additionalProperties: false
-      required: [enabled, daily_limit_minor, spent_24h_minor, currency, max_keys, keys]
+      required: [enabled, base_url, daily_limit_minor, spent_24h_minor, currency, max_keys, keys]
       properties:
         enabled: { type: boolean, description: An administrator turned the API on for this reseller. }
+        base_url: { type: [string, "null"], format: uri, example: "https://api.example.com/api/v1", description: "Where a program sends its requests, without a trailing slash. Null when the Core has no `PUBLIC_URL`." }
         daily_limit_minor: { type: [integer, "null"], format: int64, description: The most all keys together may spend in any 24 hours. Null until an administrator set it. }
         spent_24h_minor: { type: integer, format: int64, minimum: 0, description: What all keys spent in the last 24 hours. }
         currency: { type: string }

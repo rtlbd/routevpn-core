@@ -810,6 +810,7 @@ Permission: `resellers:read`.
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
+| `api_key_id` | query | string (uuid) | no | Only purchases made with this API key. |
 | `before` | query | integer | no | Keyset cursor, the last ID of the previous page. |
 | `limit` | query | integer | no | Page size. |
 | `resellerID` | path | string (uuid) | yes |  |
@@ -1154,6 +1155,7 @@ curl -sS -X GET "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
 {
   "data": {
     "enabled": false,
+    "base_url": "https://api.example.com/api/v1",
     "daily_limit_minor": 50000,
     "spent_24h_minor": 50000,
     "currency": "BDT",
@@ -1252,6 +1254,7 @@ curl -sS -X PUT "$API/api/v1/admin/resellers/0193e138-4bfc-7370-886a-f6e6ea03790
 {
   "data": {
     "enabled": false,
+    "base_url": "https://api.example.com/api/v1",
     "daily_limit_minor": 50000,
     "spent_24h_minor": 50000,
     "currency": "BDT",

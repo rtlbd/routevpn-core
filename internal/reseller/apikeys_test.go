@@ -398,6 +398,20 @@ func TestAPIKeySpendLimits(t *testing.T) {
 		t.Fatalf("%d purchases with a key", n)
 	}
 	f.reconciled()
+	// One key's purchases, newest first and paged; another reseller finds
+	// nothing by it.
+	list, err := f.svc.Transactions(f.ctx, p, reseller.TransactionFilter{APIKeyID: k1.APIKey.ID})
+	if err != nil || len(list) != 2 || list[0].Kind != "subscription" || *list[1].APIKeyID != k1.APIKey.ID {
+		t.Fatalf("purchases with the key: %+v %v", list, err)
+	}
+	next, err := f.svc.AdminTransactions(f.ctx, f.boss, r.ID, reseller.TransactionFilter{APIKeyID: k1.APIKey.ID, Before: list[0].ID, Limit: 1})
+	if err != nil || len(next) != 1 || next[0].ID != list[1].ID {
+		t.Fatalf("next page: %+v %v", next, err)
+	}
+	_, other := f.newReseller(0)
+	if l, err := f.svc.Transactions(f.ctx, other, reseller.TransactionFilter{APIKeyID: k1.APIKey.ID}); err != nil || len(l) != 0 {
+		t.Fatalf("another reseller's key: %+v %v", l, err)
+	}
 }
 
 // TestAPIKeyWindow: a purchase counts for 24 hours and no longer.

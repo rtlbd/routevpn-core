@@ -101,6 +101,7 @@ Credits, adjustments and purchases, newest first, with the balance after each ro
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
+| `api_key_id` | query | string (uuid) | no | Only purchases made with this API key. |
 | `before` | query | integer | no | Keyset cursor, the last ID of the previous page. |
 | `limit` | query | integer | no | Page size. |
 
@@ -1485,6 +1486,7 @@ curl -sS -X GET "$API/api/v1/reseller/api-keys" \
 {
   "data": {
     "enabled": false,
+    "base_url": "https://api.example.com/api/v1",
     "daily_limit_minor": 50000,
     "spent_24h_minor": 50000,
     "currency": "BDT",

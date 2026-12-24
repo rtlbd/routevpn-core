@@ -42,7 +42,7 @@ dashboard have today. "API" means an endpoint exists in
 | Audit logs | yes | `/admin/audit` | |
 | IP allocation | per node | node page | |
 | Core–Agent sync status | per node (`stream_*`, heartbeats, reconcile) | node page | |
-| API keys | **no** | — | Do not build without an approved backend design. |
+| API keys | resellers only (ADR-0052) | `/reseller/api`, `/admin/resellers/{id}` | None for staff or customers: do not build without an approved backend design. |
 | System settings | **no** (config is environment-only, ADR-0005) | — | Do not build. |
 | Monitoring, alerts | Prometheus and Grafana | — | Operators use Grafana. Do not duplicate it in the dashboard. |
 

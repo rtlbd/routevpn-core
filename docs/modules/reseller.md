@@ -121,6 +121,16 @@ A reseller's website or bot can use the endpoints above with a key,
 - **Selling a term** with a key needs an `Idempotency-Key`.
 - **Deleting the account or resetting its password** revokes its keys
   (`reseller.keys_revoked`).
+- **`api_key_id`** on `…/transactions` (the reseller's and the
+  administrator's) lists what one key bought.
+- **Dashboard.** `/reseller/api` has the keys and a guide with samples in
+  six languages; `/admin/resellers/{id}` has the switch, the limit and the
+  keys. The guide's address is `base_url` (`PUBLIC_URL` + `/api/v1`), or
+  the dashboard's own when `PUBLIC_URL` is not set. The guide is data in
+  `web/src/lib/apidocs.ts`: its bodies and answers are typed by the
+  specification, `apidocs.test.ts` compares permissions, headers and error
+  codes with it, and `e2e/support/resellerApi.ts` runs every Node sample
+  as shown. **Change it together with the endpoints it describes.**
 
 ## Administrator endpoints (`/api/v1/admin/resellers/…`)
 
