@@ -3600,3 +3600,36 @@ New nullable columns on `app_info` (00037). There is a notice when
 The table has one row, so the CHECKs are validated at once. **Down** drops
 the columns. Tests: `TestAppInfoLoginConstraints` (`migrations/`),
 `TestSaveLogin` (`internal/appinfo`).
+
+## 00072_app_home_banner
+
+File: `migrations/00072_app_home_banner.sql`. Design:
+[app-info.md](../modules/app-info.md#the-main-screens-banner),
+[ADR-0051](../architecture/architecture-decisions/0051-main-screen-banner.md).
+
+New nullable columns on `app_info` (00037) for the banner of the apps'
+main screen, separate from the login screen's (00071). There is a banner
+when `home_banner_style` is set.
+
+| Column | Type | Notes |
+|---|---|---|
+| `home_banner_style` | text | `offer` (green) or `news` (blue) |
+| `home_banner_icon` | text | `tag`, `moon`, `flag`, or NULL for none |
+| `home_banner_country` | text | ISO 3166-1 alpha-2 country of the flag |
+| `home_banner_title_en`, `home_banner_title_bn` | text | the title per language |
+| `home_banner_text_en`, `home_banner_text_bn` | text | the line below the title per language |
+| `home_banner_url` | text | what a tap opens |
+| `home_banner_ends_at` | timestamptz | from when it is no longer shown; NULL for no end |
+
+The constraints are those of the `banner_*` columns in 00071, with the
+same rules: `app_info_home_banner_style_valid`,
+`app_info_home_banner_icon_valid`, `app_info_home_banner_country_valid`,
+`app_info_home_banner_flag_country`,
+`app_info_home_banner_title_en_valid`,
+`app_info_home_banner_title_bn_valid`,
+`app_info_home_banner_text_en_valid`, `app_info_home_banner_text_bn_valid`,
+`app_info_home_banner_url_valid` and `app_info_home_banner_complete`.
+
+The table has one row, so the CHECKs are validated at once. **Down** drops
+the columns. Tests: `TestAppInfoHomeConstraints` (`migrations/`),
+`TestSaveHome` (`internal/appinfo`).

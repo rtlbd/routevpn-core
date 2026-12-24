@@ -10,7 +10,9 @@
 - **Design:**
   [ADR-0038](../architecture/architecture-decisions/0038-app-info-for-mobile-apps.md);
   the login screen's notice and banner:
-  [ADR-0050](../architecture/architecture-decisions/0050-login-screen-notice-and-banner.md).
+  [ADR-0050](../architecture/architecture-decisions/0050-login-screen-notice-and-banner.md);
+  the main screen's banner:
+  [ADR-0051](../architecture/architecture-decisions/0051-main-screen-banner.md).
 - **Purpose:** The mobile apps show links (renew, support, FAQ, privacy
   policy, terms, website) and texts (a tagline in English and Bengali, the
   company name). Administrators change them in the Core, and every app
@@ -20,7 +22,7 @@
 
 | Table | What |
 |---|---|
-| `app_info` | One row, `default`: six links, two taglines, the company, the login screen's notice and banner, `generation`, `updated_at`, `updated_by` |
+| `app_info` | One row, `default`: six links, two taglines, the company, the login screen's notice and banner, the main screen's banner, `generation`, `updated_at`, `updated_by` |
 
 Migration 00037 seeds the row with generation 1 and the company
 `Route Technologies`; every other value starts `NULL` (not set). The
@@ -32,9 +34,9 @@ delete rows, so the record always exists. Details:
 
 | Endpoint | Who | What |
 |---|---|---|
-| `GET /api/v1/app/config?platform=android` | anyone | the build numbers (settings), `links`, `about` and `login` |
-| `GET /api/v1/admin/app-info` | `app:read` | `links`, `about`, `login`, `generation`, `updated_at`, `updated_by` |
-| `PUT /api/v1/admin/app-info` | `app:write` | replaces every link and text; `login` too, if sent |
+| `GET /api/v1/app/config?platform=android` | anyone | the build numbers (settings), `links`, `about`, `login` and `home` |
+| `GET /api/v1/admin/app-info` | `app:read` | `links`, `about`, `login`, `home`, `generation`, `updated_at`, `updated_by` |
+| `PUT /api/v1/admin/app-info` | `app:write` | replaces every link and text; `login` and `home` too, each if sent |
 
 Every key of `links` (`renew`, `support`, `faq`, `privacy`, `terms`,
 `website`) and of `about` (`tagline.en`, `tagline.bn`, `company`) is
@@ -47,10 +49,10 @@ always present; a value not set is `null`. Examples:
 cannot hold the update check until the request deadline
 (`HTTP_REQUEST_TIMEOUT`, 20 s by default, as long as the Android app
 waits). If the read fails or takes longer (a database error), it still
-answers 200 with the version fields and `links`, `about` and `login`
-themselves `null` (not objects of nulls), and logs the error at `WARN` (degraded but
-handled) without any stored value; nothing is logged when the client went
-away before the read finished. A missing record (only possible if an
+answers 200 with the version fields and `links`, `about`, `login`
+and `home` themselves `null` (not objects of nulls), and logs the error at
+`WARN` (degraded but handled) without any stored value; nothing is logged
+when the client went away before the read finished. A missing record (only possible if an
 operator deleted it by hand) gives the same null blocks, without a log
 entry. A null block means "not available now", a null member inside a
 block means "not set": the Android app keeps its stored copy for the
@@ -84,6 +86,17 @@ to be safe.
 `PUT` keeps the stored notice and banner when the body has no `login`
 (`SaveRequest.KeepLogin`): clients written before ADR-0050 do not send it.
 The audit entry names them as `login.notice` and `login.banner`.
+
+## The main screen's banner
+
+`home.banner` is a card on the app's main (VPN) screen, below the plan
+(ADR-0051; `appinfo.Home` in `internal/appinfo/home.go`). It is stored and
+ends apart from `login.banner`: customers see this one, new visitors that
+one. Everything above about `login.banner` holds for it: the members and
+rules (the same code, `checker.banner`), errors by field
+(`home.banner.title.bn`), `null` once it has ended (`Home.At`), and a
+`PUT` without `home` keeps it (`SaveRequest.KeepHome`). The audit entry
+names it `home.banner`. Taps are not counted.
 
 ## Validation
 
@@ -163,23 +176,25 @@ entry.
 
 `/admin/app-info` (`web/src/pages/admin/AppInfo.tsx`) is in the admin menu
 for staff with `app:read`.
-- **View.** The six links (each opens in a new tab; only an `https://`
-  value is ever made a link), the English and Bangla taglines and the
-  company. A value not set reads "Not set (hidden in the app)". Below:
-  the generation, when it changed and by whom (short user ID). A note
-  says that the values are public and shown in the mobile app.
+- **Tabs.** Links, About, Login screen and VPN page, one per part of the
+  record; the open tab is in the URL (`?tab=login`). A dot marks a screen
+  that shows a notice or banner now. Below each tab: when the record last
+  changed.
 - **Edit** (only with `app:write`; without it the page says the values
-  are read-only). A dialog with every value; empty means not set. Text
-  fields count Unicode code points, as the Core does. Save is enabled
-  only when a stored value would change, and sends `base_generation`.
-- **Login screen.** The notice and the banner with "Showing", until when,
-  or "Ended". Their own dialog (`AppLogin.tsx`) sends the links and texts
-  back as it read them; the dialog above does not send `login`. Emptying
-  the texts, the link and the end time removes one. End times are entered
-  in the browser's time zone.
+  are read-only). Each tab is a form with its own Save, which is enabled
+  only when a stored value would change and sends `base_generation`, the
+  links and texts (those of the other tabs as it read them) and, on the
+  tab of a screen, only that screen's `login` or `home`: the Core keeps
+  the other. Empty means not set. Text fields count Unicode code points,
+  as the Core does. Leaving a tab with unsaved changes asks first.
+- **Login screen and VPN page.** The notice and the banners with
+  "Showing", until when, or "Ended", and a preview of the app's screen
+  that follows the form in both languages. Remove empties the fields;
+  saving then takes it off the app. End times are entered in the browser's
+  time zone; a half-typed one is not saved (it would mean "no end").
 - **422:** each error shows under its field (`links.privacy`,
-  `about.tagline.bn`, ...).
-- **409:** the dialog loads the newer values into the form and says
+  `home.banner.title.bn`, ...).
+- **409:** the tab loads the newer values into its form and says
   that the edit was not saved and must be made again; the next save
   starts from the new generation.
 - The Core is the only validator: the page does not repeat the rules
@@ -229,20 +244,24 @@ but the service logs only the generation and the changed field names.
   (see [Validation](#validation)).
 - `internal/appinfo/appinfo_db_test.go` (database): the seeded record,
   permissions, saving, the stale check, the no-op save, the audit entry,
-  concurrent saves (one wins), and the missing record.
+  concurrent saves (one wins), the missing record, and that a save with
+  only `login` or only `home` keeps the other.
 - `internal/appinfo/login_test.go`: every rule of the notice and the
   banner by field, trimming, the end time, change detection.
+- `internal/appinfo/home_test.go`: the main screen's banner gives the same
+  errors as the login screen's, under its own field names.
 - `migrations/app_info_test.go`: the seed, the grants, and the CHECKs.
 - `internal/app/api/app_info_integration_test.go`: 401, 403 (customer,
   `support`, a role with `app:read` only), 422 field errors, 409, the
-  no-op save, the audit metadata, the exact key sets of `app/config` and
-  of the admin view, and `app/config` when the record cannot be read, is
+  no-op save, the audit metadata, the login notice and both banners, the
+  exact key sets of `app/config` and of the admin view, and `app/config` when the record cannot be read, is
   locked (the 2-second bound), or is missing, and when the client went
   away (nulls; a `WARN` log without values, none for a missing record or
   a client that went away).
-- `web/src/lib/appinfo.test.ts`: the form to body mapping (trim, empty
-  to `null`, every member present), change detection, code-point counts,
-  and that only `https://` values become links.
-- `web/src/pages/admin/AppInfo.test.tsx` (mocked API): the read-only view
-  with `app:read`, a 422 shown under its field, and a 409 that reloads
-  the newer values and saves on top of their generation.
+- `web/src/lib/appinfo.test.ts`, `appscreens.test.ts`: the forms to body
+  mapping (trim, empty to `null`, every member present, `login` and `home`
+  left out of the common part), code-point counts, and what is shown now.
+- `web/src/pages/admin/AppInfo.test.tsx` (mocked API): the tabs, what each
+  one sends, the read-only view with `app:read`, a 422 shown under its
+  field, a 409 that reloads the newer values and saves on top of their
+  generation, the question before leaving, and the preview.

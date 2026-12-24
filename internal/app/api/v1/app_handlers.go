@@ -22,13 +22,14 @@ type appConfigView struct {
 	MinVersionCode    int     `json:"min_version_code"`
 	LatestVersionCode int     `json:"latest_version_code"`
 	UpdateURL         *string `json:"update_url"`
-	// Links, About and Login are null when the stored record cannot be read (or
-	// does not exist): "not available now", which an app answers by
+	// Links, About, Login and Home are null when the stored record cannot
+	// be read (or does not exist): "not available now", which an app answers by
 	// keeping what it showed before. A link or text that is not set is a
 	// null member inside them instead.
 	Links *appLinksView `json:"links"`
 	About *appAboutView `json:"about"`
 	Login *appLoginView `json:"login"`
+	Home  *appHomeView  `json:"home"`
 	// Features are this deployment's optional capabilities.
 	Features appFeaturesView `json:"features"`
 }
@@ -54,12 +55,11 @@ const appInfoReadTimeout = 2 * time.Second
 
 // appConfig is GET /api/v1/app/config?platform=android: public, so an app
 // can tell an outdated build to update before anyone signs in, and show
-// the links, texts, notice and banner administrators set (ADR-0038,
-// ADR-0050). The stored record is
-// read on every request (one primary-key read, at most
-// appInfoReadTimeout); if that fails, the app still gets the version
-// fields, with links, about and login null so that it keeps its stored
-// copy.
+// the links, texts, notice and banners administrators set (ADR-0038,
+// ADR-0050, ADR-0051). The stored record is read on every request (one
+// primary-key read, at most appInfoReadTimeout); if that fails, the app
+// still gets the version fields, with links, about, login and home null
+// so that it keeps its stored copy.
 func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 	platform := r.URL.Query().Get("platform")
 	if platform != "android" {
@@ -83,15 +83,15 @@ func (h *handlers) appConfig(w http.ResponseWriter, r *http.Request) error {
 		// away is not worth a line. The error names the failure, never a
 		// stored value.
 		if !errors.Is(r.Context().Err(), context.Canceled) {
-			h.Log.WarnContext(r.Context(), "app config: the app info could not be read; serving links, about and login as null",
+			h.Log.WarnContext(r.Context(), "app config: the app info could not be read; serving links, about, login and home as null",
 				slog.String("error", err.Error()))
 		}
 		content = nil
 	}
 	if content != nil {
 		links, about := appContentViews(content)
-		login := newAppLoginView(content.Login)
-		v.Links, v.About, v.Login = &links, &about, &login
+		login, home := newAppLoginView(content.Login), newAppHomeView(content.Home)
+		v.Links, v.About, v.Login, v.Home = &links, &about, &login, &home
 	}
 	return writeData(w, r, http.StatusOK, v)
 }

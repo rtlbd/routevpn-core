@@ -165,14 +165,15 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   stored in the database and changed by administrators
   (`PUT /api/v1/admin/app-info`, ADR-0038). There is one set for every
   app and platform, and taglines in English and Bengali only.
-- **Login screen notice and banner (ADR-0050).** One of each at a time,
-  the same for every app and country, with an end time but no start time.
-  The banner has a fixed choice of colours and pictures.
+- **Login screen notice and banner (ADR-0050), main screen banner
+  (ADR-0051).** One of each at a time, the same for every app, country and
+  customer, with an end time but no start time. A banner has a fixed
+  choice of colours and pictures. Taps on it are not counted.
 - **App links and texts.** The dashboard page `/admin/app-info` was
   checked with unit tests (Vitest, against a mocked API), not against a
   running stack, in Playwright or at phone width in a browser. The record
   is read on every request, without a cache; if the read fails the apps
-  get `links` and `about` as `null` and keep the copy they stored from an
+  get `links`, `about`, `login` and `home` as `null` and keep the copy they stored from an
   earlier answer (an app that never had one shows no links until the
   record can be read). The audit entry names the
   changed fields but not the old and new values (the audit log's 16 KiB

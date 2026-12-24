@@ -1757,6 +1757,10 @@ paths:
         available now", as for `links`. A notice or banner that has ended is
         `null`. An older Core does not send `login`.
 
+        `home` is the banner of the app's main (VPN) screen (ADR-0051), with
+        the same rules as `login`; it is separate from the login screen's.
+        An older Core does not send `home`.
+
         `features.local_switching` is `true` when every account may switch
         servers locally with `GET /api/v1/devices/{deviceID}/network`
         (`VPN_FLEET_MODE=all`, ADR-0048). The answer is public and the same
@@ -1807,6 +1811,11 @@ paths:
                         description: Null when the stored values could not be read.
                         oneOf:
                           - { $ref: "#/components/schemas/AppLogin" }
+                          - { type: "null" }
+                      home:
+                        description: Null when the stored values could not be read.
+                        oneOf:
+                          - { $ref: "#/components/schemas/AppHome" }
                           - { type: "null" }
                       features:
                         type: object
@@ -6614,6 +6623,11 @@ paths:
         (30 for a banner's title). From `ends_at` on, the apps no longer show
         it; a time in the past is accepted.
 
+        `home` is the banner of the app's main (VPN) screen (ADR-0051), below
+        the plan. It is optional like `login`: left out, the stored one stays;
+        when it is sent, `banner` is required, `null` for none. The rules are
+        those of the login screen's banner.
+
         Failures answer `422` with one entry in `details` per field
         (`links.privacy`, `about.tagline.bn`, `login.banner.title`, ...).
 
@@ -6640,6 +6654,7 @@ paths:
                 links: { $ref: "#/components/schemas/AppLinks" }
                 about: { $ref: "#/components/schemas/AppAbout" }
                 login: { $ref: "#/components/schemas/AppLoginInput" }
+                home: { $ref: "#/components/schemas/AppHomeInput" }
       responses:
         "200": { $ref: "#/components/responses/AppInfo" }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -9495,6 +9510,16 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/AppBanner" }
             - { type: "null" }
+    AppHome:
+      type: object
+      additionalProperties: false
+      required: [banner]
+      description: What the app's main (VPN) screen shows besides the connection; `null` for nothing.
+      properties:
+        banner:
+          oneOf:
+            - { $ref: "#/components/schemas/AppBanner" }
+            - { type: "null" }
     AppNotice:
       type: object
       additionalProperties: false
@@ -9530,7 +9555,7 @@ components:
       type: object
       additionalProperties: false
       required: [style, icon, country_code, title, text, url, ends_at]
-      description: A card above the version on the login screen.
+      description: A card on the login screen (above the version) or on the main screen (below the plan).
       properties:
         style:
           type: string
@@ -9596,6 +9621,16 @@ components:
           oneOf:
             - { $ref: "#/components/schemas/AppNoticeInput" }
             - { type: "null" }
+        banner:
+          oneOf:
+            - { $ref: "#/components/schemas/AppBannerInput" }
+            - { type: "null" }
+    AppHomeInput:
+      type: object
+      additionalProperties: false
+      required: [banner]
+      description: The main screen's banner to store; `null` removes it.
+      properties:
         banner:
           oneOf:
             - { $ref: "#/components/schemas/AppBannerInput" }
@@ -9691,11 +9726,12 @@ components:
     AppInfo:
       type: object
       additionalProperties: false
-      required: [links, about, login, generation, updated_at, updated_by]
+      required: [links, about, login, home, generation, updated_at, updated_by]
       properties:
         links: { $ref: "#/components/schemas/AppLinks" }
         about: { $ref: "#/components/schemas/AppAbout" }
         login: { $ref: "#/components/schemas/AppLogin" }
+        home: { $ref: "#/components/schemas/AppHome" }
         generation: { type: integer, format: int64, minimum: 1, description: Grows by one with every change., examples: [3] }
         updated_at: { type: [string, "null"], format: date-time, description: When an administrator last changed them; null until then. }
         updated_by: { type: [string, "null"], format: uuid, description: Who changed them last; null until then and once that account is deleted. }
