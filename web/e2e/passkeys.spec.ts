@@ -1,4 +1,5 @@
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
+import { watchProblems } from "./support/console";
 
 /*
  * Passkeys (ADR-0043) with Chromium's virtual authenticator (CDP WebAuthn
@@ -21,17 +22,12 @@ if (process.env.ROUTEVPN_PASSKEY_URL) test.use({ baseURL: process.env.ROUTEVPN_P
 test.skip(({ baseURL }) => !baseURL || new URL(baseURL).hostname !== "localhost", "passkeys need the dashboard at http(s)://localhost (the API's development WebAuthn RP ID); set ROUTEVPN_WEB_URL=http://localhost:8080");
 test.skip(({ browserName }) => browserName !== "chromium", "the virtual authenticator is a Chromium DevTools Protocol feature");
 
-/** Fails the test on console errors, page errors and CSP violations (as customer.spec.ts). */
-function watch(page: Page) {
-  const problems: string[] = [];
-  page.on("console", (m) => {
-    // A refresh attempt without a session answers 401/422, and a removed
-    // passkey is refused with 401: expected, not a fault.
-    if (m.type() === "error" && !/status of (401|422)/.test(m.text())) problems.push(m.text());
-  });
-  page.on("pageerror", (e) => problems.push(String(e)));
-  return problems;
-}
+/**
+ * Fails the test on console errors, page errors and CSP violations. A
+ * refresh attempt without a session answers 401/422, and a removed passkey
+ * is refused with 401: expected, not a fault.
+ */
+const watch = (page: Page) => watchProblems(page, [], /status of (401|422)/);
 
 /** The confirmation link from Mailpit (as customer.spec.ts). */
 async function mailLink(to: string, path: string): Promise<string> {

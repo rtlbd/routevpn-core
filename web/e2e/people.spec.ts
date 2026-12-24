@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { watchProblems } from "./support/console";
 
 /*
  * Quick user creation (ADR-0045) as staff use it: a superadmin made with
@@ -61,8 +62,7 @@ test("staff create a user with a password and a free plan, and the user signs in
   test.skip(!EMAIL || !PASSWORD, "ROUTEVPN_E2E_PEOPLE_EMAIL / ROUTEVPN_E2E_PEOPLE_PASSWORD are not set");
   test.skip(info.project.name !== "desktop", "one run is enough: it turns on 2FA for the account");
   const problems: string[] = [];
-  page.on("pageerror", (e) => problems.push(String(e)));
-  page.on("console", (m) => m.type() === "error" && !/Cross-Origin-Opener-Policy header has been ignored/.test(m.text()) && problems.push(m.text()));
+  watchProblems(page, problems);
 
   const { secret, auth } = await enableMfa(request);
   const stamp = Date.now().toString(36);

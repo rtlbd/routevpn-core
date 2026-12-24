@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { devices, expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { watchProblems } from "./support/console";
 
 /*
  * The prepaid wallet (ADR-0054) from the number to the plan: a superadmin
@@ -82,8 +83,7 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   test.setTimeout(180_000);
   const problems: string[] = [];
   const watch = (p: Page) => {
-    p.on("pageerror", (e) => problems.push(String(e)));
-    p.on("console", (m) => m.type() === "error" && !/Cross-Origin-Opener-Policy header has been ignored/.test(m.text()) && problems.push(m.text()));
+    watchProblems(p, problems);
   };
   watch(page);
 

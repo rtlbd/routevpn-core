@@ -24,6 +24,31 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The longest Retry-After, in seconds, that is waited for without telling
+ * the user. The edge's limit per IP address asks for 1: people behind one
+ * address (mobile networks) share it. The API's own limits last minutes.
+ */
+const MAX_WAIT_S = 5;
+
+const shortWait = (seconds: number | undefined): seconds is number => seconds !== undefined && seconds > 0 && seconds <= MAX_WAIT_S;
+
+/** Up to a second more than asked, so that those who wait do not come back together. */
+const waitMs = (seconds: number) => (seconds + Math.random()) * 1000;
+
+/** Whether a failed read is tried again: only what may succeed then, twice at most. */
+export function retryQuery(failures: number, err: unknown): boolean {
+  if (failures >= 2) return false;
+  if (!(err instanceof ApiError)) return true;
+  return err.status === 0 || err.status >= 500 || (err.status === 429 && shortWait(err.retryAfter));
+}
+
+/** How long to wait before that, in ms: as asked after a 429, otherwise 1 s, then 2 s. */
+export function retryQueryDelay(failures: number, err: unknown): number {
+  if (err instanceof ApiError && err.status === 429 && shortWait(err.retryAfter)) return waitMs(err.retryAfter);
+  return 1000 * 2 ** failures;
+}
+
 // ---------------------------------------------------------------------------
 // Access token: memory only (ADR-0029). The refresh token never reaches
 // JavaScript: it lives in an HttpOnly cookie scoped to /api/v1/auth.
@@ -59,17 +84,26 @@ export const session = {
 const TRANSPORT = { "X-Token-Transport": "cookie" } as const;
 let inflight: Promise<boolean> | null = null;
 
+const postRefresh = () =>
+  fetch("/api/v1/auth/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...TRANSPORT },
+    body: "{}",
+    credentials: "same-origin",
+  });
+
 async function doRefresh(): Promise<boolean> {
   try {
-    const res = await fetch("/api/v1/auth/refresh", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...TRANSPORT },
-      body: "{}",
-      credentials: "same-origin",
-    });
-    // The API is away (a restore stops it, ADR-0042; a deploy restarts it):
-    // like a network failure, not a refused refresh.
-    if (res.status >= 500) return accessToken !== null;
+    let res = await postRefresh();
+    const wait = Number(res.headers.get("Retry-After"));
+    if (res.status === 429 && shortWait(wait)) {
+      await new Promise((done) => setTimeout(done, waitMs(wait)));
+      res = await postRefresh();
+    }
+    // The API is away (a restore stops it, ADR-0042; a deploy restarts it)
+    // or takes no more requests now: like a network failure, not a refused
+    // refresh.
+    if (res.status >= 500 || res.status === 429) return accessToken !== null;
     if (!res.ok) {
       session.clear();
       return false;
