@@ -136,6 +136,8 @@ describe("app info search", () => {
   it("keeps a known tab and falls back to the links", () => {
     expect(validateAppInfoSearch({ tab: "login" })).toEqual({ tab: "login" });
     expect(validateAppInfoSearch({ tab: "home" })).toEqual({ tab: "home" });
+    expect(validateAppInfoSearch({ tab: "pages", page: "terms" })).toEqual({ tab: "pages", page: "terms" });
+    for (const raw of [{ tab: "pages", page: "faq" }, { tab: "pages", page: "about" }, { tab: "home", page: "terms" }]) expect(validateAppInfoSearch(raw).page).toBeUndefined();
     for (const raw of [{}, { tab: "links" }, { tab: "vpn" }, { tab: 3 }]) expect(validateAppInfoSearch(raw).tab).toBeUndefined();
   });
 });

@@ -222,3 +222,41 @@ func TestAppInfoHomeConstraints(t *testing.T) {
 		}
 	}
 }
+
+// TestAppPagesConstraints: migration 00075 seeds the three pages and its
+// CHECKs refuse what the application must never store.
+func TestAppPagesConstraints(t *testing.T) {
+	pool, _ := dbtest.NewMigratedPool(t)
+	ctx := context.Background()
+	var seeded int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM app_pages WHERE sections = '[]' AND generation = 1 AND updated_at IS NULL
+		AND page IN ('faq', 'privacy', 'terms')`).Scan(&seeded); err != nil || seeded != 3 {
+		t.Fatalf("seeded pages: %d %v", seeded, err)
+	}
+	exec := func(assignments string) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		_, err = tx.Exec(ctx, `UPDATE app_pages SET `+assignments+` WHERE page = 'faq'`)
+		return err
+	}
+	const items = `sections = (SELECT jsonb_agg('{}'::jsonb) FROM generate_series(1, `
+	for what, tc := range map[string][2]string{
+		"unknown page":        {`page = 'about'`, "app_pages_page_valid"},
+		"object":              {`sections = '{}'`, "app_pages_sections_valid"},
+		"51 sections":         {items + `51))`, "app_pages_sections_valid"},
+		"too large":           {`sections = jsonb_build_array(repeat('x', 600000))`, "app_pages_sections_size"},
+		"generation zero":     {`generation = 0`, "app_pages_generation_positive"},
+		"saved without a day": {`generation = 2`, "app_pages_saved_has_time"},
+	} {
+		var pgErr *pgconn.PgError
+		if err := exec(tc[0]); !errors.As(err, &pgErr) || pgErr.ConstraintName != tc[1] {
+			t.Errorf("%s: want %s, got %v", what, tc[1], err)
+		}
+	}
+	if err := exec(items + `50)), generation = 2, updated_at = now()`); err != nil {
+		t.Errorf("50 sections: %v", err)
+	}
+}

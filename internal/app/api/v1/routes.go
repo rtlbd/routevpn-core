@@ -70,6 +70,9 @@ type Deps struct {
 	// AppInfo serves the links and texts the mobile apps show, in
 	// GET /api/v1/app/config and the admin endpoints (ADR-0038).
 	AppInfo *appinfo.Service
+	// SiteURL is where the dashboard and the public pages are served
+	// ("https://app.example.com"), or empty when not known.
+	SiteURL string
 	// WebCookieInsecure drops the Secure attribute and the __Secure- prefix
 	// from the web refresh cookie, for development stacks served over plain
 	// HTTP (ADR-0029). Never set in production.
@@ -238,6 +241,8 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		// The links and texts the mobile apps show (ADR-0038).
 		{http.MethodGet, "/app-info", admin.PermAppRead, h.adminGetAppInfo},
 		{http.MethodPut, "/app-info", admin.PermAppWrite, h.adminSaveAppInfo},
+		{http.MethodGet, "/app-pages", admin.PermAppRead, h.adminListAppPages},
+		{http.MethodPut, "/app-pages/{page}", admin.PermAppWrite, h.adminSaveAppPage},
 
 		// Backups and restores (ADR-0042). Cancelling needs backups:manage
 		// or, for a restore or a test restore, backups:restore; the service
@@ -454,8 +459,9 @@ func Mount(r chi.Router, d Deps) {
 			r.Patch("/notifications/{notificationID}", h.wrap(h.markNotification))
 		})
 
-		// The mobile apps' supported builds, links and texts: public.
+		// The mobile apps' supported builds, links, texts and pages: public.
 		r.Get("/app/config", h.wrap(h.appConfig))
+		r.Get("/app/pages/{page}", h.wrap(h.appPage))
 
 		// Payment provider webhooks: unauthenticated, verified by the
 		// provider adapter's signature check.

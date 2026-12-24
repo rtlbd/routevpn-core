@@ -6,12 +6,12 @@ import { LinkField, PAIR, TextField } from "./fields";
 const LINK_FIELDS = LINK_KEYS.map((k) => `links.${k}`);
 const ABOUT_FIELDS = ["about.tagline.en", "about.tagline.bn", "about.company"];
 
-/** The six links; it sends neither `login` nor `home`, so the Core keeps them. */
+/** The links that open outside the app; it sends neither `login` nor `home`, so the Core keeps them. */
 export function LinksTab(p: TabProps) {
   const { t } = useTranslation();
   const editor = useEditor(p, {
     toForm: (info) => toLinksForm(info.links),
-    toBody: (form, base) => ({ ...storedBody(base), links: toLinks(form) }),
+    toBody: (form, base) => ({ ...storedBody(base), links: toLinks(form, base.links) }),
   });
   const { form, set, locked, errors } = editor;
   return (

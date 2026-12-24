@@ -149,7 +149,8 @@ superadmin scenarios in `internal/app/api/identity_integration_test.go`;
 for the node permissions (support may read nodes but not create, edit,
 issue enrolment tokens or revoke certificates),
 `internal/app/api/node_integration_test.go`; for `app:read` and `app:write`
-(support has neither), `internal/app/api/app_info_integration_test.go`.
+(support has neither), `internal/app/api/app_info_integration_test.go`
+and `app_pages_integration_test.go`.
 
 ## Not in Phase 2
 

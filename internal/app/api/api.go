@@ -356,6 +356,7 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		Engines:  engines.NewService(pool, log),
 		Backups:  backups.NewManager(pool, backupBox, authSvc, log),
 		AppInfo:  appinfo.NewService(pool, log),
+		SiteURL:  siteURL(cfg.WebAuthn.RPOrigins),
 		Payments: paymentsSvc, Cards: cardsSvc, Reseller: resellerSvc, Usage: usageSvc, Pool: pool,
 		Idempotency: idem,
 		NodeSetup: v1.NodeSetup{PublicURL: cfg.NodeSetup.PublicURL, GatewayAddr: cfg.NodeSetup.GatewayAddr,
@@ -364,6 +365,15 @@ func NewIdentity(cfg config.Config, pool *pgxpool.Pool, vk valkey.Client, reg pr
 		AppRelease: v1.AppRelease{AndroidMinVersionCode: cfg.AppRelease.AndroidMinVersionCode,
 			AndroidLatestVersionCode: cfg.AppRelease.AndroidLatestVersionCode, AndroidUpdateURL: cfg.AppRelease.AndroidUpdateURL},
 		WebCookieInsecure: cfg.Env == config.EnvDevelopment || cfg.Env == config.EnvTest}, nil
+}
+
+// siteURL is the first of the origins the dashboard is served from; the
+// public pages live there too (ADR-0053).
+func siteURL(origins []string) string {
+	if len(origins) == 0 {
+		return ""
+	}
+	return origins[0]
 }
 
 // newScheduler builds the scheduler that places VPN peers (ADR-0040) from

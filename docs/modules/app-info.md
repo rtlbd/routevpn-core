@@ -1,4 +1,4 @@
-# App Links and Texts
+# App Links, Texts and Pages
 
 - **Status:** Implemented in the Core: the table and its seeded record,
   the admin API, the links and texts in `GET /api/v1/app/config`, and the
@@ -12,7 +12,9 @@
   the login screen's notice and banner:
   [ADR-0050](../architecture/architecture-decisions/0050-login-screen-notice-and-banner.md);
   the main screen's banner:
-  [ADR-0051](../architecture/architecture-decisions/0051-main-screen-banner.md).
+  [ADR-0051](../architecture/architecture-decisions/0051-main-screen-banner.md);
+  the FAQ, privacy policy and terms:
+  [ADR-0053](../architecture/architecture-decisions/0053-faq-privacy-and-terms-pages.md).
 - **Purpose:** The mobile apps show links (renew, support, FAQ, privacy
   policy, terms, website) and texts (a tagline in English and Bengali, the
   company name). Administrators change them in the Core, and every app
@@ -23,6 +25,7 @@
 | Table | What |
 |---|---|
 | `app_info` | One row, `default`: six links, two taglines, the company, the login screen's notice and banner, the main screen's banner, `generation`, `updated_at`, `updated_by` |
+| `app_pages` | Three rows, `faq`, `privacy` and `terms`: the page's sections, `generation`, `updated_at`, `updated_by` |
 
 Migration 00037 seeds the row with generation 1 and the company
 `Route Technologies`; every other value starts `NULL` (not set). The
@@ -34,23 +37,27 @@ delete rows, so the record always exists. Details:
 
 | Endpoint | Who | What |
 |---|---|---|
-| `GET /api/v1/app/config?platform=android` | anyone | the build numbers (settings), `links`, `about`, `login` and `home` |
+| `GET /api/v1/app/config?platform=android` | anyone | the build numbers (settings), `links`, `about`, `login`, `home` and `pages` |
 | `GET /api/v1/admin/app-info` | `app:read` | `links`, `about`, `login`, `home`, `generation`, `updated_at`, `updated_by` |
 | `PUT /api/v1/admin/app-info` | `app:write` | replaces every link and text; `login` and `home` too, each if sent |
+| `GET /api/v1/app/pages/{page}` | anyone | a written page: `page`, `version`, `updated_at`, `sections`; 404 otherwise |
+| `GET /api/v1/admin/app-pages` | `app:read` | the three pages |
+| `PUT /api/v1/admin/app-pages/{page}` | `app:write` | replaces the sections of one page |
 
 Every key of `links` (`renew`, `support`, `faq`, `privacy`, `terms`,
 `website`) and of `about` (`tagline.en`, `tagline.bn`, `company`) is
 always present; a value not set is `null`. Examples:
 [endpoint reference](../api/endpoint-reference.md#mobile-app-builds-links-and-texts-adr-0038).
 
-`app/config` reads the record on every request with one primary-key read
-(`appinfo.Load`), bounded to 2 seconds (`appInfoReadTimeout` in
+`app/config` reads the record and the pages' versions on every request
+with two small reads (`appinfo.Load`, `PageVersions`), together bounded to
+2 seconds (`appInfoReadTimeout` in
 `app_handlers.go`), so a stalled database or an exhausted connection pool
 cannot hold the update check until the request deadline
 (`HTTP_REQUEST_TIMEOUT`, 20 s by default, as long as the Android app
 waits). If the read fails or takes longer (a database error), it still
-answers 200 with the version fields and `links`, `about`, `login`
-and `home` themselves `null` (not objects of nulls), and logs the error at
+answers 200 with the version fields and `links`, `about`, `login`, `home`
+and `pages` themselves `null` (not objects of nulls), and logs the error at
 `WARN` (degraded but handled) without any stored value; nothing is logged
 when the client went away before the read finished. A missing record (only possible if an
 operator deleted it by hand) gives the same null blocks, without a log
@@ -97,6 +104,40 @@ rules (the same code, `checker.banner`), errors by field
 (`home.banner.title.bn`), `null` once it has ended (`Home.At`), and a
 `PUT` without `home` keeps it (`SaveRequest.KeepHome`). The audit entry
 names it `home.banner`. Taps are not counted.
+
+## Pages
+
+The FAQ, privacy policy and terms (ADR-0053; `internal/appinfo/pages.go`,
+`pages_service.go`, `pages_repository.go`; handlers in
+`app_pages_handlers.go`). The app shows them itself, and the website shows
+the same texts at `/faq`, `/privacy` and `/terms`. A page without sections
+is not written: its row in the app is hidden and the public endpoint
+answers 404.
+
+| Member | Rule |
+|---|---|
+| `sections` | at most 50, in display order; at most 256 KiB of text in all |
+| `sections[].title` | `en` and `bn`, at least one; one line as a tagline, at most 120 code points |
+| `sections[].text` | `en` and `bn`, at least one; several lines, each as a tagline; at most 4000 code points; `\r\n` and `\r` become `\n` |
+
+A line that starts with `- ` is a bullet. Everything else is plain text:
+neither the app nor the website reads links or markup in it. The app
+applies the same limits (`PageParser`), so raising one needs an app release
+first.
+
+- **Versions.** `pages` in `app/config` holds the `generation` of each
+  written page. The app fetches a page only when that differs from its
+  stored copy, and shows the copy offline.
+- **Older apps** open `links.faq`, `links.privacy` and `links.terms` in a
+  browser. While a page is written, `app/config` serves its address on the
+  website instead of the stored link: the first of `WEBAUTHN_RP_ORIGINS`
+  (the dashboard's host; `PUBLIC_URL` is the API's host, which serves no
+  pages), if it is `https`.
+- **Saving** works as [below](#saving), per page: `base_generation`, 409,
+  and no change for the same sections. The `UPDATE` with the old
+  generation decides between two savers. Audit: `admin.app_page_changed`,
+  target `app_page` / the page, with `generation` and `sections` (their
+  number), never the text.
 
 ## Validation
 
@@ -176,8 +217,8 @@ entry.
 
 `/admin/app-info` (`web/src/pages/admin/AppInfo.tsx`) is in the admin menu
 for staff with `app:read`.
-- **Tabs.** Links, About, Login screen and VPN page, one per part of the
-  record; the open tab is in the URL (`?tab=login`). A dot marks a screen
+- **Tabs.** Links, About, Pages, Login screen and VPN page, one per part of
+  the record; the open tab is in the URL (`?tab=login`). A dot marks a screen
   that shows a notice or banner now. Below each tab: when the record last
   changed.
 - **Edit** (only with `app:write`; without it the page says the values
@@ -192,6 +233,12 @@ for staff with `app:read`.
   that follows the form in both languages. Remove empties the fields;
   saving then takes it off the app. End times are entered in the browser's
   time zone; a half-typed one is not saved (it would mean "no end").
+- **Pages.** One page at a time (`?tab=pages&page=privacy`), saved on its
+  own, with a link to its public page once written. Sections open in place
+  and move by their grip: dragged with a mouse or a finger, or with the up
+  and down arrow keys. A 422 opens the first section it names. The three
+  links to these pages are not in the Links tab; a save sends the stored
+  ones back.
 - **422:** each error shows under its field (`links.privacy`,
   `home.banner.title.bn`, ...).
 - **409:** the tab loads the newer values into its form and says
@@ -258,6 +305,17 @@ but the service logs only the generation and the changed field names.
   locked (the 2-second bound), or is missing, and when the client went
   away (nulls; a `WARN` log without values, none for a missing record or
   a client that went away).
+- `internal/appinfo/pages_test.go`, `pages_db_test.go` (database): the
+  rules by field, line breaks, the size limits; permissions, the stale
+  check, the no-op save, taking a page off, concurrent saves.
+- `internal/app/api/app_pages_integration_test.go`: 401, 403, 404, 409 and
+  422, the public page and `pages` before and after, the links older apps
+  get, an audit entry without the text, and `app/config` when the versions
+  cannot be read.
+- `web/src/lib/textpages.test.ts`, `web/src/pages/admin/AppPages.test.tsx`,
+  `web/src/pages/TextPage.test.tsx` (mocked API): the forms, adding,
+  moving by drag and by keys, deleting, 409, 422, read-only; the public
+  page in both languages, not written, and failing to load.
 - `web/src/lib/appinfo.test.ts`, `appscreens.test.ts`: the forms to body
   mapping (trim, empty to `null`, every member present, `login` and `home`
   left out of the common part), code-point counts, and what is shown now.

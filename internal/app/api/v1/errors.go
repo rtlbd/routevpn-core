@@ -221,6 +221,8 @@ func apiError(err error) error {
 		return validation("range", "must be 1h, 24h, 7d or 30d")
 	case errors.Is(err, appinfo.ErrStale):
 		return conflict("the app links and texts were changed meanwhile; reload them and try again")
+	case errors.Is(err, appinfo.ErrPageNotFound):
+		return httpx.ErrNotFound()
 	case errors.Is(err, nodes.ErrNotFound), errors.Is(err, nodes.ErrCertificateNotFound):
 		return httpx.ErrNotFound()
 	case errors.Is(err, nodes.ErrForbidden):

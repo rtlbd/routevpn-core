@@ -78,6 +78,7 @@ Shared pieces outside `ui/`:
 
 - `pages/status.tsx`, `Status`: maps every API status string to a tone and
   a translated label. Add new statuses there, not in pages.
+- `layout/LangSwitch.tsx`: the language switch of the public pages.
 - `pages/admin/common.tsx`: `ActionButton` (confirmation dialog with an
   optional audit reason), `NumberField`, `Filters`.
 - `layout/Shell.tsx`: sidebar on `md+`; top bar, drawer and bottom tabs on

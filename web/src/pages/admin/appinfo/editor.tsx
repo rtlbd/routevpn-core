@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useBlocker } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,6 +12,23 @@ export const appInfoQuery = queryOptions({
   queryFn: () => unwrap(api.GET("/api/v1/admin/app-info")).then((r) => r.data),
 });
 
+/** The editor once its record is there; until then that it loads, or why it cannot. */
+export function Loaded({ query, children }: { query: UseQueryResult<unknown>; children: ReactNode }) {
+  const { t } = useTranslation();
+  const { data, error } = query;
+  if (data !== undefined) return children;
+  if (!error) return <p className="text-sm text-muted" role="status">{t("common.loading")}</p>;
+  return (
+    <div className="flex flex-col items-start gap-2">
+      <ErrorNote error={error} className="w-full" />
+      {/* 403 and other client errors do not change on a second try. */}
+      {!(error instanceof ApiError && error.status >= 400 && error.status < 500) && (
+        <Button size="sm" onClick={() => void query.refetch()}>{t("common.retry")}</Button>
+      )}
+    </div>
+  );
+}
+
 const isConflict = (err: unknown) => err instanceof ApiError && err.status === 409;
 
 export interface TabProps {
@@ -20,34 +37,55 @@ export interface TabProps {
 }
 
 /** How a tab turns the record into its form and the form into the PUT body. Both must be pure. */
-interface Part<F> {
-  toForm: (info: AppInfo) => F;
-  toBody: (form: F, base: AppInfo) => AppInfoBody;
+interface Part<F, R = AppInfo, B = AppInfoBody> {
+  toForm: (record: R) => F;
+  toBody: (form: F, base: R) => B;
+}
+
+/** Where a record comes from and goes to. */
+interface Store<R, B> {
+  /** Reads it again, into the query cache. */
+  reload: () => Promise<unknown>;
+  send: (body: B) => Promise<R>;
+  /** Puts a saved record into the query cache. */
+  keep: (saved: R) => Promise<void>;
+}
+
+/** The state of a tab that edits its part of the app info record. */
+export function useEditor<F>({ info, write }: TabProps, part: Part<F>) {
+  const qc = useQueryClient();
+  return useRecordEditor({ record: info, write }, part, {
+    reload: () => qc.fetchQuery({ ...appInfoQuery, staleTime: 0 }),
+    send: (body) => unwrap(api.PUT("/api/v1/admin/app-info", { body })).then((r) => r.data),
+    keep: async (saved) => {
+      // A refetch on its way may have read the record before this save.
+      await qc.cancelQueries({ queryKey: appInfoQuery.queryKey });
+      qc.setQueryData(appInfoQuery.queryKey, saved);
+    },
+  });
 }
 
 /**
- * The state of one tab. Until something is edited the form follows the
+ * The state of one form. Until something is edited the form follows the
  * record; from the first edit on it keeps the record it started from, whose
  * generation the save names, so two administrators cannot overwrite each
  * other unnoticed. After a 409 the edit starts again from the newer record.
  */
-export function useEditor<F>({ info, write }: TabProps, { toForm, toBody }: Part<F>) {
+export function useRecordEditor<F, R extends { updated_at: string | null }, B>(
+  { record, write }: { record: R; write: boolean },
+  { toForm, toBody }: Part<F, R, B>,
+  store: Store<R, B>,
+) {
   const { t } = useTranslation();
-  const qc = useQueryClient();
   const toast = useToast();
-  const [edit, setEdit] = useState<{ base: AppInfo; form: F } | null>(null);
-  const base = edit?.base ?? info;
-  const form = edit?.form ?? toForm(info);
-  const reload = useMutation({
-    mutationFn: () => qc.fetchQuery({ ...appInfoQuery, staleTime: 0 }),
-    onSuccess: () => setEdit(null),
-  });
+  const [edit, setEdit] = useState<{ base: R; form: F } | null>(null);
+  const base = edit?.base ?? record;
+  const form = edit?.form ?? toForm(record);
+  const reload = useMutation({ mutationFn: store.reload, onSuccess: () => setEdit(null) });
   const save = useMutation({
-    mutationFn: () => unwrap(api.PUT("/api/v1/admin/app-info", { body: toBody(form, base) })).then((r) => r.data),
+    mutationFn: () => store.send(toBody(form, base)),
     onSuccess: async (saved) => {
-      // A refetch on its way may have read the record before this save.
-      await qc.cancelQueries({ queryKey: appInfoQuery.queryKey });
-      qc.setQueryData(appInfoQuery.queryKey, saved);
+      await store.keep(saved);
       setEdit(null);
       toast(t("appInfo.saved"));
     },
@@ -58,9 +96,9 @@ export function useEditor<F>({ info, write }: TabProps, { toForm, toBody }: Part
   const busy = save.isPending || reload.isPending;
   return {
     form,
-    set: (patch: Partial<F>) => setEdit((e) => ({ base: e?.base ?? info, form: { ...(e?.form ?? toForm(info)), ...patch } })),
+    set: (patch: Partial<F>) => setEdit((e) => ({ base: e?.base ?? record, form: { ...(e?.form ?? toForm(record)), ...patch } })),
     /** The record as the app has it now. */
-    stored: info,
+    stored: record,
     write,
     /** Nothing may be typed: no permission, or a save is on its way. */
     locked: !write || busy,
@@ -73,7 +111,10 @@ export function useEditor<F>({ info, write }: TabProps, { toForm, toBody }: Part
   };
 }
 
-type Editor = Omit<ReturnType<typeof useEditor<unknown>>, "form" | "set">;
+type Editor = Pick<ReturnType<typeof useEditor<unknown>>, "write" | "busy" | "dirty" | "errors" | "reload"> & {
+  stored: { updated_at: string | null };
+  save: { error: Error | null; mutate: () => void };
+};
 
 // Signing out (or a session that ended) must not wait for an answer here:
 // the page is gone by then.

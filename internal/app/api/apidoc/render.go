@@ -61,7 +61,7 @@ var adminPages = []struct {
 	{"admin-billing.md", "Admin: payments, invoices and ledger", "Payments (including manual ones and their review), invoices and the money ledger.", []string{"payments", "invoices", "transactions"}},
 	{"admin-cards.md", "Admin: scratch cards", "Card batches (creation, two-person approval, export, PDF), single cards and card statistics.", []string{"card-batches", "cards", "card-stats"}},
 	{"admin-resellers.md", "Admin: resellers", "Reseller accounts, their wallets, prices and customers.", []string{"resellers"}},
-	{"admin-app.md", "Admin: mobile app", "The links and texts the mobile apps show (ADR-0038).", []string{"app-info"}},
+	{"admin-app.md", "Admin: mobile app", "The links, texts and pages the mobile apps show (ADR-0038, ADR-0053).", []string{"app-info", "app-pages"}},
 	{"admin-backups.md", "Admin: backups and restores", "Backups, off-host destinations, the backup runner, the schedule and restores (ADR-0042).", []string{"backups"}},
 	{"admin-system.md", "Admin: system", "The Core server, its processes, the database, Valkey, the Agent versions and the build, and the server's load over time (ADR-0044).", []string{"system"}},
 }

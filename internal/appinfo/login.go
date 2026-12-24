@@ -37,8 +37,8 @@ var (
 // Text is a one-line text per language the apps ship. The app shows the
 // other language when its own is not set.
 type Text struct {
-	EN *string
-	BN *string
+	EN *string `json:"en"`
+	BN *string `json:"bn"`
 }
 
 func (t Text) empty() bool { return t.EN == nil && t.BN == nil }

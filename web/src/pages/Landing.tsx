@@ -4,9 +4,10 @@ import { ArrowRight, Check, Minus } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
-import { setLang } from "@/i18n";
+import { LangSwitch } from "@/layout/LangSwitch";
 import { Logo } from "@/layout/Logo";
 import { bytes, money, regionName } from "@/lib/format";
+import { TEXT_PAGES } from "@/lib/textpages";
 
 /**
  * The public home page. Same design language as the console (styles.css):
@@ -35,16 +36,6 @@ export default function Landing() {
 }
 
 const wrap = "mx-auto w-full max-w-[1120px] px-5 sm:px-8";
-
-function LangSwitch() {
-  const { i18n } = useTranslation();
-  const other = i18n.language === "bn" ? "en" : "bn";
-  return (
-    <button type="button" lang={other} className="rounded px-2 py-1 text-sm text-muted hover:text-ink" onClick={() => setLang(other)}>
-      {other === "bn" ? "বাংলা" : "English"}
-    </button>
-  );
-}
 
 function Header() {
   const { t } = useTranslation();
@@ -315,6 +306,11 @@ function Faq() {
 
 function Footer() {
   const { t } = useTranslation();
+  // Only the pages that are written (ADR-0053).
+  const written = useQuery({
+    queryKey: ["app-config", "pages"],
+    queryFn: () => unwrap(api.GET("/api/v1/app/config", { params: { query: { platform: "android" } } })).then((r) => r.data.pages ?? null),
+  }).data;
   return (
     <footer className="border-t border-line">
       <div className={`${wrap} flex flex-col gap-4 py-8 text-sm text-muted sm:flex-row sm:items-center sm:justify-between`}>
@@ -323,6 +319,9 @@ function Footer() {
           <span>© {new Date().getFullYear()}</span>
         </div>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+          {TEXT_PAGES.filter((p) => written?.[p]).map((p) => (
+            <Link key={p} to={`/${p}`} className="hover:text-ink">{t(`textPages.name.${p}`)}</Link>
+          ))}
           <Link to="/login" className="hover:text-ink">{t("landing.signIn")}</Link>
           <Link to="/register" className="hover:text-ink">{t("landing.getStarted")}</Link>
           <LangSwitch />
