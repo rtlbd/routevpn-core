@@ -89,12 +89,20 @@ enough, and the product asked (2026-12-11) for:
   response, would need the server to hand out numbers later, which ADR-0031
   avoids except for the audited re-export).
 
+- **Amendment (2026-12): small cards.** The PDF prints 60 cards of
+  48 × 18 mm per A4 page instead of ten bank-card-sized ones, edge to edge
+  with tear lines, like the prepaid cards sold in shops. The card carries
+  the app's logo, the plan, the number, the batch name and the serial; the
+  instructions are gone, for lack of room. The dashboard's IBM Plex fonts
+  are embedded in the file, because the standard Courier is hard to read at
+  this size. Still made in the browser, with no new dependency.
+
 ## Consequences
 
 - One prepaid flow to explain, support and secure.
 - A lost export can be downloaded again, for the cards still not active
   (since 00031). Cards made before 00031 cannot be.
-- The standard PDF fonts cover Latin-1 only: Bangla batch or plan names are
+- The PDF's fonts cover Latin-1 only: Bangla batch or plan names are
   left out of the printed card (they stay in the CSV and the dashboard).
 - Rolling back 00030 refuses once a `card_batch` wallet purchase exists.
 - Clients that used `/api/v1/vouchers/redeem`, `/api/v1/admin/voucher-batches`

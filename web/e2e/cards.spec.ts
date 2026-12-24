@@ -12,7 +12,8 @@ import { expect, test, type APIRequestContext, type Page } from "@playwright/tes
  *
  * Both turn 2FA on through the API. The creator signs in to the dashboard,
  * generates a batch, downloads the CSV and the PDF, and sees that the batch
- * works at once (a superadmin's batch is approved when made, ADR-0041).
+ * works at once (a superadmin's batch is approved when made, ADR-0041), and
+ * makes a single card without a name.
  * The approver then makes the creator an admin: an admin's batch waits for
  * a second administrator (migration 00032), which the approver is. Then
  * the creator downloads the unused cards again, finds a card by the serial
@@ -108,12 +109,13 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
 
   // Generate 12 cards as CSV.
   const name = `E2E batch ${Date.now()}`;
-  await page.getByRole("textbox", { name: "Batch name", exact: true }).fill(name);
+  await page.getByRole("button", { name: "Make cards" }).click();
   await page.getByRole("spinbutton", { name: "Quantity" }).fill("12");
   await page.getByRole("combobox", { name: "Plan", exact: true }).selectOption(planId);
+  await page.getByRole("textbox", { name: "Batch name (optional)", exact: true }).fill(name);
   await page.getByLabel("Export format").selectOption("csv");
   const csvDownload = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Make 12 cards" }).click();
   const csv = readFileSync((await (await csvDownload).path())!, "utf8").replace(/^﻿/, "").trim().split("\r\n");
   expect(csv[0]).toBe("Card Number,Batch Name,Plan,Plan Duration (Days),Status,Serial");
   expect(csv).toHaveLength(13);
@@ -141,6 +143,23 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await expect(row.getByRole("button", { name: "Approve" })).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("card-manager.png"), fullPage: true });
 
+  // One card needs no name: its number is shown large, to copy, and no file
+  // is saved unasked.
+  let saved = 0;
+  page.on("download", () => saved++);
+  await page.getByRole("button", { name: "Make cards" }).click();
+  await page.getByRole("spinbutton", { name: "Quantity" }).fill("1");
+  await page.getByRole("combobox", { name: "Plan", exact: true }).selectOption(planId);
+  await expect(page.getByLabel("Export format")).toHaveCount(0);
+  await page.getByRole("button", { name: "Make 1 card" }).click();
+  const one = page.getByRole("dialog", { name: "1 card ready" });
+  await expect(one.getByText(/^\d{4} \d{4} \d{4}$/)).toBeVisible();
+  await expect(one.getByRole("button", { name: "Copy number" })).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath("single-card.png") });
+  await one.getByRole("button", { name: "Close" }).last().click();
+  await expect(page.getByRole("row").filter({ hasText: /Single \d{1,2} \w+ \d{4} \d{2}:\d{2}/ }).first()).toBeVisible();
+  expect(saved).toBe(0);
+
   // An admin's batch still needs a second administrator: the approver makes
   // the creator an admin, the creator's next batch waits, the creator cannot
   // approve it, and the approver can.
@@ -164,9 +183,9 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   // A lost file: the batch gives its unused cards again, the same numbers.
   await row.getByText(name).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByText("Download the 12 cards that are not active yet", { exact: false })).toBeVisible();
+  await expect(dialog.getByText("Download the 12 unused cards again")).toBeVisible();
   const againDownload = page.waitForEvent("download");
-  await dialog.getByRole("button", { name: "Unused cards (CSV)" }).click();
+  await dialog.getByRole("button", { name: "CSV" }).click();
   const again = readFileSync((await (await againDownload).path())!, "utf8").replace(/^﻿/, "").trim().split("\r\n");
   expect(again).toEqual(csv);
   // The serial printed on a card finds it.
@@ -180,7 +199,10 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
 
   // An admin shows the full number of one card in one click: no reason,
   // no second step (ADR-0041, amended).
-  await card7.getByRole("button", { name: "Show number" }).click();
+  // The row opens the card, which holds what can be done with it.
+  await card7.click();
+  const detail = page.getByRole("dialog", { name: "Card #00007" });
+  await detail.getByRole("button", { name: "Show number" }).click();
   const reveal = page.getByRole("dialog", { name: "Show the number of card #00007" });
   await expect(reveal.getByLabel("Reason")).toHaveCount(0);
   await expect(reveal).toContainText(numbers[6]!.replace(/(\d{4})(?=\d)/g, "$1 "));
@@ -188,11 +210,14 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await expect(reveal).toHaveCount(0);
 
   // One card is suspended, with a reason, and no longer works.
-  await card7.getByRole("button", { name: "Suspend" }).click();
+  await detail.getByRole("button", { name: "Suspend" }).click();
   const confirm = page.getByRole("dialog", { name: "Suspend card #00007?" });
   await confirm.getByLabel("Reason").fill("e2e card reported stolen");
   await confirm.getByRole("button", { name: "Suspend card" }).click();
   await expect(confirm).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "Reactivate" })).toBeVisible();
+  await detail.getByRole("button", { name: "Close" }).last().click();
+  await expect(detail).toHaveCount(0);
   await expect(card7).toContainText("Suspended");
   await expect(card7).toContainText("e2e card reported stolen");
   const stolen = await request.post("/api/v1/cards/activate", { data: { code: numbers[6], device: { name: "e2e phone", platform: "android" } } });
@@ -227,31 +252,36 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await expect(shop.getByText("0 / 2")).toBeVisible();
   await customer.close();
 
-  // The activated card shows its owner under the number: a card account
+  // The activated card's window shows its owner: a card account
   // (no address), linked to the account for staff with users:read.
   await row.getByText(name).click();
   const owned = page.getByRole("dialog");
   await owned.getByRole("searchbox").fill("#1");
   const card1 = owned.getByRole("row").filter({ hasText: "#00001" });
   await expect(card1).toContainText("Active");
-  const ownerLink = card1.getByRole("link", { name: "Card account" });
+  await card1.click();
+  const ownedCard = page.getByRole("dialog", { name: "Card #00001" });
+  const ownerLink = ownedCard.getByRole("link", { name: "Card account" });
   await expect(ownerLink).toBeVisible();
   await expect(ownerLink).toHaveAttribute("href", /^\/admin\/users\/[0-9a-f-]{36}$/);
-  await owned.getByRole("button", { name: "Close" }).last().click();
-  await expect(owned).toHaveCount(0);
+  await ownedCard.getByRole("button", { name: "Close" }).last().click();
+  await expect(ownedCard).toHaveCount(0);
 
-  // Suspend, then remove, each confirmed with a reason.
-  await row.getByRole("button", { name: "Suspend" }).click();
-  await page.getByLabel("Reason").fill("e2e check");
-  await page.getByRole("dialog").getByRole("button", { name: "Suspend" }).click();
-  await expect(row.getByText("Suspended")).toBeVisible();
-  await row.getByRole("button", { name: "Remove" }).click();
-  await page.getByLabel("Reason").fill("e2e cleanup");
-  await page.getByRole("dialog").getByRole("button", { name: "Remove batch" }).click();
-  // The dialog stays open until the removal succeeds, and while it is open the
-  // table is aria-hidden: a row check would pass at once, and a filter change
-  // could fetch the removed list before the removal is committed. Wait for the
-  // dialog to close first.
+  // Suspend, then remove, in the batch's window, each with a reason.
+  const batchWindow = page.getByRole("dialog", { name, exact: true });
+  await batchWindow.getByRole("button", { name: "Suspend" }).click();
+  const suspendBatch = page.getByRole("dialog", { name: /^Suspend / });
+  await suspendBatch.getByLabel("Reason").fill("e2e check");
+  await suspendBatch.getByRole("button", { name: "Suspend" }).click();
+  await expect(suspendBatch).toHaveCount(0);
+  await batchWindow.getByRole("button", { name: "Remove" }).click();
+  const removeBatch = page.getByRole("dialog", { name: /^Remove / });
+  await removeBatch.getByLabel("Reason").fill("e2e cleanup");
+  await removeBatch.getByRole("button", { name: "Remove batch" }).click();
+  // The confirmation stays open until the removal succeeds, and while a
+  // dialog is open the table is aria-hidden: a row check would pass at once.
+  await expect(removeBatch).toHaveCount(0);
+  await batchWindow.getByRole("button", { name: "Close" }).last().click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("row").filter({ hasText: name })).toHaveCount(0);
   await page.getByLabel("Status", { exact: true }).selectOption("removed");

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cardText, cardsCsv, cardsPdf, csvCell, fileBase, serialText, type CardSheet } from "./export";
+import { woffToTtf } from "./pdfFonts";
 
 const sheet = (n: number): CardSheet => ({
   cards: Array.from({ length: n }, (_, i) => ({ serial: i + 1, number: String(431448376033 + i) })),
@@ -48,16 +49,33 @@ describe("card exports", () => {
     expect(fileBase("ধানমন্ডি", "0193a1b2-c3d4")).toBe("routevpn-cards-batch-0193a1b2");
   });
 
-  it("keeps card text in the PDF fonts' character set", () => {
-    expect(cardText("ধানমন্ডি Shop  1", 40)).toBe("Shop 1");
-    expect(cardText("x".repeat(50), 10)).toBe("xxxxxxx...");
+  it("keeps card text in the PDF fonts' character set and in its space", () => {
+    const upTo = (n: number) => (t: string) => t.length <= n;
+    expect(cardText("ধানমন্ডি Shop  1", upTo(40))).toBe("Shop 1");
+    expect(cardText("ধানমন্ডি", upTo(40))).toBe("");
+    expect(cardText("x".repeat(50), upTo(10))).toBe("xxxxxxx...");
+    expect(cardText("Monthly plan", upTo(11))).toBe("Monthly...");
+    expect(cardText("Monthly", upTo(2))).toBe("");
   });
 
-  it("prints ten cards per A4 page, with every number", async () => {
-    const blob = await cardsPdf(sheet(21));
-    const text = await blob.text();
-    expect(text.startsWith("%PDF-")).toBe(true);
-    expect((text.match(/\/Type \/Page\b/g) ?? []).length).toBe(3);
+  it("prints 60 cards per A4 page", async () => {
+    const pages = async (n: number) => {
+      const text = await (await cardsPdf(sheet(n))).text();
+      expect(text.startsWith("%PDF-")).toBe(true);
+      return (text.match(/\/Type \/Page\b/g) ?? []).length;
+    };
+    expect(await pages(1)).toBe(1);
+    expect(await pages(60)).toBe(1);
+    expect(await pages(61)).toBe(2);
+  });
+
+  it("embeds the card fonts", async () => {
+    const text = await (await cardsPdf(sheet(1))).text();
+    expect(text.match(/\/FontFile2 /g)).toHaveLength(3);
+  });
+
+  it("refuses a font that is not WOFF", async () => {
+    await expect(woffToTtf(new Uint8Array(64))).rejects.toThrow("not a WOFF font");
   });
 
   it("prints a card's own serial, for re-exported cards", () => {

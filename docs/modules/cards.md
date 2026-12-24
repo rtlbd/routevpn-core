@@ -324,25 +324,35 @@ device they have, or activates a new card.
 ## Dashboard
 
 The **Card Manager** (admin sidebar, `cards:read`; reseller sidebar) shows
-the statistics, a bulk generation form (batch name, quantity, plan, export
-format, and for staff an optional reseller; it shows the cost and the wallet
-balance before and after), the batches (search, status and reseller
-filters, approve, suspend, reactivate and remove with a confirmation; a
-pending batch shows **Approve** to every other administrator with
-`cards:write`, and its creator sees that another administrator must approve
-it, unless they hold `cards:approve_own`; a self-approved batch says
-"approved by its creator") and the cards (search by number, last digits,
-`#serial` or `#serial last-digits`; state filter; reset, suspend and
-reactivate with a reason; **Show number** with `cards:reveal`: one tap
-shows the grouped number with a copy button and "shown N times", and
-forgets it when closed; under a used card's number, its owner's address or
-"Card account", linking to the account). Resellers see the same list for
-their own batches, with their customers' addresses linking to the customer,
-partly hidden addresses for anyone else, and **Show number** on unused
-cards.
+the statistics, the batches and the cards; staff can narrow all three to one
+reseller or to staff batches.
 
-On phones the batch list opens a batch on tap; its actions are on the
-batch's page.
+- **Make cards** opens a form: quantity, plan, for staff an optional
+  reseller, an optional batch name, and the export format. When a wallet
+  pays it shows the cost and the balance after, or the balance now when it is
+  too low. The API needs a batch name, so an empty one is filled in by the
+  dashboard in English, as it is printed on the cards: `Batch 23 Dec 2026
+  14:35`, or `Single 23 Dec 2026 14:35` for one card (the browser's time).
+  Several cards are saved as a file at once. One card shows its number,
+  large, with a copy button; its PDF is saved only on request.
+- **Batches:** search and status filter; each row shows how many of its
+  cards are used (active or expired) out of all. A pending batch shows
+  **Approve** to every other administrator with `cards:write`, and its
+  creator sees that another administrator must approve it, unless they hold
+  `cards:approve_own`. A row opens the batch: its counts, when a staff batch
+  was approved ("approved by its creator" for a self-approved one), its
+  unused cards as PDF or CSV again, its cards, and suspend, reactivate and
+  remove with a reason.
+- **Cards:** search by number, last digits, `#serial` or `#serial
+  last-digits`; state filter. A row opens the card: its state and dates, its
+  owner's address or "Card account", linking to the account, and what can be
+  done with it: reset, suspend and reactivate with a reason, and **Show
+  number** with `cards:reveal` (one tap shows the grouped number with a copy
+  button and "shown N times", and forgets it when closed).
+
+Resellers see the same page for their own batches, with their customers'
+addresses linking to the customer, partly hidden addresses for anyone else,
+and **Show number** on unused cards. They cannot suspend or remove.
 
 The admin **Users** list labels card accounts ("Card account · #00042 ·
 •••• 1234" and the batch); a card account's page is titled the same way and
@@ -350,10 +360,16 @@ has a **Scratch card** panel with the card's state, plan dates, resets,
 reveals and actions. Exports, made in the browser from the creation
 response:
 
-- **PDF:** A4, ten bank-card-sized cards per page with cut guides. Each card
-  has the RouteVPN mark, the plan's duration and name, the number inside a
-  framed area to be covered with a scratch-off label, how to activate, the
-  batch name and a serial.
+- **PDF:** A4, 60 cards of 48 × 18 mm per page (4 × 15), edge to edge with
+  dashed tear lines between them. Each card has the app's logo, the plan's
+  name and duration, the number in groups of four in a white area
+  (40 × 6.6 mm) to be covered with a scratch-off layer, and below it the
+  batch name and the serial, which stay readable. Print it at 100 % scale
+  ("actual size"); the lines are only printed, so perforating or cutting is
+  a separate step. Card text is English whatever the dashboard's language.
+  A name that does not fit is shortened with "...", and characters outside
+  Latin-1 (Bangla) are left out: about 9–14 characters fit for the plan and
+  35 for the batch.
 - **CSV:** `Card Number, Batch Name, Plan, Plan Duration (Days), Status,
   Serial`. The number is written as a text formula (`="012345678901"`), so
   Excel, LibreOffice and Google Sheets keep all 12 digits and a leading

@@ -4,11 +4,10 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { num } from "@/lib/format";
-import { ErrorNote, PageHeader, Stat, StatRow } from "@/ui";
+import { ErrorNote, PageHeader, Select, Stat, StatRow } from "@/ui";
 import { BatchDetail } from "./manager/BatchDetail";
 import { Batches } from "./manager/Batches";
 import { Cards } from "./manager/Cards";
-import { FilterSelect } from "./manager/controls";
 import { Generate } from "./manager/Generate";
 import { ResetByNumber } from "./manager/ResetByNumber";
 import type { Batch, Mode } from "./manager/shared";
@@ -46,20 +45,28 @@ export default function CardManager({ mode }: { mode: Mode }) {
 
   return (
     <>
-      <PageHeader title={t("cards.title")} description={admin ? t("cards.leadAdmin") : t("cards.leadReseller")} actions={canWrite && <ResetByNumber mode={mode} />} />
-      {admin && resellers.data && (
-        <div className="mb-4 flex flex-wrap items-center gap-3">
-          <FilterSelect label={t("cards.reseller")} value={reseller} onChange={setReseller}>
-            <option value="">{t("cards.allIssuers")}</option>
-            <option value="staff">{t("cards.staffOnly")}</option>
-            {resellers.data.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </FilterSelect>
-        </div>
-      )}
+      <PageHeader
+        title={t("cards.title")}
+        actions={
+          <>
+            {admin && resellers.data && resellers.data.length > 0 && (
+              <div className="w-full sm:w-44">
+                <Select value={reseller} onChange={(e) => setReseller(e.target.value)} aria-label={t("cards.reseller")}>
+                  <option value="">{t("cards.allIssuers")}</option>
+                  <option value="staff">{t("cards.staffOnly")}</option>
+                  {resellers.data.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            )}
+            {canWrite && <ResetByNumber mode={mode} />}
+            {canWrite && <Generate mode={mode} defaultReseller={reseller !== "staff" ? reseller : ""} />}
+          </>
+        }
+      />
       <StatRow>
         <Stat label={t("cards.stat.batches")} value={tile(s?.batches)} />
         <Stat label={t("cards.stat.cards")} value={tile(s?.cards)} />
@@ -76,8 +83,6 @@ export default function CardManager({ mode }: { mode: Mode }) {
         <Stat label={t("cards.status.expired")} value={tile(s?.expired)} tone={s?.expired ? "warn" : undefined} />
       </StatRow>
       <ErrorNote error={stats.error} className="mt-3" />
-
-      {canWrite && <Generate mode={mode} defaultReseller={reseller !== "staff" ? reseller : ""} />}
 
       <div className="mt-5 mb-3 flex gap-1 border-b border-line" role="tablist">
         {(["batches", "cards"] as const).map((k) => (

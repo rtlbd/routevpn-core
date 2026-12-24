@@ -2,7 +2,8 @@ import { Search } from "lucide-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Badge, Input, Select, type Tone } from "@/ui";
-import type { BatchStatus, CardStatus } from "./shared";
+import { num } from "@/lib/format";
+import type { Batch, BatchStatus, CardStatus } from "./shared";
 
 const cardTone: Record<CardStatus, Tone> = { not_active: "neutral", active: "ok", expired: "warn", pending: "warn", suspended: "danger", removed: "neutral" };
 const batchTone: Record<BatchStatus, Tone> = { pending: "warn", active: "ok", suspended: "danger", removed: "neutral" };
@@ -15,6 +16,21 @@ export function CardBadge({ status }: { status: CardStatus }) {
 export function BatchBadge({ status }: { status: BatchStatus }) {
   const { t } = useTranslation();
   return <Badge tone={batchTone[status]}>{t(`cards.batchStatus.${status}`)}</Badge>;
+}
+
+/** How many of a batch's cards were activated, with a bar. */
+export function BatchUse({ batch }: { batch: Batch }) {
+  const used = batch.counts.active + batch.counts.expired;
+  return (
+    <span className="flex w-full items-center gap-2 md:w-48">
+      <span className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-surface-2" aria-hidden>
+        <span className="block h-full rounded-full bg-ink-2" style={{ width: `${(used / batch.count) * 100}%` }} />
+      </span>
+      <span className="num min-w-16 shrink-0 text-right text-[13.5px] whitespace-nowrap">
+        {num(used)} <span className="text-muted">/ {num(batch.count)}</span>
+      </span>
+    </span>
+  );
 }
 
 export function SearchBox({ value, onChange, placeholder, label }: { value: string; onChange: (v: string) => void; placeholder: string; label: string }) {

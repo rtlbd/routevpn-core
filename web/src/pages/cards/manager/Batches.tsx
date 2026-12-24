@@ -2,11 +2,11 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { date, num } from "@/lib/format";
+import { date } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { DataTable, Empty, ErrorNote, LoadMore, Panel } from "@/ui";
 import { BatchActions } from "./BatchActions";
-import { BatchBadge, FilterSelect, SearchBox } from "./controls";
+import { BatchBadge, BatchUse, FilterSelect, SearchBox } from "./controls";
 import { useDebounced, type Batch, type BatchStatus, type Mode } from "./shared";
 
 export function Batches({ mode, reseller, onOpen }: { mode: Mode; reseller: string; onOpen: (b: Batch) => void }) {
@@ -56,14 +56,35 @@ export function Batches({ mode, reseller, onOpen }: { mode: Mode; reseller: stri
             ),
           },
           ...(admin ? [{ key: "issuer", header: t("cards.reseller"), cell: (b: Batch) => b.reseller_name ?? t("cards.staff") }] : []),
-          { key: "count", header: t("cards.stat.cards"), numeric: true, cell: (b) => num(b.count) },
-          { key: "na", header: t("cards.status.not_active"), numeric: true, cell: (b) => num(b.counts.not_active + b.counts.pending + b.counts.suspended) },
-          { key: "act", header: t("cards.status.active"), numeric: true, cell: (b) => num(b.counts.active) },
-          { key: "exp", header: t("cards.status.expired"), numeric: true, cell: (b) => num(b.counts.expired) },
+          { key: "use", header: t("cards.used"), cell: (b) => <BatchUse batch={b} /> },
           { key: "st", header: t("cards.batchStatusLabel"), cell: (b) => <BatchBadge status={b.status} /> },
           { key: "at", header: t("cards.createdAt"), cell: (b) => date(b.created_at), desktopOnly: true },
-          ...(admin && can("cards:write") ? [{ key: "x", header: <span className="sr-only">{t("common.actions")}</span>, cell: (b: Batch) => <BatchActions batch={b} />, desktopOnly: true }] : []),
+          ...(admin && can("cards:write")
+            ? [
+                {
+                  key: "x",
+                  header: <span className="sr-only">{t("common.actions")}</span>,
+                  cell: (b: Batch) => b.status === "pending" && <BatchActions batch={b} approveOnly />,
+                  desktopOnly: true,
+                },
+              ]
+            : []),
         ]}
+        card={(b) => (
+          <span className="flex flex-col gap-2">
+            <span className="flex items-start justify-between gap-3">
+              <span className="min-w-0">
+                <span className="block truncate font-medium">{b.name}</span>
+                <span className="block text-[12.5px] text-muted">
+                  {b.plan_name} · {t("cards.days", { count: b.plan_duration_days })}
+                  {admin && b.reseller_name ? ` · ${b.reseller_name}` : ""}
+                </span>
+              </span>
+              <BatchBadge status={b.status} />
+            </span>
+            <BatchUse batch={b} />
+          </span>
+        )}
         empty={<Empty title={query || status ? t("cards.noMatch") : t("cards.noBatches")}>{!query && !status ? t("cards.noBatchesBody") : undefined}</Empty>}
         footer={<LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onClick={() => void list.fetchNextPage()} />}
       />

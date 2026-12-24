@@ -19,7 +19,7 @@ function batchAction(id: string, action: "approve" | "suspend" | "reactivate" | 
   }
 }
 
-export function BatchActions({ batch, size = "sm" }: { batch: Batch; size?: "sm" | "md" }) {
+export function BatchActions({ batch, size = "sm", approveOnly }: { batch: Batch; size?: "sm" | "md"; approveOnly?: boolean }) {
   const { t } = useTranslation();
   const { profile, can } = useAuth();
   if (batch.status === "removed") return null;
@@ -43,8 +43,8 @@ export function BatchActions({ batch, size = "sm" }: { batch: Batch; size?: "sm"
         <ActionButton size={size} label={t("cards.reactivate")} title={t("cards.reactivateTitle", { name: batch.name })} body={t("cards.reactivateBody")} reason
           action={(r) => batchAction(batch.id, "reactivate", r)} invalidate={inv} done={t("cards.reactivated")} />
       )}
-      <ActionButton size={size} variant="danger" label={t("cards.remove")} title={t("cards.removeTitle", { name: batch.name })} body={t("cards.removeBody", { n: num(batch.counts.not_active + batch.counts.pending + batch.counts.suspended) })}
-        reason confirm={t("cards.removeConfirm")} action={(r) => batchAction(batch.id, "remove", r)} invalidate={inv} done={t("cards.removed")} />
+      {!approveOnly && <ActionButton size={size} variant="danger" label={t("cards.remove")} title={t("cards.removeTitle", { name: batch.name })} body={t("cards.removeBody", { n: num(batch.counts.not_active + batch.counts.pending + batch.counts.suspended) })}
+        reason confirm={t("cards.removeConfirm")} action={(r) => batchAction(batch.id, "remove", r)} invalidate={inv} done={t("cards.removed")} />}
     </span>
   );
 }
