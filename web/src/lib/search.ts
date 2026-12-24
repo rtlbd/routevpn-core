@@ -111,6 +111,14 @@ export function validatePaymentsSearch(raw: Raw): PaymentsSearch {
   return { status: enumParam(raw.status, PAYMENT_STATUSES), tab: omitDefault(enumParam(raw.tab, PAYMENT_TABS), "payments") };
 }
 
+// Admin app info: one tab per part of the record, named as the API names it.
+export const APP_INFO_TABS = ["links", "about", "login", "home"] as const;
+export type AppInfoTab = (typeof APP_INFO_TABS)[number];
+export type AppInfoSearch = { tab?: AppInfoTab };
+export function validateAppInfoSearch(raw: Raw): AppInfoSearch {
+  return { tab: omitDefault(enumParam(raw.tab, APP_INFO_TABS), "links") };
+}
+
 // Admin resellers (ADR-0046). Limits and values follow the API: q ≤ 100,
 // currency an ISO 4217 code, sort by name unless asked otherwise.
 export const RESELLER_STATUSES = ["active", "suspended"] as const satisfies readonly Schemas["Reseller"]["status"][];
