@@ -4334,6 +4334,211 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/wallet:
+    get:
+      tags: [Payments]
+      operationId: getWallet
+      summary: The caller's wallet
+      description: |
+        The prepaid balance (ADR-0054), and how to add money: the methods on
+        offer with the number to send it to, and the limits. `topup.methods` is
+        empty while staff have set no number; top-ups cannot be submitted then.
+        An account without a wallet yet has balance 0.
+      responses:
+        "200":
+          description: The wallet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/Wallet" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+
+  /api/v1/wallet/transactions:
+    get:
+      tags: [Payments]
+      operationId: listWalletTransactions
+      summary: The caller's wallet ledger
+      description: |
+        Every change of the balance with the balance after it, newest first.
+        Page with `before` (the last ID of the previous page).
+      parameters:
+        - { $ref: "#/components/parameters/BeforeSeq" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ledger rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/CustomerWalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/wallet/topups:
+    get:
+      tags: [Payments]
+      operationId: listWalletTopups
+      summary: The caller's top-ups
+      description: |
+        Newest first. Page with `before` (the last ID of the previous page).
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/WalletTopupStatus" } }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Top-ups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/WalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+    post:
+      tags: [Payments]
+      operationId: submitWalletTopup
+      summary: Submit a top-up
+      description: |
+        The customer sent money to the number of `method` (`GET /wallet`) and
+        gives the amount and the transaction ID (TrxID). The top-up is `pending`
+        and changes no balance until staff approve it. `reference` is stored in
+        upper case without spaces. The amount must be a whole number of taka
+        between `topup.min_minor` and `topup.max_minor`.
+
+        `409 conflict`: the TrxID was already credited, or the caller already
+        submitted it, or 3 top-ups are pending already, or the method is not on
+        offer. Accepts `Idempotency-Key`. Rate limit: 10 per hour per account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [method, amount_minor, reference]
+              properties:
+                method: { type: string, enum: [bkash, nagad] }
+                amount_minor: { type: integer, minimum: 1 }
+                reference: { type: string, minLength: 6, maxLength: 40, description: "The TrxID, letters and digits." }
+      responses:
+        "201":
+          description: The top-up, pending.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
+  /api/v1/wallet/topups/{topupID}/cancel:
+    parameters:
+      - { $ref: "#/components/parameters/TopupID" }
+    post:
+      tags: [Payments]
+      operationId: cancelWalletTopup
+      summary: Withdraw a pending top-up
+      description: |
+        Only the caller's own (`404` otherwise) and only while `pending`
+        (`409`).
+      responses:
+        "200":
+          description: The top-up, cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+
+  /api/v1/wallet/purchases:
+    post:
+      tags: [Payments]
+      operationId: buyWithWallet
+      summary: Buy a plan with the wallet
+      description: |
+        Buys one term of a public plan with the balance: starts a subscription,
+        or extends the current one to the same plan by one term. The debit, the
+        invoice, the payment (`provider` `wallet`) and the subscription commit
+        together. `amount_minor` is the price the customer saw, in BDT (their
+        own price where they have one, `GET /profile/prices`).
+
+        `409` `insufficient_balance`: the balance is too low. `409`
+        `price_changed`: the price is no longer `amount_minor`; read the
+        catalogue again. `409` `conflict`: the current subscription is for
+        another plan, or the plan is not on sale. Nothing is bought in any of
+        these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+        account.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [plan_id, amount_minor]
+              properties:
+                plan_id: { type: string, format: uuid }
+                amount_minor: { type: integer, minimum: 1 }
+      responses:
+        "201":
+          description: What was bought.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletPurchase" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/WalletConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+
   /api/v1/cards/activate:
     post:
       tags: [Cards]
@@ -5509,6 +5714,344 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
         "503": { $ref: "#/components/responses/PaymentProviderUnavailable" }
+
+  /api/v1/admin/wallet/summary:
+    get:
+      tags: [Admin]
+      operationId: adminWalletSummary
+      summary: The wallets in numbers
+      description: |
+        Permission: `payments:read`. How many top-ups wait, what all wallets
+        hold together, and the top-ups credited today and this month
+        (Asia/Dhaka).
+      responses:
+        "200":
+          description: The summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletSummary" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+
+  /api/v1/admin/wallet/settings:
+    get:
+      tags: [Admin]
+      operationId: adminGetWalletSettings
+      summary: Where customers send money
+      description: |
+        Permission: `payments:read`.
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletSettings" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+    put:
+      tags: [Admin]
+      operationId: adminSetWalletSettings
+      summary: Set where customers send money
+      description: |
+        Permission: `payments:write`. 
+        Replaces both numbers; `null` takes the method off offer. The audit log
+        records the old and the new numbers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [bkash_number, nagad_number]
+              properties:
+                bkash_number: { type: [string, "null"], pattern: "^01[3-9][0-9]{8}$" }
+                nagad_number: { type: [string, "null"], pattern: "^01[3-9][0-9]{8}$" }
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletSettings" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/wallet/topups:
+    get:
+      tags: [Admin]
+      operationId: adminListWalletTopups
+      summary: List top-ups
+      description: |
+        Permission: `payments:read`. Newest first. `duplicate` is true when
+        another customer has a pending or approved top-up with the same method
+        and reference.
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/WalletTopupStatus" } }
+        - { $ref: "#/components/parameters/FilterUserID" }
+        - { $ref: "#/components/parameters/BeforeID" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Top-ups.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminWalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/wallet/topups/{topupID}/approve:
+    parameters:
+      - { $ref: "#/components/parameters/TopupID" }
+    post:
+      tags: [Admin]
+      operationId: adminApproveWalletTopup
+      summary: Approve a top-up
+      description: |
+        Permission: `payments:write`. 
+        Credits the amount to the customer's wallet, once. Check the TrxID and
+        the amount in the bKash or Nagad account first: the Core cannot.
+
+        `409` `conflict`: no longer pending, the reference was already credited
+        or used for a manual payment, or the account is deleted. `409`
+        `wallet_limit_reached`: the balance would pass its limit. Not for your
+        own account.
+      responses:
+        "200":
+          description: The top-up, approved.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminWalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WalletConflict" }
+
+  /api/v1/admin/wallet/topups/{topupID}/reject:
+    parameters:
+      - { $ref: "#/components/parameters/TopupID" }
+    post:
+      tags: [Admin]
+      operationId: adminRejectWalletTopup
+      summary: Reject a top-up
+      description: |
+        Permission: `payments:write`. 
+        No balance changes. The customer is told, with the reason. `409` if it is
+        no longer pending. Not for your own account.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 1, maxLength: 200, description: Shown to the customer. }
+      responses:
+        "200":
+          description: The top-up, rejected.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminWalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/wallet:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminGetUserWallet
+      summary: An account's wallet
+      description: |
+        Permission: `payments:read`. Balance 0 for an account without a wallet
+        yet.
+      responses:
+        "200":
+          description: The wallet.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/WalletBalance" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/admin/users/{userID}/wallet/transactions:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    get:
+      tags: [Admin]
+      operationId: adminUserWalletTransactions
+      summary: An account's wallet ledger
+      description: |
+        Permission: `payments:read`. Newest first, with who acted.
+      parameters:
+        - { $ref: "#/components/parameters/BeforeSeq" }
+        - { $ref: "#/components/parameters/Limit" }
+      responses:
+        "200":
+          description: Ledger rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/AdminCustomerWalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/wallet/topups:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    post:
+      tags: [Admin]
+      operationId: adminTopUpUserWallet
+      summary: Add money to an account's wallet
+      description: |
+        Permission: `payments:write`. 
+        Records money staff received and credits it at once, as an approved
+        top-up. `reference` is the TrxID, bank transfer ID or receipt number;
+        one already credited or used for a manual payment is `409 conflict`. The
+        limits of a customer's own top-up apply, and `409 wallet_limit_reached`
+        when the balance would pass its limit. Not for your own account. Accepts
+        `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [method, amount_minor, reference]
+              properties:
+                method: { $ref: "#/components/schemas/WalletTopupMethod" }
+                amount_minor: { type: integer, minimum: 1 }
+                reference: { type: string, minLength: 4, maxLength: 64 }
+      responses:
+        "201":
+          description: The top-up, approved.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminWalletTopup" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WalletConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
+
+  /api/v1/admin/users/{userID}/wallet/adjust:
+    parameters:
+      - { $ref: "#/components/parameters/UserID" }
+    post:
+      tags: [Admin]
+      operationId: adminAdjustUserWallet
+      summary: Correct an account's wallet
+      description: |
+        Permission: `payments:write`. 
+        Signed correction (not 0). The balance never goes below zero (`409
+        insufficient_balance`) nor, for a positive one, above its limit (`409
+        wallet_limit_reached`). The reason is recorded in the audit log and is
+        not shown to the customer. Not for your own account. Accepts
+        `Idempotency-Key`.
+      parameters:
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount_minor, reason]
+              properties:
+                amount_minor: { type: integer }
+                reason: { type: string, minLength: 1, maxLength: 500 }
+      responses:
+        "201":
+          description: The ledger row.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/AdminCustomerWalletTransaction" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/WalletConflict" }
+        "415": { $ref: "#/components/responses/UnsupportedMediaType" }
+        "422": { $ref: "#/components/responses/ValidationFailed" }
 
   /api/v1/admin/invoices:
     get:
@@ -7657,6 +8200,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    TopupID:
+      name: topupID
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     PeerID:
       name: peerID
       in: path
@@ -7705,7 +8253,7 @@ components:
       properties:
         id: { type: string, format: uuid }
         invoice_id: { type: string, format: uuid }
-        provider: { type: string, description: "The provider, or manual." }
+        provider: { type: string, description: "The provider, `manual` (recorded by staff) or `wallet` (paid with the balance, ADR-0054)." }
         amount_minor: { type: integer }
         currency: { type: string }
         status: { $ref: "#/components/schemas/PaymentStatus" }
@@ -7741,6 +8289,125 @@ components:
         description: { type: string }
         actor_id: { type: [string, "null"], format: uuid, description: "The administrator (admin listing only; null for customers)." }
         created_at: { type: string, format: date-time }
+    WalletTopupStatus:
+      type: string
+      enum: [pending, approved, rejected, cancelled]
+      description: "`pending`: waiting for staff. `cancelled`: withdrawn by the customer, or the account was deleted."
+    WalletTopupMethod:
+      type: string
+      enum: [bkash, nagad, bank, cash]
+      description: "`bank` and `cash`: recorded by staff only."
+    WalletBalance:
+      type: object
+      additionalProperties: false
+      required: [balance_minor, currency]
+      properties:
+        balance_minor: { type: integer, minimum: 0, description: "Integer minor units (paisa)." }
+        currency: { type: string, description: Always BDT today. }
+    Wallet:
+      type: object
+      additionalProperties: false
+      required: [balance_minor, currency, topup]
+      properties:
+        balance_minor: { type: integer, minimum: 0, description: "Integer minor units (paisa)." }
+        currency: { type: string, description: Always BDT today. }
+        topup:
+          type: object
+          additionalProperties: false
+          required: [min_minor, max_minor, max_balance_minor, methods]
+          properties:
+            min_minor: { type: integer }
+            max_minor: { type: integer }
+            max_balance_minor: { type: integer, description: A top-up that would take the balance above this is not approved. }
+            methods:
+              type: array
+              description: Empty while staff have set no number.
+              items:
+                type: object
+                additionalProperties: false
+                required: [method, number]
+                properties:
+                  method: { type: string, enum: [bkash, nagad] }
+                  number: { type: string, description: Send the money to this number. }
+    WalletTopup:
+      type: object
+      additionalProperties: false
+      required: [id, method, reference, amount_minor, currency, status, reject_reason, decided_at, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        method: { $ref: "#/components/schemas/WalletTopupMethod" }
+        reference: { type: string }
+        amount_minor: { type: integer, minimum: 1 }
+        currency: { type: string }
+        status: { $ref: "#/components/schemas/WalletTopupStatus" }
+        reject_reason: { type: [string, "null"] }
+        decided_at: { type: [string, "null"], format: date-time }
+        created_at: { type: string, format: date-time }
+    AdminWalletTopup:
+      allOf:
+        - { $ref: "#/components/schemas/WalletTopup" }
+        - type: object
+          required: [user_id, user_email, user_card_last4, balance_minor, duplicate, recorded_by, decided_by]
+          properties:
+            user_id: { type: string, format: uuid }
+            user_email: { type: [string, "null"], description: Null for an account opened with a scratch card. }
+            user_card_last4: { type: [string, "null"], description: The last digits of the card that opened the account. }
+            balance_minor: { type: integer, minimum: 0, description: The customer's balance now. }
+            duplicate: { type: boolean, description: Another customer has a pending or approved top-up with the same method and reference. }
+            recorded_by: { type: [string, "null"], format: uuid, description: The administrator who entered it; null when the customer submitted it. }
+            decided_by: { type: [string, "null"], format: uuid }
+    CustomerWalletTransaction:
+      type: object
+      additionalProperties: false
+      required: [id, kind, amount_minor, balance_after, currency, method, plan_name, invoice_id, created_at]
+      properties:
+        id: { type: integer }
+        kind: { type: string, enum: [topup, purchase, refund, adjustment, forfeit], description: "`refund`: a plan bought with the wallet was refunded. `adjustment`: a correction by staff. `forfeit`: the balance left when the account was deleted." }
+        amount_minor: { type: integer, description: "Money in positive, money out negative." }
+        balance_after: { type: integer, minimum: 0 }
+        currency: { type: string }
+        method: { type: [string, "null"], enum: [bkash, nagad, bank, cash, null], description: Top-ups only. }
+        plan_name: { type: [string, "null"], description: Purchases and refunds only. }
+        invoice_id: { type: [string, "null"], format: uuid, description: Purchases and refunds only. }
+        created_at: { type: string, format: date-time }
+    AdminCustomerWalletTransaction:
+      allOf:
+        - { $ref: "#/components/schemas/CustomerWalletTransaction" }
+        - type: object
+          required: [description, reference, actor_id, actor_email]
+          properties:
+            description: { type: string, description: "With the reason, for a correction." }
+            reference: { type: [string, "null"], description: Top-ups only. }
+            actor_id: { type: [string, "null"], format: uuid }
+            actor_email: { type: [string, "null"], description: Null for the customer themselves and for the system. }
+    WalletPurchase:
+      type: object
+      additionalProperties: false
+      required: [payment, subscription, balance_minor]
+      properties:
+        payment: { $ref: "#/components/schemas/Payment" }
+        subscription: { $ref: "#/components/schemas/Subscription" }
+        balance_minor: { type: integer, minimum: 0, description: What is left in the wallet. }
+    WalletSummary:
+      type: object
+      additionalProperties: false
+      required: [pending_topups, pending_minor, balance_minor, topped_up_today_minor, topped_up_month_minor, currency]
+      properties:
+        pending_topups: { type: integer }
+        pending_minor: { type: integer }
+        balance_minor: { type: integer, description: What all customers hold together. }
+        topped_up_today_minor: { type: integer }
+        topped_up_month_minor: { type: integer }
+        currency: { type: string }
+    WalletSettings:
+      type: object
+      additionalProperties: false
+      required: [bkash_number, nagad_number, updated_at, updated_by]
+      properties:
+        bkash_number: { type: [string, "null"] }
+        nagad_number: { type: [string, "null"] }
+        updated_at: { type: [string, "null"], format: date-time }
+        updated_by: { type: [string, "null"], format: uuid }
     CardCounts:
       type: object
       additionalProperties: false
@@ -8169,6 +8836,8 @@ components:
         - invalid_card
         - insufficient_balance
         - spend_limit_reached
+        - wallet_limit_reached
+        - price_changed
         - bandwidth_limit_reached
         - card_in_use
         - invalid_login_code
@@ -10775,6 +11444,13 @@ components:
               meta: { $ref: "#/components/schemas/Meta" }
     Conflict:
       description: The request conflicts with the current state (`conflict`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    WalletConflict:
+      description: |
+        `insufficient_balance`, `wallet_limit_reached`, `price_changed` or
+        `conflict`, as the endpoint's description says. No balance changed.
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

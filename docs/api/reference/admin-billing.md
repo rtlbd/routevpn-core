@@ -1,8 +1,8 @@
 <!-- Generated from api/openapi/openapi.yaml by `make api-docs`. Do not edit by hand. -->
 
-# Admin: payments, invoices and ledger
+# Admin: payments, wallets, invoices and ledger
 
-Payments (including manual ones and their review), invoices and the money ledger.
+Payments (including manual ones and their review), customer top-ups, invoices and the money ledger.
 
 Conventions, authentication and how to run the examples: [the reference index](README.md).
 
@@ -13,6 +13,12 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/admin/payments/{paymentID}` | [A payment with its webhook events](#a-payment-with-its-webhook-events) |
 | `POST` | `/api/v1/admin/payments/{paymentID}/approve` | [Apply a payment held for review](#apply-a-payment-held-for-review) |
 | `POST` | `/api/v1/admin/payments/{paymentID}/refund` | [Refund a payment](#refund-a-payment) |
+| `GET` | `/api/v1/admin/wallet/summary` | [The wallets in numbers](#the-wallets-in-numbers) |
+| `GET` | `/api/v1/admin/wallet/settings` | [Where customers send money](#where-customers-send-money) |
+| `PUT` | `/api/v1/admin/wallet/settings` | [Set where customers send money](#set-where-customers-send-money) |
+| `GET` | `/api/v1/admin/wallet/topups` | [List top-ups](#list-top-ups) |
+| `POST` | `/api/v1/admin/wallet/topups/{topupID}/approve` | [Approve a top-up](#approve-a-top-up) |
+| `POST` | `/api/v1/admin/wallet/topups/{topupID}/reject` | [Reject a top-up](#reject-a-top-up) |
 | `GET` | `/api/v1/admin/invoices` | [List invoices](#list-invoices) |
 | `GET` | `/api/v1/admin/invoices/{invoiceID}` | [One invoice](#one-invoice) |
 | `GET` | `/api/v1/admin/transactions` | [The money ledger](#the-money-ledger) |
@@ -510,6 +516,416 @@ curl -sS -X POST "$API/api/v1/admin/payments/0193c2f4-7160-7757-81d4-efd0f07591f
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
 | `503 Service Unavailable` | `payment_provider_unavailable`: no payment provider is configured, or the provider failed. Has `Retry-After`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## The wallets in numbers
+
+`GET /api/v1/admin/wallet/summary`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminWalletSummary` |
+
+Permission: `payments:read`. How many top-ups wait, what all wallets
+hold together, and the top-ups credited today and this month
+(Asia/Dhaka).
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/wallet/summary" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The summary.
+
+```json
+{
+  "data": {
+    "pending_topups": 1,
+    "pending_minor": 50000,
+    "balance_minor": 50000,
+    "topped_up_today_minor": 50000,
+    "topped_up_month_minor": 50000,
+    "currency": "BDT"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Where customers send money
+
+`GET /api/v1/admin/wallet/settings`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminGetWalletSettings` |
+
+Permission: `payments:read`.
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/wallet/settings" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The settings.
+
+```json
+{
+  "data": {
+    "bkash_number": "example bkash number",
+    "nagad_number": "example nagad number",
+    "updated_at": "2026-12-11T09:30:00Z",
+    "updated_by": "019348eb-d0f3-7b77-8316-a4a1330328f6"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Set where customers send money
+
+`PUT /api/v1/admin/wallet/settings`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminSetWalletSettings` |
+
+Permission: `payments:write`. 
+Replaces both numbers; `null` takes the method off offer. The audit log
+records the old and the new numbers.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `bkash_number` | string, nullable | yes |  |
+| `nagad_number` | string, nullable | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/admin/wallet/settings" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "bkash_number": "example bkash number",
+  "nagad_number": "example nagad number"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The settings.
+
+```json
+{
+  "data": {
+    "bkash_number": "example bkash number",
+    "nagad_number": "example nagad number",
+    "updated_at": "2026-12-11T09:30:00Z",
+    "updated_by": "019348eb-d0f3-7b77-8316-a4a1330328f6"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## List top-ups
+
+`GET /api/v1/admin/wallet/topups`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminListWalletTopups` |
+
+Permission: `payments:read`. Newest first. `duplicate` is true when
+another customer has a pending or approved top-up with the same method
+and reference.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `status` | query | enum: `pending`, `approved`, `rejected`, `cancelled` | no |  |
+| `user_id` | query | string (uuid) | no |  |
+| `before` | query | string (uuid) | no | Keyset cursor, the last ID of the previous page. |
+| `limit` | query | integer | no | Page size. |
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/admin/wallet/topups" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): Top-ups.
+
+```json
+{
+  "data": [
+    {
+      "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+      "method": "bkash",
+      "reference": "BKASH-TRX-8F3K2Q",
+      "amount_minor": 50000,
+      "currency": "BDT",
+      "status": "pending",
+      "reject_reason": null,
+      "decided_at": "2026-12-11T09:30:00Z",
+      "created_at": "2026-12-11T09:30:00Z",
+      "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+      "user_email": "customer@example.com",
+      "user_card_last4": "example user card last4",
+      "balance_minor": 50000,
+      "duplicate": false,
+      "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
+      "decided_by": "01936517-5f67-711d-8a71-12010145e731"
+    }
+  ],
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Approve a top-up
+
+`POST /api/v1/admin/wallet/topups/{topupID}/approve`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminApproveWalletTopup` |
+
+Permission: `payments:write`. 
+Credits the amount to the customer's wallet, once. Check the TrxID and
+the amount in the bKash or Nagad account first: the Core cannot.
+
+`409` `conflict`: no longer pending, the reference was already credited
+or used for a manual payment, or the account is deleted. `409`
+`wallet_limit_reached`: the balance would pass its limit. Not for your
+own account.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `topupID` | path | string (uuid) | yes |  |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/wallet/topups/0193adc2-3bb0-7472-848e-b6d2951f62f9/approve" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The top-up, approved.
+
+```json
+{
+  "data": {
+    "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+    "method": "bkash",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "amount_minor": 50000,
+    "currency": "BDT",
+    "status": "pending",
+    "reject_reason": null,
+    "decided_at": "2026-12-11T09:30:00Z",
+    "created_at": "2026-12-11T09:30:00Z",
+    "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "user_email": "customer@example.com",
+    "user_card_last4": "example user card last4",
+    "balance_minor": 50000,
+    "duplicate": false,
+    "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
+    "decided_by": "01936517-5f67-711d-8a71-12010145e731"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed` or `conflict`, as the endpoint's description says. No balance changed. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Reject a top-up
+
+`POST /api/v1/admin/wallet/topups/{topupID}/reject`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
+| Permission | `?` |
+| Operation ID | `adminRejectWalletTopup` |
+
+Permission: `payments:write`. 
+No balance changes. The customer is told, with the reason. `409` if it is
+no longer pending. Not for your own account.
+
+### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `topupID` | path | string (uuid) | yes |  |
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `reason` | string | yes | Shown to the customer. |
+
+### Example request
+
+```bash
+curl -sS -X POST "$API/api/v1/admin/wallet/topups/0193adc2-3bb0-7472-848e-b6d2951f62f9/reject" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "reason": "Requested by the account holder"
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The top-up, rejected.
+
+```json
+{
+  "data": {
+    "id": "019331d6-ddc7-7b93-8d2b-3eb1a50a33fc",
+    "method": "bkash",
+    "reference": "BKASH-TRX-8F3K2Q",
+    "amount_minor": 50000,
+    "currency": "BDT",
+    "status": "pending",
+    "reject_reason": null,
+    "decided_at": "2026-12-11T09:30:00Z",
+    "created_at": "2026-12-11T09:30:00Z",
+    "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
+    "user_email": "customer@example.com",
+    "user_card_last4": "example user card last4",
+    "balance_minor": 50000,
+    "duplicate": false,
+    "recorded_by": "0193c76f-7752-70ec-8886-d5817f33fdb2",
+    "decided_by": "01936517-5f67-711d-8a71-12010145e731"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
+| `404 Not Found` | Resource or route not found. |
+| `409 Conflict` | The request conflicts with the current state (`conflict`). |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 

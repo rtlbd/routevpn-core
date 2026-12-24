@@ -60,5 +60,6 @@ ADR-NNNN*.
 | [0051](0051-main-screen-banner.md) | A banner on the apps' main screen | Accepted |
 | [0052](0052-reseller-api-keys.md) | API keys for resellers, with spending limits | Accepted |
 | [0053](0053-faq-privacy-and-terms-pages.md) | The FAQ, privacy policy and terms are stored in the Core | Accepted |
+| [0054](0054-customer-wallet.md) | Prepaid wallets for customers | Accepted |
 
 New ADRs: copy [template.md](template.md) and take the next number.

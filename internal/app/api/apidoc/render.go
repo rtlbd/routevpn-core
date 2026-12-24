@@ -58,7 +58,7 @@ var adminPages = []struct {
 	{"admin-plans-subscriptions.md", "Admin: plans and subscriptions", "The plan catalogue and every account's subscriptions.", []string{"plans", "subscriptions"}},
 	{"admin-nodes.md", "Admin: nodes", "The node fleet: adding, enrolling, engines and address pools, the VPN engine settings every managed engine runs, state changes, certificates, heartbeats, probes and decommissioning.", []string{"nodes", "vpn"}},
 	{"admin-vpn.md", "Admin: devices, connections and sessions", "Fleet-wide views of devices, VPN connections (peers) and sessions.", []string{"devices", "peers", "vpn-sessions"}},
-	{"admin-billing.md", "Admin: payments, invoices and ledger", "Payments (including manual ones and their review), invoices and the money ledger.", []string{"payments", "invoices", "transactions"}},
+	{"admin-billing.md", "Admin: payments, wallets, invoices and ledger", "Payments (including manual ones and their review), customer top-ups, invoices and the money ledger.", []string{"payments", "invoices", "transactions", "wallet"}},
 	{"admin-cards.md", "Admin: scratch cards", "Card batches (creation, two-person approval, export, PDF), single cards and card statistics.", []string{"card-batches", "cards", "card-stats"}},
 	{"admin-resellers.md", "Admin: resellers", "Reseller accounts, their wallets, prices and customers.", []string{"resellers"}},
 	{"admin-app.md", "Admin: mobile app", "The links, texts and pages the mobile apps show (ADR-0038, ADR-0053).", []string{"app-info", "app-pages"}},
