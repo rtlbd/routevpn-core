@@ -101,8 +101,9 @@ func PeriodicTasks(pool *pgxpool.Pool, subs *subscriptions.Service, n *nodes.Ser
 		n.SweepTask(log),
 		n.PruneTask(log),
 		sess.SweepTask(),
-		notifications.ReminderTask(pool),
+		notifications.ReminderTask(pool, pay.Renewals),
 		pay.ExpireTask(),
+		pay.AutoRenewTask(),
 		ret.Task(),
 	}, append(observers, prov.Tasks()...)...)
 }
@@ -165,7 +166,9 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	paySvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, nil, nil, log, reg)
+	// The wallet's ledger, without the rest of its module, pays automatic
+	// renewals (ADR-0055). No limiter: customers do not call the worker.
+	paySvc, err := payments.NewService(pool, providers, subsSvc, usersSvc, wallet.Ledger{}, nil, log, reg)
 	if err != nil {
 		return err
 	}

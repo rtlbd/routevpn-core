@@ -95,7 +95,18 @@ customer's prepaid balance ([wallet.md](wallet.md#buying)). No provider is
 involved: the payment (`provider` `wallet`) is made and settled in the
 transaction that debits the wallet, so it is never `pending` or in
 `review`. It is audited as `payments.wallet_purchase`. Unlike a checkout it
-is refused while the current subscription is suspended.
+is refused while the current subscription is suspended, or when it does not
+end at the optional `expected_ends_at` any more (`409 conflict`).
+
+### Automatic renewal (worker)
+
+`internal/payments/autorenew.go` keeps what customers agreed to
+(`wallet_auto_renewals`), decides whether a plan renews, and buys the term
+with the same code as a purchase by hand (`buyTerm`), without an actor. The
+task `wallet_auto_renew` runs it every 5 minutes. For this the worker has
+the ledger of the wallet (`wallet.Ledger`), but no rate limiter: it cannot
+sell to a customer or change their setting. Rules:
+[wallet.md](wallet.md#automatic-renewal).
 
 The names `manual` and `wallet` are reserved: the registry refuses a
 provider adapter with one of them.
@@ -196,7 +207,8 @@ The customer view leaves out:
 | `routevpn_payments_webhooks_total` | `provider`, `result` (`accepted`, `duplicate`, `invalid_signature`, `unknown_provider`, `error`) |
 
 Purchases with the wallet are also counted by
-`routevpn_wallet_purchases_total` ([wallet.md](wallet.md#metrics)).
+`routevpn_wallet_purchases_total`, automatic renewals by
+`routevpn_wallet_auto_renewals_total` ([wallet.md](wallet.md#metrics)).
 
 Alerts: `RouteVPNPaymentsHeldForReview`, `RouteVPNWebhookInvalidSignatures`
 and `RouteVPNWebhookErrors`.
@@ -227,7 +239,8 @@ and `RouteVPNWebhookErrors`.
   - Reconciliation catches a stray ledger row.
 
 Purchases and refunds with the wallet are tested in
-`internal/wallet/wallet_test.go`.
+`internal/wallet/wallet_test.go`, automatic renewal in
+`internal/payments/autorenew_test.go`.
 
 The HTTP flow (`internal/app/api/business_integration_test.go`) and the e2e
 test cover the endpoints and their permissions.

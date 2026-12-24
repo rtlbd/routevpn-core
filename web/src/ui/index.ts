@@ -1,5 +1,6 @@
 export * from "./Button";
 export * from "./Field";
+export * from "./Switch";
 export * from "./Panel";
 export * from "./Badge";
 export * from "./Table";

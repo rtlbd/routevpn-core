@@ -2714,14 +2714,16 @@ Every field is in the [endpoint reference by tag](reference/README.md).
 | `GET /api/v1/wallet/topups?status=&before=&limit=` | signed in | 200 own top-ups | — |
 | `POST /api/v1/wallet/topups` `{method, amount_minor, reference}` | signed in (10/hour/account) | 201 a `pending` top-up; the balance does not change yet | yes |
 | `POST /api/v1/wallet/topups/{topupID}/cancel` | the owner | 200, while it is pending | — |
-| `POST /api/v1/wallet/purchases` `{plan_id, amount_minor}` | signed in (20/hour/account) | 201 `{payment, subscription, balance_minor}` | yes |
+| `POST /api/v1/wallet/purchases` `{plan_id, amount_minor, expected_ends_at?}` | signed in (20/hour/account) | 201 `{payment, subscription, balance_minor}` | yes |
+| `GET /api/v1/wallet/auto-renew` | signed in | 200 `{enabled, status, plan_id, plan_name, duration_days, amount_minor, agreed_minor, agreed_days, missing_minor, pending_minor, currency, renews_at, ends_at}` ([automatic renewal](../modules/wallet.md#automatic-renewal)) | — |
+| `PUT /api/v1/wallet/auto-renew` `{enabled, plan_id, amount_minor, duration_days}` | signed in (turning it on: 30/hour/account) | 200 as `GET`; `plan_id`, `amount_minor` and `duration_days` only, and always, with `enabled: true` | — |
 | `GET /api/v1/admin/wallet/summary` | `payments:read` | 200 pending top-ups, the sum of all balances, money added today and this month (Asia/Dhaka) | — |
 | `GET /api/v1/admin/wallet/settings` | `payments:read` | 200 the numbers customers send money to | — |
 | `PUT /api/v1/admin/wallet/settings` `{bkash_number, nagad_number, updated_at, password, code}` | `payments:write` | 200; a number is `null` for none, `updated_at` the one that was read (`null` at first); 401 `invalid_credentials` or `invalid_mfa_code`, 409 `conflict` when the settings changed since | — |
 | `GET /api/v1/admin/wallet/topups?status=&user_id=&before=&limit=` | `payments:read` | 200 with the customer and their balance | — |
 | `POST /api/v1/admin/wallet/topups/{topupID}/approve` | `payments:write` | 200; the money is in the wallet | — |
 | `POST /api/v1/admin/wallet/topups/{topupID}/reject` `{reason}` | `payments:write` | 200; the customer is told the reason (at most 200 characters) | — |
-| `GET /api/v1/admin/users/{userID}/wallet`, `…/wallet/transactions` | `payments:read` | 200 | — |
+| `GET /api/v1/admin/users/{userID}/wallet`, `…/wallet/transactions`, `…/wallet/auto-renew` | `payments:read` | 200; staff cannot change the automatic renewal | — |
 | `POST /api/v1/admin/users/{userID}/wallet/topups` `{method, amount_minor, reference}` | `payments:write` | 201 an `approved` top-up | yes |
 | `POST /api/v1/admin/users/{userID}/wallet/adjust` `{amount_minor, reason}` | `payments:write` | 201 the ledger row | yes |
 
@@ -2732,7 +2734,9 @@ Errors:
 - 409 `conflict`: the account is not active or is deleted, the method is
   not on offer, three top-ups wait already, the top-up was decided
   meanwhile, the plan is not on sale, or the current subscription is for
-  another plan or suspended;
+  another plan or suspended; turning on automatic renewal without an active
+  subscription to the plan that goes on; a purchase whose `expected_ends_at`
+  is not the end of the current subscription (renewed or changed meanwhile);
 - 409 `reference_already_used`: a top-up of any customer with this
   reference is pending or approved, or it was used for a manual payment;
 - 409 `insufficient_balance`, `wallet_limit_reached` and `price_changed`
@@ -2754,6 +2758,18 @@ HTTP/1.1 409 Conflict
 
 {"error":{"code":"price_changed","message":"the price of the plan has changed; read the catalogue again","request_id":"01a21e92-46a2-7c5a-a275-949edeb416d3"}}
 ```
+
+```http
+PUT /api/v1/wallet/auto-renew
+
+{"enabled":true,"plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","amount_minor":30000,"duration_days":30}
+```
+
+```json
+{"data":{"enabled":true,"status":"needs_money","plan_id":"01a21e92-44d8-77a2-a936-e2b8deb59706","plan_name":"Monthly","duration_days":30,"amount_minor":30000,"agreed_minor":30000,"agreed_days":30,"missing_minor":12000,"pending_minor":5000,"currency":"BDT","renews_at":"2027-01-22T09:30:00Z","ends_at":"2027-01-23T09:30:00Z"},"meta":{"request_id":"01a21e92-46b0-7d11-8c3e-5b1f8a0c2d44"}}
+```
+
+In the ledger `automatic` is true for a purchase the automatic renewal made.
 
 ## Scratch cards (ADR-0031, ADR-0032)
 

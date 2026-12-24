@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -125,8 +126,9 @@ func (h *handlers) buyWithWallet(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	var req struct {
-		PlanID      string `json:"plan_id"`
-		AmountMinor *int64 `json:"amount_minor"`
+		PlanID         string          `json:"plan_id"`
+		AmountMinor    *int64          `json:"amount_minor"`
+		ExpectedEndsAt json.RawMessage `json:"expected_ends_at"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -136,10 +138,16 @@ func (h *handlers) buyWithWallet(w http.ResponseWriter, r *http.Request) error {
 	if req.AmountMinor == nil || *req.AmountMinor < 1 {
 		fc = append(fc, httpx.FieldError{Field: "amount_minor", Reason: "is required: the price in paisa, at least 1"})
 	}
+	// null is refused, not taken as left out: the client meant to be
+	// protected from buying twice.
+	var endsAt *time.Time
+	if req.ExpectedEndsAt != nil && (json.Unmarshal(req.ExpectedEndsAt, &endsAt) != nil || endsAt == nil) {
+		fc = append(fc, httpx.FieldError{Field: "expected_ends_at", Reason: "must be the ends_at of the subscription, or left out"})
+	}
 	if err := fc.err(); err != nil {
 		return err
 	}
-	out, err := h.Payments.PayWithWallet(r.Context(), p, planID, *req.AmountMinor)
+	out, err := h.Payments.PayWithWallet(r.Context(), p, planID, *req.AmountMinor, endsAt)
 	if errors.Is(err, payments.ErrPlanUnavailable) {
 		return conflict("the plan is not on sale")
 	}
@@ -147,6 +155,91 @@ func (h *handlers) buyWithWallet(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return writeData(w, r, http.StatusCreated, newWalletPurchaseView(out))
+}
+
+// --- automatic renewal (ADR-0055) ------------------------------------------------------
+
+func (h *handlers) getAutoRenew(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	a, err := h.Payments.AutoRenew(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAutoRenewView(a))
+}
+
+func (h *handlers) setAutoRenew(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	// json.RawMessage tells a member that was sent from one that was not.
+	var req struct {
+		Enabled      *bool           `json:"enabled"`
+		PlanID       json.RawMessage `json:"plan_id"`
+		AmountMinor  json.RawMessage `json:"amount_minor"`
+		DurationDays json.RawMessage `json:"duration_days"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.Enabled == nil {
+		return validation("enabled", "is required")
+	}
+	var fc fieldCheck
+	var planID uuid.UUID
+	var amount int64
+	var days int
+	if *req.Enabled {
+		var id string
+		if json.Unmarshal(req.PlanID, &id) != nil {
+			id = "" // refused below
+		}
+		planID = parseUUIDField(&fc, "plan_id", id)
+		if json.Unmarshal(req.AmountMinor, &amount) != nil || amount < 1 {
+			fc = append(fc, httpx.FieldError{Field: "amount_minor", Reason: "is required: the price in paisa, at least 1"})
+		}
+		if json.Unmarshal(req.DurationDays, &days) != nil || days < 1 {
+			fc = append(fc, httpx.FieldError{Field: "duration_days", Reason: "is required: the length of the term in days, at least 1"})
+		}
+	} else {
+		const reason = "is only for turning it on"
+		if req.PlanID != nil {
+			fc = append(fc, httpx.FieldError{Field: "plan_id", Reason: reason})
+		}
+		if req.AmountMinor != nil {
+			fc = append(fc, httpx.FieldError{Field: "amount_minor", Reason: reason})
+		}
+		if req.DurationDays != nil {
+			fc = append(fc, httpx.FieldError{Field: "duration_days", Reason: reason})
+		}
+	}
+	if err := fc.err(); err != nil {
+		return err
+	}
+	a, err := h.Payments.SetAutoRenew(r.Context(), p, *req.Enabled, planID, amount, days)
+	if errors.Is(err, payments.ErrPriceChanged) {
+		return httpx.NewError(http.StatusConflict, httpx.CodePriceChanged, "the price or the term of the plan has changed; read them again")
+	}
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAutoRenewView(a))
+}
+
+func (h *handlers) adminGetUserAutoRenew(w http.ResponseWriter, r *http.Request) error {
+	p, id, err := walletUser(r)
+	if err != nil {
+		return err
+	}
+	a, err := h.Payments.UserAutoRenew(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newAutoRenewView(a))
 }
 
 // --- wallets (admin) -------------------------------------------------------------------

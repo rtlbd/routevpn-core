@@ -459,7 +459,7 @@ func TestPendingLimitAndRateLimit(t *testing.T) {
 	f.limiter.err = ratelimit.ErrUnavailable
 	_, err = f.svc.Submit(f.ctx, d, "bkash", 1_000, "LIMIT12345")
 	wantErr(t, "limiter down", err, ratelimit.ErrUnavailable)
-	_, err = f.pay.PayWithWallet(f.ctx, d, f.plan.ID, 30_000)
+	_, err = f.pay.PayWithWallet(f.ctx, d, f.plan.ID, 30_000, nil)
 	wantErr(t, "limiter down", err, ratelimit.ErrUnavailable)
 	f.limiter.err = nil
 
@@ -468,7 +468,7 @@ func TestPendingLimitAndRateLimit(t *testing.T) {
 	}
 	_, err = f.svc.Submit(f.ctx, d, "bkash", 1_000, "SUSPEND123")
 	wantErr(t, "suspended account", err, wallet.ErrAccountInactive)
-	_, err = f.pay.PayWithWallet(f.ctx, d, f.plan.ID, 30_000)
+	_, err = f.pay.PayWithWallet(f.ctx, d, f.plan.ID, 30_000, nil)
 	wantErr(t, "suspended account", err, payments.ErrAccountInactive)
 }
 
@@ -684,14 +684,14 @@ func TestSuspendedSubscriptionIsNotExtended(t *testing.T) {
 	f := newFixture(t)
 	c := f.customer()
 	f.fund(c, 100_000)
-	got, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+	got, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.subs.Suspend(f.ctx, f.boss, got.Subscription.ID, "abuse"); err != nil {
 		t.Fatal(err)
 	}
-	_, err = f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+	_, err = f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil)
 	wantErr(t, "suspended subscription", err, payments.ErrSubscriptionSuspended)
 	f.balance(c, 70_000)
 	if n := f.count(`SELECT count(*) FROM invoices WHERE user_id = $1`, c.UserID); n != 1 {
@@ -700,7 +700,7 @@ func TestSuspendedSubscriptionIsNotExtended(t *testing.T) {
 	if _, err := f.subs.Reactivate(f.ctx, f.boss, got.Subscription.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); err != nil {
+	if _, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.booksBalance()
@@ -710,7 +710,7 @@ func TestPurchase(t *testing.T) {
 	f := newFixture(t)
 	c := f.customer()
 	buy := func(plan uuid.UUID, amount int64) (*payments.WalletPurchase, error) {
-		return f.pay.PayWithWallet(f.ctx, c, plan, amount)
+		return f.pay.PayWithWallet(f.ctx, c, plan, amount, nil)
 	}
 	_, err := buy(f.plan.ID, 30_000)
 	wantErr(t, "without a wallet", err, payments.ErrInsufficientBalance)
@@ -786,7 +786,7 @@ func TestConcurrentPurchasesNeverOverspend(t *testing.T) {
 	c := f.customer()
 	f.fund(c, 100_000) // three terms and a rest
 	errs := parallel(8, func(int) error {
-		_, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+		_, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil)
 		return err
 	})
 	if n := onlyOK(t, errs, payments.ErrInsufficientBalance); n != 3 {
@@ -807,7 +807,7 @@ func TestRefundReturnsToTheWallet(t *testing.T) {
 	f := newFixture(t)
 	c := f.customer()
 	f.fund(c, 30_000)
-	got, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+	got, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +846,7 @@ func TestDeletedAccountForfeits(t *testing.T) {
 	f.offer()
 	c := f.customer()
 	f.fund(c, 100_000)
-	bought, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000)
+	bought, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1008,7 +1008,7 @@ func TestSettingsAndSummary(t *testing.T) {
 	f.fund(c, 50_000)
 	f.submit(c, 20_000, "WAITING123")
 	f.submit(c, 10_000, "WAITING456")
-	if _, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000); err != nil {
+	if _, err := f.pay.PayWithWallet(f.ctx, c, f.plan.ID, 30_000, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.svc.Summary(f.ctx, f.boss)

@@ -89,12 +89,13 @@ type customerWalletTransactionView struct {
 	Method       *string    `json:"method"`
 	PlanName     *string    `json:"plan_name"`
 	InvoiceID    *uuid.UUID `json:"invoice_id"`
+	Automatic    bool       `json:"automatic"`
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
 func newCustomerWalletTransactionView(t *wallet.Transaction) customerWalletTransactionView {
 	return customerWalletTransactionView{ID: t.ID, Kind: t.Kind, AmountMinor: t.AmountMinor, BalanceAfter: t.BalanceAfter, Currency: t.Currency,
-		Method: t.Method, PlanName: t.PlanName, InvoiceID: t.InvoiceID, CreatedAt: t.CreatedAt.UTC()}
+		Method: t.Method, PlanName: t.PlanName, InvoiceID: t.InvoiceID, Automatic: t.Automatic(), CreatedAt: t.CreatedAt.UTC()}
 }
 
 type adminCustomerWalletTransactionView struct {
@@ -118,6 +119,30 @@ type walletPurchaseView struct {
 
 func newWalletPurchaseView(p *payments.WalletPurchase) walletPurchaseView {
 	return walletPurchaseView{Payment: newPaymentView(p.Payment), Subscription: newSubscriptionView(p.Subscription), BalanceMinor: p.BalanceMinor}
+}
+
+// autoRenewView is the automatic renewal, the same for the customer and for
+// staff (ADR-0055).
+type autoRenewView struct {
+	Enabled      bool       `json:"enabled"`
+	Status       string     `json:"status"`
+	PlanID       *uuid.UUID `json:"plan_id"`
+	PlanName     *string    `json:"plan_name"`
+	DurationDays *int       `json:"duration_days"`
+	AmountMinor  *int64     `json:"amount_minor"`
+	AgreedMinor  *int64     `json:"agreed_minor"`
+	AgreedDays   *int       `json:"agreed_days"`
+	MissingMinor int64      `json:"missing_minor"`
+	PendingMinor int64      `json:"pending_minor"`
+	Currency     string     `json:"currency"`
+	RenewsAt     *time.Time `json:"renews_at"`
+	EndsAt       *time.Time `json:"ends_at"`
+}
+
+func newAutoRenewView(a *payments.AutoRenew) autoRenewView {
+	return autoRenewView{Enabled: a.Enabled, Status: a.Status, PlanID: a.PlanID, PlanName: a.PlanName, DurationDays: a.DurationDays,
+		AmountMinor: a.AmountMinor, AgreedMinor: a.AgreedMinor, AgreedDays: a.AgreedDays, MissingMinor: a.MissingMinor, PendingMinor: a.PendingMinor, Currency: payments.WalletCurrency,
+		RenewsAt: utcPtr(a.RenewsAt), EndsAt: utcPtr(a.EndsAt)}
 }
 
 type walletSummaryView struct {

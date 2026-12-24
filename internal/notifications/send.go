@@ -224,6 +224,18 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 		return mail.Message{Subject: "Your RouteVPN top-up was not accepted",
 			Text: fmt.Sprintf("We could not add %s to your RouteVPN wallet.\n\nTransaction ID: %s\nReason: %s\n\n"+
 				"If the transaction ID was wrong, submit the top-up again with the right one.\n", amount(d), d["reference"], d["reason"]) + signature}, nil
+	case SubscriptionRenewed:
+		return mail.Message{Subject: "Your RouteVPN plan was renewed",
+			Text: fmt.Sprintf("Your %s plan was renewed from your RouteVPN wallet.\n\nInvoice: %s\nAmount: %s\nYour subscription now ends on %s.\n\n"+
+				"You can turn off automatic renewal at %s/app/billing.\n", d["plan_name"], d["invoice_number"], amount(d), when(d["ends_at"]), s.linkBase) +
+				signature}, nil
+	case RenewalNeedsMoney:
+		return needsMoneyMessage(d, s.linkBase), nil
+	case RenewalNeedsAgreement:
+		return mail.Message{Subject: "Your RouteVPN plan does not renew without your OK",
+			Text: fmt.Sprintf("Your %s plan ends on %s. The plan, its price or its length is not the one you agreed to, so it does not "+
+				"renew by itself.\n\nIt now costs %s. If that is fine, agree to it at %s/app/billing before the plan ends.\n",
+				d["plan_name"], when(d["ends_at"]), amount(d), s.linkBase) + signature}, nil
 	case NewSignIn:
 		return mail.Message{Subject: "New sign-in to your RouteVPN account",
 			Text: fmt.Sprintf("Your RouteVPN account was signed in to on %s from a device or network it has not used recently.\n\n"+
@@ -251,6 +263,30 @@ func (s *Sender) Handle(ctx context.Context, job *queue.Job) error {
 		return fmt.Errorf("notifications: no handler for %q", job.Kind)
 	}
 	return s.handle(ctx, job)
+}
+
+// needsMoneyMessage tells a customer what the wallet lacks for the automatic
+// renewal (ADR-0055). It never asks for money that waits for approval.
+func needsMoneyMessage(d map[string]string, linkBase string) mail.Message {
+	missing, _ := strconv.ParseInt(d["missing_minor"], 10, 64)
+	pending, _ := strconv.ParseInt(d["pending_minor"], 10, 64) // absent: 0
+	text := fmt.Sprintf("Your %s plan ends on %s. Your RouteVPN wallet needs %s more to renew it.\n\n",
+		d["plan_name"], when(d["ends_at"]), amountOf(d, "missing_minor"))
+	waits := fmt.Sprintf("Your top-up of %s waits for our approval. Please do not send that money again.", amountOf(d, "pending_minor"))
+	const renews = "The plan renews by itself if the money is there before it ends.\n"
+	if pending > 0 && pending >= missing {
+		return mail.Message{Subject: "Your RouteVPN plan waits for your top-up",
+			Text: text + waits + " It is enough, so there is nothing more to pay.\n\nThe plan renews by itself if we approve the top-up before it ends. " +
+				fmt.Sprintf("See it at %s/app/billing.\n", linkBase) + signature}
+	}
+	add := "the money"
+	if pending > 0 {
+		text += waits + "\n\n"
+		add = "the other " + money.Format(missing-pending, d["currency"])
+	}
+	return mail.Message{Subject: "Add money to renew your RouteVPN plan",
+		Text: text + fmt.Sprintf("Add %s at %s/app/billing. We check every top-up, so please do not wait until the last hours. ", add, linkBase) +
+			renews + signature}
 }
 
 // restoreMessage is the notice of a database restore (ADR-0042).

@@ -68,9 +68,20 @@ const (
 	// customer submitted; reason is what they wrote for them (ADR-0054).
 	WalletToppedUp      Template = "wallet_topped_up"
 	WalletTopupRejected Template = "wallet_topup_rejected"
+	// SubscriptionRenewed: the plan renewed by itself from the wallet; sent
+	// in place of PaymentReceipt (ADR-0055). RenewalNeedsMoney and
+	// RenewalNeedsAgreement take the place of SubscriptionExpiring when the
+	// renewal waits for the customer: missing_minor is what the balance
+	// lacks, amount_minor what a term costs now. They give the end of the
+	// term, not when the renewal is due: that can be past, and the plan
+	// still renews until it ends. RenewalNeedsMoney has pending_minor when
+	// top-ups of the customer wait for approval: their sum.
+	SubscriptionRenewed   Template = "subscription_renewed"
+	RenewalNeedsMoney     Template = "renewal_needs_money"
+	RenewalNeedsAgreement Template = "renewal_needs_agreement"
 )
 
-// params lists the parameters each template accepts (all required).
+// params lists the parameters each template requires.
 var params = map[Template][]string{
 	SubscriptionExpiring:    {"plan_name", "ends_at"},
 	PaymentReceipt:          {"invoice_number", "amount_minor", "currency", "plan_name", "ends_at"},
@@ -89,7 +100,13 @@ var params = map[Template][]string{
 	ResellerAPIKeyCreated:   {"occurred_at", "name"},
 	WalletToppedUp:          {"amount_minor", "currency", "balance_minor"},
 	WalletTopupRejected:     {"amount_minor", "currency", "reference", "reason"},
+	SubscriptionRenewed:     {"invoice_number", "amount_minor", "currency", "plan_name", "ends_at"},
+	RenewalNeedsMoney:       {"plan_name", "missing_minor", "currency", "ends_at"},
+	RenewalNeedsAgreement:   {"plan_name", "amount_minor", "currency", "ends_at"},
 }
+
+// optional lists the parameters a template accepts besides params.
+var optional = map[Template][]string{RenewalNeedsMoney: {"pending_minor"}}
 
 // KindSend delivers one notification.
 const KindSend = "notifications.send"
@@ -128,7 +145,7 @@ func Notify(ctx context.Context, tx pgx.Tx, userID uuid.UUID, t Template, dedupK
 	}
 	clean := make(map[string]string, len(want))
 	for k, v := range data {
-		if !slices.Contains(want, k) {
+		if !slices.Contains(want, k) && !slices.Contains(optional[t], k) {
 			return false, fmt.Errorf("%w: unknown parameter %q for %s", ErrInvalid, k, t)
 		}
 		clean[k] = sanitise(v)

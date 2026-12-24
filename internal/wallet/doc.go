@@ -5,7 +5,8 @@
 // ID, and staff approve it once they see the money; or staff record a
 // top-up themselves. The Core cannot check a transaction ID, so a request
 // changes no balance. Money leaves as the purchase of a plan term, which
-// the payments module makes (payments.PayWithWallet) through Debit, and
+// the payments module makes through Debit, for the customer
+// (payments.PayWithWallet) or by itself (payments.RenewDue, ADR-0055), and
 // comes back through Refund.
 //
 // Every change of a balance goes through one function (change), which
@@ -19,5 +20,5 @@
 // and account deletion, which holds that row too, never meets a half-made
 // change.
 //
-// Design: docs/modules/wallet.md, ADR-0054.
+// Design: docs/modules/wallet.md, ADR-0054, ADR-0055.
 package wallet

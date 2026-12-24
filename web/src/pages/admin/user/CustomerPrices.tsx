@@ -5,6 +5,7 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, money, toMinor } from "@/lib/format";
 import { Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, Panel, Select, useToast } from "@/ui";
+import { userWalletKey } from "../../wallet/adminData";
 
 /** A customer's own prices (docs/modules/pricing.md): override the plan's price on every invoice issued to them. */
 export function CustomerPrices({ userId }: { userId: string }) {
@@ -58,6 +59,7 @@ function CustomerPriceEditor({ userId, current, onClose, invalidate }: { userId:
   const path = { params: { path: { userID: userId, planID: pid } } };
   const done = () => {
     void qc.invalidateQueries({ queryKey: invalidate });
+    void qc.invalidateQueries({ queryKey: userWalletKey(userId) });
     toast(t("common.saved"));
     onClose();
   };

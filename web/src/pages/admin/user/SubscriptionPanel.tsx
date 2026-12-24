@@ -5,6 +5,7 @@ import { api, idem, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, date, relative } from "@/lib/format";
 import { Badge, Checkbox, DefList, Empty, Field, Panel, Select } from "@/ui";
+import { userWalletKey } from "../../wallet/adminData";
 import { Status } from "../../status";
 import { ActionButton, NumberField } from "../common";
 
@@ -23,7 +24,7 @@ export function SubscriptionPanel({ userId, self }: { userId: string; self: bool
   const [atEnd, setAtEnd] = useState(true);
   const write = can("subscriptions:write") && !self;
   const path = cur ? { subscriptionID: cur.id } : { subscriptionID: "" };
-  const inv = [key, ["admin", "subscriptions"]];
+  const inv = [key, ["admin", "subscriptions"], userWalletKey(userId)];
   return (
     <Panel title={t("reseller.currentPlan")}>
       {cur ? (

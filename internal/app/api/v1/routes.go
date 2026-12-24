@@ -202,6 +202,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPost, "/wallet/topups/{topupID}/approve", admin.PermPaymentsWrite, h.adminApproveWalletTopup},
 		{http.MethodPost, "/wallet/topups/{topupID}/reject", admin.PermPaymentsWrite, h.adminRejectWalletTopup},
 		{http.MethodGet, "/users/{userID}/wallet", admin.PermPaymentsRead, h.adminGetUserWallet},
+		{http.MethodGet, "/users/{userID}/wallet/auto-renew", admin.PermPaymentsRead, h.adminGetUserAutoRenew},
 		{http.MethodGet, "/users/{userID}/wallet/transactions", admin.PermPaymentsRead, h.adminUserWalletTransactions},
 		{http.MethodPost, "/users/{userID}/wallet/topups", admin.PermPaymentsWrite, h.adminTopUpUserWallet},
 		{http.MethodPost, "/users/{userID}/wallet/adjust", admin.PermPaymentsWrite, h.adminAdjustUserWallet},
@@ -475,6 +476,8 @@ func Mount(r chi.Router, d Deps) {
 			// The caller's prepaid wallet (ADR-0054).
 			r.Get("/wallet", h.wrap(h.getWallet))
 			r.Get("/wallet/transactions", h.wrap(h.listWalletTransactions))
+			r.Get("/wallet/auto-renew", h.wrap(h.getAutoRenew))
+			r.Put("/wallet/auto-renew", h.wrap(h.setAutoRenew))
 			r.Get("/wallet/topups", h.wrap(h.listWalletTopups))
 			r.Method(http.MethodPost, "/wallet/topups", idem(http.MethodPost, "/api/v1/wallet/topups", h.wrap(h.submitWalletTopup)))
 			r.Post("/wallet/topups/{topupID}/cancel", h.wrap(h.cancelWalletTopup))

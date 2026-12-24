@@ -98,7 +98,7 @@ func TestReconcileFindsMissingAndForeignRows(t *testing.T) {
 	a, b := f.customer(), f.customer()
 	f.fund(b, 50_000)
 	f.fund(a, 100_000)
-	bought, err := f.pay.PayWithWallet(f.ctx, a, f.plan.ID, 30_000)
+	bought, err := f.pay.PayWithWallet(f.ctx, a, f.plan.ID, 30_000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3239,6 +3239,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wallet/auto-renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Automatic renewal of the caller's plan
+         * @description Whether the caller's plan renews by itself from the wallet (ADR-0055),
+         *     and what the next renewal needs. It is turned on for one subscription:
+         *     after the end, the next one starts with it off. `renews_at` is one day before the
+         *     term ends (later for terms shorter than four days).
+         */
+        get: operations["getAutoRenew"];
+        /**
+         * Turn automatic renewal on or off
+         * @description With `enabled` true, `plan_id`, `amount_minor` and `duration_days` are
+         *     required: the current plan, and the price and the term the customer
+         *     saw (`AutoRenew`). They agree to these; a dearer or shorter term is
+         *     not bought until they agree again with the same call. The balance need
+         *     not cover it yet. With `enabled` false, all three are left out.
+         *
+         *     `409` `price_changed`: the price is no longer `amount_minor`, or the
+         *     term no longer `duration_days`. `409`
+         *     `conflict`: there is no active subscription to this plan, it is set to
+         *     end with its period, or the plan is not on sale. Nothing changes in
+         *     these cases. Turning it on: 30 per hour per account.
+         */
+        put: operations["setAutoRenew"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wallet/purchases": {
         parameters: {
             query?: never;
@@ -3259,8 +3296,8 @@ export interface paths {
          *     `409` `insufficient_balance`: the balance is too low. `409`
          *     `price_changed`: the price is no longer `amount_minor`; read the
          *     catalogue again. `409` `conflict`: the current subscription is
-         *     suspended or for another plan, or the plan is not on sale. Nothing is
-         *     bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+         *     suspended or for another plan, it does not end at `expected_ends_at`,
+         *     or the plan is not on sale. Nothing is bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
          *     account.
          */
         post: operations["buyWithWallet"];
@@ -4082,6 +4119,29 @@ export interface paths {
          *     yet.
          */
         get: operations["adminGetUserWallet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{userID}/wallet/auto-renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Automatic renewal of an account's plan
+         * @description Permission: `payments:read`. As the customer sees it (ADR-0055). Only
+         *     the customer can change it.
+         */
+        get: operations["adminGetUserAutoRenew"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5573,6 +5633,8 @@ export interface components {
              * @description Purchases and refunds only.
              */
             invoice_id: string | null;
+            /** @description A purchase made by the automatic renewal (ADR-0055). */
+            automatic: boolean;
             /** Format: date-time */
             created_at: string;
         };
@@ -5585,6 +5647,52 @@ export interface components {
             actor_id: string | null;
             /** @description Null for the customer themselves and for the system. */
             actor_email: string | null;
+        };
+        /**
+         * @description Automatic renewal from the wallet (ADR-0055). The fields about the plan
+         *     are null when there is nothing to renew.
+         */
+        AutoRenew: {
+            enabled: boolean;
+            /**
+             * @description `off`: not turned on for this subscription, and the plan could
+             *     renew. `scheduled`: it renews
+             *     at `renews_at`. `needs_money`: the balance is `missing_minor` too
+             *     low. `needs_agreement`: the plan, its price or its term is not what
+             *     the customer agreed to. `unavailable`: on or off, there is nothing
+             *     to renew: no subscription, a suspended one or one that ends with
+             *     its period, a plan that is not on sale, or an account that is not
+             *     active.
+             * @enum {string}
+             */
+            status: "off" | "scheduled" | "needs_money" | "needs_agreement" | "unavailable";
+            /** Format: uuid */
+            plan_id: string | null;
+            plan_name: string | null;
+            /** @description Length of the next term. */
+            duration_days: number | null;
+            /** @description The price of the next term now, for this customer. */
+            amount_minor: number | null;
+            /** @description The highest price the customer agreed to for this plan; null when they never did. */
+            agreed_minor: number | null;
+            /** @description The term they agreed to; null like `agreed_minor`. */
+            agreed_days: number | null;
+            /** @description What the balance lacks for the next term; 0 when nothing. */
+            missing_minor: number;
+            /** @description The customer's top-ups that wait for approval, together. They do not count for `missing_minor`. */
+            pending_minor: number;
+            /** @description Always BDT today. */
+            currency: string;
+            /**
+             * Format: date-time
+             * @description When it is bought, on or off; in the past when that is due now.
+             */
+            renews_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the current term ends; null without a subscription.
+             */
+            ends_at: string | null;
         };
         WalletPurchase: {
             payment: components["schemas"]["Payment"];
@@ -5999,7 +6107,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore" | "wallet_topped_up" | "wallet_topup_rejected" | "passkey_added" | "passkey_removed" | "reseller_api_key_created";
+            template: "subscription_expiring" | "payment_receipt" | "payment_refunded" | "card_redeemed" | "bandwidth_limit_reached" | "password_changed" | "mfa_enabled" | "mfa_disabled" | "new_sign_in" | "refresh_token_reused" | "vpn_configuration_changed" | "database_restore" | "wallet_topped_up" | "wallet_topup_rejected" | "passkey_added" | "passkey_removed" | "reseller_api_key_created" | "subscription_renewed" | "renewal_needs_money" | "renewal_needs_agreement";
             /** @enum {string} */
             channel: "email" | "push";
             /** @description The template's parameters (never secrets). */
@@ -13611,6 +13719,71 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
+    getAutoRenew: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The setting and the next renewal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AutoRenew"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+        };
+    };
+    setAutoRenew: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    enabled: boolean;
+                    /** Format: uuid */
+                    plan_id?: string;
+                    amount_minor?: number;
+                    duration_days?: number;
+                };
+            };
+        };
+        responses: {
+            /** @description The new setting and the next renewal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AutoRenew"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["WalletConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     buyWithWallet: {
         parameters: {
             query?: never;
@@ -13638,6 +13811,14 @@ export interface operations {
                     /** Format: uuid */
                     plan_id: string;
                     amount_minor: number;
+                    /**
+                     * Format: date-time
+                     * @description The `ends_at` of the subscription the customer saw, as it
+                     *     was read. Send it when extending: a term that was renewed
+                     *     meanwhile, such as automatically (ADR-0055), is then not
+                     *     bought a second time.
+                     */
+                    expected_ends_at?: string;
                 };
             };
         };
@@ -15059,6 +15240,35 @@ export interface operations {
                 content: {
                     "application/json": {
                         data: components["schemas"]["WalletBalance"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    adminGetUserAutoRenew: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                userID: components["parameters"]["UserID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The setting and the next renewal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AutoRenew"];
                         meta?: components["schemas"]["Meta"];
                     };
                 };

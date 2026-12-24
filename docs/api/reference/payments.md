@@ -23,6 +23,8 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | `GET` | `/api/v1/wallet/topups` | [The caller's top-ups](#the-callers-top-ups) |
 | `POST` | `/api/v1/wallet/topups` | [Submit a top-up](#submit-a-top-up) |
 | `POST` | `/api/v1/wallet/topups/{topupID}/cancel` | [Withdraw a pending top-up](#withdraw-a-pending-top-up) |
+| `GET` | `/api/v1/wallet/auto-renew` | [Automatic renewal of the caller's plan](#automatic-renewal-of-the-callers-plan) |
+| `PUT` | `/api/v1/wallet/auto-renew` | [Turn automatic renewal on or off](#turn-automatic-renewal-on-or-off) |
 | `POST` | `/api/v1/wallet/purchases` | [Buy a plan with the wallet](#buy-a-plan-with-the-wallet) |
 
 ## The caller's payments
@@ -622,6 +624,7 @@ curl -sS -X GET "$API/api/v1/wallet/transactions" \
       "method": "bkash",
       "plan_name": "Monthly 2 devices",
       "invoice_id": "0193c8f2-a448-7860-8389-2efcea8536c7",
+      "automatic": false,
       "created_at": "2026-12-11T09:30:00Z"
     }
   ],
@@ -863,6 +866,156 @@ curl -sS -X POST "$API/api/v1/wallet/topups/0193adc2-3bb0-7472-848e-b6d2951f62f9
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
+## Automatic renewal of the caller's plan
+
+`GET /api/v1/wallet/auto-renew`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `getAutoRenew` |
+
+Whether the caller's plan renews by itself from the wallet (ADR-0055),
+and what the next renewal needs. It is turned on for one subscription:
+after the end, the next one starts with it off. `renews_at` is one day before the
+term ends (later for terms shorter than four days).
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/wallet/auto-renew" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The setting and the next renewal.
+
+```json
+{
+  "data": {
+    "enabled": false,
+    "status": "off",
+    "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+    "plan_name": "Monthly 2 devices",
+    "duration_days": 30,
+    "amount_minor": 50000,
+    "agreed_minor": 50000,
+    "agreed_days": 30,
+    "missing_minor": 50000,
+    "pending_minor": 50000,
+    "currency": "BDT",
+    "renews_at": "2027-01-10T09:30:00Z",
+    "ends_at": "2027-01-10T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
+## Turn automatic renewal on or off
+
+`PUT /api/v1/wallet/auto-renew`
+
+| | |
+|---|---|
+| Authentication | Bearer access token |
+| Operation ID | `setAutoRenew` |
+
+With `enabled` true, `plan_id`, `amount_minor` and `duration_days` are
+required: the current plan, and the price and the term the customer
+saw (`AutoRenew`). They agree to these; a dearer or shorter term is
+not bought until they agree again with the same call. The balance need
+not cover it yet. With `enabled` false, all three are left out.
+
+`409` `price_changed`: the price is no longer `amount_minor`, or the
+term no longer `duration_days`. `409`
+`conflict`: there is no active subscription to this plan, it is set to
+end with its period, or the plan is not on sale. Nothing changes in
+these cases. Turning it on: 30 per hour per account.
+
+### Request body
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `enabled` | boolean | yes |  |
+| `plan_id` | string (uuid) | no |  |
+| `amount_minor` | integer | no |  |
+| `duration_days` | integer | no |  |
+
+### Example request
+
+```bash
+curl -sS -X PUT "$API/api/v1/wallet/auto-renew" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+  "enabled": false,
+  "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+  "amount_minor": 50000,
+  "duration_days": 30
+}'
+```
+
+### Example response
+
+`200 OK` (`application/json`): The new setting and the next renewal.
+
+```json
+{
+  "data": {
+    "enabled": false,
+    "status": "off",
+    "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+    "plan_name": "Monthly 2 devices",
+    "duration_days": 30,
+    "amount_minor": 50000,
+    "agreed_minor": 50000,
+    "agreed_days": 30,
+    "missing_minor": 50000,
+    "pending_minor": 50000,
+    "currency": "BDT",
+    "renews_at": "2027-01-10T09:30:00Z",
+    "ends_at": "2027-01-10T09:30:00Z"
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `400 Bad Request` | Malformed request. |
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | Authenticated but not permitted. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `415 Unsupported Media Type` | Content-Type is not application/json. |
+| `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
+| `503 Service Unavailable` | A dependency of a security control (the rate limiter) is unavailable; the request was refused rather than processed unprotected. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
 ## Buy a plan with the wallet
 
 `POST /api/v1/wallet/purchases`
@@ -882,8 +1035,8 @@ own price where they have one, `GET /profile/prices`).
 `409` `insufficient_balance`: the balance is too low. `409`
 `price_changed`: the price is no longer `amount_minor`; read the
 catalogue again. `409` `conflict`: the current subscription is
-suspended or for another plan, or the plan is not on sale. Nothing is
-bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
+suspended or for another plan, it does not end at `expected_ends_at`,
+or the plan is not on sale. Nothing is bought in any of these cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per
 account.
 
 ### Parameters
@@ -898,6 +1051,7 @@ account.
 |---|---|---|---|
 | `plan_id` | string (uuid) | yes |  |
 | `amount_minor` | integer | yes |  |
+| `expected_ends_at` | string (date-time) | no | The `ends_at` of the subscription the customer saw, as it was read. Send it when extending: a term that was renewed meanwhile, such as automatically (ADR-0055), is then not bought a second time. |
 
 ### Example request
 
@@ -908,7 +1062,8 @@ curl -sS -X POST "$API/api/v1/wallet/purchases" \
   -H "Content-Type: application/json" \
   -d '{
   "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
-  "amount_minor": 50000
+  "amount_minor": 50000,
+  "expected_ends_at": "2026-12-11T09:30:00Z"
 }'
 ```
 

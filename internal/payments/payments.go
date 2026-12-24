@@ -90,6 +90,12 @@ var (
 	// ErrSubscriptionSuspended: no term is sold with the wallet while the
 	// current subscription is suspended.
 	ErrSubscriptionSuspended = errors.New("payments: the current subscription is suspended")
+	// ErrSubscriptionChanged: the current subscription does not end when the
+	// customer who buys another term saw it end.
+	ErrSubscriptionChanged = errors.New("payments: the subscription was renewed or changed meanwhile")
+	// ErrNotRenewable: the plan is not the one of an active subscription
+	// that goes on, or is not on sale (ADR-0055).
+	ErrNotRenewable = errors.New("payments: there is no current subscription to this plan that can renew")
 )
 
 // Payment is one payment of an invoice.
@@ -158,19 +164,23 @@ type Service struct {
 	outcomes  *prometheus.CounterVec
 	webhooks  *prometheus.CounterVec
 	purchases *prometheus.CounterVec
+	renewals  *prometheus.CounterVec
+	// renewalPage is how many due customers RenewDue reads at once.
+	renewalPage int
 }
 
 var ruleCheckout = ratelimit.Rule{Name: "payments.checkout.user", Limit: 20, Window: time.Hour}
 
 // NewService returns the service. providers may be empty; reg may be nil.
-// The worker, which only confirms and expires provider payments, has no
-// wallet and no limiter; what needs them fails there.
+// The worker confirms and expires provider payments and renews plans
+// (RenewDue), so it has the wallet but no limiter: what customers ask for
+// themselves fails there.
 func NewService(pool *pgxpool.Pool, providers *Registry, subs *subscriptions.Service, manager Manager, wallet Wallet, limiter ratelimit.Hitter,
 	log *slog.Logger, reg prometheus.Registerer) (*Service, error) {
 	if providers == nil {
 		providers, _ = NewRegistry()
 	}
-	s := &Service{pool: pool, providers: providers, subs: subs, manager: manager, wallet: wallet, limiter: limiter, log: log,
+	s := &Service{pool: pool, providers: providers, subs: subs, manager: manager, wallet: wallet, limiter: limiter, log: log, renewalPage: 500,
 		outcomes: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "payments", Name: "outcomes_total",
 			Help: "Payment state changes by provider and outcome (succeeded, review, failed, refunded, expired). " +
 				"The provider is manual for payments staff recorded and wallet for those paid with the prepaid balance."}, []string{"provider", "outcome"}),
@@ -179,9 +189,15 @@ func NewService(pool *pgxpool.Pool, providers *Registry, subs *subscriptions.Ser
 		purchases: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "wallet", Name: "purchases_total",
 			Help: "Purchases with a customer's wallet by outcome (succeeded, insufficient_balance, price_changed, " +
 				"refused: the plan, its price or the subscription does not allow it, error)."}, []string{"outcome"}),
+		renewals: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "wallet", Name: "auto_renewals_total",
+			Help: "Automatic renewals from customers' wallets by outcome (renewed: a term was bought, error: an attempt that failed " +
+				"and is made again at the next run). A customer without enough money or agreement is not counted."}, []string{"outcome"}),
+	}
+	for _, o := range []string{renewalRenewed, renewalError} {
+		s.renewals.WithLabelValues(o)
 	}
 	if reg != nil {
-		for _, c := range []prometheus.Collector{s.outcomes, s.webhooks, s.purchases} {
+		for _, c := range []prometheus.Collector{s.outcomes, s.webhooks, s.purchases, s.renewals} {
 			if err := reg.Register(c); err != nil {
 				return nil, err
 			}
@@ -401,7 +417,9 @@ func fulfilmentRefused(err error) (string, bool) {
 
 // settle applies a confirmed payment to its locked, unsettled invoice: the
 // subscription term, the payment's success, the ledger row, the invoice
-// and the receipt. Business refusals are returned unwrapped.
+// and the receipt, or for an automatic renewal (a wallet payment without an
+// actor, ADR-0055) its own message. Business refusals are returned
+// unwrapped.
 func (s *Service) settle(ctx context.Context, tx pgx.Tx, pay *Payment, inv *billing.Invoice, received int64, actor *authctx.Principal, allowArchived bool) (*subscriptions.Fulfilment, error) {
 	line := inv.PlanLine()
 	if line == nil || line.PlanID == nil || line.DurationDays == nil {
@@ -429,7 +447,11 @@ func (s *Service) settle(ctx context.Context, tx pgx.Tx, pay *Payment, inv *bill
 	if err := billing.SetStatus(ctx, tx, inv.ID, billing.InvoicePaid); err != nil {
 		return nil, err
 	}
-	if _, err := notifications.Notify(ctx, tx, pay.UserID, notifications.PaymentReceipt, pay.ID.String(), map[string]string{
+	message := notifications.PaymentReceipt
+	if pay.Provider == ProviderWallet && actor == nil {
+		message = notifications.SubscriptionRenewed
+	}
+	if _, err := notifications.Notify(ctx, tx, pay.UserID, message, pay.ID.String(), map[string]string{
 		"invoice_number": fmt.Sprint(inv.Number), "amount_minor": fmt.Sprint(received), "currency": inv.Currency,
 		"plan_name": f.Subscription.PlanName, "ends_at": f.Subscription.EndsAt.UTC().Format(time.RFC3339),
 	}); err != nil {

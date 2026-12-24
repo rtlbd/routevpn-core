@@ -1,10 +1,12 @@
 # Customer wallets
 
 - **Status:** Implemented, in `internal/wallet` (the balance) and
-  `internal/payments` (buying a plan and refunding it).
+  `internal/payments` (buying a plan, renewing it automatically and
+  refunding it).
 - **Purpose:** A customer keeps a prepaid balance and buys plan terms with
   it, without staff for every purchase.
-- **Design:** [ADR-0054](../architecture/architecture-decisions/0054-customer-wallet.md).
+- **Design:** [ADR-0054](../architecture/architecture-decisions/0054-customer-wallet.md);
+  automatic renewal: [ADR-0055](../architecture/architecture-decisions/0055-automatic-renewal.md).
 
 Reseller wallets are separate ([reseller.md](reseller.md)).
 
@@ -18,8 +20,9 @@ Reseller wallets are separate ([reseller.md](reseller.md)).
 | Pending top-ups per customer | 3 |
 | Submissions | 10 per hour per account (`wallet.topup.user`) |
 | Purchases | 20 per hour per account (`wallet.purchase.user`) |
+| Turning automatic renewal on | 30 per hour per account (`wallet.auto_renew.user`); turning it off is not limited |
 
-Both rate limits fail closed: without Valkey the answer is `503`.
+The rate limits fail closed: without Valkey the answer is `503`.
 
 ## Adding money
 
@@ -82,15 +85,75 @@ commit together. A free plan, or one without a BDT price, is not on sale. A
 customer whose current subscription is for another plan, or suspended, is
 refused (`409 conflict`): they would pay for days they cannot use.
 
+`expected_ends_at` is optional: the end of the subscription the customer
+saw. If the subscription does not end exactly then any more, nothing is
+bought (`409 conflict`, counted as `refused`). So a customer who presses the
+button on an old page does not buy a second term after an automatic renewal.
+Without it there is no such check.
+
 **Refunds.** `POST /admin/payments/{id}/refund` of a `wallet` payment puts
 the money back into the wallet in the same transaction. The subscription
 stays, as for every refund.
+
+## Automatic renewal
+
+A customer can let their plan renew by itself. It is off until they turn it
+on, and only they can change it; staff see it.
+
+**Agreement.** `PUT /wallet/auto-renew {enabled: true, plan_id,
+amount_minor, duration_days}` agrees to the price and the length of the term
+the customer saw. If one of them is another now, nothing changes
+(`price_changed`). Both are kept in `wallet_auto_renewals` (`agreed_minor`,
+`agreed_days`). A lower price or a longer term is bought without
+asking; anything else waits until they agree again. Buying a term by hand
+while it is on agrees to that plan, price and term. `{enabled: false}`
+always works, also without Valkey.
+
+**One decision.** `decide` in `internal/payments/autorenew.go` gives the
+state. The customer's page, the staff's, the reminders and the worker all
+use it. The first line that applies counts:
+
+| Status | When |
+|---|---|
+| `unavailable` | no current subscription, or it is suspended, over or set to end with its period; the plan is archived, hidden or has no BDT price above 0; the account is not active |
+| `off` | turned off, or never turned on for this subscription |
+| `needs_agreement` | another plan, a higher price or a shorter term than agreed |
+| `needs_money` | the balance is lower than the price; `missing_minor` is the difference. Top-ups that wait for approval do not count; `pending_minor` is their sum |
+| `scheduled` | it renews at `renews_at` |
+
+**When.** `renews_at` is 24 hours before `ends_at`, the end of the current
+subscription, or a quarter of its term if that is shorter than four days.
+The term is that of the current subscription, not of the plan today. The new
+term starts where the old one ends.
+
+**The purchase.** The worker task `wallet_auto_renew` (`payments.RenewDue`)
+runs every 5 minutes. It lists the terms that are due and handles each
+customer in a transaction of its own:
+
+1. It locks the customer's `users` row, then the subscription and the plan.
+2. The subscription must be the one listed, with the same end. A renewal or
+   a purchase by hand moves the end, so nothing is bought twice.
+3. It decides again, with the time of that moment (`clock_timestamp()`, not
+   the start of the transaction). After the end nothing is bought.
+4. It buys the term with the code a purchase by hand uses. The rows of the
+   wallet, of the money ledger and of the subscription's history have no
+   actor. A purchase without an actor is what the API shows as `automatic`.
+
+Without enough money it tries again at every run until the term ends. If the
+purchase of one customer fails, all of it rolls back, the others go on, and
+the task ends as failed (alert `RouteVPNPeriodicTaskFailing`).
+
+**It ends with the subscription.** The row names the subscription it was
+turned on for (`subscription_id`). Extensions, a suspension and a cancellation
+that is taken back keep the subscription, and with it the setting. After the
+end the next one starts with it off, however the customer comes back; the
+ordinary reminders then come again.
 
 ## Staff
 
 | Action | Permission |
 |---|---|
-| Summary, settings, top-ups, a customer's wallet and ledger | `payments:read` |
+| Summary, settings, top-ups, a customer's wallet, ledger and automatic renewal | `payments:read` |
 | Approve, reject, record, correct, set the numbers | `payments:write` |
 | Refund a purchase | `payments:refund` |
 
@@ -125,7 +188,7 @@ after it.
 | Kind | Amount | Made by |
 |---|---|---|
 | `topup` | + | an approved top-up |
-| `purchase` | − | a plan term |
+| `purchase` | − | a plan term; without an actor: an automatic renewal |
 | `refund` | + | the refund of a purchase |
 | `adjustment` | ± | staff |
 | `forfeit` | − | the deletion of the account |
@@ -166,7 +229,9 @@ its ledger`).
 | Action | Actor |
 |---|---|
 | `wallet.topup_submitted`, `wallet.topup_cancelled` | the customer |
-| `payments.wallet_purchase` | the customer |
+| `payments.wallet_purchase` (`auto_renew_agreed` when it changed what the customer agreed to) | the customer |
+| `payments.auto_renew_enabled` (plan, price, days; again for a new agreement), `payments.auto_renew_disabled` | the customer |
+| `payments.auto_renewed` (with `user_id`) | the system |
 | `admin.wallet_topup_approved`, `admin.wallet_topup_rejected` | staff |
 | `admin.wallet_topped_up`, `admin.wallet_adjusted` | staff |
 | `admin.wallet_settings_updated` (the old and the new numbers) | staff |
@@ -177,12 +242,20 @@ its ledger`).
 `wallet_topup_rejected` with the reason ([notifications.md](notifications.md)).
 Corrections send nothing.
 
+An automatic renewal sends `subscription_renewed` in place of
+`payment_receipt`. When it waits for the customer, the reminders 7 days and
+1 day before the end are `renewal_needs_money` or `renewal_needs_agreement`
+in place of `subscription_expiring`; when all is ready there is none. A
+renewal that is due and lacks nothing for more than an hour keeps failing:
+its customer gets the ordinary reminder.
+
 ## Metrics
 
 | Metric | Process | Meaning |
 |---|---|---|
 | `routevpn_wallet_topups_total{method,outcome}` | api | `submitted`, `approved`, `rejected`, `cancelled`, `recorded` (by staff) |
 | `routevpn_wallet_purchases_total{outcome}` | api | `succeeded`, `insufficient_balance`, `price_changed`, `refused`, `error` |
+| `routevpn_wallet_auto_renewals_total{outcome}` | worker | `renewed`: terms bought; `error`: attempts that failed, one per run until it works. Customers without the money or the agreement are not counted: every run would count them again |
 | `routevpn_wallet_unreconciled` | worker | customers whose balance, ledger, top-ups or payments do not match, at the last run |
 | `routevpn_wallet_oldest_pending_topup_seconds` | worker | how long the oldest pending top-up waits (task `wallet_status`, every minute) |
 
@@ -206,7 +279,14 @@ Alerts: `RouteVPNWalletUnreconciled` (critical) and
 - `internal/wallet/tasks_test.go`: the reconciliation finds a changed
   balance, forged, changed and missing rows, and top-ups and payments that
   do not match them.
+- `internal/payments/autorenew_decide_test.go` and `autorenew_test.go`:
+  every status, the agreement, renewal from the old end and once under
+  concurrency, also with purchases by hand, a late top-up, nothing after the
+  end (also when the end passes while the worker waits for a lock), one
+  failing customer among others, the reminders, and the books after renewals
+  and their refund.
 - `internal/billing/references_test.go`: Go and the database normalise
   references alike.
 - `internal/app/api/wallet_integration_test.go`: the HTTP flow, negative
-  authorisation cases, idempotent replays, and what customers do not see.
+  authorisation cases, idempotent replays, and what customers do not see;
+  `autorenew_integration_test.go` the same for automatic renewal.

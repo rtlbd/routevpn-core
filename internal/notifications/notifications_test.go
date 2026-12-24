@@ -259,6 +259,9 @@ func TestEveryTemplateRenders(t *testing.T) {
 		notifications.ResellerAPIKeyCreated: {"occurred_at": at, "name": "My shop"},
 		notifications.WalletToppedUp:        {"amount_minor": "50000", "currency": "BDT", "balance_minor": "120000"},
 		notifications.WalletTopupRejected:   {"amount_minor": "50000", "currency": "BDT", "reference": "ABC123XYZ9", "reason": "No such payment"},
+		notifications.SubscriptionRenewed:   {"invoice_number": "17", "amount_minor": "30000", "currency": "BDT", "plan_name": "Gold", "ends_at": at},
+		notifications.RenewalNeedsMoney:     {"plan_name": "Gold", "missing_minor": "12000", "currency": "BDT", "ends_at": at},
+		notifications.RenewalNeedsAgreement: {"plan_name": "Gold", "amount_minor": "35000", "currency": "BDT", "ends_at": at},
 	} {
 		m, err := s.Render(&notifications.Notification{Template: tmpl, Data: data})
 		if err != nil || m.Subject == "" || m.Text == "" {
@@ -284,6 +287,14 @@ func TestEveryTemplateRenders(t *testing.T) {
 		case notifications.WalletTopupRejected:
 			if !strings.Contains(m.Text, "BDT 500.00") || !strings.Contains(m.Text, "ABC123XYZ9") || !strings.Contains(m.Text, "No such payment") {
 				t.Fatalf("rejected top-up: %q", m.Text)
+			}
+		case notifications.SubscriptionRenewed, notifications.RenewalNeedsMoney, notifications.RenewalNeedsAgreement:
+			sum := map[notifications.Template]string{notifications.SubscriptionRenewed: "BDT 300.00", notifications.RenewalNeedsMoney: "BDT 120.00",
+				notifications.RenewalNeedsAgreement: "BDT 350.00"}[tmpl]
+			for _, want := range []string{sum, "Gold", "1 December 2026", "https://app.example.test/app/billing"} {
+				if !strings.Contains(m.Text, want) {
+					t.Fatalf("%s lacks %q: %q", tmpl, want, m.Text)
+				}
 			}
 		case notifications.PasswordChanged, notifications.RefreshTokenReused:
 			if !strings.Contains(m.Text, "https://app.example.test/forgot-password") {
@@ -323,6 +334,19 @@ func TestEveryTemplateRenders(t *testing.T) {
 			t.Fatalf("restore %s: %+v %v", outcome, m, err)
 		}
 	}
+	// Money that waits for approval is not asked for again.
+	for pending, want := range map[string]struct{ has, lacks string }{
+		"5000":  {"Your top-up of BDT 50.00 waits for our approval. Please do not send that money again.\n\nAdd the other BDT 70.00 at", "nothing more to pay"},
+		"12000": {"Your top-up of BDT 120.00 waits for our approval. Please do not send that money again. It is enough, so there is nothing more to pay.", "Add"},
+		"20000": {"Your top-up of BDT 200.00 waits for our approval.", "Add"},
+	} {
+		m, err := s.Render(&notifications.Notification{Template: notifications.RenewalNeedsMoney, Data: map[string]string{
+			"plan_name": "Gold", "missing_minor": "12000", "pending_minor": pending, "currency": "BDT", "ends_at": at}})
+		if err != nil || !strings.Contains(m.Text, want.has) || strings.Contains(m.Subject+m.Text, want.lacks) ||
+			!strings.Contains(m.Text, "https://app.example.test/app/billing") {
+			t.Fatalf("pending %s: %+v %v", pending, m, err)
+		}
+	}
 	if _, err := s.Render(&notifications.Notification{Template: "nope"}); err == nil {
 		t.Fatal("unknown template rendered")
 	}
@@ -352,7 +376,7 @@ func TestReminders(t *testing.T) {
 	day := sub(12*time.Hour, false)
 	far := sub(20*24*time.Hour, false)
 	cancelled := sub(2*24*time.Hour, true)
-	n, err := notifications.QueueReminders(ctx, pool)
+	n, err := notifications.QueueReminders(ctx, pool, nil)
 	if err != nil || n != 2 {
 		t.Fatalf("queued %d %v", n, err)
 	}
@@ -369,20 +393,20 @@ func TestReminders(t *testing.T) {
 		t.Fatalf("reminders: %v", keys)
 	}
 	// Idempotent: nothing new on the next run.
-	if n, err := notifications.QueueReminders(ctx, pool); err != nil || n != 0 {
+	if n, err := notifications.QueueReminders(ctx, pool, nil); err != nil || n != 0 {
 		t.Fatalf("second run: %d %v", n, err)
 	}
 	// The 7-day reminder is followed by the 1-day one when the time comes.
 	if _, err := pool.Exec(ctx, `UPDATE subscriptions SET ends_at = now() + interval '6 hours' WHERE user_id = $1`, week); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := notifications.QueueReminders(ctx, pool); err != nil || n != 1 {
+	if n, err := notifications.QueueReminders(ctx, pool, nil); err != nil || n != 1 {
 		t.Fatalf("1-day reminder: %d %v", n, err)
 	}
 	// Pages: already-reminded subscriptions never hide later ones.
 	defer notifications.SetReminderPage(1)()
 	late := sub(5*24*time.Hour, false)
-	if n, err := notifications.QueueReminders(ctx, pool); err != nil || n != 1 {
+	if n, err := notifications.QueueReminders(ctx, pool, nil); err != nil || n != 1 {
 		t.Fatalf("paged run: %d %v", n, err)
 	}
 	var got int

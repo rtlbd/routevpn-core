@@ -673,7 +673,24 @@ func (s *Service) SweepDue(ctx context.Context) (int, error) {
 
 // Current returns the user's active or suspended subscription, or nil.
 func (s *Service) Current(ctx context.Context, userID uuid.UUID) (*Subscription, error) {
-	sub, err := scanSub(s.pool.QueryRow(ctx, `SELECT `+subColumns+` FROM subscriptions s WHERE s.user_id = $1 AND s.status IN ('active', 'suspended')`, userID))
+	return GetCurrent(ctx, s.pool, userID)
+}
+
+// GetCurrent is Current on any connection or transaction.
+func GetCurrent(ctx context.Context, db database.DBTX, userID uuid.UUID) (*Subscription, error) {
+	return current(ctx, db, userID, "")
+}
+
+// CurrentForUpdate is GetCurrent with the subscription locked until tx ends,
+// so that it cannot expire meanwhile. The caller holds the user row (Expire
+// locks only the subscription, so this order cannot deadlock with it).
+func CurrentForUpdate(ctx context.Context, tx pgx.Tx, userID uuid.UUID) (*Subscription, error) {
+	return current(ctx, tx, userID, " FOR UPDATE")
+}
+
+func current(ctx context.Context, db database.DBTX, userID uuid.UUID, lock string) (*Subscription, error) {
+	sub, err := scanSub(db.QueryRow(ctx, `SELECT `+subColumns+` FROM subscriptions s
+		WHERE s.user_id = $1 AND s.status IN ('active', 'suspended')`+lock, userID))
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
 	}

@@ -91,6 +91,10 @@ export class RequestKey {
     if (unknownOutcome(err)) this.unknown = true;
     else if (!(err instanceof ApiError && err.code === "conflict")) this.done();
   }
+  /** The last request may have been carried out: a retry must be the same request. */
+  get unsure(): boolean {
+    return !!this.current && (this.unknown || this.running);
+  }
   done() {
     this.current = null;
     this.running = false;
@@ -98,6 +102,6 @@ export class RequestKey {
   }
   /** The form closed. Until the outcome is known, the same request keeps its key. */
   closed() {
-    if (!this.unknown && !this.running) this.done();
+    if (!this.unsure) this.done();
   }
 }

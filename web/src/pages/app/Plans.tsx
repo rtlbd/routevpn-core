@@ -7,8 +7,9 @@ import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
 import { bytes, moneyShort, num, regionName } from "@/lib/format";
 import { RequestKey, WALLET_CURRENCY, planPrice, topupFor } from "@/lib/wallet";
 import { Button, Dialog, DialogActions, ErrorNote, Field, Input, PageHeader, Panel, useToast } from "@/ui";
+import { AutoRenew } from "../wallet/AutoRenew";
 import { TopUpDialog } from "../wallet/TopUpDialog";
-import { useWallet } from "../wallet/data";
+import { autoRenewKey, useWallet } from "../wallet/data";
 import { Failed, Line } from "../wallet/parts";
 import { useCurrent } from "./Overview";
 
@@ -25,6 +26,7 @@ export default function Plans() {
   const own = useQuery({ queryKey: ["catalogue", "own"], queryFn: () => unwrap(api.GET("/api/v1/profile/prices")).then((r) => r.data) });
   const { wallet } = useWallet();
   const [buying, setBuying] = useState<string | null>(null);
+  const [endsAt, setEndsAt] = useState<string>();
   const [adding, setAdding] = useState<number | null>(null);
   // Kept here, not in the dialog: closing it must not lose the key of a purchase whose outcome is unknown.
   const [requestKey] = useState(() => new RequestKey());
@@ -32,6 +34,11 @@ export default function Plans() {
   const cur = current.data?.plan.id;
   const suspended = current.data?.status === "suspended";
   const plan = plans.data?.find((p) => p.id === buying);
+  const open = (planId: string) => {
+    // A retry of a purchase whose outcome is unknown stays the same request, also when it did extend the plan.
+    if (!requestKey.unsure) setEndsAt(current.data?.ends_at);
+    setBuying(planId);
+  };
   const price = plan && planPrice(plan, own.data ?? []);
   return (
     <>
@@ -49,6 +56,8 @@ export default function Plans() {
       {plans.error && !plans.data && <Failed error={plans.error} retry={plans.refetch} />}
       {plans.data?.length === 0 && <p className="text-sm text-muted">{t("plans.none")}</p>}
       {!w && wallet.error && <Failed error={wallet.error} retry={wallet.refetch} />}
+      {current.data === undefined && current.error && <Failed error={current.error} retry={current.refetch} />}
+      <AutoRenew offer={w?.topup} onTopUp={setAdding} className="mb-3" />
       <div className="grid gap-3 sm:grid-cols-3">
         {plans.data?.map((p) => (
           <PlanCard
@@ -57,8 +66,8 @@ export default function Plans() {
             price={planPrice(p, own.data ?? [])}
             current={cur === p.id}
             blocked={suspended ? t("plans.suspended") : cur && cur !== p.id ? t("plans.changeNotSupported") : undefined}
-            ready={!!w && !current.isLoading && !own.isLoading}
-            onBuy={() => setBuying(p.id)}
+            ready={!!w && current.data !== undefined && !own.isLoading}
+            onBuy={() => open(p.id)}
           />
         ))}
       </div>
@@ -74,6 +83,7 @@ export default function Plans() {
           price={price}
           balance={w.balance_minor}
           renew={cur === plan.id}
+          endsAt={endsAt}
           offer={w.topup}
           requestKey={requestKey}
           onClose={() => {
@@ -129,6 +139,9 @@ function PlanCard({ plan, price, current, blocked, ready, onBuy }: { plan: Plan;
   );
 }
 
+/** The conflict is with an earlier try of the same purchase, not finished yet (ADR-0015). */
+const stillRuns = (e: unknown) => e instanceof ApiError && e.retryAfter !== undefined;
+
 /**
  * Pays a term from the wallet. The price sent is the one shown: when it
  * changed meanwhile nothing is bought, and the dialog shows the new one.
@@ -138,6 +151,7 @@ function BuyDialog({
   price,
   balance,
   renew,
+  endsAt,
   offer,
   requestKey,
   onClose,
@@ -147,6 +161,8 @@ function BuyDialog({
   price: Price;
   balance: number;
   renew: boolean;
+  /** When the plan to extend ended, as it was read when the dialog opened. */
+  endsAt?: string;
   offer: Schemas["Wallet"]["topup"];
   requestKey: RequestKey;
   onClose: () => void;
@@ -157,7 +173,7 @@ function BuyDialog({
   const toast = useToast();
   const m = useMutation({
     mutationFn: () => {
-      const body = { plan_id: plan.id, amount_minor: price.minor };
+      const body = { plan_id: plan.id, amount_minor: price.minor, ...(endsAt && { expected_ends_at: endsAt }) };
       return unwrap(api.POST("/api/v1/wallet/purchases", { params: { header: requestKey.header(body) }, body }));
     },
     onSuccess: () => {
@@ -169,7 +185,13 @@ function BuyDialog({
     onError: async (e) => {
       requestKey.failed(e);
       const code = e instanceof ApiError ? e.code : undefined;
-      if (code === "price_changed") await qc.invalidateQueries({ queryKey: ["catalogue"] });
+      if (renew && code === "conflict" && !stillRuns(e)) {
+        // It was renewed meanwhile, by itself or elsewhere: nothing was bought.
+        requestKey.done();
+        toast(t("plans.changedMeanwhile"), "danger");
+        onClose();
+      }
+      if (code === "price_changed") await Promise.all([qc.invalidateQueries({ queryKey: ["catalogue"] }), qc.invalidateQueries({ queryKey: autoRenewKey })]);
       else await Promise.all([qc.invalidateQueries({ queryKey: ["wallet"] }), qc.invalidateQueries({ queryKey: ["subscription"] })]);
     },
   });
@@ -193,6 +215,10 @@ function BuyDialog({
       {code === "price_changed" ? (
         <p role="alert" className="mt-3 text-sm text-warn">
           {t("errors.price_changed")}
+        </p>
+      ) : code === "conflict" && stillRuns(m.error) ? (
+        <p role="alert" className="mt-3 text-sm text-warn">
+          {t("errors.service_unavailable")}
         </p>
       ) : code === "conflict" ? (
         <p role="alert" className="mt-3 text-sm text-danger">
@@ -231,6 +257,7 @@ function Redeem() {
       toast(r.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
       void qc.invalidateQueries({ queryKey: ["subscription"] });
       void qc.invalidateQueries({ queryKey: ["usage"] });
+      void qc.invalidateQueries({ queryKey: autoRenewKey });
     },
   });
   return (

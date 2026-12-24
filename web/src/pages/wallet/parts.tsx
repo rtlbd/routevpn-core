@@ -34,6 +34,7 @@ type Move = Schemas["CustomerWalletTransaction"] | Schemas["AdminCustomerWalletT
 function MoveRow({ m, owner }: { m: Move; owner?: string }) {
   const { t } = useTranslation();
   const staff = "actor_id" in m ? m : undefined;
+  const automatic = m.automatic && m.kind === "purchase";
   const notes: ReactNode[] = [];
   if (m.method) notes.push(t(`wallet.method.${m.method}`));
   else if (m.plan_name) notes.push(m.plan_name);
@@ -42,7 +43,9 @@ function MoveRow({ m, owner }: { m: Move; owner?: string }) {
   notes.push(dayMonth(m.created_at));
   if (staff)
     notes.push(
-      staff.actor_email ? (
+      automatic ? (
+        t("audit.actorType.system")
+      ) : staff.actor_email ? (
         <span title={staff.actor_email}>{staff.actor_email.split("@")[0]}</span>
       ) : staff.actor_id && staff.actor_id === owner ? (
         t("wallet.byCustomer")
@@ -57,7 +60,7 @@ function MoveRow({ m, owner }: { m: Move; owner?: string }) {
         {into ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{t(`wallet.kind.${m.kind}`)}</span>
+        <span className="block text-sm font-medium">{automatic ? t("wallet.auto.title") : t(`wallet.kind.${m.kind}`)}</span>
         <span className="block text-[12.5px] break-words text-muted">
           {notes.map((n, i) => (
             <span key={i}>

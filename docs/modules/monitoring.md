@@ -149,6 +149,9 @@ Phase 6 metrics:
 Customer wallets (ADR-0054, [wallet.md](wallet.md#metrics)):
 - `routevpn_wallet_topups_total{method,outcome}` and
   `routevpn_wallet_purchases_total{outcome}` (api);
+- `routevpn_wallet_auto_renewals_total{outcome}` (`renewed`, `error`), from
+  the task `wallet_auto_renew` every 5 minutes (worker). A run with a failed
+  renewal is a failed run (`RouteVPNPeriodicTaskFailing`);
 - `routevpn_wallet_unreconciled`, set by the daily `wallet_reconcile` task,
   and `routevpn_wallet_oldest_pending_topup_seconds`, set every minute by
   `wallet_status` (worker; the alerts use `max()` across replicas).

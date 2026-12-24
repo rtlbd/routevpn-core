@@ -74,7 +74,9 @@ describe("RequestKey", () => {
   it("keeps the key while the outcome is unknown, also after closing", () => {
     const k = new RequestKey();
     const first = key(k);
+    expect(k.unsure).toBe(true);
     k.failed(err(0, ""));
+    expect(k.unsure).toBe(true);
     expect(key(k)).toBe(first);
     k.failed(err(503, "service_unavailable"));
     expect(key(k)).toBe(first);
@@ -88,6 +90,7 @@ describe("RequestKey", () => {
     expect(key(k, { a: 2 })).not.toBe(first);
     const second = key(k);
     k.failed(err(409, "insufficient_balance"));
+    expect(k.unsure).toBe(false);
     const third = key(k);
     expect(third).not.toBe(second);
     k.done();

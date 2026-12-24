@@ -130,7 +130,8 @@ creates a public plan and two customers, sets the bKash number in the browser
 (password and a fresh code, so it may wait up to 30 s for the next one),
 and a customer sends a top-up on a phone, which staff decline, then
 another, which they approve; the second customer is refused the same TrxID;
-the first buys the plan and is short of money for a second term. The number
+the first buys the plan, is short of money for a second term and turns
+automatic renewal on (ADR-0055), which staff see. The number
 stays set in the stack. It skips when the account is not set.
 
 ```bash

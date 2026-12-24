@@ -61,6 +61,7 @@ the sizes listed above; do not add new ones.
 |---|---|---|
 | `Button` | `primary` (ink), `secondary`, `ghost`, `danger`; sizes `sm`, `md` | `busy` shows a spinner and disables the button |
 | `Input`, `Select`, `Textarea`, `Checkbox` | form controls | `aria-invalid` turns the border red |
+| `Switch` | a setting that takes effect at once: label, one line on what it does, and a `role="switch"` button | shows `checked` as given, so change it when the server has, not before; `busy` keeps the focus and ignores clicks; 40px touch height; the knob's side tells the state, not only the colour. In a form that is saved, use `Checkbox` |
 | `Field` | label, control, hint and error, with the ids wired up | render-prop: `{(p) => <Input {...p} />}` |
 | `Panel` | the only container style: bordered section with an optional title bar and actions | `flush` for tables and lists |
 | `PageHeader` | page title, lead text, actions, optional back link | |
@@ -82,7 +83,8 @@ Shared pieces outside `ui/`:
 - `pages/BackLink.tsx`: the back link of detail pages.
 - `pages/wallet/`: what the customer's and the staff's wallet pages share:
   `Choice` (one of a few options as buttons), `Line` (label and figure),
-  `Moves` (the ledger), `TopUpDialog` and the queries.
+  `Moves` (the ledger), `TopUpDialog`, `AutoRenew` (the switch and what the
+  next renewal needs) and the queries.
 - `layout/LangSwitch.tsx`: the language switch of the public pages.
 - `pages/admin/common.tsx`: `ActionButton` (confirmation dialog with an
   optional audit reason), `NumberField`, `Filters`.

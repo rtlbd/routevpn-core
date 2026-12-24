@@ -4,12 +4,13 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { moneyShort, toMinor } from "@/lib/format";
+import { dayMonth, moneyShort, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { RequestKey, TOPUP_METHODS, takaDecimalInput, takaInput, trxId, unknownOutcome, type TopupMethod } from "@/lib/wallet";
 import { Button, Dialog, ErrorNote, Field, Input, Panel, fieldErrors, useToast } from "@/ui";
-import { useUserBalance, userWalletKey } from "../../wallet/adminData";
-import { Choice, Failed, Moves } from "../../wallet/parts";
+import { useUserAutoRenew, useUserBalance, userWalletKey } from "../../wallet/adminData";
+import { renewalDue } from "../../wallet/data";
+import { Choice, Failed, Line, Moves } from "../../wallet/parts";
 
 type Kind = "add" | "fix";
 
@@ -65,6 +66,7 @@ export function WalletPanel({ userId, closed }: { userId: string; /** One's own 
       ) : (
         <p className="num border-b border-line px-4 py-3 text-[26px] leading-tight font-semibold">{w ? moneyShort(w.balance_minor, w.currency) : "…"}</p>
       )}
+      <RenewalLine userId={userId} />
       {!!w && <Moves list={moves} owner={userId} />}
       <Dialog open={!!open} onOpenChange={(o) => !o && close()} title={open === "fix" ? t("adminWallet.fixTitle") : t("wallet.add")}>
         {w && open && (
@@ -82,6 +84,30 @@ export function WalletPanel({ userId, closed }: { userId: string; /** One's own 
         )}
       </Dialog>
     </Panel>
+  );
+}
+
+/** Whether the customer's plan renews by itself, or why not (ADR-0055). Only they can change it. */
+function RenewalLine({ userId }: { userId: string }) {
+  const { t } = useTranslation();
+  const { data: a, error } = useUserAutoRenew(userId);
+  if (!a && !error) return null;
+  let text = t("wallet.auto.failed");
+  if (a) {
+    if (a.status === "unavailable" && !a.enabled) return null;
+    const amount = moneyShort(a.amount_minor ?? 0, a.currency);
+    text = {
+      scheduled: () => `${renewalDue(a) || !a.renews_at ? t("adminWallet.autoToday") : dayMonth(a.renews_at)} · ${amount}`,
+      needs_money: () => t("adminWallet.autoShort", { missing: moneyShort(a.missing_minor, a.currency) }),
+      needs_agreement: () => t("adminWallet.autoAgree"),
+      off: () => t("adminWallet.autoOff"),
+      unavailable: () => t(a.plan_name ? "adminWallet.autoCannot" : "adminWallet.autoNoPlan"),
+    }[a.status]();
+  }
+  return (
+    <dl className="border-b border-line px-4 py-0.5">
+      <Line k={t("wallet.auto.title")}>{text}</Line>
+    </dl>
   );
 }
 

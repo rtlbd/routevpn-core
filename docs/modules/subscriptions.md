@@ -146,6 +146,10 @@ Phase 6 paths are tested in the payments, reseller and cards packages.
 Those tests cover grant and extension, plan-change refusal, withdrawal of a
 scheduled cancellation, and archived plans.
 
+Automatic renewal from the wallet is decided and paid for by
+[payments](payments.md#automatic-renewal-worker); here it is an ordinary
+extension by the system (`Fulfil`).
+
 Expiry reminders are sent by [notifications](notifications.md). Traffic per
 term is accounted by [usage](usage.md).
 
@@ -153,5 +157,6 @@ term is accounted by [usage](usage.md).
 
 - Changing the plan of a current subscription (upgrade or downgrade, with
   proration).
-- Automatic renewal (recurring payments).
+- Recurring payments through a provider. A plan can renew by itself from the
+  customer's wallet ([wallet.md](wallet.md#automatic-renewal)).
 - Starting a subscription in the future.
