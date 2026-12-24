@@ -900,9 +900,11 @@ curl -sS -X GET "$API/api/v1/wallet/auto-renew" \
     "duration_days": 30,
     "amount_minor": 50000,
     "agreed_minor": 50000,
+    "agreed_days": 30,
     "missing_minor": 50000,
     "currency": "BDT",
-    "renews_at": "2027-01-10T09:30:00Z"
+    "renews_at": "2027-01-10T09:30:00Z",
+    "ends_at": "2027-01-10T09:30:00Z"
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",
@@ -940,7 +942,7 @@ cover it yet. With `enabled` false, both are left out.
 `409` `price_changed`: the price is no longer `amount_minor`. `409`
 `conflict`: there is no active subscription to this plan, it is set to
 end with its period, or the plan is not on sale. Nothing changes in
-these cases. Rate limit: 30 per hour per account.
+these cases. Turning it on: 30 per hour per account.
 
 ### Request body
 
@@ -977,9 +979,11 @@ curl -sS -X PUT "$API/api/v1/wallet/auto-renew" \
     "duration_days": 30,
     "amount_minor": 50000,
     "agreed_minor": 50000,
+    "agreed_days": 30,
     "missing_minor": 50000,
     "currency": "BDT",
-    "renews_at": "2027-01-10T09:30:00Z"
+    "renews_at": "2027-01-10T09:30:00Z",
+    "ends_at": "2027-01-10T09:30:00Z"
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",

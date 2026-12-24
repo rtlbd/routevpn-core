@@ -109,6 +109,10 @@ type Transaction struct {
 	CreatedAt  time.Time
 }
 
+// Automatic reports a purchase the automatic renewal made (ADR-0055): the
+// only purchases without an actor.
+func (t *Transaction) Automatic() bool { return t.Kind == KindPurchase && t.ActorID == nil }
+
 const transactionQuery = `SELECT t.id, t.kind, t.amount_minor, t.balance_after, t.currency, u.method, u.reference,
 	(SELECT pl.name FROM invoice_lines l JOIN plans pl ON pl.id = l.plan_id WHERE l.invoice_id = p.invoice_id ORDER BY l.id LIMIT 1),
 	p.invoice_id, t.description, t.actor_id, a.email, t.created_at
@@ -154,7 +158,7 @@ func transactions(ctx context.Context, db database.DBTX, userID uuid.UUID, befor
 
 // Balance returns a customer's balance; 0 without a wallet. Under the
 // customer's user row lock it cannot change until the transaction ends.
-func (s *Service) Balance(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error) {
+func (Ledger) Balance(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error) {
 	var b int64
 	err := db.QueryRow(ctx, `SELECT balance_minor FROM customer_wallets WHERE user_id = $1`, userID).Scan(&b)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {

@@ -40,7 +40,10 @@ type fixture struct {
 	t     *testing.T
 	ctx   context.Context
 	pool  *pgxpool.Pool
+	dsn   string
 	svc   *payments.Service
+	users *users.Service
+	purse *wallet.Service
 	prov  *paymenttest.Provider
 	subs  *subscriptions.Service
 	plans *plans.Service
@@ -51,10 +54,11 @@ type fixture struct {
 
 func newFixture(t *testing.T, withProvider bool) *fixture {
 	t.Helper()
-	pool, _ := dbtest.NewMigratedPool(t)
-	f := &fixture{t: t, ctx: context.Background(), pool: pool, done: map[uuid.UUID]bool{}}
+	pool, dsn := dbtest.NewMigratedPool(t)
+	f := &fixture{t: t, ctx: context.Background(), pool: pool, dsn: dsn, done: map[uuid.UUID]bool{}}
 	rbac := admin.Repository{}
 	usersv := users.NewService(pool, rbac, auth.Repository{}, rbac)
+	f.users = usersv
 	f.subs = subscriptions.NewService(pool, usersv, logger.Discard(), nil)
 	f.plans = plans.NewService(pool)
 	f.prov = paymenttest.New("testpay", []byte("webhook-secret"))
@@ -72,6 +76,7 @@ func newFixture(t *testing.T, withProvider bool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	f.purse = purse
 	if f.svc, err = payments.NewService(pool, reg, f.subs, usersv, purse, allow{}, logger.Discard(), nil); err != nil {
 		t.Fatal(err)
 	}

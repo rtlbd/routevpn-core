@@ -68,6 +68,16 @@ const (
 	// customer submitted; reason is what they wrote for them (ADR-0054).
 	WalletToppedUp      Template = "wallet_topped_up"
 	WalletTopupRejected Template = "wallet_topup_rejected"
+	// SubscriptionRenewed: the plan renewed by itself from the wallet; sent
+	// in place of PaymentReceipt (ADR-0055). RenewalNeedsMoney and
+	// RenewalNeedsAgreement take the place of SubscriptionExpiring when the
+	// renewal waits for the customer: missing_minor is what the balance
+	// lacks, amount_minor what a term costs now. They give the end of the
+	// term, not when the renewal is due: that can be past, and the plan
+	// still renews until it ends.
+	SubscriptionRenewed   Template = "subscription_renewed"
+	RenewalNeedsMoney     Template = "renewal_needs_money"
+	RenewalNeedsAgreement Template = "renewal_needs_agreement"
 )
 
 // params lists the parameters each template accepts (all required).
@@ -89,6 +99,9 @@ var params = map[Template][]string{
 	ResellerAPIKeyCreated:   {"occurred_at", "name"},
 	WalletToppedUp:          {"amount_minor", "currency", "balance_minor"},
 	WalletTopupRejected:     {"amount_minor", "currency", "reference", "reason"},
+	SubscriptionRenewed:     {"invoice_number", "amount_minor", "currency", "plan_name", "ends_at"},
+	RenewalNeedsMoney:       {"plan_name", "missing_minor", "currency", "ends_at"},
+	RenewalNeedsAgreement:   {"plan_name", "amount_minor", "currency", "ends_at"},
 }
 
 // KindSend delivers one notification.

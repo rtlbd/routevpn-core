@@ -545,6 +545,8 @@ erDiagram
   customer_wallets ||--o{ customer_wallet_transactions : "user_id, RESTRICT (append-only)"
   wallet_topups |o--o| customer_wallet_transactions : "topup_id, RESTRICT (credited once)"
   payments |o--o{ customer_wallet_transactions : "payment_id, RESTRICT (purchase, refunds)"
+  users ||--o| wallet_auto_renewals : "user_id, RESTRICT (00077)"
+  plans ||--o{ wallet_auto_renewals : "plan_id, RESTRICT (agreed to)"
   users ||--o{ notifications : "user_id, RESTRICT"
   invoices {
     uuid id PK

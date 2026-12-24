@@ -11,6 +11,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/billing"
+	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
@@ -21,13 +22,14 @@ import (
 // WalletCurrency is the currency of customer wallets (wallet.Currency).
 const WalletCurrency = "BDT"
 
-// Wallet is a customer's prepaid balance (*wallet.Service, ADR-0054). The
+// Wallet is a customer's prepaid balance (wallet.Ledger, ADR-0054). The
 // caller holds the customer's user row (FOR UPDATE), so the balance cannot
 // change until its transaction ends.
 type Wallet interface {
 	Balance(ctx context.Context, db database.DBTX, userID uuid.UUID) (int64, error)
-	// Debit pays for a purchase and returns the balance left.
-	Debit(ctx context.Context, tx pgx.Tx, userID, paymentID uuid.UUID, amountMinor int64, description string) (int64, error)
+	// Debit pays for a purchase and returns the balance left. A nil actorID
+	// is an automatic renewal.
+	Debit(ctx context.Context, tx pgx.Tx, actorID *uuid.UUID, userID, paymentID uuid.UUID, amountMinor int64, description string) (int64, error)
 	// Refund puts money of a purchase back.
 	Refund(ctx context.Context, tx pgx.Tx, actorID, userID, paymentID uuid.UUID, amountMinor int64, description string) error
 	// ReferenceCredited reports whether money with this normalised
@@ -35,7 +37,7 @@ type Wallet interface {
 	ReferenceCredited(ctx context.Context, tx pgx.Tx, reference string) (bool, error)
 }
 
-var errNoWallet = errors.New("payments: this needs the wallet (API process only)")
+var errNoWallet = errors.New("payments: this needs the wallet and, for customers, the rate limiter")
 
 var ruleWalletPurchase = ratelimit.Rule{Name: "wallet.purchase.user", Limit: 20, Window: time.Hour}
 
@@ -167,43 +169,75 @@ func (s *Service) payWithWallet(ctx context.Context, tx pgx.Tx, p *authctx.Princ
 	if suspended {
 		return nil, ErrSubscriptionSuspended
 	}
+	out, _, err := s.buyTerm(ctx, tx, p.UserID, plan, price, p)
+	if err != nil {
+		return nil, err
+	}
+	// Buying by hand agrees to this plan and price for the next renewals
+	// (ADR-0055).
+	agreed, err := agreeByPurchase(ctx, tx, p.UserID, plan, price)
+	if err != nil {
+		return nil, err
+	}
+	ev := out.describe(audit.User(p.UserID, "payments.wallet_purchase"))
+	if agreed {
+		ev = ev.With("auto_renew_agreed", true)
+	}
+	return out, audit.Record(ctx, tx, ev)
+}
+
+// buyTerm buys one term of a locked plan with the wallet of a locked,
+// active customer: the invoice, the payment, the debit and what settle
+// does. The caller decided that the term may be sold at price, and records
+// the audit event (describe). A nil actor is the automatic renewal. created
+// reports that the customer had no current subscription.
+func (s *Service) buyTerm(ctx context.Context, tx pgx.Tx, userID uuid.UUID, plan *plans.Plan, price int64, actor *authctx.Principal) (out *WalletPurchase, created bool, err error) {
 	// Checked before the invoice, so that a purchase that cannot be paid
 	// uses up no invoice number. Debit checks again.
-	balance, err := s.wallet.Balance(ctx, tx, p.UserID)
+	balance, err := s.wallet.Balance(ctx, tx, userID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if balance < price {
-		return nil, ErrInsufficientBalance
+		return nil, false, ErrInsufficientBalance
 	}
-	inv, err := billing.CreatePlanInvoice(ctx, tx, p.UserID, plan, WalletCurrency)
+	inv, err := billing.CreatePlanInvoice(ctx, tx, userID, plan, WalletCurrency)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// The plan is locked, but the customer's own price is not: it can have
 	// changed between the check and the invoice.
-	if inv.TotalMinor != amountMinor {
-		return nil, ErrPriceChanged
+	if inv.TotalMinor != price {
+		return nil, false, ErrPriceChanged
 	}
 	pay, err := insertPayment(ctx, tx, inv, ProviderWallet, nil, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	out := &WalletPurchase{}
-	if out.BalanceMinor, err = s.wallet.Debit(ctx, tx, p.UserID, pay.ID, amountMinor, "Purchase, invoice "+fmt.Sprint(inv.Number)); err != nil {
-		return nil, err
+	what, actorID := "Automatic renewal", (*uuid.UUID)(nil)
+	if actor != nil {
+		what, actorID = "Purchase", &actor.UserID
 	}
-	f, err := s.settle(ctx, tx, pay, inv, amountMinor, p, false)
+	out = &WalletPurchase{}
+	if out.BalanceMinor, err = s.wallet.Debit(ctx, tx, actorID, userID, pay.ID, price, what+", invoice "+fmt.Sprint(inv.Number)); err != nil {
+		return nil, false, err
+	}
+	f, err := s.settle(ctx, tx, pay, inv, price, actor, false)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out.Subscription = f.Subscription
 	if out.Payment, err = getPayment(ctx, tx, pay.ID); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return out, audit.Record(ctx, tx, audit.User(p.UserID, "payments.wallet_purchase").Target("payment", pay.ID.String()).
-		With("invoice_id", inv.ID.String()).With("plan_id", planID.String()).With("amount_minor", amountMinor).
-		With("balance_after", out.BalanceMinor).With("subscription_id", f.Subscription.ID.String()))
+	return out, f.Created, nil
+}
+
+// describe adds what was bought to an audit event.
+func (w *WalletPurchase) describe(ev audit.Event) audit.Event {
+	return ev.Target("payment", w.Payment.ID.String()).With("invoice_id", w.Payment.InvoiceID.String()).
+		With("plan_id", w.Subscription.PlanID.String()).With("amount_minor", w.Payment.AmountMinor).
+		With("balance_after", w.BalanceMinor).With("subscription_id", w.Subscription.ID.String())
 }
 
 // refundToWallet puts the refunded money of a wallet payment back into the

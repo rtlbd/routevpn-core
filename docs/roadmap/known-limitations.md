@@ -32,7 +32,7 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   `vpn_reconcile_schedule`, `agent_command_prune`, `vpn_idle_peer_sweep`,
   `vpn_session_sweep`, `payments_expire`, `subscription_reminders`,
   `data_retention`, `audit_chain_verify`, `backup_status`,
-  `wallet_reconcile` and `wallet_status`. Usage is
+  `wallet_reconcile`, `wallet_status` and `wallet_auto_renew`. Usage is
   pushed by Agents, so there is no CollectUsage job.
 - **The RouteVPN Agent is a separate repository** (`routevpn-agent`). This
   repository tests its side of the protocol with an in-process double over
@@ -64,7 +64,11 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
     are constants in the code.
   - No withdrawals: staff return money outside the system and correct the
     balance. Deleting an account forfeits its balance.
-  - No automatic renewal from the wallet, and no plan changes.
+  - No plan changes.
+  - Automatic renewal (ADR-0055) uses the wallet only and buys nothing after
+    the term ended. If the worker does not run during a term's last day, the
+    term ends. A card account's owner gets no e-mail when money or agreement
+    is missing: the wallet page shows it.
   - Reports of the `transactions` ledger count a purchase with the wallet as
     a payment; the money came in with the top-up.
   - Staff get no message for a new top-up: the dashboard shows how many
@@ -73,7 +77,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - No plan changes (upgrade or downgrade, proration): buying a different
     plan while one is current is refused. A provider payment in that state
     is held for review.
-  - No recurring payments or automatic renewal.
+  - No recurring payments through a provider; plans renew by themselves from
+    the wallet only.
   - One currency per invoice; no taxes, discounts or coupons.
   - Refunds do not end the subscription: an administrator cancels it
     separately.

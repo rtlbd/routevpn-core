@@ -8,6 +8,7 @@ import { moneyShort } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { recentRejected } from "@/lib/wallet";
 import { Button, PageHeader, Panel, cx, useErrorText, useToast } from "@/ui";
+import { AutoRenew } from "../wallet/AutoRenew";
 import { TopUpDialog } from "../wallet/TopUpDialog";
 import { useWallet } from "../wallet/data";
 import { Failed, Moves } from "../wallet/parts";
@@ -16,7 +17,8 @@ const card = "rounded-[var(--radius-md)] border border-line bg-surface";
 
 export default function Wallet() {
   const { t } = useTranslation();
-  const [adding, setAdding] = useState(false);
+  // The amount filled in, when the customer came for one.
+  const [adding, setAdding] = useState<{ minor?: number } | null>(null);
   const { wallet, pending } = useWallet();
   const rejected = useQuery({
     queryKey: ["wallet", "topups", "rejected"],
@@ -41,7 +43,7 @@ export default function Wallet() {
                 <p className="num text-[34px] leading-tight font-semibold" data-testid="balance">{w ? moneyShort(w.balance_minor, w.currency) : "…"}</p>
               </div>
               <div className="w-full sm:w-auto">
-                <Button variant="primary" className="h-11 w-full sm:w-auto" disabled={!w?.topup.methods.length} onClick={() => setAdding(true)}>
+                <Button variant="primary" className="h-11 w-full sm:w-auto" disabled={!w?.topup.methods.length} onClick={() => setAdding({})}>
                   <Plus size={16} />
                   {t("wallet.add")}
                 </Button>
@@ -50,6 +52,7 @@ export default function Wallet() {
             </div>
           )}
         </section>
+        <AutoRenew offer={w?.topup} pending={pending} onTopUp={(minor) => setAdding({ minor })} noted />
         {pending.data?.map((x) => <TopupRow key={x.id} topup={x} />)}
         {no && <TopupRow topup={no} />}
         <Panel title={t("wallet.moves")} flush>
@@ -60,7 +63,7 @@ export default function Wallet() {
           <ChevronRight size={16} className="text-muted" aria-hidden />
         </Link>
       </div>
-      {w && <TopUpDialog open={adding} onClose={() => setAdding(false)} offer={w.topup} />}
+      {w && <TopUpDialog open={!!adding} onClose={() => setAdding(null)} offer={w.topup} startMinor={adding?.minor} />}
     </>
   );
 }

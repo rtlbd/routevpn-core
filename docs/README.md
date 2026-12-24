@@ -57,7 +57,7 @@ Status legend used throughout: **Implemented** (code and tests exist),
 | [usage.md](modules/usage.md) | **Implemented** (Phase 6) |
 | [billing.md](modules/billing.md) | **Implemented** (Phase 6) |
 | [payments.md](modules/payments.md) | **Implemented** (Phase 6; interface and manual payments, no real provider) |
-| [wallet.md](modules/wallet.md) | **Implemented** (ADR-0054: customers' prepaid balance; top-ups approved by staff) |
+| [wallet.md](modules/wallet.md) | **Implemented** (ADR-0054: customers' prepaid balance; top-ups approved by staff; ADR-0055: automatic renewal from it) |
 | [reseller.md](modules/reseller.md) | **Implemented** (Phase 6) |
 | [cards.md](modules/cards.md) | **Implemented** (scratch cards and the card manager; replaced vouchers, ADR-0032) |
 | [notifications.md](modules/notifications.md) | **Implemented** (Phase 6; e-mail only) |

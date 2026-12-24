@@ -7,8 +7,9 @@ import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
 import { bytes, moneyShort, num, regionName } from "@/lib/format";
 import { RequestKey, WALLET_CURRENCY, planPrice, topupFor } from "@/lib/wallet";
 import { Button, Dialog, DialogActions, ErrorNote, Field, Input, PageHeader, Panel, useToast } from "@/ui";
+import { AutoRenew } from "../wallet/AutoRenew";
 import { TopUpDialog } from "../wallet/TopUpDialog";
-import { useWallet } from "../wallet/data";
+import { autoRenewKey, useWallet } from "../wallet/data";
 import { Failed, Line } from "../wallet/parts";
 import { useCurrent } from "./Overview";
 
@@ -23,7 +24,7 @@ export default function Plans() {
   const current = useCurrent();
   // Staff may give a customer their own price for a plan (docs/modules/pricing.md).
   const own = useQuery({ queryKey: ["catalogue", "own"], queryFn: () => unwrap(api.GET("/api/v1/profile/prices")).then((r) => r.data) });
-  const { wallet } = useWallet();
+  const { wallet, pending } = useWallet();
   const [buying, setBuying] = useState<string | null>(null);
   const [adding, setAdding] = useState<number | null>(null);
   // Kept here, not in the dialog: closing it must not lose the key of a purchase whose outcome is unknown.
@@ -49,6 +50,7 @@ export default function Plans() {
       {plans.error && !plans.data && <Failed error={plans.error} retry={plans.refetch} />}
       {plans.data?.length === 0 && <p className="text-sm text-muted">{t("plans.none")}</p>}
       {!w && wallet.error && <Failed error={wallet.error} retry={wallet.refetch} />}
+      <AutoRenew offer={w?.topup} pending={pending} onTopUp={setAdding} className="mb-3" />
       <div className="grid gap-3 sm:grid-cols-3">
         {plans.data?.map((p) => (
           <PlanCard
@@ -169,7 +171,7 @@ function BuyDialog({
     onError: async (e) => {
       requestKey.failed(e);
       const code = e instanceof ApiError ? e.code : undefined;
-      if (code === "price_changed") await qc.invalidateQueries({ queryKey: ["catalogue"] });
+      if (code === "price_changed") await Promise.all([qc.invalidateQueries({ queryKey: ["catalogue"] }), qc.invalidateQueries({ queryKey: autoRenewKey })]);
       else await Promise.all([qc.invalidateQueries({ queryKey: ["wallet"] }), qc.invalidateQueries({ queryKey: ["subscription"] })]);
     },
   });
@@ -231,6 +233,7 @@ function Redeem() {
       toast(r.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
       void qc.invalidateQueries({ queryKey: ["subscription"] });
       void qc.invalidateQueries({ queryKey: ["usage"] });
+      void qc.invalidateQueries({ queryKey: autoRenewKey });
     },
   });
   return (

@@ -3264,7 +3264,7 @@ export interface paths {
          *     `409` `price_changed`: the price is no longer `amount_minor`. `409`
          *     `conflict`: there is no active subscription to this plan, it is set to
          *     end with its period, or the plan is not on sale. Nothing changes in
-         *     these cases. Rate limit: 30 per hour per account.
+         *     these cases. Turning it on: 30 per hour per account.
          */
         put: operations["setAutoRenew"];
         post?: never;
@@ -5658,7 +5658,8 @@ export interface components {
              *     low. `needs_agreement`: the plan, its price or its term is not what
              *     the customer agreed to. `unavailable`: on or off, there is nothing
              *     to renew: no subscription, a suspended one or one that ends with
-             *     its period, or a plan that is not on sale.
+             *     its period, a plan that is not on sale, or an account that is not
+             *     active.
              * @enum {string}
              */
             status: "off" | "scheduled" | "needs_money" | "needs_agreement" | "unavailable";
@@ -5671,6 +5672,8 @@ export interface components {
             amount_minor: number | null;
             /** @description The highest price the customer agreed to for this plan; null when they never did. */
             agreed_minor: number | null;
+            /** @description The term they agreed to; null like `agreed_minor`. */
+            agreed_days: number | null;
             /** @description What the balance lacks for the next term; 0 when nothing. */
             missing_minor: number;
             /** @description Always BDT today. */
@@ -5680,6 +5683,11 @@ export interface components {
              * @description When it is bought, on or off; in the past when that is due now.
              */
             renews_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the current term ends; null without a subscription.
+             */
+            ends_at: string | null;
         };
         WalletPurchase: {
             payment: components["schemas"]["Payment"];

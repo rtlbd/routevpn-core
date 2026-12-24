@@ -11,8 +11,9 @@ import { watchProblems } from "./support/console";
  * sets the bKash number on the payments page. A customer sends a top-up from
  * a phone, staff decline it, the customer sends another, staff approve it,
  * a second customer cannot use the same TrxID, and the first buys a plan with
- * the balance and then renews it, short of money. The numbers are a setting of the whole stack; nothing else in the
- * suite uses them. The account is left with 2FA on: use a new one for each
+ * the balance and is then short of money to renew it, by hand and by itself
+ * (ADR-0055). The numbers are a setting of the whole stack; nothing else in
+ * the suite uses them. The account is left with 2FA on: use a new one for each
  * run, and not one another spec signs in with.
  */
 const EMAIL = process.env.ROUTEVPN_E2E_WALLET_EMAIL ?? "";
@@ -191,16 +192,28 @@ test("a customer tops up, staff approve it, and the customer buys a plan", async
   await phone.goto("/app/billing");
   await expect(phone.getByTestId("balance")).toHaveText("৳200");
   await expect(phone.getByRole("listitem").filter({ hasText: "Plan bought" })).toContainText("−৳300");
+
+  // They turn automatic renewal on; it says what is missing, and stays on.
+  const renews = phone.getByRole("switch", { name: "Auto-renew" });
+  await expect(renews).not.toBeChecked();
+  await renews.click();
+  await expect(renews).toBeChecked();
+  await expect(phone.getByText(/^৳100 more is needed to renew on /)).toBeVisible();
+  await phone.reload();
+  await expect(renews).toBeChecked();
+  await expect(phone.getByRole("button", { name: "Add ৳100" })).toBeVisible();
+  await phone.screenshot({ path: info.outputPath("wallet-auto-renew-phone.png") });
   await phone.getByRole("link", { name: "Invoices and plan history" }).click();
   await expect(phone.getByRole("heading", { name: "Invoices and plan history" })).toBeVisible();
   await expect(phone.getByText(planName).filter({ visible: true }).first()).toBeVisible();
   await ctx.close();
 
-  // Staff see the ledger on the user's page, and an old link still opens the payments.
+  // Staff see the ledger and the renewal on the user's page, and an old link still opens the payments.
   await page.goto("/admin/payments?status=succeeded");
   await expect(page.getByRole("tab", { name: "Payments" })).toHaveAttribute("aria-selected", "true");
   await page.goto(`/admin/users/${(await made.json()).data.id}`);
   await expect(page.getByRole("listitem").filter({ hasText: "Plan bought" })).toContainText("Customer");
+  await expect(page.getByText("Auto-renew", { exact: true }).locator("..")).toContainText("৳100 short");
 
   // The plan leaves the catalogue again.
   await request.patch(`/api/v1/admin/plans/${(await plan.json()).data.id}`, { headers: auth, data: { public: false } });

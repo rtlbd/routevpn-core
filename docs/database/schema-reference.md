@@ -1650,7 +1650,7 @@ File: `migrations/00018_notifications.sql`. Design:
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `user_id` | uuid | no | | FK **RESTRICT** |
-| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026); `vpn_configuration_changed` (00035); `wallet_topped_up`, `wallet_topup_rejected` (00076) |
+| `template` | text | no | | `subscription_expiring`, `payment_receipt`, `payment_refunded`, `voucher_redeemed`, `bandwidth_limit_reached`, `password_changed`, `mfa_enabled`, `mfa_disabled`; `new_sign_in`, `refresh_token_reused` (00026); `vpn_configuration_changed` (00035); `wallet_topped_up`, `wallet_topup_rejected` (00076); `subscription_renewed`, `renewal_needs_money`, `renewal_needs_agreement` (00077) |
 | `channel` | text | no | `'email'` | `email`, `push` |
 | `dedup_key` | text | no | | 1…200 characters. UNIQUE with `user_id` and `template` (`notifications_dedup_uq`). |
 | `data` | jsonb | no | `'{}'` | a JSON object, at most 4096 bytes as text |
@@ -3823,7 +3823,7 @@ and `TRUNCATE`, and the application role has no `UPDATE` or `DELETE`.
 | `topup_id` | uuid | FK `wallet_topups` **RESTRICT**; exactly for `topup` |
 | `payment_id` | uuid | FK `payments` **RESTRICT**; exactly for `purchase` and `refund` |
 | `description` | text | 1…600 characters; staff only |
-| `actor_id` | uuid | who acted; no foreign key, as in `audit_logs` |
+| `actor_id` | uuid | who acted; no foreign key, as in `audit_logs`. NULL: the system (a forfeit; since 00077 a `purchase` made by the automatic renewal) |
 | `created_at` | timestamptz | |
 
 Indexes: `customer_wallet_transactions_topup_uq` (a top-up is credited
@@ -3835,3 +3835,35 @@ once), `customer_wallet_transactions_user_idx`,
 **Down** deletes the notifications with the new templates and drops the
 four tables, the index on `payments` and the function: the balances and
 their history are lost.
+
+## 00077_wallet_auto_renewals
+
+File: `migrations/00077_wallet_auto_renewals.sql`. Design:
+[wallet.md](../modules/wallet.md#automatic-renewal),
+[ADR-0055](../architecture/architecture-decisions/0055-automatic-renewal.md).
+It also lets `notifications.template` be `subscription_renewed`,
+`renewal_needs_money` and `renewal_needs_agreement`
+(`notifications_template_valid`, `NOT VALID`).
+
+### `wallet_auto_renewals`
+
+Customers who ever let their plan renew from the wallet, and what they
+agreed to. Turning it off keeps the row. The application role may update
+only `enabled`, `plan_id`, `agreed_minor`, `currency` and `agreed_days`, and
+delete nothing.
+
+| Column | Type | Notes |
+|---|---|---|
+| `user_id` | uuid | PK, FK `users` **RESTRICT** |
+| `enabled` | boolean | |
+| `plan_id` | uuid | FK `plans` **RESTRICT**; index `wallet_auto_renewals_plan_idx` |
+| `agreed_minor` | bigint | 1…10¹² (`wallet_auto_renewals_agreed_range`): the highest price of a term they agreed to |
+| `currency` | text | `^[A-Z]{3}$`; the application uses `BDT` only |
+| `agreed_days` | integer | ≥ 1 (`wallet_auto_renewals_days_range`): a shorter term needs a new agreement |
+| `created_at`, `updated_at` | timestamptz | trigger `wallet_auto_renewals_set_updated_at` |
+
+A renewal has no table of its own: it is a payment with the provider
+`wallet` whose row in `customer_wallet_transactions` has no `actor_id`.
+
+**Down** deletes the notifications with the new templates and drops the
+table: every customer would have to turn it on again.

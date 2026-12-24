@@ -218,7 +218,7 @@ func TestWalletHTTPFlow(t *testing.T) {
 	kinds := []string{}
 	for _, row := range rows {
 		kinds = append(kinds, row["kind"].(string))
-		if got := keysOf(row); got != "amount_minor,balance_after,created_at,currency,id,invoice_id,kind,method,plan_name" {
+		if got := keysOf(row); got != "amount_minor,automatic,balance_after,created_at,currency,id,invoice_id,kind,method,plan_name" {
 			t.Fatalf("a ledger row shows %s", got)
 		}
 	}

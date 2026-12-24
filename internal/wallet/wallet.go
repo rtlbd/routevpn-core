@@ -127,8 +127,14 @@ type Config struct {
 	Registerer prometheus.Registerer
 }
 
+// Ledger moves the money of purchases and reads balances. It needs only the
+// caller's transaction, so the worker, which renews plans (ADR-0055), uses
+// it without the rest of the module. It implements payments.Wallet.
+type Ledger struct{}
+
 // Service implements wallet use cases.
 type Service struct {
+	Ledger
 	pool         *pgxpool.Pool
 	manager      Manager
 	limiter      ratelimit.Hitter
@@ -235,19 +241,20 @@ func change(ctx context.Context, tx pgx.Tx, userID uuid.UUID, e entry) (id, bala
 }
 
 // Debit takes the price of a purchase from a customer's wallet
-// (payments.Wallet) and returns the balance left.
-func (s *Service) Debit(ctx context.Context, tx pgx.Tx, userID, paymentID uuid.UUID, amountMinor int64, description string) (int64, error) {
+// (payments.Wallet) and returns the balance left. actorID is the customer;
+// nil marks an automatic renewal (Transaction.Automatic).
+func (Ledger) Debit(ctx context.Context, tx pgx.Tx, actorID *uuid.UUID, userID, paymentID uuid.UUID, amountMinor int64, description string) (int64, error) {
 	if amountMinor < 1 {
 		return 0, fmt.Errorf("wallet: invalid debit of %d", amountMinor)
 	}
 	_, balance, err := change(ctx, tx, userID, entry{kind: KindPurchase, amount: -amountMinor, paymentID: &paymentID,
-		description: description, actor: &userID})
+		description: description, actor: actorID})
 	return balance, err
 }
 
 // Refund puts money of a refunded purchase back into the customer's wallet
 // (payments.Wallet), also above MaxBalance.
-func (s *Service) Refund(ctx context.Context, tx pgx.Tx, actorID, userID, paymentID uuid.UUID, amountMinor int64, description string) error {
+func (Ledger) Refund(ctx context.Context, tx pgx.Tx, actorID, userID, paymentID uuid.UUID, amountMinor int64, description string) error {
 	if amountMinor < 1 {
 		return fmt.Errorf("wallet: invalid refund of %d", amountMinor)
 	}

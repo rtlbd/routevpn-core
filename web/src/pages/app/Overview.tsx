@@ -3,9 +3,10 @@ import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { bytes, date, daysUntil, relative } from "@/lib/format";
+import { bytes, date, daysUntil, moneyShort, num, relative } from "@/lib/format";
 import { Button, DataTable, Empty, PageHeader, Panel, Stat, StatRow } from "@/ui";
 import { Status } from "../status";
+import { useAutoRenew } from "../wallet/data";
 import { UsageChart } from "./UsageChart";
 
 export const useCurrent = () =>
@@ -25,6 +26,9 @@ export default function Overview() {
   const s = sub.data;
   const term = usage.data?.current_term;
   const left = s ? daysUntil(s.ends_at) : 0;
+  const ending = !!s && left <= 7 && s.status === "active" && !s.cancel_at_period_end;
+  const auto = useAutoRenew(ending);
+  const renewal = auto.data?.status;
 
   return (
     <>
@@ -49,12 +53,20 @@ export default function Overview() {
         </Panel>
       ) : (
         <>
-          {s && left <= 7 && s.status === "active" && !s.cancel_at_period_end && (
+          {ending && !auto.isPending && renewal !== "scheduled" && (
             <p className="mb-4 rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
-              {t("overview.endingSoon", { count: left, date: date(s.ends_at) })}{" "}
-              <Link to="/app/plans" className="font-medium underline underline-offset-2">
-                {t("overview.renew")}
-              </Link>
+              {t("overview.endingSoon", { count: left, n: num(left), date: date(s.ends_at) })}{" "}
+              {renewal === "needs_money" && t("overview.autoShort", { missing: moneyShort(auto.data!.missing_minor, auto.data!.currency) })}
+              {renewal === "needs_agreement" && t("overview.autoAgree")}{" "}
+              {renewal === "needs_money" || renewal === "needs_agreement" ? (
+                <Link to="/app/billing" className="font-medium underline underline-offset-2">
+                  {renewal === "needs_money" ? t("wallet.add") : t("overview.autoCheck")}
+                </Link>
+              ) : (
+                <Link to="/app/plans" className="font-medium underline underline-offset-2">
+                  {t("overview.renew")}
+                </Link>
+              )}
             </p>
           )}
           {term?.limit_reached && (

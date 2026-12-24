@@ -12,6 +12,13 @@ export const useWalletSummary = (enabled = true) =>
 
 export const userWalletKey = (userId: string) => ["admin", "user", userId, "wallet"];
 
+/** Automatic renewal of a user's plan, as they see it (payments:read). */
+export const useUserAutoRenew = (userId: string) =>
+  useQuery({
+    queryKey: [...userWalletKey(userId), "auto-renew"],
+    queryFn: () => unwrap(api.GET("/api/v1/admin/users/{userID}/wallet/auto-renew", { params: { path: { userID: userId } } })).then((r) => r.data),
+  });
+
 /** A user's balance (payments:read). */
 export const useUserBalance = (userId: string, enabled = true) =>
   useQuery({

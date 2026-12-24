@@ -1487,7 +1487,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | | |
 |---|---|
 | Authentication | Bearer access token of a staff account with two-factor authentication ([access requirements](../endpoint-reference.md#access-requirements)) |
-| Permission | `?` |
+| Permission | `payments:read` |
 | Operation ID | `adminGetUserAutoRenew` |
 
 Permission: `payments:read`. As the customer sees it (ADR-0055). Only
@@ -1520,9 +1520,11 @@ curl -sS -X GET "$API/api/v1/admin/users/0193ea39-da1e-7986-8f74-693b98c60983/wa
     "duration_days": 30,
     "amount_minor": 50000,
     "agreed_minor": 50000,
+    "agreed_days": 30,
     "missing_minor": 50000,
     "currency": "BDT",
-    "renews_at": "2027-01-10T09:30:00Z"
+    "renews_at": "2027-01-10T09:30:00Z",
+    "ends_at": "2027-01-10T09:30:00Z"
   },
   "meta": {
     "request_id": "286a0563953b490715ac106be32fab1b",

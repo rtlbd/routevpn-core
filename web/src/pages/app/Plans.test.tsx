@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import { OFFER, call, fail, ok, show, topup } from "../wallet/testing";
+import { NO_PLAN, OFFER, call, fail, ok, renewal, show, topup } from "../wallet/testing";
 import Plans from "./Plans";
 
 const m = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), navigate: vi.fn() }));
@@ -11,16 +11,20 @@ vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<ty
 const plan = (id: string, name: string, minor: number | null, currency = "BDT") => ({
   id, code: id, name, description: "", duration_days: 30, device_limit: 3, bandwidth_limit_bytes: null, tier: "standard", allowed_regions: [], prices: minor === null ? [] : [{ currency, amount_minor: minor }],
 });
-let plans: unknown[], own: unknown[], current: unknown, balance: number;
+let auto: unknown, pending: unknown, plans: unknown[], own: unknown[], current: unknown, balance: number;
 const get = (path: string) => {
   if (path === "/api/v1/plans") return ok(plans);
   if (path === "/api/v1/profile/prices") return ok(own);
   if (path === "/api/v1/subscriptions/current") return ok(current);
   if (path === "/api/v1/wallet") return ok({ balance_minor: balance, currency: "BDT", topup: OFFER });
+  if (path === "/api/v1/wallet/auto-renew") return ok(auto);
+  if (path === "/api/v1/wallet/topups") return pending === null ? fail(500, "internal_error") : ok(pending);
   return ok([]);
 };
 beforeEach(async () => {
   plans = [plan("s", "Standard", 30_000), plan("p", "Premium", 70_050)];
+  auto = NO_PLAN;
+  pending = [];
   own = [];
   current = null;
   balance = 55_000;
@@ -125,6 +129,30 @@ describe("buying a plan from the wallet", () => {
     fireEvent.click(within(d).getByRole("button", { name: "মেয়াদ বাড়ান" }));
     expect(await screen.findByText("মেয়াদ বেড়েছে।")).toBeTruthy();
     expect(call(m.POST).body).toEqual({ plan_id: "s", amount_minor: 25_000 });
+  });
+
+  it("shows the automatic renewal above the plans, and tops up for it", async () => {
+    current = { id: "x", plan: { id: "s", name: "Standard" } };
+    auto = renewal({ status: "needs_money", missing_minor: 500 });
+    show(<Plans />);
+    const on = await screen.findByRole("switch", { name: "অটো-রিনিউ" });
+    expect(on.compareDocumentPosition(await card("Standard")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The smallest top-up is 10 taka.
+    fireEvent.click(await screen.findByRole("button", { name: "১০৳ যোগ করুন" }));
+    const add = await screen.findByRole("dialog", { name: "টাকা যোগ করুন" });
+    expect((within(add).getByLabelText("টাকার পরিমাণ") as HTMLInputElement).value).toBe("10");
+  });
+
+  it.each([
+    ["counts what waits for approval", [topup({ amount_minor: 20_000 })], "৫০৳ যোগ করুন"],
+    ["asks for all when that cannot be read", null, "২৫০৳ যোগ করুন"],
+  ])("%s in the money the renewal needs", async (_, sent, label) => {
+    current = { id: "x", plan: { id: "s", name: "Standard" } };
+    auto = renewal({ status: "needs_money", missing_minor: 25_000 });
+    pending = sent;
+    show(<Plans />);
+    expect(await screen.findByRole("button", { name: label })).toBeTruthy();
+    expect(!!screen.queryByText("২০০৳ টপআপ অনুমোদনের অপেক্ষায় আছে।")).toBe(!!sent);
   });
 
   it("does not renew a suspended plan", async () => {

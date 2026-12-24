@@ -406,18 +406,21 @@ var fixedColumns = map[string][]string{"vpn_node_changes": {"id", "node_id", "pe
 // (00050), whose range is fixed; last_allocated_at is updatable so the
 // allocator can lock the row (SELECT ... FOR UPDATE needs a column UPDATE
 // grant); the reseller API keys (00073), which can only be used and
-// revoked; and the customer wallets and their top-ups (00076).
+// revoked; the customer wallets and their top-ups (00076); and the automatic
+// renewals (00077), which are turned off, not removed.
 var insertColumns = map[string][]string{"vpn_fleet_pools": {"last_allocated_at"},
-	"reseller_api_keys": {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"},
-	"customer_wallets":  {"balance_minor"},
-	"wallet_topups":     {"status", "reject_reason", "decided_by", "decided_at"}}
+	"reseller_api_keys":    {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"},
+	"customer_wallets":     {"balance_minor"},
+	"wallet_topups":        {"status", "reject_reason", "decided_by", "decided_at"},
+	"wallet_auto_renewals": {"enabled", "plan_id", "agreed_minor", "currency", "agreed_days"}}
 
 // insertFixedColumns are the columns of the insertColumns tables the
 // application may never update.
 var insertFixedColumns = map[string][]string{"vpn_fleet_pools": {"id", "family", "cidr", "created_at"},
-	"reseller_api_keys": {"id", "reseller_id", "name", "key_hash", "key_hint", "scopes", "daily_limit_minor", "allowed_ips", "created_at"},
-	"customer_wallets":  {"user_id", "currency", "created_at", "updated_at"},
-	"wallet_topups":     {"id", "user_id", "method", "reference", "amount_minor", "currency", "recorded_by", "created_at"}}
+	"reseller_api_keys":    {"id", "reseller_id", "name", "key_hash", "key_hint", "scopes", "daily_limit_minor", "allowed_ips", "created_at"},
+	"customer_wallets":     {"user_id", "currency", "created_at", "updated_at"},
+	"wallet_topups":        {"id", "user_id", "method", "reference", "amount_minor", "currency", "recorded_by", "created_at"},
+	"wallet_auto_renewals": {"user_id", "created_at", "updated_at"}}
 
 // TestAppRolePrivileges pins the application role's privileges on every
 // table (ADR-0022). A new append-only table must be added to appendOnly and

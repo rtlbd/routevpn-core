@@ -117,7 +117,8 @@ internal/
               validation, the seeded records, saving with a generation check and audit
               (ADR-0038, ADR-0050, ADR-0051, ADR-0053)
   wallet/     customers' prepaid balances: top-ups and their approval, the append-only ledger,
-              corrections, the daily reconciliation (ADR-0054); payments/ buys with it
+              corrections, the daily reconciliation (ADR-0054); payments/ buys with it, also by
+              itself for customers who let their plan renew (ADR-0055)
   auth/ users/ admin/ … audit/   other domain modules (implemented, or a documented package boundary until their phase)
 migrations/   versioned SQL + embed.go
 api/openapi/  canonical OpenAPI 3.2.1 spec

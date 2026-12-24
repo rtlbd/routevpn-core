@@ -39,7 +39,7 @@ const referenceTaken = "wallet_topups_reference_uq"
 // ReferenceCredited reports whether the normalised reference was credited
 // to a wallet, whatever the method (payments.Wallet). The caller holds
 // billing.LockReference.
-func (s *Service) ReferenceCredited(ctx context.Context, tx pgx.Tx, reference string) (bool, error) {
+func (Ledger) ReferenceCredited(ctx context.Context, tx pgx.Tx, reference string) (bool, error) {
 	var used bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM wallet_topups WHERE reference = $1 AND status = 'approved')`, reference).
 		Scan(&used); err != nil {

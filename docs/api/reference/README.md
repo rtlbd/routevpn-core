@@ -240,7 +240,7 @@ item.
 | `GET` | `/api/v1/admin/audit-logs` | [Search the audit log](admin-accounts.md#search-the-audit-log) | `audit:read` |
 | `GET` | `/api/v1/admin/users/{userID}/devices` | [List a user's devices](admin-accounts.md#list-a-users-devices) | `devices:read` |
 | `GET` | `/api/v1/admin/users/{userID}/wallet` | [An account's wallet](admin-accounts.md#an-accounts-wallet) | `payments:read` |
-| `GET` | `/api/v1/admin/users/{userID}/wallet/auto-renew` | [Automatic renewal of an account's plan](admin-accounts.md#automatic-renewal-of-an-accounts-plan) | signed in |
+| `GET` | `/api/v1/admin/users/{userID}/wallet/auto-renew` | [Automatic renewal of an account's plan](admin-accounts.md#automatic-renewal-of-an-accounts-plan) | `payments:read` |
 | `GET` | `/api/v1/admin/users/{userID}/wallet/transactions` | [An account's wallet ledger](admin-accounts.md#an-accounts-wallet-ledger) | `payments:read` |
 | `POST` | `/api/v1/admin/users/{userID}/wallet/topups` | [Add money to an account's wallet](admin-accounts.md#add-money-to-an-accounts-wallet) | `payments:write` |
 | `POST` | `/api/v1/admin/users/{userID}/wallet/adjust` | [Correct an account's wallet](admin-accounts.md#correct-an-accounts-wallet) | `payments:write` |

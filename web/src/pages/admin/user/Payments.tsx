@@ -5,6 +5,7 @@ import { api, idem, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { money } from "@/lib/format";
 import { Field, Input, Panel, Select } from "@/ui";
+import { userWalletKey } from "../../wallet/adminData";
 import { ActionButton } from "../common";
 import { PaymentTable } from "./PaymentTable";
 
@@ -43,7 +44,7 @@ export function Payments({ userId, self }: { userId: string; self: boolean }) {
                 }),
               )
             }
-            invalidate={[key, ["admin", "user", userId, "subscriptions"]]}
+            invalidate={[key, ["admin", "user", userId, "subscriptions"], userWalletKey(userId)]}
           >
             <Field label={t("overview.plan")}>
               {(p) => (
@@ -63,7 +64,7 @@ export function Payments({ userId, self }: { userId: string; self: boolean }) {
         )
       }
     >
-      <PaymentTable rows={list.data} loading={list.isLoading} error={list.error} onRetry={() => void list.refetch()} invalidate={[key]} />
+      <PaymentTable rows={list.data} loading={list.isLoading} error={list.error} onRetry={() => void list.refetch()} invalidate={[key, userWalletKey(userId)]} />
     </Panel>
   );
 }

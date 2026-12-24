@@ -24,7 +24,7 @@
 | `payment_refunded` | a refund is recorded |
 | `card_redeemed` | a scratch card is redeemed on an e-mail account (`voucher_redeemed` before migration 00030) |
 | `bandwidth_limit_reached` | a term reaches its limit |
-| `subscription_expiring` | 7 days and 1 day before the end, except with a scheduled cancellation |
+| `subscription_expiring` | 7 days and 1 day before the end, except with a scheduled cancellation or when the plan renews by itself ([below](#reminders)) |
 | `password_changed` | password change, or reset with a reset link (not an invitation) |
 | `mfa_enabled`, `mfa_disabled` | 2FA turned on or off |
 | `new_sign_in` | a session starts from a device or network the account has not used in 90 days (00026; [auth.md](auth.md#security-notices)) |
@@ -33,6 +33,9 @@
 | `reseller_api_key_created` | a reseller makes an API key (00073, ADR-0052); names the key, never holds it |
 | `wallet_topped_up` | staff approve a wallet top-up or record one (00076, ADR-0054): `amount_minor`, `currency`, `balance_minor` |
 | `wallet_topup_rejected` | staff reject a wallet top-up: `amount_minor`, `currency`, `reference`, `reason` |
+| `subscription_renewed` | a plan renewed by itself from the wallet, in place of `payment_receipt` (00077, ADR-0055): `invoice_number`, `amount_minor`, `currency`, `plan_name`, `ends_at` |
+| `renewal_needs_money` | in place of `subscription_expiring`: the wallet lacks money for the renewal: `plan_name`, `missing_minor`, `currency`, `ends_at` |
+| `renewal_needs_agreement` | in place of `subscription_expiring`: the plan, the price or the term is not what the customer agreed to: `plan_name`, `amount_minor` (the price now), `currency`, `ends_at` |
 
 ## Delivery
 
@@ -58,6 +61,22 @@ The worker task `subscription_reminders` runs every 15 minutes:
 - it visits every active subscription ending within 7 days, in keyset
   pages of 1 000;
 - it records the 7-day or the 1-day reminder.
+
+For a customer with automatic renewal on
+([wallet.md](wallet.md#automatic-renewal)) it depends on the state that
+`payments` gives (injected as `notifications.Renewals`):
+
+| State | Message |
+|---|---|
+| `scheduled` | none |
+| `needs_money` | `renewal_needs_money` |
+| `needs_agreement` | `renewal_needs_agreement` |
+| `unavailable` | `subscription_expiring` |
+
+Each message is sent at most once per window. If the state changes within
+a window, the customer gets the message for the new one too. The messages
+give the end of the term, not the time of the renewal: on the last day that
+time is past, and the plan still renews as soon as nothing is missing.
 
 Extending a subscription changes its end, so the next end gets reminders
 of its own.
@@ -86,6 +105,9 @@ Alert: `RouteVPNNotificationDeliveryFailing`.
   push without a provider;
 - every template renders;
 - reminders: the windows, idempotency, the 1-day follow-up, and paging.
+
+`internal/payments/autorenew_test.go` (`TestRemindersOfRenewals`) covers the
+reminders of automatic renewals.
 
 `internal/auth/service_test.go` (`TestSecurityNotices`) covers the security
 notices. The e2e test checks real delivery through Mailpit.

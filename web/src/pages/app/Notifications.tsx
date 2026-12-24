@@ -52,7 +52,11 @@ export default function Notifications() {
 /** Formats the template data (RFC 3339 times, minor-unit amounts) for display. */
 function view({ data: d, template }: Schemas["Notification"]): Record<string, string> {
   const out = { ...d };
-  for (const k of ["ends_at", "term_ends_at", "occurred_at"]) if (d[k]) out[k] = k === "occurred_at" ? dateTime(d[k]) : date(d[k]);
-  if (d.amount_minor && d.currency) out.amount = (template.startsWith("wallet_") ? moneyShort : money)(Number(d.amount_minor), d.currency);
+  for (const k of ["ends_at", "term_ends_at", "renews_at", "occurred_at"]) if (d[k]) out[k] = k === "occurred_at" ? dateTime(d[k]) : date(d[k]);
+  const show = /^(wallet_|renewal_|subscription_renewed$)/.test(template) ? moneyShort : money;
+  if (d.amount_minor && d.currency) out.amount = show(Number(d.amount_minor), d.currency);
+  if (d.missing_minor && d.currency) out.missing = show(Number(d.missing_minor), d.currency);
+  // Until when the money helps: the day it renews, else the end of the term.
+  out.by = out.renews_at ?? out.ends_at ?? "";
   return out;
 }

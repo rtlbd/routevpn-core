@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import { call, fail, ok, show, topup } from "../wallet/testing";
+import { NO_PLAN, call, fail, ok, renewal, show, topup } from "../wallet/testing";
 import { TopupNumbers, Topups } from "./Topups";
 import { WalletPanel } from "./user/WalletPanel";
 
@@ -13,20 +13,23 @@ vi.mock("@tanstack/react-router", () => ({
 vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/client")>()), api: { GET: m.GET, POST: m.POST, PUT: m.PUT } }));
 
 const admin = (over: Record<string, unknown> = {}) => topup({ user_id: "u1", user_email: "rahim@example.com", user_card_last4: null, balance_minor: 55_000, recorded_by: null, decided_by: null, ...over });
-let topups: unknown[], settings: Record<string, unknown>;
+let auto: unknown, topups: unknown[], settings: Record<string, unknown>;
 const get = (path: string) => {
   if (path === "/api/v1/admin/wallet/summary") return ok({ pending_topups: 1, pending_minor: 50_000, balance_minor: 12_455_000, topped_up_today_minor: 250_000, topped_up_month_minor: 7_830_000, currency: "BDT" });
   if (path === "/api/v1/admin/wallet/topups") return ok(topups);
   if (path === "/api/v1/admin/wallet/settings") return ok(settings);
   if (path === "/api/v1/admin/users/{userID}/wallet") return ok({ balance_minor: 55_000, currency: "BDT" });
+  if (path === "/api/v1/admin/users/{userID}/wallet/auto-renew") return auto === null ? fail(500, "internal_error") : ok(auto);
   if (path === "/api/v1/admin/users/{userID}/wallet/transactions")
     return ok([
+      { id: 3, kind: "purchase", amount_minor: -30_000, balance_after: 0, currency: "BDT", method: null, plan_name: "Standard", invoice_id: "i2", automatic: true, created_at: "2026-12-24T06:00:00Z", description: "Standard", reference: null, actor_id: null, actor_email: null },
       { id: 2, kind: "adjustment", amount_minor: -5000, balance_after: 0, currency: "BDT", method: null, plan_name: null, invoice_id: null, created_at: "2026-12-23T06:00:00Z", description: "Adjustment: দুবার যোগ হয়েছিল", reference: null, actor_id: "a", actor_email: "support@example.com" },
       { id: 1, kind: "purchase", amount_minor: -30_000, balance_after: 0, currency: "BDT", method: null, plan_name: "Standard", invoice_id: "i", created_at: "2026-11-25T06:00:00Z", description: "Standard", reference: null, actor_id: "u1", actor_email: null },
     ]);
   return fail(404, "not_found");
 };
 beforeEach(async () => {
+  auto = NO_PLAN;
   topups = [admin()];
   settings = { bkash_number: "01712345678", nagad_number: null, updated_at: "2026-12-20T06:00:00Z", updated_by: null };
   m.GET.mockReset().mockImplementation(get);
@@ -193,8 +196,36 @@ describe("a user's wallet for staff", () => {
   it("shows who acted, and the reason of a correction", async () => {
     show(<WalletPanel userId="u1" closed={false} />);
     const rows = await screen.findAllByRole("listitem");
-    expect(rows[0]!.textContent).toMatch(/^সংশোধনদুবার যোগ হয়েছিল · .* · support−৫০৳$/);
-    expect(rows[1]!.textContent).toMatch(/Standard · .* · গ্রাহক−৩০০৳$/);
+    expect(rows[0]!.textContent).toMatch(/^অটো-রিনিউStandard · .* · সিস্টেম−৩০০৳$/);
+    expect(rows[1]!.textContent).toMatch(/^সংশোধনদুবার যোগ হয়েছিল · .* · support−৫০৳$/);
+    expect(rows[2]!.textContent).toMatch(/Standard · .* · গ্রাহক−৩০০৳$/);
+  });
+
+  it.each([
+    ["scheduled", renewal(), /^১৯ ফেব্রুয়ারি.* · ৩০০৳$/],
+    ["due now", renewal({ renews_at: "2020-01-01T00:00:00Z" }), /^আজ · ৩০০৳$/],
+    ["without enough money", renewal({ status: "needs_money", missing_minor: 25_000 }), /^২৫০৳ কম আছে$/],
+    ["waiting for the customer", renewal({ status: "needs_agreement", amount_minor: 35_000 }), /^গ্রাহকের সম্মতি বাকি$/],
+    ["off", renewal({ enabled: false, status: "off" }), /^বন্ধ$/],
+    ["of a plan that cannot renew", renewal({ status: "unavailable" }), /^রিনিউ হবে না$/],
+    ["without a plan", { ...NO_PLAN, enabled: true }, /^প্ল্যান নেই$/],
+    ["unread", null, /^লোড করা যায়নি।$/],
+  ])("tells the automatic renewal, %s, without a way to change it", async (_, state, want) => {
+    auto = state;
+    show(<WalletPanel userId="u1" closed={false} />);
+    const line = await screen.findByText("অটো-রিনিউ", { selector: "dt" });
+    expect(line.nextElementSibling!.textContent).toMatch(want);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(await screen.findByText("৫৫০৳")).toBeTruthy();
+    expect(await screen.findAllByRole("listitem")).toHaveLength(3);
+  });
+
+  it("leaves the renewal out when it is off and there is nothing to renew", async () => {
+    show(<WalletPanel userId="u1" closed={false} />);
+    await screen.findAllByRole("listitem");
+    expect(m.GET).toHaveBeenCalledWith("/api/v1/admin/users/{userID}/wallet/auto-renew", { params: { path: { userID: "u1" } } });
+    expect(screen.queryByText("অটো-রিনিউ", { selector: "dt" })).toBeNull();
   });
 
   it("adds money staff received", async () => {

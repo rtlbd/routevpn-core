@@ -224,6 +224,22 @@ func (s *Sender) Render(n *Notification) (mail.Message, error) {
 		return mail.Message{Subject: "Your RouteVPN top-up was not accepted",
 			Text: fmt.Sprintf("We could not add %s to your RouteVPN wallet.\n\nTransaction ID: %s\nReason: %s\n\n"+
 				"If the transaction ID was wrong, submit the top-up again with the right one.\n", amount(d), d["reference"], d["reason"]) + signature}, nil
+	case SubscriptionRenewed:
+		return mail.Message{Subject: "Your RouteVPN plan was renewed",
+			Text: fmt.Sprintf("Your %s plan was renewed from your RouteVPN wallet.\n\nInvoice: %s\nAmount: %s\nYour subscription now ends on %s.\n\n"+
+				"You can turn off automatic renewal at %s/app/billing.\n", d["plan_name"], d["invoice_number"], amount(d), when(d["ends_at"]), s.linkBase) +
+				signature}, nil
+	case RenewalNeedsMoney:
+		return mail.Message{Subject: "Add money to renew your RouteVPN plan",
+			Text: fmt.Sprintf("Your %s plan ends on %s. Your RouteVPN wallet needs %s more to renew it.\n\n"+
+				"Add the money at %s/app/billing. We check every top-up, so please do not wait until the last hours. "+
+				"The plan renews by itself if the money is there before it ends.\n",
+				d["plan_name"], when(d["ends_at"]), amountOf(d, "missing_minor"), s.linkBase) + signature}, nil
+	case RenewalNeedsAgreement:
+		return mail.Message{Subject: "Your RouteVPN plan does not renew without your OK",
+			Text: fmt.Sprintf("Your %s plan ends on %s. The plan, its price or its length is not the one you agreed to, so it does not "+
+				"renew by itself.\n\nIt now costs %s. If that is fine, agree to it at %s/app/billing before the plan ends.\n",
+				d["plan_name"], when(d["ends_at"]), amount(d), s.linkBase) + signature}, nil
 	case NewSignIn:
 		return mail.Message{Subject: "New sign-in to your RouteVPN account",
 			Text: fmt.Sprintf("Your RouteVPN account was signed in to on %s from a device or network it has not used recently.\n\n"+
