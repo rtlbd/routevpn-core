@@ -9,6 +9,31 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.5 (2026-12-24)
+
+Changes since v0.3.4: 1.
+
+### Features
+
+- feat(app): banner on the app's main screen, and app info in tabs ([#139](https://github.com/rtlbd/routevpn-core/pull/139))
+
+### Before upgrading
+
+- **Database migrations** (1), applied by `make up` and the CI deploy before the services start:
+  - `00072_app_home_banner.sql`
+- **REST API:** no operation added or removed; the specification changed (fields, descriptions or errors).
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- New: ADR-0051: A banner on the apps' main screen (`docs/architecture/architecture-decisions/0051-main-screen-banner.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.3.4...v0.3.5
+
 ## v0.3.4 (2026-12-23)
 
 Changes since v0.3.3: 1.
