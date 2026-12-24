@@ -17,6 +17,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/auth"
 	"github.com/rtlbd/routevpn-core/internal/cards"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 	"github.com/rtlbd/routevpn-core/internal/reseller"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -294,6 +295,29 @@ func TestAPIKeyAuthentication(t *testing.T) {
 
 // TestAPIKeyScopes: the service refuses what the route table would, so a
 // wiring mistake there opens nothing.
+// 300 requests a minute for each key, whatever address they come from. A
+// refused address does not count, and another key is not affected.
+func TestAPIKeyRequestLimit(t *testing.T) {
+	f := newFixture(t)
+	r, p := f.newReseller(0)
+	f.enable(r, 1000)
+	key, _ := f.key(p, 100) // authenticates once
+	other, _ := f.key(p, 100)
+	for i := range 299 {
+		ctx := reqctx.WithClientIP(f.ctx, netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}))
+		if _, err := f.svc.AuthenticateKey(ctx, key); err != nil {
+			t.Fatalf("request %d: %v", i+2, err)
+		}
+	}
+	var limited *ratelimit.ExceededError
+	if kp, err := f.svc.AuthenticateKey(f.ctx, key); !errors.As(err, &limited) || limited.RetryAfter <= 0 || kp != nil {
+		t.Fatalf("request 301: %+v %v", kp, err)
+	}
+	if _, err := f.svc.AuthenticateKey(f.ctx, other); err != nil {
+		t.Fatalf("another key: %v", err)
+	}
+}
+
 func TestAPIKeyScopes(t *testing.T) {
 	f := newFixture(t)
 	r, p := f.newReseller(1000)

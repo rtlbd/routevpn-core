@@ -636,6 +636,12 @@ const en = {
       limit: "Set the spending limit no higher than you need, and your server's IP if you know it.",
       leaked: "If a key may have leaked, turn it off at once and make a new one.",
     },
+    limits: {
+      title: "Limits",
+      what: { key: "One key", ip: "One IP address", export: "Getting cards again", customer: "Adding customers" },
+      most: { key: "{{n}} requests a minute", ip: "{{n}} requests a second", export: "{{n}} times an hour", customer: "{{n}} an hour" },
+      note: "Over a limit the answer is 429. Wait the number of seconds in Retry-After, then send again.",
+    },
     make: {
       title: "Make cards",
       lead: "Takes the price from your wallet and gives new cards.",

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import bn from "@/i18n/bn";
 import en from "@/i18n/en";
-import { DOCS, DOC_ERRORS, LANGS, SAMPLE_IDS, sample, samplePath } from "./apidocs";
+import { DOCS, DOC_ERRORS, DOC_LIMITS, LANGS, SAMPLE_IDS, sample, samplePath } from "./apidocs";
 import { API_DOC_PAGES } from "./search";
 
 /*
@@ -28,7 +28,7 @@ const text = (dict: unknown, key: string) => key.split(".").reduce<unknown>((o, 
 
 describe("the API guide", () => {
   it("has a page for every request and no other", () => {
-    expect([...DOCS.map((d) => d.id), "start", "safe", "errors"].sort()).toEqual([...API_DOC_PAGES].sort());
+    expect([...DOCS.map((d) => d.id), "start", "safe", "limits", "errors"].sort()).toEqual([...API_DOC_PAGES].sort());
   });
 
   it.each(DOCS.map((d) => [d.id, d] as const))("%s names the permission and the headers of the contract", (_, d) => {
@@ -43,10 +43,21 @@ describe("the API guide", () => {
     for (const [status, code] of DOC_ERRORS) expect(table, code).toMatch(new RegExp("^\\| `" + code + "` \\| " + status + " \\|", "m"));
   });
 
+  it("gives the server's limits", () => {
+    const source = (path: string) => readFileSync(join(root, path), "utf8");
+    const rule = (path: string, name: string) => new RegExp(`${name}\\s*= ratelimit\\.Rule\\{[^}]*Limit: (\\d+), Window: time\\.(\\w+)`).exec(source(path))?.slice(1).join(" ");
+    const limits = Object.fromEntries(DOC_LIMITS);
+    expect(rule("internal/reseller/reseller.go", "ruleAPIKey")).toBe(`${limits.key} Minute`);
+    expect(rule("internal/reseller/reseller.go", "ruleInvite")).toBe(`${limits.customer} Hour`);
+    expect(rule("internal/cards/cards.go", "ruleExportActor")).toBe(`${limits.export} Hour`);
+    expect(source("configs/nginx/nginx.conf")).toContain(`zone=api_per_ip:10m rate=${limits.ip}r/s;`);
+  });
+
   it.each([["en", en], ["bn", bn]] as const)("is written in full in %s", (_, dict) => {
     const keys = [
       ...API_DOC_PAGES.map((p) => `${p}.title`),
       ...DOC_ERRORS.map(([, c]) => `errors.${c}`),
+      ...DOC_LIMITS.flatMap(([l]) => [`limits.what.${l}`, `limits.most.${l}`]),
       ...DOCS.flatMap((d) => [
         `${d.id}.lead`,
         ...Object.keys(d.body ?? {}).map((k) => `${d.id}.body.${k}`),

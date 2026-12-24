@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -255,6 +256,18 @@ func TestPasswordResetRevokesAPIKeys(t *testing.T) {
 	s.expect(r, 201, "")
 	key := r.data()["key"].(string)
 	s.expect(s.do("GET", "/api/v1/reseller/account", key, nil), 200, "")
+
+	// 300 requests a minute for each key, counted in Valkey. The dashboard
+	// is not affected.
+	r = s.do("GET", "/api/v1/reseller/account", key, nil)
+	for n := 1; r.code == 200 && n <= 300; n++ {
+		r = s.do("GET", "/api/v1/reseller/account", key, nil)
+	}
+	s.expect(r, 429, "rate_limited")
+	if wait, err := strconv.Atoi(r.header.Get("Retry-After")); err != nil || wait < 1 || wait > 60 {
+		t.Fatalf("Retry-After %q", r.header.Get("Retry-After"))
+	}
+	s.expect(s.do("GET", "/api/v1/reseller/account", seller, nil), 200, "")
 
 	s.expect(s.do("POST", "/api/v1/auth/forgot-password", "", map[string]string{"email": email}), 202, "")
 	m := s.sender.waitFor(t, email, "Reset")

@@ -121,7 +121,7 @@ export function validateAppInfoSearch(raw: Raw): AppInfoSearch {
 
 // The reseller's API page (ADR-0052): the tab and the guide's page.
 export const RESELLER_API_TABS = ["keys", "docs"] as const;
-export const API_DOC_PAGES = ["start", "safe", "make", "again", "batch", "customer", "sell", "balance", "plans", "ledger", "errors"] as const;
+export const API_DOC_PAGES = ["start", "safe", "limits", "make", "again", "batch", "customer", "sell", "balance", "plans", "ledger", "errors"] as const;
 export type ApiDocPage = (typeof API_DOC_PAGES)[number];
 export type ResellerApiSearch = { tab?: (typeof RESELLER_API_TABS)[number]; page?: ApiDocPage };
 export function validateResellerApiSearch(raw: Raw): ResellerApiSearch {

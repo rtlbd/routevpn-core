@@ -4543,6 +4543,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/ResellerForbidden" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/transactions:
     get:
       tags: [Reseller]
@@ -4574,6 +4575,7 @@ paths:
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/plans:
     get:
       tags: [Reseller]
@@ -4600,6 +4602,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/ResellerForbidden" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/customers:
     get:
       tags: [Reseller]
@@ -4628,6 +4631,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
+        "429": { $ref: "#/components/responses/RateLimited" }
     post:
       tags: [Reseller]
       operationId: resellerInviteCustomer
@@ -4727,6 +4731,7 @@ paths:
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/customers/{userID}/subscriptions:
     parameters:
       - { $ref: "#/components/parameters/UserID" }
@@ -4793,6 +4798,7 @@ paths:
         "415": { $ref: "#/components/responses/UnsupportedMediaType" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/card-stats:
     get:
       tags: [Reseller]
@@ -4819,6 +4825,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/card-batches:
     get:
       tags: [Reseller]
@@ -4851,6 +4858,7 @@ paths:
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
     post:
       tags: [Reseller]
       operationId: resellerBuyCards
@@ -4936,6 +4944,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/card-batches/{batchID}/export:
     post:
       tags: [Reseller]
@@ -5009,6 +5018,7 @@ paths:
         "403": { $ref: "#/components/responses/ResellerForbidden" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/cards/reset:
     post:
       tags: [Reseller]
@@ -7336,6 +7346,7 @@ components:
         sent as `Authorization: Bearer <key>`. Only the operations that list
         this scheme accept one; the name in brackets is what the key needs:
         `read` (every key), `cards` or `customers`.
+        A key may send 300 requests a minute (429 `rate_limited`).
     nodeSetupToken:
       type: http
       scheme: bearer

@@ -110,7 +110,8 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
   `rate_limited` with `Retry-After` in whole seconds (rounded up, at least
   1). The limits fail closed: when Valkey is unreachable, these endpoints
   return 503 `service_unavailable` with `Retry-After: 5` and are not
-  processed. Endpoints without a row in this table have only the Nginx
+  processed (the limit of an API key is the exception: it lets requests
+  through). Endpoints without a row in this table have only the Nginx
   limits.
 
 | Endpoint | Limit | Key |
@@ -129,6 +130,7 @@ operation is in [openapi.yaml](openapi.yaml). Error codes:
 | `POST /auth/verify-email/code`, `POST /auth/reset-password/code` | 20 per minute, and 10 requests per hour whatever their outcome (shared; a right code resets the count) | client IP, and e-mail address |
 | `POST /auth/resend-code` (`verify_email`) | 10 per hour, and 3 per 10 minutes | client IP, and e-mail address; `reset_password` uses the `forgot-password` limits |
 | `POST /cards/activate` (sign in again with a used card) | 20 per hour | card |
+| every request with a reseller API key | 300 per minute | API key |
 | `POST /profile/2fa/setup`, `/enable`, `/disable`, `/recovery-codes` | 10 per 15 minutes, **shared** by the four | account |
 
 Paths in this table omit the `/api/v1` prefix; every request uses the

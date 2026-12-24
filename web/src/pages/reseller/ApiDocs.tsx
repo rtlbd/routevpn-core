@@ -1,13 +1,13 @@
 import { Check, Copy as CopyIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { DOCS, DOC_ERRORS, DOC_GROUPS, LANGS, sample, shortPath, type Doc, type Lang } from "@/lib/apidocs";
+import { DOCS, DOC_ERRORS, DOC_GROUPS, DOC_LIMITS, LANGS, sample, shortPath, type Doc, type Lang } from "@/lib/apidocs";
 import { num } from "@/lib/format";
 import type { ApiDocPage } from "@/lib/search";
 import { Badge, Button, Copy, Panel, Select, cx } from "@/ui";
 
 const NAV: readonly { id: "begin" | (typeof DOC_GROUPS)[number]["id"] | "trouble"; pages: readonly ApiDocPage[] }[] = [
-  { id: "begin", pages: ["start", "safe"] },
+  { id: "begin", pages: ["start", "safe", "limits"] },
   ...DOC_GROUPS.map((g) => ({ id: g.id, pages: g.docs.map((d) => d.id) })),
   { id: "trouble", pages: ["errors"] },
 ];
@@ -49,7 +49,7 @@ export function ApiDocs({ base, page, onPage }: { base: string; page: ApiDocPage
       </nav>
       <Panel>
         <h2 className="mb-3 text-[17px] font-semibold">{title(page)}</h2>
-        {d ? <Endpoint d={d} base={base} lang={lang} setLang={setLang} /> : page === "start" ? <Start base={base} onPage={onPage} /> : page === "safe" ? <Safe /> : <Errors />}
+        {d ? <Endpoint d={d} base={base} lang={lang} setLang={setLang} /> : page === "start" ? <Start base={base} onPage={onPage} /> : page === "safe" ? <Safe /> : page === "limits" ? <Limits /> : <Errors />}
       </Panel>
     </div>
   );
@@ -169,6 +169,23 @@ function Safe() {
     <ul className="flex list-disc flex-col gap-2 pl-5 text-sm">
       {(["server", "each", "limit", "leaked"] as const).map((k) => <li key={k}>{t(`apiDocs.safe.${k}`)}</li>)}
     </ul>
+  );
+}
+
+function Limits() {
+  const { t } = useTranslation();
+  return (
+    <>
+      <div className="divide-y divide-line border-y border-line">
+        {DOC_LIMITS.map(([id, n]) => (
+          <div key={id} className="grid gap-x-4 gap-y-0.5 py-2.5 text-sm sm:grid-cols-[1fr_1fr]">
+            <span className="text-ink-2">{t(`apiDocs.limits.what.${id}`)}</span>
+            <span className="num font-medium">{t(`apiDocs.limits.most.${id}`, { n: num(n) })}</span>
+          </div>
+        ))}
+      </div>
+      <Note>{t("apiDocs.limits.note")}</Note>
+    </>
   );
 }
 

@@ -83,6 +83,7 @@ curl -sS -X GET "$API/api/v1/reseller/account" \
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -155,6 +156,7 @@ curl -sS -X GET "$API/api/v1/reseller/transactions" \
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -213,6 +215,7 @@ curl -sS -X GET "$API/api/v1/reseller/plans" \
 |---|---|
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -271,6 +274,7 @@ curl -sS -X GET "$API/api/v1/reseller/customers" \
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -446,6 +450,7 @@ curl -sS -X GET "$API/api/v1/reseller/customers/0193ea39-da1e-7986-8f74-693b98c6
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -623,6 +628,7 @@ curl -sS -X POST "$API/api/v1/reseller/customers/0193ea39-da1e-7986-8f74-693b98c
 | `409 Conflict` | The request conflicts with the current state (`conflict`). |
 | `415 Unsupported Media Type` | Content-Type is not application/json. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -677,6 +683,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-stats" \
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -759,6 +766,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-batches" \
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -1027,6 +1035,7 @@ curl -sS -X GET "$API/api/v1/reseller/card-batches/0193e609-c4b5-7daf-8126-d356f
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `404 Not Found` | Resource or route not found. |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
@@ -1207,6 +1216,7 @@ curl -sS -X GET "$API/api/v1/reseller/cards" \
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
 | `422 Unprocessable Entity` | Request validation failed; see `details`. |
+| `429 Too Many Requests` | Too many requests. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 

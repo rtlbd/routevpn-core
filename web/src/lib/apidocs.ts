@@ -20,7 +20,7 @@ type BodyOf<O> = O extends { requestBody: infer R } ? Json<R> : undefined;
 type AnswerOf<O> = O extends { responses: infer R } ? { [S in keyof R]: S extends 200 | 201 ? (Json<R[S]> extends { data: infer D } ? D : never) : never }[keyof R] : never;
 
 export type Scope = "read" | Schemas["ResellerAPIKeyScopes"][number];
-export type DocId = Exclude<ApiDocPage, "start" | "safe" | "errors">;
+export type DocId = Exclude<ApiDocPage, "start" | "safe" | "limits" | "errors">;
 export interface Doc {
   id: DocId;
   method: "GET" | "POST";
@@ -118,6 +118,14 @@ export const DOC_ERRORS = [
   [422, "validation_failed"],
   [429, "rate_limited"],
 ] as const satisfies readonly (readonly [number, Schemas["ErrorCode"]])[];
+
+/** How often a program may ask; `apidocs.test.ts` compares them with the server's. */
+export const DOC_LIMITS = [
+  ["key", 300],
+  ["ip", 20],
+  ["export", 30],
+  ["customer", 50],
+] as const;
 
 /** The path below the API's address: `/reseller/card-batches/{batchID}`. */
 export const shortPath = (d: Pick<Doc, "path">) => d.path.replace(/^\/api\/v1/, "");

@@ -23,6 +23,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
@@ -152,7 +153,8 @@ func IsAPIKey(token string) bool { return strings.HasPrefix(token, KeyPrefix) }
 
 // AuthenticateKey returns the principal of a request made with an API key:
 // the reseller's account, limited to the key's scopes and without any of
-// the account's staff permissions. The key, the reseller's API switch and
+// the account's staff permissions, or *ratelimit.ExceededError when the key
+// was used too often. The key, the reseller's API switch and
 // the account are read from the database every time, so turning any of them
 // off works at once.
 func (s *Service) AuthenticateKey(ctx context.Context, token string) (*authctx.Principal, error) {
@@ -180,6 +182,11 @@ func (s *Service) AuthenticateKey(ctx context.Context, token string) (*authctx.P
 	ip = ip.Unmap()
 	if len(allowed) > 0 && (!known || !slices.ContainsFunc(allowed, func(n netip.Prefix) bool { return n.Contains(ip) })) {
 		return nil, ErrInvalidAPIKey
+	}
+	// Counted once the key and the address are right, so nobody else can use
+	// up a key's requests.
+	if err := ratelimit.Enforce(ctx, s.limiter, ruleAPIKey, k.ID.String()); err != nil {
+		return nil, err
 	}
 	if stale {
 		var from *netip.Addr

@@ -81,6 +81,11 @@ leaks more easily than a password, and this one can spend a prepaid wallet.
   sum is served by a partial index over such purchases only.
 - An order repeated more than 30 times in an hour is refused with `429`,
   the export limit.
+- A key may send 300 requests a minute from all its addresses together,
+  besides Nginx's limit per address. This only protects the server from
+  load, since the ledger bounds the money, so it fails open: unlike the
+  other limits, it lets requests through while Valkey is unavailable
+  (the alert on limiter errors still fires).
 
 ## Alternatives considered
 

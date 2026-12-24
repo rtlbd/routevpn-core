@@ -75,6 +75,12 @@ var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
 
 var ruleInvite = ratelimit.Rule{Name: "reseller.invite.reseller", Limit: 50, Window: time.Hour}
 
+// ruleAPIKey bounds the requests of one API key from all addresses together;
+// Nginx limits each address. It only protects the server from load: money is
+// bounded by the spending limits in the database. So it fails open, and a
+// Valkey outage does not stop the shops.
+var ruleAPIKey = ratelimit.Rule{Name: "reseller.api_key", Limit: 300, Window: time.Minute, FailOpen: true}
+
 // Reseller is a partner with a wallet.
 type Reseller struct {
 	ID     uuid.UUID

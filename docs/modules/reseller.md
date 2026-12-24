@@ -110,6 +110,9 @@ A reseller's website or bot can use the endpoints above with a key,
   own limit and the reseller's, `409 spend_limit_reached`. `liveKey` reads
   in the same transaction that the key and the switch are still on. Lock
   order: user, reseller, key.
+- **Requests.** 300 a minute for each key from all its addresses together
+  (`ruleAPIKey`, `429 rate_limited`), on top of Nginx's limit per address.
+  It lets requests through while Valkey is unavailable.
 - **`reference`** (required with a key, optional in a session) makes a card
   order safe to repeat: `reseller_card_orders` holds it with the batch. A
   repeated order returns the numbers of the cards still unused
