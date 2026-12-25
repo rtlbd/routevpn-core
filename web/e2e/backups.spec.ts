@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { watchProblems } from "./support/console";
+import { test } from "./support/test";
 
 /*
  * The Backups page (ADR-0042) as a superadmin uses it, made with

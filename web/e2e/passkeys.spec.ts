@@ -1,5 +1,6 @@
-import { expect, test, type CDPSession, type Page } from "@playwright/test";
+import { expect, type CDPSession, type Page } from "@playwright/test";
 import { watchProblems } from "./support/console";
+import { test } from "./support/test";
 
 /*
  * Passkeys (ADR-0043) with Chromium's virtual authenticator (CDP WebAuthn

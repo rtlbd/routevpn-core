@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { watchProblems } from "./support/console";
+import { test } from "./support/test";
 
 const MAIL = process.env.ROUTEVPN_MAIL_URL ?? "http://127.0.0.1:8025";
 const PASSWORD = "e2e dashboard passphrase";

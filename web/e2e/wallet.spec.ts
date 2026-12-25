@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
-import { devices, expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { devices, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { watchProblems } from "./support/console";
+import { test } from "./support/test";
 
 /*
  * The prepaid wallet (ADR-0054) from the number to the plan: a superadmin
