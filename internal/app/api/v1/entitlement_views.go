@@ -181,10 +181,15 @@ type deviceView struct {
 	LastCountry    *string    `json:"last_country"`
 	LastCity       *string    `json:"last_city"`
 	LastLocationAt *time.Time `json:"last_location_at"`
-	RevokedAt      *time.Time `json:"revoked_at"`
-	RevokedReason  *string    `json:"revoked_reason"`
-	CreatedAt      time.Time  `json:"created_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	// Where the latest VPN connection came from, as its node reported it
+	// (ADR-0058).
+	VPNIP         *string    `json:"vpn_ip"`
+	VPNCountry    *string    `json:"vpn_country"`
+	VPNSeenAt     *time.Time `json:"vpn_seen_at"`
+	RevokedAt     *time.Time `json:"revoked_at"`
+	RevokedReason *string    `json:"revoked_reason"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 func newDeviceView(d *devices.Device) deviceView {
@@ -197,6 +202,7 @@ func newDeviceView(d *devices.Device) deviceView {
 		PublicKey: pk, KeyID: d.KeyID, KeyCreatedAt: utcPtr(d.KeyCreatedAt), PrivateKeyStored: d.PrivateKeyStored,
 		LastSeenAt: utcPtr(d.LastSeenAt), LastIP: d.LastIP, LastViaNode: d.LastViaNode, LastCountry: d.LastCountry,
 		LastCity: d.LastCity, LastLocationAt: utcPtr(d.LastLocationAt),
+		VPNIP: d.VPNIP, VPNCountry: d.VPNCountry, VPNSeenAt: utcPtr(d.VPNSeenAt),
 		RevokedAt: utcPtr(d.RevokedAt), RevokedReason: d.RevokedReason, CreatedAt: d.CreatedAt.UTC(), UpdatedAt: d.UpdatedAt.UTC()}
 }
 

@@ -162,15 +162,43 @@ func (f *fixture) staffDevice(role string, from origin.Origin) (*authctx.Princip
 		f.t.Fatal(err)
 	}
 	f.recordConnect(devices.Connect{DeviceID: d.ID, UserID: p.UserID, Origin: from, Scope: "session"})
+	f.tunnel(d, "203.0.113.24", "BD", "1 minute")
 	return p, d
 }
 
+// tunnel records an ended VPN session of d (on a node and peer of its own)
+// whose latest handshake was ago; an empty ip: none was reported.
+func (f *fixture) tunnel(d *devices.Device, ip, country, ago string) {
+	f.t.Helper()
+	ctx := context.Background()
+	node := f.node(uuid.NewString()[:8])
+	var peer uuid.UUID
+	if err := f.pool.QueryRow(ctx, `
+		WITH pool AS (INSERT INTO ip_pools (node_id, family, cidr) VALUES ($1, 4, '10.70.0.0/24') RETURNING id)
+		INSERT INTO vpn_peers (user_id, device_id, device_key_id, node_id, pool_id, address, status, activated_at,
+		                       revoke_requested_at, revoke_reason, revoked_at)
+		SELECT $2, $3, (SELECT id FROM device_keys WHERE device_id = $3 ORDER BY created_at LIMIT 1), $1, id, '10.70.0.2/32', 'revoked',
+		       now(), now(), 'admin', now()
+		FROM pool RETURNING id`, node, d.UserID, d.ID).Scan(&peer); err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err := f.pool.Exec(ctx, `
+		INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason,
+		                          first_ip, first_country, last_ip, last_country)
+		SELECT $1, $2, $3, $4, t, t, t, 'timeout', NULLIF($5, '')::inet, NULLIF($6, ''), NULLIF($5, '')::inet, NULLIF($6, '')
+		FROM (SELECT now() - $7::interval AS t)`, peer, d.UserID, d.ID, node, ip, country, ago); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func located(d *devices.Device) bool {
-	return d.LastIP != nil && d.LastViaNode != nil && d.LastCountry != nil && d.LastCity != nil && d.LastLocationAt != nil
+	return d.LastIP != nil && d.LastViaNode != nil && d.LastCountry != nil && d.LastCity != nil && d.LastLocationAt != nil &&
+		d.VPNIP != nil && d.VPNCountry != nil && d.VPNSeenAt != nil
 }
 
 func hidden(d *devices.Device) bool {
-	return d.LastIP == nil && d.LastViaNode == nil && d.LastCountry == nil && d.LastCity == nil && d.LastLocationAt == nil
+	return d.LastIP == nil && d.LastViaNode == nil && d.LastCountry == nil && d.LastCity == nil && d.LastLocationAt == nil &&
+		d.VPNIP == nil && d.VPNCountry == nil && d.VPNSeenAt == nil
 }
 
 // TestWhereaboutsFollowTheHierarchy (ADR-0049): staff with devices:read
@@ -194,6 +222,7 @@ func TestWhereaboutsFollowTheHierarchy(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.recordConnect(devices.Connect{DeviceID: custDev.ID, UserID: cust.UserID, Origin: home, Scope: "session"})
+	f.tunnel(custDev, "203.0.113.24", "BD", "1 minute")
 
 	for name, tc := range map[string]struct {
 		actor *authctx.Principal
@@ -283,5 +312,79 @@ func TestConnectBeforeNodeSetLoaded(t *testing.T) {
 	}
 	if r := rows[0]; r.ViaNode || r.ClientIP == nil || *r.ClientIP != "192.0.2.33" || r.Country != nil || r.City != nil {
 		t.Fatalf("row: %+v", r)
+	}
+}
+
+// TestDeviceVPNOrigin (ADR-0058): a device shows the address of its latest
+// session that has one, in every view its owner gets; nobody else's; staff
+// who may revoke devices but not read them get none; and deleting the
+// account erases it.
+func TestDeviceVPNOrigin(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	p, _ := f.subscriber()
+	d, err := f.register(p, "Phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.VPNIP != nil || d.VPNCountry != nil || d.VPNSeenAt != nil {
+		t.Fatalf("a new device has an address: %v", d.VPNIP)
+	}
+	other, _ := f.subscriber()
+	od, err := f.register(other, "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tunnel(d, "198.51.100.77", "SG", "3 days")
+	f.tunnel(d, "2001:db8::7", "", "2 hours")
+	f.tunnel(d, "", "", "1 minute") // the latest session has no address
+	f.tunnel(od, "203.0.113.24", "BD", "1 second")
+	check := func(what string, d *devices.Device, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if d.VPNIP == nil || *d.VPNIP != "2001:db8::7" || d.VPNCountry != nil || d.VPNSeenAt == nil {
+			t.Errorf("%s: %v %v %v", what, d.VPNIP, d.VPNCountry, d.VPNSeenAt)
+		}
+	}
+	got, err := f.devs.Get(ctx, p, d.ID)
+	check("get", got, err)
+	list, err := f.devs.List(ctx, p, "")
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %d %v", len(list), err)
+	}
+	check("list", list[0], nil)
+	name := "Tablet"
+	got, err = f.devs.Update(ctx, p, d.ID, devices.Patch{Name: &name})
+	check("rename", got, err)
+	got, err = f.devs.RotateKey(ctx, p, d.ID, newKey(t))
+	check("new key", got, err)
+	if _, err := f.devs.Get(ctx, other, d.ID); !errors.Is(err, devices.ErrNotFound) {
+		t.Fatalf("another customer: %v", err)
+	}
+
+	revoker := &authctx.Principal{UserID: f.boss.UserID, Permissions: []authctx.Permission{devices.PermRevoke}}
+	if got, err := f.devs.AdminRevoke(ctx, revoker, d.ID); err != nil || !hidden(got) || got.Status != devices.StatusRevoked {
+		t.Fatalf("revoked without devices:read: %+v %v", got, err)
+	}
+	got, err = f.devs.AdminRevoke(ctx, f.boss, d.ID)
+	check("revoked with devices:read", got, err)
+
+	if err := pgx.BeginFunc(ctx, f.pool, func(tx pgx.Tx) error {
+		return f.users.DeleteAccount(ctx, tx, p.UserID, audit.User(p.UserID, "users.self_deleted").Target("user", p.UserID.String()))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.devs.AdminGet(ctx, f.boss, d.ID); err != nil || !hidden(got) {
+		t.Fatalf("after deletion: %+v %v", got, err)
+	}
+	var left int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM vpn_sessions WHERE user_id = $1 AND (first_ip IS NOT NULL OR last_ip IS NOT NULL
+		OR first_country IS NOT NULL OR last_country IS NOT NULL)`, p.UserID).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("%d sessions kept their address, %v", left, err)
+	}
+	if got, err := f.devs.Get(ctx, other, od.ID); err != nil || got.VPNIP == nil {
+		t.Fatalf("another account's address: %+v %v", got, err)
 	}
 }

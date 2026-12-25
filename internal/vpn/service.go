@@ -972,12 +972,77 @@ func (s *Service) AdminRevoke(ctx context.Context, actor *authctx.Principal, id 
 	return out, err
 }
 
-// AdminSessions lists sessions (peers:read).
-func (s *Service) AdminSessions(ctx context.Context, actor *authctx.Principal, f sessions.Filter) ([]*sessions.Session, error) {
-	if !actor.Has(PermPeersRead) {
+// AdminSessions lists sessions with their accounts and devices (peers:read).
+// Filtering by e-mail address needs users:read (ErrForbidden). What the
+// actor may not see is nil: the e-mail address without users:read, the
+// device's name without devices:read, and where the device connected from
+// without devices:read or when the account holds a permission the actor
+// lacks (ADR-0058 §6). The actor's own sessions are not hidden for that
+// second reason.
+func (s *Service) AdminSessions(ctx context.Context, actor *authctx.Principal, f sessions.Filter) ([]*sessions.AdminSession, error) {
+	if !actor.Has(PermPeersRead) || f.Email != "" && !actor.Has(users.PermUsersRead) {
 		return nil, ErrForbidden
 	}
-	return sessions.List(ctx, s.pool, f)
+	list, err := sessions.AdminList(ctx, s.pool, f)
+	if err != nil {
+		return nil, err
+	}
+	readsDevices := actor.Has(devices.PermRead)
+	var above map[uuid.UUID]bool
+	if readsDevices {
+		if above, err = s.accountsAbove(ctx, actor, list); err != nil {
+			return nil, err
+		}
+	}
+	for _, x := range list {
+		if !actor.Has(users.PermUsersRead) {
+			x.UserEmail = nil
+		}
+		if !readsDevices {
+			x.DeviceName = nil
+		}
+		if !readsDevices || above[x.UserID] {
+			x.HideOrigin()
+		}
+	}
+	return list, nil
+}
+
+// accountsAbove returns the accounts in list, other than the actor's own,
+// that hold a permission the actor lacks: the privilege hierarchy of
+// users.Service.CheckRead, for a whole page in one query.
+func (s *Service) accountsAbove(ctx context.Context, actor *authctx.Principal, list []*sessions.AdminSession) (map[uuid.UUID]bool, error) {
+	seen := map[uuid.UUID]bool{actor.UserID: true}
+	var ids []uuid.UUID
+	for _, x := range list {
+		// An address to hide is the only reason to ask.
+		if x.LastIP != nil && !seen[x.UserID] {
+			seen[x.UserID] = true
+			ids = append(ids, x.UserID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	held := make([]string, len(actor.Permissions))
+	for i, p := range actor.Permissions {
+		held[i] = string(p)
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT DISTINCT ur.user_id FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
+		WHERE ur.user_id = ANY($1) AND NOT (rp.permission = ANY($2::text[]))`, ids, held)
+	if err != nil {
+		return nil, fmt.Errorf("vpn: accounts above the reader: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, fmt.Errorf("vpn: accounts above the reader: %w", err)
+	}
+	above := make(map[uuid.UUID]bool, len(found))
+	for _, id := range found {
+		above[id] = true
+	}
+	return above, nil
 }
 
 // AdminReconcile queues a reconciliation of a node (nodes:write).

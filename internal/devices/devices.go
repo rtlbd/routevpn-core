@@ -33,6 +33,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
+	"github.com/rtlbd/routevpn-core/internal/sessions"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
@@ -128,6 +129,12 @@ type Device struct {
 	LastCountry    *string
 	LastCity       *string
 	LastLocationAt *time.Time
+	// VPNIP, VPNCountry and VPNSeenAt: where the device's tunnel came from,
+	// as its node reported it (ADR-0058): the latest address of its latest
+	// session that has one, and that session's latest handshake.
+	VPNIP      *string
+	VPNCountry *string
+	VPNSeenAt  *time.Time
 }
 
 // Manager authorises administrative actions (implemented by *users.Service).
@@ -164,16 +171,21 @@ func NewService(pool *pgxpool.Pool, manager Manager, limiter ratelimit.Hitter, r
 
 const deviceColumns = `d.id, d.user_id, d.name, d.platform, d.app_version, d.status, d.revoked_at, d.revoked_reason,
 	d.revoked_by, d.last_seen_at, d.created_at, d.updated_at, k.id, k.public_key, k.created_at,
-	k.private_key_sealed IS NOT NULL, host(d.last_ip), d.last_via_node, d.last_country, d.last_city, d.last_location_at`
+	k.private_key_sealed IS NOT NULL, host(d.last_ip), d.last_via_node, d.last_country, d.last_city, d.last_location_at,
+	host(v.last_ip), v.last_country, v.last_handshake_at`
 
-const deviceFrom = ` FROM devices d LEFT JOIN device_keys k ON k.device_id = d.id AND k.revoked_at IS NULL`
+// deviceFrom reads the latest session with an address from
+// vpn_sessions_device_origin_idx.
+const deviceFrom = ` FROM devices d LEFT JOIN device_keys k ON k.device_id = d.id AND k.revoked_at IS NULL
+	LEFT JOIN LATERAL (SELECT s.last_ip, s.last_country, s.last_handshake_at FROM vpn_sessions s
+		WHERE s.device_id = d.id AND s.last_ip IS NOT NULL ORDER BY s.last_handshake_at DESC LIMIT 1) v ON true`
 
 func scanDevice(row pgx.Row) (*Device, error) {
 	var d Device
 	var platform, status string
 	err := row.Scan(&d.ID, &d.UserID, &d.Name, &platform, &d.AppVersion, &status, &d.RevokedAt, &d.RevokedReason,
 		&d.RevokedBy, &d.LastSeenAt, &d.CreatedAt, &d.UpdatedAt, &d.KeyID, &d.PublicKey, &d.KeyCreatedAt, &d.PrivateKeyStored,
-		&d.LastIP, &d.LastViaNode, &d.LastCountry, &d.LastCity, &d.LastLocationAt)
+		&d.LastIP, &d.LastViaNode, &d.LastCountry, &d.LastCity, &d.LastLocationAt, &d.VPNIP, &d.VPNCountry, &d.VPNSeenAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -618,7 +630,7 @@ func (s *Service) Revoke(ctx context.Context, p *authctx.Principal, id uuid.UUID
 
 // AdminList returns a user's devices (status "" = all). When the user is
 // more privileged than the actor (users.Service.CheckRead) the devices are
-// listed without their last address and location (ADR-0049).
+// listed without their addresses and locations (ADR-0049, ADR-0058).
 func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, userID uuid.UUID, status Status) ([]*Device, error) {
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
@@ -639,8 +651,8 @@ func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal, userI
 	return out, nil
 }
 
-// AdminGet returns one device, without its last address and location when
-// its owner is more privileged than the actor (as AdminList).
+// AdminGet returns one device, without its addresses and locations when its
+// owner is more privileged than the actor (as AdminList).
 func (s *Service) AdminGet(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Device, error) {
 	if !actor.Has(PermRead) {
 		return nil, ErrForbidden
@@ -675,13 +687,16 @@ func (s *Service) seesWhereabouts(ctx context.Context, actor *authctx.Principal,
 	}
 }
 
-// hideWhereabouts clears the last address and location (ADR-0049).
+// hideWhereabouts clears the last address and location (ADR-0049) and
+// where the VPN connection came from (ADR-0058).
 func (d *Device) hideWhereabouts() {
 	d.LastIP, d.LastViaNode, d.LastCountry, d.LastCity, d.LastLocationAt = nil, nil, nil, nil, nil
+	d.VPNIP, d.VPNCountry, d.VPNSeenAt = nil, nil, nil
 }
 
 // AdminRevoke revokes another user's device, subject to the privilege
-// hierarchy (users.Service.CheckManage).
+// hierarchy (users.Service.CheckManage). The device is returned without its
+// addresses and locations to staff who may revoke devices but not read them.
 func (s *Service) AdminRevoke(ctx context.Context, actor *authctx.Principal, id uuid.UUID) (*Device, error) {
 	if !actor.Has(PermRevoke) {
 		return nil, ErrForbidden
@@ -713,6 +728,9 @@ func (s *Service) AdminRevoke(ctx context.Context, actor *authctx.Principal, id 
 		var err error
 		if out, err = get(ctx, tx, id); err != nil {
 			return err
+		}
+		if !actor.Has(PermRead) {
+			out.hideWhereabouts()
 		}
 		if !changed {
 			return nil
@@ -746,9 +764,10 @@ func (s *Service) AccountSuspended(ctx context.Context, tx pgx.Tx, userID uuid.U
 }
 
 // AccountDeleted implements users.LifecycleHook: every device is revoked and
-// its name, app version and last address and location are erased, and its
-// connect history is deleted (ADR-0049 §6); public keys are kept so they can
-// never be registered again.
+// its name, app version and last address and location are erased, its
+// connect history is deleted (ADR-0049 §6) and the addresses of its VPN
+// sessions are erased (ADR-0058 §7); public keys are kept so they can never
+// be registered again.
 func (s *Service) AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE device_keys SET revoked_at = now(), revoked_reason = 'device_revoked'
@@ -768,6 +787,9 @@ func (s *Service) AccountDeleted(ctx context.Context, tx pgx.Tx, userID uuid.UUI
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM device_connections WHERE user_id = $1`, userID); err != nil {
 		return fmt.Errorf("devices: delete connect history: %w", err)
+	}
+	if err := sessions.EraseOrigin(ctx, tx, userID); err != nil {
+		return err
 	}
 	return provisioning.EnqueueRevokePeers(ctx, tx, provisioning.RevokePeers{UserID: &userID, Reason: provisioning.ReasonAccountDeleted})
 }

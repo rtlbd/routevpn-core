@@ -27,6 +27,7 @@ import (
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/audit"
+	"github.com/rtlbd/routevpn-core/internal/ipcountry"
 	"github.com/rtlbd/routevpn-core/internal/nodes"
 	"github.com/rtlbd/routevpn-core/internal/platform/buildinfo"
 	"github.com/rtlbd/routevpn-core/internal/platform/cache"
@@ -263,6 +264,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// The countries of the addresses devices connect from (ADR-0058). Only
+	// the gateway stores them, so only it loads the list.
+	countries, err := ipcountry.Load()
+	if err != nil {
+		return fmt.Errorf("node gateway: %w", err)
+	}
+	sess.WithCountries(countries)
 	use, err := usage.NewService(pool, log, reg)
 	if err != nil {
 		return err

@@ -4,7 +4,9 @@
 // session is open, is "connected" while the latest handshake is under
 // IdleAfter old (WireGuard re-handshakes about every two minutes during
 // traffic), "idle" until Timeout, and is then closed by the sweep. A node
-// can only report handshakes of its own peers. Design: docs/modules/sessions.md.
+// can only report handshakes of its own peers. A session also keeps the
+// first and the latest address its device connected from, with their
+// countries (ADR-0058). Design: docs/modules/sessions.md.
 package sessions
 
 import (
@@ -12,7 +14,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -64,6 +68,14 @@ type Session struct {
 	LastHandshakeAt time.Time
 	EndedAt         *time.Time
 	EndReason       *string
+	// FirstIP and FirstCountry: the address the device connected from when
+	// its node first reported one for this session; LastIP and LastCountry:
+	// the latest (ADR-0058). Nil when none was reported, or the country is
+	// unknown. Personal data: never log it.
+	FirstIP      *string
+	FirstCountry *string
+	LastIP       *string
+	LastCountry  *string
 }
 
 // StatusAt derives the status at now.
@@ -83,6 +95,16 @@ func (s *Session) StatusAt(now time.Time) Status {
 type Handshake struct {
 	PeerID uuid.UUID
 	At     time.Time
+	// IP is the address the device connects from, already checked and
+	// unmapped by the gateway; the zero Addr when the node reported none.
+	// Personal data: never log it.
+	IP netip.Addr
+}
+
+// CountryLookup tells the country an address is registered in
+// (*ipcountry.Table): an ISO 3166-1 alpha-2 code, or "" when unknown.
+type CountryLookup interface {
+	Country(addr netip.Addr) string
 }
 
 // ConnectLatencyBuckets returns the buckets, in seconds, of the connect
@@ -100,6 +122,8 @@ type Service struct {
 	ignored        *prometheus.CounterVec
 	open           prometheus.Gauge
 	firstHandshake prometheus.Histogram
+	// countries is nil where sessions are only swept (the worker).
+	countries CountryLookup
 }
 
 // NewService returns a Service; reg may be nil.
@@ -126,22 +150,72 @@ func NewService(pool *pgxpool.Pool, reg prometheus.Registerer) (*Service, error)
 	return s, nil
 }
 
+// WithCountries makes Observe store the country of each reported address
+// and returns s. Without it the addresses are stored with no country. Call
+// it before the service is used.
+func (s *Service) WithCountries(l CountryLookup) *Service {
+	s.countries = l
+	return s
+}
+
+// country looks a up. An answer that is not two capital letters counts as
+// unknown: it would violate a constraint and fail the node's whole report.
+func (s *Service) country(a netip.Addr) *string {
+	if s.countries == nil {
+		return nil
+	}
+	c := s.countries.Country(a)
+	if len(c) != 2 || c[0] < 'A' || c[0] > 'Z' || c[1] < 'A' || c[1] > 'Z' {
+		return nil
+	}
+	return &c
+}
+
+// report is what one Observe call learned about a peer: its latest
+// handshake, and the latest one that came with an address (they differ when
+// a report repeats a peer).
+type report struct {
+	at      time.Time
+	ip      netip.Addr
+	ipAt    time.Time
+	country *string
+}
+
 // Observe applies a node's handshake report. Handshakes of peers that are
 // not live on that node, from the future (beyond MaxFutureSkew) or older
 // than Timeout are ignored. It returns the number of sessions opened.
+//
+// The address a handshake came with is kept on the session (ADR-0058): the
+// first one once, the latest one until a handshake at least as new brings
+// another. A report without an address changes neither, and none is stored
+// for a deleted account.
 func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake) (int, error) {
 	if len(hs) > MaxBatch {
 		return 0, ErrBatchTooLarge
 	}
-	// Keep the latest handshake per peer.
-	latest := map[uuid.UUID]time.Time{}
+	// Keep the latest handshake per peer, and its latest address.
+	latest := map[uuid.UUID]*report{}
 	for _, h := range hs {
 		if h.PeerID == uuid.Nil || h.At.IsZero() {
 			s.ignored.WithLabelValues("invalid").Inc()
 			continue
 		}
-		if t, ok := latest[h.PeerID]; !ok || h.At.After(t) {
-			latest[h.PeerID] = h.At
+		r, ok := latest[h.PeerID]
+		if !ok {
+			r = &report{}
+			latest[h.PeerID] = r
+		}
+		if h.At.After(r.at) {
+			r.at = h.At
+		}
+		if h.IP.IsValid() && !h.At.Before(r.ipAt) {
+			r.ip, r.ipAt = h.IP, h.At
+		}
+	}
+	// Looked up here, before any lock is taken.
+	for _, r := range latest {
+		if r.ip.IsValid() {
+			r.country = s.country(r.ip)
 		}
 	}
 	// Peers are locked in ID order, like every other multi-peer transaction,
@@ -163,7 +237,8 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 			return err
 		}
 		for _, peerID := range ids {
-			at := latest[peerID]
+			r := latest[peerID]
+			at := r.at
 			switch {
 			case at.After(now.Add(MaxFutureSkew)):
 				s.ignored.WithLabelValues("future").Inc()
@@ -195,7 +270,15 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 			// (deadlocks otherwise, see
 			// TestObserveLockOrderAgainstOtherTransactions; usage.Record
 			// does the same).
-			if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE`, userID); err != nil {
+			//
+			// The account's deletion holds this row FOR UPDATE from its
+			// start to its commit: it either waits for this report and
+			// then erases the address stored below (EraseOrigin), or has
+			// committed and is seen here, and no address is stored. The
+			// peer can outlive the account for a moment, until its
+			// revocation job has run.
+			var deleted bool
+			if err := tx.QueryRow(ctx, `SELECT status = 'deleted' FROM users WHERE id = $1 FOR KEY SHARE`, userID).Scan(&deleted); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id = $1 FOR KEY SHARE`, deviceID); err != nil {
@@ -215,24 +298,33 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 			if err != nil {
 				return err
 			}
-			// A handshake already covered by a closed session does not reopen it.
-			var covered bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM vpn_sessions
-				WHERE peer_id = $1 AND ended_at IS NOT NULL AND last_handshake_at >= $2)`, peerID, at).Scan(&covered); err != nil {
+			// The address to store and the time of its handshake; nil: none.
+			var ip *netip.Addr
+			var ipAt *time.Time
+			var country *string
+			if r.ip.IsValid() && !deleted && now.Sub(r.ipAt) <= Timeout {
+				ip, ipAt, country = &r.ip, &r.ipAt, r.country
+			}
+			// A handshake already covered by a closed session does not
+			// reopen it, nor does its address belong to a new one.
+			var covered, ipCovered bool
+			if err := tx.QueryRow(ctx, `SELECT
+				EXISTS (SELECT 1 FROM vpn_sessions WHERE peer_id = $1 AND ended_at IS NOT NULL AND last_handshake_at >= $2),
+				EXISTS (SELECT 1 FROM vpn_sessions WHERE peer_id = $1 AND ended_at IS NOT NULL AND last_handshake_at >= $3::timestamptz)`,
+				peerID, at, ipAt).Scan(&covered, &ipCovered); err != nil {
 				return err
 			}
 			if covered {
 				s.ignored.WithLabelValues("stale").Inc()
 				continue
 			}
+			if ipCovered {
+				ip, ipAt, country = nil, nil, nil
+			}
 			var sessionID uuid.UUID
 			var inserted bool
-			if err := tx.QueryRow(ctx, `
-				INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at)
-				VALUES ($1, $2, $3, $4, $5, $5)
-				ON CONFLICT (peer_id) WHERE ended_at IS NULL
-				DO UPDATE SET last_handshake_at = GREATEST(vpn_sessions.last_handshake_at, EXCLUDED.last_handshake_at)
-				RETURNING id, xmax = 0`, peerID, userID, deviceID, nodeID, at).Scan(&sessionID, &inserted); err != nil {
+			if err := tx.QueryRow(ctx, observeSQL, peerID, userID, deviceID, nodeID, at, ip, country, ipAt).
+				Scan(&sessionID, &inserted); err != nil {
 				return err
 			}
 			if inserted {
@@ -279,6 +371,27 @@ func (s *Service) Observe(ctx context.Context, nodeID uuid.UUID, hs []Handshake)
 	return opened, nil
 }
 
+// observeSQL opens the peer's session or extends its open one. $6 and $7
+// are the address and its country, $8 the time of the handshake it came
+// with; all NULL when there is none. An address replaces last_ip when its
+// handshake is at least as new as the session's latest and it is a
+// different one: an unchanged address keeps the country stored with it
+// (ADR-0058 §4).
+const observeSQL = `
+	INSERT INTO vpn_sessions AS s (peer_id, user_id, device_id, node_id, started_at, last_handshake_at,
+	                               first_ip, first_country, last_ip, last_country)
+	VALUES ($1, $2, $3, $4, $5, $5, $6::inet, $7::text, $6::inet, $7::text)
+	ON CONFLICT (peer_id) WHERE ended_at IS NULL
+	DO UPDATE SET last_handshake_at = GREATEST(s.last_handshake_at, EXCLUDED.last_handshake_at),
+		first_ip      = COALESCE(s.first_ip, EXCLUDED.first_ip),
+		first_country = CASE WHEN s.first_ip IS NULL THEN EXCLUDED.first_country ELSE s.first_country END,
+		last_ip       = CASE WHEN ` + newerAddress + ` THEN EXCLUDED.last_ip ELSE s.last_ip END,
+		last_country  = CASE WHEN ` + newerAddress + ` THEN EXCLUDED.last_country ELSE s.last_country END
+	RETURNING s.id, s.xmax = 0`
+
+const newerAddress = `EXCLUDED.last_ip IS NOT NULL AND (s.last_ip IS NULL
+	OR ($8::timestamptz >= s.last_handshake_at AND EXCLUDED.last_ip <> s.last_ip))`
+
 // firstSessionDelay returns the seconds from the peer's activation to the
 // start of the session just opened, if that session is the peer's first
 // and the peer has been activated (a handshake can arrive while it is
@@ -312,11 +425,30 @@ func CloseForPeer(ctx context.Context, db database.DBTX, peerID uuid.UUID) error
 	return err
 }
 
+// EraseOrigin removes the addresses and countries of all of the user's
+// sessions (the account is being deleted, ADR-0058). The caller's
+// transaction holds the user row FOR UPDATE (users.Service.DeleteAccount),
+// so no report is storing one (see Observe). The rows are locked in peer
+// order, the order of Observe and of revocations of several peers.
+func EraseOrigin(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE vpn_sessions SET first_ip = NULL, first_country = NULL, last_ip = NULL, last_country = NULL
+		WHERE id IN (SELECT id FROM vpn_sessions WHERE user_id = $1 AND first_ip IS NOT NULL
+		             ORDER BY peer_id, id FOR UPDATE)`, userID); err != nil {
+		return fmt.Errorf("sessions: erase addresses: %w", err)
+	}
+	return nil
+}
+
 // Sweep closes sessions without a handshake for Timeout (ended at their
-// last handshake) and refreshes the open-sessions gauge.
+// last handshake) and refreshes the open-sessions gauge. A session another
+// transaction is changing is left for the next sweep, so the sweep never
+// waits for a row while it holds others (it follows no peer order).
 func (s *Service) Sweep(ctx context.Context) (int64, error) {
 	tag, err := s.pool.Exec(ctx, `UPDATE vpn_sessions SET ended_at = last_handshake_at, end_reason = 'timeout'
-		WHERE ended_at IS NULL AND last_handshake_at < now() - make_interval(secs => $1)`, Timeout.Seconds())
+		WHERE id IN (SELECT id FROM vpn_sessions
+		             WHERE ended_at IS NULL AND last_handshake_at < now() - make_interval(secs => $1)
+		             FOR UPDATE SKIP LOCKED)`, Timeout.Seconds())
 	if err != nil {
 		return 0, err
 	}
@@ -336,7 +468,7 @@ func (s *Service) SweepTask() periodic.Task {
 	}}
 }
 
-// Filter narrows List. Zero values match everything.
+// Filter narrows List and AdminList. Zero values match everything.
 type Filter struct {
 	UserID   uuid.UUID
 	DeviceID uuid.UUID
@@ -344,36 +476,100 @@ type Filter struct {
 	PeerID   uuid.UUID
 	OpenOnly bool
 	Limit    int
+	// Email is part of the account's e-mail address, in any case. Card and
+	// deleted accounts never match (their addresses are made up).
+	Email string
 }
 
 // MaxListed bounds List.
 const MaxListed = 200
 
-const columns = `id, peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason`
+// listSQL selects a page of sessions, newest first. The limit applies
+// before AdminList joins anything.
+const listSQL = `SELECT id, peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason,
+	       host(first_ip) AS first_ip, first_country, host(last_ip) AS last_ip, last_country
+	FROM vpn_sessions
+	WHERE ($1 = '00000000-0000-0000-0000-000000000000'::uuid OR user_id = $1)
+	  AND ($2 = '00000000-0000-0000-0000-000000000000'::uuid OR device_id = $2)
+	  AND ($3 = '00000000-0000-0000-0000-000000000000'::uuid OR node_id = $3)
+	  AND ($4 = '00000000-0000-0000-0000-000000000000'::uuid OR peer_id = $4)
+	  AND (NOT $5 OR ended_at IS NULL)
+	  AND ($6 = '' OR user_id IN (SELECT u.id FROM users u
+	       WHERE u.kind = 'email' AND u.status <> 'deleted' AND u.email LIKE $6 ESCAPE '\'))
+	ORDER BY started_at DESC, id DESC LIMIT $7`
 
-// List returns sessions, newest first.
-func List(ctx context.Context, db database.DBTX, f Filter) ([]*Session, error) {
+func (f Filter) args() []any {
 	if f.Limit <= 0 || f.Limit > MaxListed {
 		f.Limit = MaxListed
 	}
-	rows, err := db.Query(ctx, `SELECT `+columns+` FROM vpn_sessions
-		WHERE ($1 = '00000000-0000-0000-0000-000000000000'::uuid OR user_id = $1)
-		  AND ($2 = '00000000-0000-0000-0000-000000000000'::uuid OR device_id = $2)
-		  AND ($3 = '00000000-0000-0000-0000-000000000000'::uuid OR node_id = $3)
-		  AND ($4 = '00000000-0000-0000-0000-000000000000'::uuid OR peer_id = $4)
-		  AND (NOT $5 OR ended_at IS NULL)
-		ORDER BY started_at DESC, id DESC LIMIT $6`, f.UserID, f.DeviceID, f.NodeID, f.PeerID, f.OpenOnly, f.Limit)
+	pattern := ""
+	if f.Email != "" {
+		// Addresses are stored in lower case (users_email_lowercase).
+		pattern = "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(f.Email)) + "%"
+	}
+	return []any{f.UserID, f.DeviceID, f.NodeID, f.PeerID, f.OpenOnly, pattern, f.Limit}
+}
+
+func (s *Session) fields() []any {
+	return []any{&s.ID, &s.PeerID, &s.UserID, &s.DeviceID, &s.NodeID, &s.StartedAt, &s.LastHandshakeAt, &s.EndedAt, &s.EndReason,
+		&s.FirstIP, &s.FirstCountry, &s.LastIP, &s.LastCountry}
+}
+
+// List returns sessions, newest first.
+func List(ctx context.Context, db database.DBTX, f Filter) ([]*Session, error) {
+	rows, err := db.Query(ctx, listSQL, f.args()...)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sessions: list: %w", err)
 	}
-	defer rows.Close()
-	out := []*Session{}
-	for rows.Next() {
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*Session, error) {
 		var x Session
-		if err := rows.Scan(&x.ID, &x.PeerID, &x.UserID, &x.DeviceID, &x.NodeID, &x.StartedAt, &x.LastHandshakeAt, &x.EndedAt, &x.EndReason); err != nil {
-			return nil, err
-		}
-		out = append(out, &x)
+		return &x, r.Scan(x.fields()...)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sessions: list: %w", err)
 	}
-	return out, rows.Err()
+	return out, nil
+}
+
+// Kinds of account a session belongs to, as staff see it.
+const (
+	UserKindEmail   = "email"
+	UserKindCard    = "card"
+	UserKindDeleted = "deleted"
+)
+
+// AdminSession is a session with its account and device, for staff.
+type AdminSession struct {
+	Session
+	// UserKind is UserKindEmail, UserKindCard or UserKindDeleted.
+	UserKind string
+	// UserEmail is nil for card and deleted accounts.
+	UserEmail  *string
+	DeviceName *string
+}
+
+// HideOrigin clears where the session's device connected from.
+func (s *Session) HideOrigin() {
+	s.FirstIP, s.FirstCountry, s.LastIP, s.LastCountry = nil, nil, nil, nil
+}
+
+// AdminList is List with each session's account and device. The caller
+// hides what the reader may not see.
+func AdminList(ctx context.Context, db database.DBTX, f Filter) ([]*AdminSession, error) {
+	rows, err := db.Query(ctx, `
+		SELECT s.*, CASE WHEN u.status = 'deleted' THEN 'deleted' ELSE u.kind END,
+		       CASE WHEN u.kind = 'email' AND u.status <> 'deleted' THEN u.email END, d.name
+		FROM (`+listSQL+`) s JOIN users u ON u.id = s.user_id JOIN devices d ON d.id = s.device_id
+		ORDER BY s.started_at DESC, s.id DESC`, f.args()...)
+	if err != nil {
+		return nil, fmt.Errorf("sessions: admin list: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*AdminSession, error) {
+		var x AdminSession
+		return &x, r.Scan(append(x.fields(), &x.UserKind, &x.UserEmail, &x.DeviceName)...)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("sessions: admin list: %w", err)
+	}
+	return out, nil
 }

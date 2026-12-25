@@ -1,7 +1,8 @@
 # VPN Sessions
 
 - **Status:** Implemented (Phase 5), in `internal/sessions`.
-- **Purpose:** Record when devices are actually connected.
+- **Purpose:** Record when devices are actually connected, and where from
+  ([ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)).
 
 ## Source of truth
 
@@ -40,6 +41,9 @@ row is open per peer (partial unique index).
     last handshake, `end_reason` to `timeout`.
   - Revocation: when a peer is revoked, its open session closes in the
     same transaction (`peer_revoked`).
+  - The sweep skips a session another transaction is changing
+    (`FOR UPDATE SKIP LOCKED`) and closes it in the next run, so it never
+    waits for a row while it holds others.
 - **Device activity.** Each accepted handshake also advances the device's
   `last_seen_at`. That update runs in its own transaction after the session
   transaction, in device-ID order, so no peer lock is held while device
@@ -70,12 +74,64 @@ row is open per peer (partial unique index).
     keeps the order user, device, peer and takes the parent locks with
     one statement per class and batch instead of two per peer.
 
+## Where a connection comes from
+
+[ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md). The
+Agent's `awg` backend reports the address a peer connects from with its
+handshake (`PeerHandshake.endpoint_ip`). A session keeps the first one
+(`first_ip`, `first_country`) and the latest (`last_ip`, `last_country`). All
+four are NULL while no address was reported: older Agents and 3x-ui nodes
+send none.
+
+- **What is accepted** (`endpointAddr` in `internal/app/nodegw/stream.go`).
+  An IPv4 or IPv6 address; IPv4-mapped IPv6 is unmapped, private addresses
+  are kept. A malformed or zoned value and an unspecified, loopback,
+  multicast or link-local address are dropped. The handshake counts either
+  way, and nothing about the dropped value is logged.
+- **What is stored.**
+  - `first_*` is written once.
+  - `last_*` changes when a different address comes with a handshake at least
+    as new as the session's latest. An empty or older report never replaces
+    an address. When a report repeats a peer, its newest entry with an
+    address counts, with that entry's own handshake time.
+  - A new session starts without its predecessor's address.
+- **Country.** The gateway looks it up in the list built into it
+  (`internal/ipcountry`, DB-IP Lite; `sessions.WithCountries`), before the
+  report's transaction takes any lock. The worker does not load the list. An
+  address that has not changed keeps the country stored with it, also when a
+  later release brings a newer list.
+- **Deleted accounts.** `devices.AccountDeleted` erases the four columns of
+  all the user's sessions (`sessions.EraseOrigin`) in the deletion's
+  transaction, which holds the user row `FOR UPDATE` from its start. A
+  report reads the account's status with the `FOR KEY SHARE` lock it takes
+  on that row anyway. So a report either commits first, and its address is
+  erased, or it sees the deleted account and stores none; the handshake of
+  a peer whose revocation job has not run yet still counts. The erasure
+  locks the sessions in peer order, after the user and the devices. No
+  statement per peer was added.
+- **Never logged**, and no metric has the address or the country as a label.
+
 ## API
 
 - `GET /api/v1/vpn/sessions` returns the caller's 50 most recent
-  sessions. It takes no filters.
-- `GET /api/v1/admin/vpn-sessions` returns all sessions (`peers:read`).
-  - Filters: `user_id`, `device_id`, `node_id`, `connection_id` and `open`.
+  sessions, with `ip` and `country` (the latest) and `first_ip` and
+  `first_country`. It takes no filters.
+- `GET /api/v1/admin/vpn-sessions` returns all sessions (`peers:read`), with
+  the account (`user_kind`, `user_email`) and `device_name`.
+  - Filters: `user_id`, `device_id`, `node_id`, `connection_id`, `open` and
+    `email` (part of the address in any case, taken literally; `403` without
+    `users:read`; card and deleted accounts never match).
+  - What the reader may not see is null:
+
+    | Field | Null |
+    |---|---|
+    | `user_email` | for card and deleted accounts, and without `users:read` |
+    | `device_name` | without `devices:read` |
+    | `ip`, `country`, `first_ip`, `first_country` | without `devices:read`, and when the account holds a permission the reader lacks (the hierarchy of `users.Service.CheckRead`; one's own are always shown) |
+
+    The hierarchy of all accounts of a page is resolved in one query
+    (`vpn.Service.accountsAbove`).
+- Resellers have no session view.
 
 ## Metrics
 
@@ -102,6 +158,13 @@ every peer change
 - foreign, future and stale handshakes;
 - close on revocation;
 - device `last_seen_at`.
+
+`internal/sessions/origin_test.go` covers the addresses: changes of network,
+older, empty and repeated reports, new sessions, foreign peers, and account
+deletion before, after and during a report. `internal/vpn/origin_test.go`
+covers who sees what, `internal/app/nodegw/endpoint_test.go` what the gateway
+accepts, and `internal/app/api/vpn_origin_integration_test.go` the HTTP API
+with its negative cases (other customers, resellers).
 
 The gateway stream test covers the event path over gRPC, and the e2e test
 the whole path.
