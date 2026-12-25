@@ -71,7 +71,7 @@ describe("LocationNote", () => {
     expect(screen.getByText(/the request came through one of our nodes/)).toBeTruthy();
     cleanup();
     render(<LocationNote mine />);
-    expect(screen.getByText(/With the VPN on, your location is not recorded/)).toBeTruthy();
+    expect(screen.getByText(/A sign-in or connect made with the VPN on has no location/)).toBeTruthy();
   });
 });
 

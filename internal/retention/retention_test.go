@@ -218,7 +218,7 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	}
 	// Nothing is left to delete, and every table is reported.
 	again := f.run(minimum)
-	if len(again) != 9 {
+	if len(again) != 10 {
 		t.Fatalf("second run: %v", again)
 	}
 	for table, n := range again {
@@ -484,6 +484,46 @@ func TestDeviceConnectionsRetention(t *testing.T) {
 		}
 	}
 	if again := f.run(minimum); again["device_connections"] != 0 || again["devices"] != 0 {
+		t.Fatalf("second run: %v", again)
+	}
+}
+
+// Where VPN connections came from (ADR-0058 §7): an ended session loses its
+// addresses after the window and stays itself, also when sessions are kept
+// forever; open and recent ones keep theirs; what an earlier release left on
+// a deleted account's sessions goes whatever its age.
+func TestSessionAddressesRetention(t *testing.T) {
+	f := newFixture(t)
+	session := func(user uuid.UUID, startedDays int, endedDays *int) uuid.UUID {
+		var id uuid.UUID
+		f.scan(&id, `INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason,
+				first_ip, first_country, last_ip, last_country)
+			VALUES ($1, $2, $3, $4, now() - make_interval(days => $5), now() - make_interval(days => COALESCE($6::int, 0)),
+				now() - make_interval(days => $6::int), CASE WHEN $6::int IS NOT NULL THEN 'timeout' END,
+				'198.51.100.7', 'BD', '203.0.113.9', NULL) RETURNING id`, f.peer, user, f.dev, f.node, startedDays, endedDays)
+		return id
+	}
+	gone := f.newUser()
+	old := session(f.user, 9, ptr(8))
+	recent := session(f.user, 9, ptr(6))
+	open := session(f.user, 30, nil)
+	orphaned := session(gone, 3, ptr(2))
+	f.exec(`UPDATE users SET status = 'deleted', deleted_at = now() WHERE id = $1`, gone)
+
+	cfg := minimum
+	cfg.VPNSessionsDays = 0 // sessions are kept forever
+	if out := f.run(cfg); out["vpn_session_addresses"] != 2 || out["vpn_sessions"] != 0 {
+		t.Fatalf("cleared: %v", out)
+	}
+	for id, want := range map[uuid.UUID]int{old: 0, orphaned: 0, recent: 1, open: 1} {
+		if got := f.count(`SELECT count(*) FROM vpn_sessions WHERE id = $1 AND first_ip IS NOT NULL AND first_country = 'BD' AND last_ip IS NOT NULL`, id); got != want {
+			t.Errorf("session %s: addresses kept %d, want %d", id, got, want)
+		}
+		if n := f.count(`SELECT count(*) FROM vpn_sessions WHERE id = $1 AND (first_ip IS NOT NULL OR num_nulls(first_country, last_ip, last_country) = 3)`, id); n != 1 {
+			t.Errorf("session %s is gone or half cleared", id)
+		}
+	}
+	if again := f.run(cfg); again["vpn_session_addresses"] != 0 {
 		t.Fatalf("second run: %v", again)
 	}
 }

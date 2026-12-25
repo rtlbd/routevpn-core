@@ -9,8 +9,9 @@
 -- sessions of nodes that do not report an address (Agents before this
 -- change, the 3x-ui backend).
 --
--- Personal data: it goes with the session (RETENTION_VPN_SESSIONS_DAYS)
--- and is cleared when the account is deleted.
+-- Personal data: cleared RETENTION_DEVICE_CONNECTIONS_DAYS after the
+-- session ends (or goes with the session, if that is sooner) and when the
+-- account is deleted.
 --
 -- Expand only: the previous release ignores the columns. Adding nullable
 -- columns does not rewrite the table. The CHECK constraints are added NOT

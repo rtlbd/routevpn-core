@@ -10025,7 +10025,7 @@ components:
         last_location_at: { type: [string, "null"], format: date-time, description: When `last_country` and `last_city` were recorded. }
         vpn_ip:
           type: [string, "null"]
-          description: Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Goes with the session after `RETENTION_VPN_SESSIONS_DAYS`.
+          description: Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Cleared `RETENTION_DEVICE_CONNECTIONS_DAYS` after its session ends.
           examples: ["203.0.113.24"]
         vpn_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of `vpn_ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com).", examples: [BD] }
         vpn_seen_at: { type: [string, "null"], format: date-time, description: Latest handshake of the session `vpn_ip` is from. }
@@ -10097,7 +10097,7 @@ components:
         last_location_at: { type: [string, "null"], format: date-time, description: When `last_country` and `last_city` were recorded. }
         vpn_ip:
           type: [string, "null"]
-          description: Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Goes with the session after `RETENTION_VPN_SESSIONS_DAYS`.
+          description: Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Cleared `RETENTION_DEVICE_CONNECTIONS_DAYS` after its session ends.
           examples: ["203.0.113.24"]
         vpn_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of `vpn_ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com).", examples: [BD] }
         vpn_seen_at: { type: [string, "null"], format: date-time, description: Latest handshake of the session `vpn_ip` is from. }

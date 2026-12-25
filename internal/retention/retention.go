@@ -37,7 +37,7 @@ const maxBatchesPerRun = 200
 type rule struct {
 	table string
 	days  int
-	// query deletes (for devices: clears) at most $2 rows older than $1
+	// query deletes (for devices and vpn_session_addresses: clears) at most $2 rows older than $1
 	// and returns nothing, or, when counted, the number deleted.
 	query string
 	// counted is true when the query returns the number of rows deleted.
@@ -56,7 +56,7 @@ type Service struct {
 func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg prometheus.Registerer) (*Service, error) {
 	s := &Service{pool: pool, log: log,
 		deleted: prometheus.NewCounterVec(prometheus.CounterOpts{Namespace: "routevpn", Subsystem: "retention", Name: "deleted_total",
-			Help: "Rows deleted by the data retention task, by table (for devices: devices whose last address and location were cleared)."}, []string{"table"}),
+			Help: "Rows deleted by the data retention task, by table (for devices: devices whose last address and location were cleared; for vpn_session_addresses: sessions whose addresses were cleared)."}, []string{"table"}),
 		rules: []rule{
 			// Only prune_usage_ledger may delete ledger rows (migration 00021).
 			{table: "usage_ledger", days: cfg.UsageLedgerDays, counted: true,
@@ -75,7 +75,28 @@ func New(pool *pgxpool.Pool, cfg config.RetentionConfig, log *slog.Logger, reg p
 			// Only ended sessions; open ones are still in use.
 			{table: "vpn_sessions", days: cfg.VPNSessionsDays,
 				query: `DELETE FROM vpn_sessions WHERE id IN (SELECT id FROM vpn_sessions
-					WHERE ended_at IS NOT NULL AND ended_at < $1 ORDER BY ended_at LIMIT $2)`},
+					WHERE ended_at IS NOT NULL AND ended_at < $1 ORDER BY ended_at LIMIT $2
+					FOR UPDATE SKIP LOCKED)`},
+			// Where VPN connections came from (ADR-0058 §7), personal data:
+			// the sessions stay, their addresses and countries are cleared
+			// after the window of ADR-0049's records, also where sessions
+			// are kept longer or forever (vpn_sessions_origin_ended_idx).
+			// Deleting an account erases them at once, but a release from
+			// before ADR-0058 (a rollback, a rolling upgrade) does not:
+			// what it left is erased here, whatever its age.
+			{table: "vpn_session_addresses", days: cfg.DeviceConnectionsDays, counted: true,
+				query: `WITH old AS (
+					    SELECT id FROM vpn_sessions WHERE ended_at IS NOT NULL AND first_ip IS NOT NULL AND ended_at < $1
+					    ORDER BY ended_at LIMIT $2 FOR UPDATE SKIP LOCKED
+					), orphaned AS (
+					    SELECT s.id FROM users u JOIN vpn_sessions s ON s.user_id = u.id
+					    WHERE u.status = 'deleted' AND s.first_ip IS NOT NULL LIMIT $2 FOR UPDATE OF s SKIP LOCKED
+					), cleared AS (
+					    UPDATE vpn_sessions SET first_ip = NULL, first_country = NULL, last_ip = NULL, last_country = NULL
+					    WHERE id IN (SELECT id FROM old UNION SELECT id FROM orphaned)
+					    RETURNING 1
+					)
+					SELECT count(*) FROM cleared`},
 			{table: "vpn_peer_events", days: cfg.PeerEventsDays,
 				query: `DELETE FROM vpn_peer_events WHERE id IN (SELECT id FROM vpn_peer_events
 					WHERE created_at < $1 ORDER BY created_at LIMIT $2)`},

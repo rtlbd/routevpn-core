@@ -109,6 +109,10 @@ send none.
   a peer whose revocation job has not run yet still counts. The erasure
   locks the sessions in peer order, after the user and the devices. No
   statement per peer was added.
+- **Retention.** `data_retention` clears the four columns of sessions that
+  ended more than `RETENTION_DEVICE_CONNECTIONS_DAYS` ago and keeps the
+  rows; it also clears what a release from before ADR-0058 left on the
+  sessions of deleted accounts.
 - **Never logged**, and no metric has the address or the country as a label.
 
 ## API

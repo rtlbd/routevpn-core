@@ -1166,16 +1166,17 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - **Only the first and the latest address of a session are kept.** The
   networks in between are not. The latest one is as new as the latest
   handshake (about every 2 minutes during traffic).
-- **`RETENTION_VPN_SESSIONS_DAYS=0` keeps the addresses for good**, like the
-  sessions they are part of, until the account is deleted.
+- **An open session keeps its addresses.** Their retention counts from the
+  session's end, so the first address of a tunnel that never drops stays as
+  long as the tunnel does.
 - **A stored answer can outlast a deleted account by up to 24 hours.** The
   answer to `POST /api/v1/devices/{id}/keys` sent with an `Idempotency-Key`
   contains the device with its addresses (`last_ip`, `vpn_ip`) and is kept in
   `idempotency_keys` until it expires. Nobody can read it through the API
   after the deletion.
 - **An account deleted by the previous release** (a rollback, or during a
-  rolling upgrade) keeps its sessions' addresses until they are pruned
-  ([migration-policy.md](../database/migration-policy.md), 00081).
+  rolling upgrade) keeps its sessions' addresses until a worker of this
+  release runs `data_retention` (hourly).
 
 ## High availability (Phase 8)
 

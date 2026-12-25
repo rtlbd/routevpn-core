@@ -767,7 +767,7 @@ func confirmFleetRemoved(ctx context.Context, tx pgx.Tx, ids []uuid.UUID, gens [
 		return 0, nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE vpn_sessions SET ended_at = GREATEST(now(), last_handshake_at), end_reason = 'peer_revoked'
-		WHERE peer_id = ANY($1) AND ended_at IS NULL`, done); err != nil {
+		WHERE id IN (SELECT id FROM vpn_sessions WHERE peer_id = ANY($1) AND ended_at IS NULL ORDER BY peer_id FOR UPDATE)`, done); err != nil {
 		return 0, fmt.Errorf("provisioning: end fleet sessions: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO vpn_peer_events (peer_id, event, from_status, to_status, generation, detail)

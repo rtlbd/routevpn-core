@@ -69,12 +69,19 @@ func TestRulesNeverTouchProtectedTables(t *testing.T) {
 			}
 			continue
 		}
+		// ADR-0058: the addresses of VPN sessions are cleared, the rows stay.
+		if r.table == "vpn_session_addresses" {
+			if !r.counted || strings.Contains(r.query, "DELETE") || !strings.Contains(r.query, "ended_at < $1") {
+				t.Errorf("rule vpn_session_addresses: %s", r.query)
+			}
+			continue
+		}
 		if r.counted || !strings.HasPrefix(r.query, "DELETE FROM "+r.table+" ") || !strings.Contains(r.query, "LIMIT $2") {
 			t.Errorf("rule %s: %s", r.table, r.query)
 		}
 	}
 	for _, want := range []string{"usage_ledger", "notifications", "payment_events", "vpn_sessions", "vpn_peer_events", "vpn_node_changes",
-		"core_host_samples", "devices", "device_connections"} {
+		"core_host_samples", "devices", "device_connections", "vpn_session_addresses"} {
 		if !seen[want] {
 			t.Errorf("no rule for %s", want)
 		}
@@ -121,7 +128,8 @@ func TestWindowsComeFromConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{"usage_ledger": 91, "notifications": 7, "payment_events": 8, "vpn_sessions": 9, "vpn_peer_events": 0,
-		"vpn_node_changes": 2, "core_host_samples": 10, "devices": 11, "device_connections": 11}
+		"vpn_node_changes": 2, "core_host_samples": 10, "devices": 11, "device_connections": 11,
+		"vpn_session_addresses": 11}
 	for _, r := range s.rules {
 		if r.days != want[r.table] {
 			t.Errorf("%s: %d days, want %d", r.table, r.days, want[r.table])
@@ -176,7 +184,7 @@ func TestMetricsPreinitialised(t *testing.T) {
 			}
 		}
 	}
-	if len(tables) != 9 {
+	if len(tables) != 10 {
 		t.Fatalf("series: %v", tables)
 	}
 	for table, v := range tables {

@@ -7029,7 +7029,7 @@ export interface components {
              */
             last_location_at: string | null;
             /**
-             * @description Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Goes with the session after `RETENTION_VPN_SESSIONS_DAYS`.
+             * @description Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Cleared `RETENTION_DEVICE_CONNECTIONS_DAYS` after its session ends.
              * @example 203.0.113.24
              */
             vpn_ip: string | null;
@@ -7146,7 +7146,7 @@ export interface components {
              */
             last_location_at: string | null;
             /**
-             * @description Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Goes with the session after `RETENTION_VPN_SESSIONS_DAYS`.
+             * @description Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Cleared `RETENTION_DEVICE_CONNECTIONS_DAYS` after its session ends.
              * @example 203.0.113.24
              */
             vpn_ip: string | null;

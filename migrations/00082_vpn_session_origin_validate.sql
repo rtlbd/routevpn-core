@@ -6,8 +6,10 @@
 -- in the new columns, so validation cannot fail.
 --
 -- vpn_sessions_device_origin_idx finds the address a device last connected
--- from (the device views). Built CONCURRENTLY outside a transaction; the
--- DROP first makes a re-run after a failed build safe.
+-- from (the device views). vpn_sessions_origin_ended_idx serves the
+-- retention rule that clears old addresses while the sessions stay. Both
+-- are built CONCURRENTLY outside a transaction; the DROP first makes a
+-- re-run after a failed build safe.
 
 -- +goose NO TRANSACTION
 
@@ -17,7 +19,10 @@ ALTER TABLE vpn_sessions VALIDATE CONSTRAINT vpn_sessions_first_country_valid;
 ALTER TABLE vpn_sessions VALIDATE CONSTRAINT vpn_sessions_last_country_valid;
 DROP INDEX CONCURRENTLY IF EXISTS vpn_sessions_device_origin_idx;
 CREATE INDEX CONCURRENTLY vpn_sessions_device_origin_idx ON vpn_sessions (device_id, last_handshake_at DESC) WHERE last_ip IS NOT NULL;
+DROP INDEX CONCURRENTLY IF EXISTS vpn_sessions_origin_ended_idx;
+CREATE INDEX CONCURRENTLY vpn_sessions_origin_ended_idx ON vpn_sessions (ended_at) WHERE ended_at IS NOT NULL AND first_ip IS NOT NULL;
 
 -- +goose Down
--- A validated constraint stays valid; only the index is removed.
+-- A validated constraint stays valid; only the indexes are removed.
+DROP INDEX CONCURRENTLY IF EXISTS vpn_sessions_origin_ended_idx;
 DROP INDEX CONCURRENTLY IF EXISTS vpn_sessions_device_origin_idx;

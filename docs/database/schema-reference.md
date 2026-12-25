@@ -1342,6 +1342,8 @@ Indexes:
 - `vpn_sessions_one_open_per_peer_uq`: UNIQUE `(peer_id) WHERE ended_at IS NULL`.
 - `vpn_sessions_open_handshake_idx`: `(last_handshake_at) WHERE ended_at IS NULL`, for the sweep.
 - `vpn_sessions_peer_handshake_idx` (00024): `(peer_id, last_handshake_at DESC)`, for the idle peer sweep.
+- `vpn_sessions_origin_ended_idx` (00082): `(ended_at) WHERE ended_at IS NOT NULL AND first_ip IS NOT
+  NULL`, for the retention of the addresses.
 - `vpn_sessions_user_idx`, `vpn_sessions_node_idx`: `(…, started_at DESC)`.
 - `vpn_sessions_device_idx`: `(device_id)`.
 - `vpn_sessions_device_origin_idx` (00082): `(device_id, last_handshake_at DESC) WHERE last_ip IS NOT NULL`, for the device views.
@@ -3930,8 +3932,9 @@ comes from ([ADR-0058](../architecture/architecture-decisions/0058-vpn-connectio
 Constraints, added `NOT VALID`: `vpn_sessions_ip_pair` (both addresses or
 none), `vpn_sessions_first_country_valid` and
 `vpn_sessions_last_country_valid` (two capital letters, only with the
-address). Personal data: deleted with the session
-(`RETENTION_VPN_SESSIONS_DAYS`), erased when the account is deleted.
+address). Personal data: cleared by `data_retention`
+`RETENTION_DEVICE_CONNECTIONS_DAYS` after the session ends, erased when the
+account is deleted.
 
 **Down** drops the columns: the recorded addresses are lost.
 
@@ -3940,4 +3943,7 @@ address). Personal data: deleted with the session
 File: `migrations/00082_vpn_session_origin_validate.sql` (no transaction).
 Validates the three constraints of 00081 and builds
 `vpn_sessions_device_origin_idx (device_id, last_handshake_at DESC) WHERE
-last_ip IS NOT NULL` `CONCURRENTLY`. **Down** drops the index.
+last_ip IS NOT NULL` (the device views) and
+`vpn_sessions_origin_ended_idx (ended_at) WHERE ended_at IS NOT NULL AND
+first_ip IS NOT NULL` (retention) `CONCURRENTLY`. **Down** drops the
+indexes.

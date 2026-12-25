@@ -71,8 +71,8 @@ func TestVPNSessionOriginMigration(t *testing.T) {
 			('vpn_sessions_ip_pair', 'vpn_sessions_first_country_valid', 'vpn_sessions_last_country_valid')`); n != 3 {
 			t.Fatalf("%d of 3 constraints validated", n)
 		}
-		if n := count(`SELECT count(*) FROM pg_index WHERE indisvalid AND indexrelid = 'vpn_sessions_device_origin_idx'::regclass`); n != 1 {
-			t.Fatal("no valid vpn_sessions_device_origin_idx")
+		if n := count(`SELECT count(*) FROM pg_index WHERE indisvalid AND indexrelid IN ('vpn_sessions_device_origin_idx'::regclass, 'vpn_sessions_origin_ended_idx'::regclass)`); n != 2 {
+			t.Fatal("the indexes are not valid")
 		}
 		// What the previous release writes still fits.
 		must(insert)

@@ -52,11 +52,18 @@ Facts this rests on (verified in the code):
    with `devices:read`, under the privilege hierarchy of ADR-0049 §5;
    otherwise the fields are null. The session list also shows the account's
    e-mail address (`users:read`) and the device's name (`devices:read`).
-   Resellers: nothing.
-7. **Retention.** The address goes with its session
-   (`RETENTION_VPN_SESSIONS_DAYS` after the session ends). Deleting an
-   account clears it at once, and a handshake that arrives later does not
-   bring it back.
+   Resellers: nothing through the reseller API; whoever holds a card
+   number can sign in as its card account and sees what the customer sees
+   (threat model A19).
+7. **Retention.** The addresses and countries are cleared
+   `RETENTION_DEVICE_CONNECTIONS_DAYS` (180; never forever) after the
+   session ends, like ADR-0049's records, or go with the session when
+   `RETENTION_VPN_SESSIONS_DAYS` is shorter. The session itself stays for
+   its own window. Deleting an account clears them at once, and a handshake
+   that arrives later does not bring them back; what a release from before
+   this ADR left behind, the worker clears within the hour. Only a stored
+   idempotent answer (`POST /devices/{id}/keys`) can hold a copy for up to
+   24 hours more, as it does for `last_ip`.
 8. **Logs and metrics.** Never the address or the country, as in ADR-0049
    §8.
 
@@ -65,6 +72,7 @@ Facts this rests on (verified in the code):
 - Staff can see from which network and country a device really connects.
 - The Core holds one more kind of personal data; the privacy text must say
   that the VPN connection's address is kept, and for how long.
+  Operators update their privacy page (App info) with this release.
 - The country is an estimate. Mobile operators share addresses between
   many customers, and a customer behind another VPN shows that VPN's
   country. It is not evidence of who or where somebody is.
