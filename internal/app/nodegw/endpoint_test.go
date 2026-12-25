@@ -1,16 +1,22 @@
 package nodegw
 
 import (
+	"bytes"
 	"context"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	agentv1 "github.com/rtlbd/routevpn-core/api/gen/go/routevpn/agent/v1"
 	"github.com/rtlbd/routevpn-core/internal/ipcountry"
+	"github.com/rtlbd/routevpn-core/internal/platform/database/dbtest"
+	"github.com/rtlbd/routevpn-core/internal/platform/logger"
 	"github.com/rtlbd/routevpn-core/internal/sessions"
 )
 
@@ -116,6 +122,71 @@ func TestHandshakeEndpoint(t *testing.T) {
 		}
 		if s.LastIP == nil || *s.LastIP != "8.8.8.8" || *s.FirstIP != "8.8.8.8" || s.LastCountry == nil || *s.LastCountry != "US" {
 			t.Errorf("address %v country %v", s.LastIP, s.LastCountry)
+		}
+	}
+}
+
+// messages is an Agent stream that delivers its messages, then ends.
+type messages struct {
+	grpc.BidiStreamingServer[agentv1.ConnectRequest, agentv1.ConnectResponse]
+	left []*agentv1.ConnectRequest
+}
+
+func (m *messages) Recv() (*agentv1.ConnectRequest, error) {
+	if len(m.left) == 0 {
+		return nil, io.EOF
+	}
+	next := m.left[0]
+	m.left = m.left[1:]
+	return next, nil
+}
+
+// TestEndpointIsNeverLogged (ADR-0058 §8): at debug level, neither an
+// address a device connects from nor a value the gateway drops reaches the
+// log, also when the report fails: refused by the database (whose error
+// detail quotes the row) or larger than a report may be.
+func TestEndpointIsNeverLogged(t *testing.T) {
+	h := startGateway(t)
+	nodeID, _ := h.enrolled("sg-1")
+	stored, refused := h.peerOn(nodeID), h.peerOn(nodeID)
+	if _, err := dbtest.OwnerPool(t, h.pool.Config().ConnString()).Exec(h.ctx,
+		`ALTER TABLE vpn_sessions ADD CONSTRAINT refuse_one CHECK (last_ip <> '198.51.100.77')`); err != nil {
+		t.Fatal(err)
+	}
+	at := timestamppb.Now()
+	report := func(hs ...*agentv1.PeerHandshake) *agentv1.ConnectRequest {
+		return &agentv1.ConnectRequest{Body: &agentv1.ConnectRequest_Event{Event: &agentv1.Event{
+			Event: &agentv1.Event_PeerHandshakes{PeerHandshakes: &agentv1.PeerHandshakes{Handshakes: hs}}}}}
+	}
+	from := func(peer uuid.UUID, ip string) *agentv1.PeerHandshake {
+		return &agentv1.PeerHandshake{PeerId: peer.String(), LatestHandshake: at, EndpointIp: ip}
+	}
+	tooMany := make([]*agentv1.PeerHandshake, sessions.MaxBatch+1)
+	for i := range tooMany {
+		tooMany[i] = from(uuid.New(), "203.0.113.24")
+	}
+	var out bytes.Buffer
+	log := logger.New(&out, logger.Options{Level: slog.LevelDebug})
+	srv := &server{log: log, metrics: h.gw.hub.metrics, hub: h.gw.hub}
+	if err := srv.receive(&streamSession{nodeID: nodeID, ctx: h.ctx}, &messages{left: []*agentv1.ConnectRequest{
+		report(from(stored, "203.0.113.24")),
+		report(from(stored, "203.0.113.24:51820"), from(stored, "fe80::24%eth0"), from(uuid.New(), "203.0.113.24")),
+		report(from(refused, "198.51.100.77")),
+		report(tooMany...),
+	}}); err != io.EOF { //nolint:errorlint // the stream's own value
+		t.Fatal(err)
+	}
+	list, err := sessions.List(h.ctx, h.pool, sessions.Filter{NodeID: nodeID})
+	if err != nil || len(list) != 1 || list[0].PeerID != stored || list[0].LastIP == nil {
+		t.Fatalf("sessions: %+v, %v", list, err)
+	}
+	// Both failures are logged, so the check below reads a log that speaks.
+	if n := strings.Count(out.String(), "agent message rejected"); n != 2 || !strings.Contains(out.String(), "refuse_one") {
+		t.Fatalf("%d rejected messages in the log, want 2:\n%s", n, out.String())
+	}
+	for _, part := range []string{"203.0.113", "198.51.100", "fe80::24", "51820"} {
+		if strings.Contains(out.String(), part) {
+			t.Errorf("the log holds %s:\n%s", part, out.String())
 		}
 	}
 }

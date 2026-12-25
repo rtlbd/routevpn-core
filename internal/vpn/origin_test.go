@@ -137,6 +137,55 @@ func TestAdminSessionsVisibility(t *testing.T) {
 	}
 }
 
+// The session list resolves the privilege hierarchy of a whole page in a
+// query of its own (accountsAbove), the device views ask
+// users.Service.CheckRead per account. Whoever reads whomever, both must
+// show an address or both hide it (ADR-0058 §6).
+func TestSessionsAndDevicesHideTheSameOrigins(t *testing.T) {
+	f := newFixture(t)
+	cust, _ := f.customer(false)
+	owners := map[string]*authctx.Principal{"customer": cust, "support": f.staff(admin.RoleSupport), "reseller": f.staff(admin.RoleReseller),
+		"admin": f.staff(admin.RoleAdmin), "superadmin": f.boss}
+	device := map[string]uuid.UUID{}
+	for name, p := range owners {
+		device[name] = f.session(p.UserID)
+	}
+	actors := map[string]*authctx.Principal{"support": owners["support"], "admin": owners["admin"], "superadmin": f.boss,
+		// Holds what the views need, but nothing of what other staff hold.
+		"two permissions": {UserID: f.staff(admin.RoleCustomer).UserID, Permissions: []authctx.Permission{vpn.PermPeersRead, devices.PermRead}}}
+	shownTo, hiddenFrom := 0, 0
+	for who, actor := range actors {
+		list, err := f.svc.AdminSessions(f.ctx, actor, sessions.Filter{})
+		if err != nil || len(list) != len(owners) {
+			t.Fatalf("%s: %d sessions, %v", who, len(list), err)
+		}
+		visible := map[uuid.UUID]bool{}
+		for _, s := range list {
+			visible[s.DeviceID] = s.LastIP != nil
+			if (s.FirstIP != nil) != visible[s.DeviceID] || (s.LastCountry != nil) != visible[s.DeviceID] || (s.FirstCountry != nil) != visible[s.DeviceID] {
+				t.Errorf("%s: a session half hidden: %+v", who, s.Session)
+			}
+		}
+		for whose, id := range device {
+			d, err := f.devs.AdminGet(f.ctx, actor, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (d.VPNIP != nil) != visible[id] {
+				t.Errorf("%s reads %s: device shows it %t, session shows it %t", who, whose, d.VPNIP != nil, visible[id])
+			}
+			if visible[id] {
+				shownTo++
+			} else {
+				hiddenFrom++
+			}
+		}
+	}
+	if shownTo < 5 || hiddenFrom < 5 {
+		t.Fatalf("%d shown, %d hidden: the test compares too little", shownTo, hiddenFrom)
+	}
+}
+
 type everywhere string
 
 func (c everywhere) Country(netip.Addr) string { return string(c) }

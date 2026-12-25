@@ -484,10 +484,16 @@ type Filter struct {
 // MaxListed bounds List.
 const MaxListed = 200
 
+// columns are the fields of a Session from listSQL's page s. host() runs
+// here, on the page's rows only: inside listSQL it would run on every row
+// the sort reads.
+const columns = `s.id, s.peer_id, s.user_id, s.device_id, s.node_id, s.started_at, s.last_handshake_at, s.ended_at, s.end_reason,
+	host(s.first_ip), s.first_country, host(s.last_ip), s.last_country`
+
 // listSQL selects a page of sessions, newest first. The limit applies
 // before AdminList joins anything.
 const listSQL = `SELECT id, peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason,
-	       host(first_ip) AS first_ip, first_country, host(last_ip) AS last_ip, last_country
+	       first_ip, first_country, last_ip, last_country
 	FROM vpn_sessions
 	WHERE ($1 = '00000000-0000-0000-0000-000000000000'::uuid OR user_id = $1)
 	  AND ($2 = '00000000-0000-0000-0000-000000000000'::uuid OR device_id = $2)
@@ -517,7 +523,7 @@ func (s *Session) fields() []any {
 
 // List returns sessions, newest first.
 func List(ctx context.Context, db database.DBTX, f Filter) ([]*Session, error) {
-	rows, err := db.Query(ctx, listSQL, f.args()...)
+	rows, err := db.Query(ctx, `SELECT `+columns+` FROM (`+listSQL+`) s ORDER BY s.started_at DESC, s.id DESC`, f.args()...)
 	if err != nil {
 		return nil, fmt.Errorf("sessions: list: %w", err)
 	}
@@ -557,7 +563,7 @@ func (s *Session) HideOrigin() {
 // hides what the reader may not see.
 func AdminList(ctx context.Context, db database.DBTX, f Filter) ([]*AdminSession, error) {
 	rows, err := db.Query(ctx, `
-		SELECT s.*, CASE WHEN u.status = 'deleted' THEN 'deleted' ELSE u.kind END,
+		SELECT `+columns+`, CASE WHEN u.status = 'deleted' THEN 'deleted' ELSE u.kind END,
 		       CASE WHEN u.kind = 'email' AND u.status <> 'deleted' THEN u.email END, d.name
 		FROM (`+listSQL+`) s JOIN users u ON u.id = s.user_id JOIN devices d ON d.id = s.device_id
 		ORDER BY s.started_at DESC, s.id DESC`, f.args()...)
