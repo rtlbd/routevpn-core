@@ -409,10 +409,11 @@ var fixedColumns = map[string][]string{"vpn_node_changes": {"id", "node_id", "pe
 // revoked; the customer wallets and their top-ups (00076); and the automatic
 // renewals (00077), which are turned off, not removed.
 var insertColumns = map[string][]string{"vpn_fleet_pools": {"last_allocated_at"},
-	"reseller_api_keys":    {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"},
-	"customer_wallets":     {"balance_minor"},
-	"wallet_topups":        {"status", "reject_reason", "decided_by", "decided_at"},
-	"wallet_auto_renewals": {"enabled", "subscription_id", "plan_id", "agreed_minor", "currency", "agreed_days"}}
+	"reseller_api_keys": {"last_used_at", "last_used_ip", "revoked_at", "revoked_by"},
+	"customer_wallets":  {"balance_minor"},
+	"wallet_topups":     {"status", "reject_reason", "decided_by", "decided_at"},
+	"wallet_auto_renewals": {"enabled", "subscription_id", "plan_id", "agreed_minor", "currency", "agreed_days",
+		"next_plan_id", "next_minor", "next_days"}}
 
 // insertFixedColumns are the columns of the insertColumns tables the
 // application may never update.

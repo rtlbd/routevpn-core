@@ -62,8 +62,13 @@ export default function Overview() {
             <p className="mb-4 rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
               {t("overview.endingSoon", { count: left, n: num(left), date: date(s.ends_at) })}{" "}
               {waiting > 0 && t("wallet.auto.waiting", { amount: taka(waiting) })} {rest > 0 && t("overview.autoShort", { missing: taka(rest) })}
-              {renewal === "needs_agreement" && t("overview.autoAgree")}{" "}
-              {rest > 0 || renewal === "needs_agreement" ? (
+              {renewal === "needs_agreement" && t("overview.autoAgree")}
+              {renewal === "needs_devices" && t("wallet.auto.devices", { plan: auto.data!.plan_name, count: auto.data!.excess_devices, n: num(auto.data!.excess_devices) })}{" "}
+              {renewal === "needs_devices" ? (
+                <Link to="/app/devices" className="font-medium underline underline-offset-2">
+                  {t("nav.devices")}
+                </Link>
+              ) : rest > 0 || renewal === "needs_agreement" ? (
                 <Link to="/app/billing" className="font-medium underline underline-offset-2">
                   {rest > 0 ? t("wallet.add") : t("overview.autoCheck")}
                 </Link>

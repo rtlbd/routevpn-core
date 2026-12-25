@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, unwrap, type Schemas } from "@/api/client";
@@ -17,6 +18,17 @@ const dayBefore = (a: Auto) => !!a.renews_at && !!a.ends_at && Math.abs(Date.par
 /** What the setting means now, in one sentence. */
 function sentence(a: Auto): string {
   const due = renewalDue(a);
+  if (a.changes_plan)
+    switch (a.status) {
+      case "scheduled":
+        return due ? "wallet.auto.nextToday" : "wallet.auto.next";
+      case "needs_money":
+        return "wallet.auto.nextShort";
+      case "needs_agreement":
+        return "wallet.auto.nextAgree";
+      case "unavailable":
+        return "wallet.auto.nextCannot";
+    }
   switch (a.status) {
     case "off":
       return due ? "wallet.auto.offNow" : dayBefore(a) ? "wallet.auto.off" : "wallet.auto.offOn";
@@ -29,6 +41,8 @@ function sentence(a: Auto): string {
       // A changed term is always named, with the price: the customer agrees to both.
       if (a.duration_days === a.agreed_days) return "wallet.auto.dearer";
       return (a.duration_days ?? 0) < (a.agreed_days ?? 0) ? "wallet.auto.shorterTerm" : "wallet.auto.otherPlan";
+    case "needs_devices":
+      return "wallet.auto.devices";
     case "unavailable":
       return "wallet.auto.cannot";
   }
@@ -62,7 +76,10 @@ export function AutoRenew({
       await qc.cancelQueries({ queryKey: autoRenewKey });
       return unwrap(api.PUT("/api/v1/wallet/auto-renew", { body }));
     },
-    onSuccess: (r) => qc.setQueryData(autoRenewKey, r.data),
+    onSuccess: (r) => {
+      qc.setQueryData(autoRenewKey, r.data);
+      void qc.invalidateQueries({ queryKey: ["wallet", "plan-changes"] });
+    },
     onError: async (e) => {
       const code = e instanceof ApiError ? e.code : undefined;
       toast(code === "conflict" ? t("wallet.auto.changed") : code === "price_changed" ? t("wallet.auto.repriced") : text(e), "danger");
@@ -120,9 +137,11 @@ export function AutoRenew({
     old: taka(a.agreed_minor ?? 0),
     missing: taka(a.missing_minor),
     days: num(days),
+    count: a.excess_devices,
+    n: num(a.excess_devices),
     term: t("plans.term", { count: days, n: num(days) }),
   };
-  const warn = stuck || a.status === "needs_money" || a.status === "needs_agreement";
+  const warn = stuck || a.status === "needs_money" || a.status === "needs_agreement" || a.status === "needs_devices";
   // The plan, the price and the term on the screen are what the customer agrees to.
   const agree = () => plan_id && amount_minor !== null && duration_days !== null && m.mutate({ enabled: true, plan_id, amount_minor, duration_days });
   const wide = "num mt-3 h-10 w-full sm:w-auto";
@@ -132,6 +151,12 @@ export function AutoRenew({
       <Button variant="primary" className={wide} busy={m.isPending} onClick={agree}>
         {t("wallet.auto.accept", v)}
       </Button>
+    );
+  else if (a.status === "needs_devices")
+    action = (
+      <Link to="/app/devices" className="mt-2 inline-block text-[13px] font-medium underline underline-offset-2">
+        {t("nav.devices")}
+      </Link>
     );
   else if (a.status === "needs_money" && offer) {
     // Money already sent is not asked for again.

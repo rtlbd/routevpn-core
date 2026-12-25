@@ -854,7 +854,7 @@ curl -sS -X POST "$API/api/v1/admin/wallet/topups/0193adc2-3bb0-7472-848e-b6d295
 | `401 Unauthorized` | Missing, expired or invalid access token. |
 | `403 Forbidden` | `mfa_enrollment_required` (enable two-factor authentication first) or `forbidden` (missing permission, action on your own account, or a target more privileged than you). |
 | `404 Not Found` | Resource or route not found. |
-| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed. |
+| `409 Conflict` | `insufficient_balance`, `wallet_limit_reached`, `price_changed`, `reference_already_used`, `device_limit_reached` or `conflict`, as the endpoint's description says. No balance changed. |
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 

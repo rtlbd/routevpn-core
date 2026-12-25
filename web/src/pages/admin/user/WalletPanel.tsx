@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { dayMonth, moneyShort, toMinor } from "@/lib/format";
+import { dayMonth, moneyShort, num, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
 import { RequestKey, TOPUP_METHODS, takaDecimalInput, takaInput, trxId, unknownOutcome, type TopupMethod } from "@/lib/wallet";
 import { Button, Dialog, ErrorNote, Field, Input, Panel, fieldErrors, useToast } from "@/ui";
@@ -97,9 +97,10 @@ function RenewalLine({ userId }: { userId: string }) {
     if (a.status === "unavailable" && !a.enabled) return null;
     const amount = moneyShort(a.amount_minor ?? 0, a.currency);
     text = {
-      scheduled: () => `${renewalDue(a) || !a.renews_at ? t("adminWallet.autoToday") : dayMonth(a.renews_at)} · ${amount}`,
+      scheduled: () => [renewalDue(a) || !a.renews_at ? t("adminWallet.autoToday") : dayMonth(a.renews_at), a.changes_plan && a.plan_name, amount].filter(Boolean).join(" · "),
       needs_money: () => t("adminWallet.autoShort", { missing: moneyShort(a.missing_minor, a.currency) }),
       needs_agreement: () => t("adminWallet.autoAgree"),
+      needs_devices: () => t("adminWallet.autoDevices", { count: a.excess_devices, n: num(a.excess_devices) }),
       off: () => t("adminWallet.autoOff"),
       unavailable: () => t(a.plan_name ? "adminWallet.autoCannot" : "adminWallet.autoNoPlan"),
     }[a.status]();

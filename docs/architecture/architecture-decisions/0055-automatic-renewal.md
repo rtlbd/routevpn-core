@@ -4,6 +4,7 @@
 - **Date:** 2026-12-24
 - **Migration:** `00077_wallet_auto_renewals`
 - **Extends:** [ADR-0054](0054-customer-wallet.md)
+- **Extended by:** [ADR-0056](0056-plan-changes.md) (the next term can be another plan)
 
 ## Context
 

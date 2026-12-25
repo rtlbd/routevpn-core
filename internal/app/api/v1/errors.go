@@ -316,7 +316,7 @@ func apiError(err error) error {
 	case errors.Is(err, billing.ErrUserNotFound), errors.Is(err, billing.ErrPlanNotFound), errors.Is(err, billing.ErrPriceNotFound):
 		return httpx.ErrNotFound()
 	case errors.Is(err, subscriptions.ErrPlanChange):
-		return conflict("the current subscription is for another plan; changing plans is not supported")
+		return conflict("the current subscription is for another plan; customers change it with POST /wallet/plan-changes")
 	case errors.Is(err, payments.ErrAccountInactive), errors.Is(err, reseller.ErrAccountInactive):
 		return conflict("the account must be active (e-mail verified, not suspended)")
 	case errors.Is(err, payments.ErrInvalidState):
@@ -335,6 +335,10 @@ func apiError(err error) error {
 		return conflict("the current subscription is suspended")
 	case errors.Is(err, payments.ErrSubscriptionChanged):
 		return conflict("the subscription was renewed or changed meanwhile; read it again")
+	case errors.Is(err, payments.ErrChangeUnavailable):
+		return conflict("the subscription cannot change to this plan")
+	case errors.Is(err, payments.ErrTooManyDevices):
+		return httpx.NewError(http.StatusConflict, httpx.CodeDeviceLimitReached, "more devices are active than the plan allows; remove some first")
 	case errors.Is(err, payments.ErrNotRenewable):
 		return conflict("there is no active subscription to this plan, it ends with its period, or the plan is not on sale")
 	case errors.Is(err, payments.ErrAccountDeleted), errors.Is(err, wallet.ErrAccountDeleted):

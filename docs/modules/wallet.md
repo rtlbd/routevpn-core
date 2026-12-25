@@ -82,8 +82,9 @@ if it is not the price now, nothing is bought (`price_changed`). The
 invoice, the payment (`provider` `wallet`), the debit, the subscription
 term, the money ledger, the receipt (`payment_receipt`) and the audit event
 commit together. A free plan, or one without a BDT price, is not on sale. A
-customer whose current subscription is for another plan, or suspended, is
-refused (`409 conflict`): they would pay for days they cannot use.
+customer whose current subscription is suspended is refused (`409
+conflict`): they would pay for days they cannot use. So is one whose current
+subscription is for another plan: that is a [change](#changing-the-plan).
 
 `expected_ends_at` is optional: the end of the subscription the customer
 saw. If the subscription does not end exactly then any more, nothing is
@@ -118,6 +119,7 @@ use it. The first line that applies counts:
 | `unavailable` | no current subscription, or it is suspended, over or set to end with its period; the plan is archived, hidden or has no BDT price above 0; the account is not active |
 | `off` | turned off, or never turned on for this subscription |
 | `needs_agreement` | another plan, a higher price or a shorter term than agreed |
+| `needs_devices` | only for a [change of plan](#changing-the-plan): more devices are active than the next plan allows; `excess_devices` is how many |
 | `needs_money` | the balance is lower than the price; `missing_minor` is the difference. Top-ups that wait for approval do not count; `pending_minor` is their sum |
 | `scheduled` | it renews at `renews_at` |
 
@@ -148,6 +150,60 @@ turned on for (`subscription_id`). Extensions, a suspension and a cancellation
 that is taken back keep the subscription, and with it the setting. After the
 end the next one starts with it off, however the customer comes back; the
 ordinary reminders then come again.
+
+## Changing the plan
+
+Design: [ADR-0056](../architecture/architecture-decisions/0056-plan-changes.md),
+code: `internal/payments/planchange.go`.
+
+`GET /wallet/plan-changes` lists the public plans the customer's
+subscription can change to, with what that costs now. The dashboard shows
+these figures and computes none itself. The list is empty when the plan
+cannot change: no active subscription, one that ends with its period, or a
+current plan without a BDT price.
+
+| `starts` | When | Paid | End |
+|---|---|---|---|
+| `now` | the plan costs more per day | `amount_minor`, now | stays |
+| `next_term` | any other plan | `price_minor`, in the last hour of the term | one term later |
+
+**The difference.** (price ÷ days of the new plan − price ÷ days of the
+current plan) × days left, rounded up to a whole taka (`changeAmount`, exact
+integers). Days left count the current one. Example: from 300 to 700 BDT for
+30 days with 18 days left: 240 BDT. Both prices are the customer's prices of
+today, whatever was paid for the current term.
+
+**The data** goes the same way: `extra_bytes` is (data ÷ days of the new plan
+− data ÷ days of the current one) × days left, on top of what is left. From
+100 to 500 GB with 18 of 30 days left: 240 GB more
+([usage.md](usage.md)).
+
+**The request.** `POST /wallet/plan-changes` repeats the quote and the end of
+the term. Under the locks of a purchase the Core makes the quote again: if it
+differs, nothing happens (`price_changed`, or `conflict` for another end).
+`extra_bytes` is part of the quote, and `renews` says whether the customer
+saw a renewal after the change.
+More active devices than the plan allows give `device_limit_reached`.
+
+- **`now`:** an invoice for the difference, the payment, the debit and the
+  change commit together. Automatic renewal that is on goes on with the new
+  plan at the price shown. A change that waited for the next term is dropped.
+- **`next_term`:** the agreement is stored beside the one to the current plan
+  (`next_plan_id`, `next_minor`, `next_days` in `wallet_auto_renewals`).
+  While it is there, `GET /wallet/auto-renew` is about that plan:
+  `changes_plan` and `enabled` are true and `renews_at` is one hour before
+  the end. `wallet_auto_renew` buys it like a renewal. Buying a term of the
+  current plan by hand moves the change to the new end.
+- **Taking it back:** `DELETE /wallet/plan-changes`; automatic renewal is then
+  as it was before. Turning automatic renewal off takes it back too.
+
+What the change does to the subscription:
+[subscriptions.md](subscriptions.md#fulfilment-purchased-terms).
+
+Audit: `payments.plan_changed`, `payments.plan_change_scheduled`,
+`payments.plan_change_cancelled`; the change at the end of a term is
+`payments.auto_renewed` with `from_plan_id`. A change now counts in
+`routevpn_wallet_purchases_total`.
 
 ## Staff
 

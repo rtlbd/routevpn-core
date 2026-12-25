@@ -3251,20 +3251,22 @@ export interface paths {
          * @description Whether the caller's plan renews by itself from the wallet (ADR-0055),
          *     and what the next renewal needs. It is turned on for one subscription:
          *     after the end, the next one starts with it off. `renews_at` is one day before the
-         *     term ends (later for terms shorter than four days).
+         *     term ends (later for terms shorter than four days), or one hour
+         *     before it when the next term changes the plan (ADR-0056).
          */
         get: operations["getAutoRenew"];
         /**
          * Turn automatic renewal on or off
          * @description With `enabled` true, `plan_id`, `amount_minor` and `duration_days` are
-         *     required: the current plan, and the price and the term the customer
-         *     saw (`AutoRenew`). They agree to these; a dearer or shorter term is
+         *     required: the plan of the next term, and the price and the term the
+         *     customer saw (`AutoRenew`). They agree to these; a dearer or shorter term is
          *     not bought until they agree again with the same call. The balance need
-         *     not cover it yet. With `enabled` false, all three are left out.
+         *     not cover it yet. With `enabled` false, all three are left
+         *     out; a change of plan at the next term is taken back too.
          *
          *     `409` `price_changed`: the price is no longer `amount_minor`, or the
          *     term no longer `duration_days`. `409`
-         *     `conflict`: there is no active subscription to this plan, it is set to
+         *     `conflict`: the next term is not one of this plan, the subscription is set to
          *     end with its period, or the plan is not on sale. Nothing changes in
          *     these cases. Turning it on: 30 per hour per account.
          */
@@ -3302,6 +3304,64 @@ export interface paths {
          */
         post: operations["buyWithWallet"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wallet/plan-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What changing the plan costs
+         * @description For each public plan the caller's subscription can change to
+         *     (ADR-0056): when the change would start and what it costs, at this
+         *     moment. A plan that costs more per day starts `now`: the customer
+         *     pays the difference for the days left and the end stays. Any other
+         *     starts with the `next_term`. Empty when the plan cannot change: no
+         *     active subscription, one that ends with its period, or a current plan
+         *     without a price in BDT.
+         */
+        get: operations["listPlanChanges"];
+        put?: never;
+        /**
+         * Change the plan
+         * @description Changes the caller's subscription to another plan, as `PlanChange`
+         *     described it; the body repeats what the customer saw.
+         *
+         *     `now`: `amount_minor` is taken from the wallet and the new plan starts
+         *     in the same step. The end stays, and the data that is left grows by
+         *     `extra_bytes`. A
+         *     change that waited for the next term is dropped, and an automatic
+         *     renewal that is on goes on with the new plan at `price_minor`.
+         *
+         *     `next_term`: nothing is paid now. In the last hour of the term one
+         *     term of the new plan is bought for `price_minor` by the automatic
+         *     renewal and starts; automatic renewal is then on for the new plan. It
+         *     waits while the balance is
+         *     too low, the price has risen or too many devices are active; if that
+         *     lasts until the end, the subscription ends. `DELETE` takes it back.
+         *
+         *     `409` `price_changed`: the change starts, costs, brings or renews
+         *     something else than the body says; read `GET /wallet/plan-changes` again. `409`
+         *     `conflict`: the subscription does not end at `expected_ends_at`, or it
+         *     cannot change to this plan. `409` `device_limit_reached`: more devices
+         *     are active than the new plan allows. `409` `insufficient_balance`: the
+         *     balance is too low (`now` only). Nothing changes in any of these
+         *     cases. Accepts `Idempotency-Key`. Rate limit: 20 per hour per account.
+         */
+        post: operations["changePlan"];
+        /**
+         * Keep the current plan
+         * @description Takes back a change that waits for the next term. Automatic renewal is
+         *     then as it was before the change was asked for. Without one, nothing
+         *     happens.
+         */
+        delete: operations["cancelPlanChange"];
         options?: never;
         head?: never;
         patch?: never;
@@ -5659,14 +5719,23 @@ export interface components {
              *     renew. `scheduled`: it renews
              *     at `renews_at`. `needs_money`: the balance is `missing_minor` too
              *     low. `needs_agreement`: the plan, its price or its term is not what
-             *     the customer agreed to. `unavailable`: on or off, there is nothing
+             *     the customer agreed to. `needs_devices`: `excess_devices` must be
+             *     removed before the next plan can start. `unavailable`: on or off, there is nothing
              *     to renew: no subscription, a suspended one or one that ends with
              *     its period, a plan that is not on sale, or an account that is not
              *     active.
              * @enum {string}
              */
-            status: "off" | "scheduled" | "needs_money" | "needs_agreement" | "unavailable";
-            /** Format: uuid */
+            status: "off" | "scheduled" | "needs_money" | "needs_agreement" | "needs_devices" | "unavailable";
+            /**
+             * @description The next term is another plan than the current one (ADR-0056). The
+             *     fields below are then about that plan, and `enabled` is true.
+             */
+            changes_plan: boolean;
+            /**
+             * Format: uuid
+             * @description The plan of the next term.
+             */
             plan_id: string | null;
             plan_name: string | null;
             /** @description Length of the next term. */
@@ -5681,6 +5750,8 @@ export interface components {
             missing_minor: number;
             /** @description The customer's top-ups that wait for approval, together. They do not count for `missing_minor`. */
             pending_minor: number;
+            /** @description How many devices the next plan does not allow; 0 when the plan does not change. */
+            excess_devices: number;
             /** @description Always BDT today. */
             currency: string;
             /**
@@ -5693,6 +5764,44 @@ export interface components {
              * @description When the current term ends; null without a subscription.
              */
             ends_at: string | null;
+        };
+        /** @description What changing to one plan costs at this moment (ADR-0056). */
+        PlanChange: {
+            /** Format: uuid */
+            plan_id: string;
+            /** @enum {string} */
+            starts: "now" | "next_term";
+            /** @description Paid now, a whole number of taka: the difference for `days_left`. 0 for `next_term`. */
+            amount_minor: number;
+            /** @description One full term of the plan, for this customer. */
+            price_minor: number;
+            /** @description Length of a full term. */
+            duration_days: number;
+            /** @description Days until `ends_at`, the current one included. */
+            days_left: number;
+            /** @description Data that `amount_minor` adds for `days_left`, on top of what is left of the current allowance. Null for `next_term`, and when one of the two plans is unlimited. */
+            extra_bytes: number | null;
+            /** @description Always BDT today. */
+            currency: string;
+            /**
+             * Format: date-time
+             * @description The end of the current term. It stays for `now`; for `next_term` the plan starts then, up to an hour earlier.
+             */
+            ends_at: string;
+            /**
+             * Format: date-time
+             * @description When `price_minor` is taken by itself after the change; null when automatic renewal is off.
+             */
+            renews_at: string | null;
+            /** @description How many devices must be removed first. */
+            excess_devices: number;
+            /** @description The next term already changes to this plan. */
+            scheduled: boolean;
+        };
+        PlanChanged: {
+            /** @description What was paid; null for `next_term`. */
+            purchase: components["schemas"]["WalletPurchase"] | null;
+            auto_renew: components["schemas"]["AutoRenew"];
         };
         WalletPurchase: {
             payment: components["schemas"]["Payment"];
@@ -6724,7 +6833,7 @@ export interface components {
         SubscriptionHistoryEntry: {
             id: number;
             /** @enum {string} */
-            event: "activated" | "extended" | "suspended" | "reactivated" | "cancellation_scheduled" | "cancellation_withdrawn" | "cancelled" | "expired";
+            event: "activated" | "extended" | "plan_changed" | "suspended" | "reactivated" | "cancellation_scheduled" | "cancellation_withdrawn" | "cancelled" | "expired";
             from_status: components["schemas"]["SubscriptionStatus"] | null;
             to_status: components["schemas"]["SubscriptionStatus"];
             /**
@@ -9029,7 +9138,7 @@ export interface components {
         };
         /**
          * @description `insufficient_balance`, `wallet_limit_reached`, `price_changed`,
-         *     `reference_already_used` or `conflict`, as the endpoint's description says. No balance changed.
+         *     `reference_already_used`, `device_limit_reached` or `conflict`, as the endpoint's description says. No balance changed.
          */
         WalletConflict: {
             headers: {
@@ -13844,6 +13953,121 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listPlanChanges: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The changes that are possible. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["PlanChange"][];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+        };
+    };
+    changePlan: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Client-generated unique key (UUID recommended, 8-200 printable ASCII
+                 *     characters) making a POST safe to retry. The first request runs and its
+                 *     response is stored for 24 hours, scoped to the caller, method and path;
+                 *     a repeat with the same body returns the stored response with
+                 *     `Idempotent-Replayed: true`. The same key with a different body, or
+                 *     while the first request is still running (or its outcome is unknown),
+                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
+                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     with spaces or other characters outside printable ASCII is rejected
+                 *     with 400 `invalid_request`.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    plan_id: string;
+                    /** @enum {string} */
+                    starts: "now" | "next_term";
+                    amount_minor: number;
+                    price_minor: number;
+                    duration_days: number;
+                    extra_bytes: number | null;
+                    /**
+                     * Format: date-time
+                     * @description The `ends_at` of the change, as it was read.
+                     */
+                    expected_ends_at: string;
+                    /** @description Whether `renews_at` of the change was set, as it was read. */
+                    renews: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description The plan was changed, or will be at the next term. */
+            201: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["PlanChanged"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            409: components["responses"]["WalletConflict"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationFailed"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelPlanChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The automatic renewal now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["AutoRenew"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
         };
     };
     activateCard: {

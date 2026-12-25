@@ -281,9 +281,9 @@ const fleetStaffSQL = `EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions
 
 // fleetLimitSQL is true when s's current term has reached its data limit
 // (usage.LimitReached, set-based).
-const fleetLimitSQL = `EXISTS (SELECT 1 FROM usage_terms t WHERE t.subscription_id = s.id AND s.bandwidth_limit_bytes IS NOT NULL
-	AND t.term = GREATEST(0, floor(extract(epoch FROM now() - s.starts_at) / (s.duration_days * 86400.0)))::int
-	AND t.bytes >= s.bandwidth_limit_bytes)`
+const fleetLimitSQL = `EXISTS (SELECT 1 FROM usage_terms t WHERE t.subscription_id = s.id
+	AND t.term = s.terms_base + GREATEST(CASE WHEN s.terms_from IS NULL THEN 0 ELSE -1 END, floor(extract(epoch FROM now() - COALESCE(s.terms_from, s.starts_at)) / (s.duration_days * 86400.0)))::int
+	AND t.bytes >= CASE WHEN t.term < s.terms_base THEN s.terms_first_bytes ELSE s.bandwidth_limit_bytes END)`
 
 // fleetEntitledSQL is true when fleet installation p's device may hold
 // installations as far as entitlement goes (the conditions whose loss the

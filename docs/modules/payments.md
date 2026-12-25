@@ -74,7 +74,8 @@ pending ──▶ succeeded ──▶ refunded      (refunded = fully refunded)
    - The plan must be public, active and priced above zero in that
      currency. Free plans are granted by administrators.
    - The customer must have no current subscription to another plan
-     (`409 conflict`).
+     (`409 conflict`); they change it from their wallet
+     ([wallet.md](wallet.md#changing-the-plan)).
 2. **Invoice and payment.** An invoice and a `pending` payment are created.
 3. **Provider call.** `CreateCheckout` is called outside the transaction.
    - **On success:** the reference and the checkout URL are stored, and the

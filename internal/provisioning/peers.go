@@ -468,6 +468,31 @@ func RequestRevoke(ctx context.Context, tx pgx.Tx, peerID uuid.UUID, reason stri
 	return true, EnqueueRevokePeer(ctx, tx, peerID, gen)
 }
 
+// RevokeUnserved revokes, in tx, the session peers of a user on nodes that
+// their current plan does not include (tier, regions), after a plan change:
+// the next connect places the device on one it does. The fleet
+// installations are the reconciler's (EnqueueFleetReconcile). The caller
+// holds the user row and the subscription.
+func RevokeUnserved(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	rows, err := tx.Query(ctx, `SELECT p.id FROM vpn_peers p JOIN vpn_nodes n ON n.id = p.node_id
+		JOIN subscriptions s ON s.user_id = p.user_id AND s.status = 'active'
+		WHERE p.user_id = $1 AND p.scope = 'session' AND p.status IN ('provisioning', 'active') AND NOT `+fleetServesSQL+`
+		ORDER BY p.id FOR UPDATE OF p`, userID)
+	if err != nil {
+		return fmt.Errorf("provisioning: find peers outside the plan: %w", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return fmt.Errorf("provisioning: find peers outside the plan: %w", err)
+	}
+	for _, id := range ids {
+		if _, err := RequestRevoke(ctx, tx, id, RevokeMoved); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // maxDetail bounds stored error and event details (database CHECKs).
 const maxDetail = 500
 

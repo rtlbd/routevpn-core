@@ -670,6 +670,9 @@ change appends a row to `subscription_history` in the same transaction.
 | `ended_at` | timestamptz | yes | | Set exactly when `status` is `expired` or `cancelled` |
 | `end_reason` | text | yes | | Set exactly when `ended_at` is set. `expired`, `cancelled`, `cancelled_at_period_end`, `account_deleted`. |
 | `granted_by` | uuid | yes | | FK → `users(id)` **ON DELETE SET NULL** |
+| `terms_from` | timestamptz | yes | | 00078: since a plan change, full traffic terms count from here (it can be in the future). NULL: from `starts_at` |
+| `terms_base` | integer | no | `0` | 00078: number of the traffic term that starts at `terms_from` |
+| `terms_first_bytes` | bigint | yes | | 00078: data of the term before `terms_from`, number `terms_base - 1`. NULL: unlimited |
 | `created_at` / `updated_at` | timestamptz | no | `now()` | `updated_at` maintained by trigger `subscriptions_set_updated_at` |
 
 Constraints:
@@ -690,6 +693,7 @@ Constraints:
 | `subscriptions_plan_code_format` | Snapshot `plan_code ~ '^[a-z0-9][a-z0-9-]{1,49}$'` (same rule as `plans.code`) |
 | `subscriptions_plan_name_length` | Snapshot `plan_name` 1…100 characters |
 | `subscriptions_tier_format` | Snapshot `tier ~ '^[a-z][a-z0-9_-]{0,31}$'` (same rule as `plans.tier`) |
+| `subscriptions_terms_consistency` | 00078: `terms_base >= 0`, and `terms_from` set exactly when `terms_base > 0`; `terms_first_bytes` NULL, or above 0 with `terms_base > 0` (`NOT VALID`) |
 | `subscriptions_suspend_reason_length` | `suspend_reason IS NULL OR length` 1…500 |
 
 Indexes:
@@ -712,7 +716,7 @@ Append-only log of state changes.
 |---|---|---|---|---|
 | `id` | bigint identity | no | | PK. Event order. |
 | `subscription_id` | uuid | no | | FK → `subscriptions(id)` **ON DELETE RESTRICT** |
-| `event` | text | no | | `activated`, `extended`, `suspended`, `reactivated`, `cancellation_scheduled`, `cancellation_withdrawn`, `cancelled`, `expired` |
+| `event` | text | no | | `activated`, `extended`, `suspended`, `reactivated`, `cancellation_scheduled`, `cancellation_withdrawn`, `cancelled`, `expired`; 00078: `plan_changed` |
 | `from_status` | text | yes | | Subscription status enum; NULL for activation |
 | `to_status` | text | no | | Subscription status enum |
 | `ends_at_before` | timestamptz | yes | | |
@@ -3868,3 +3872,32 @@ A renewal has no table of its own: it is a payment with the provider
 
 **Down** deletes the notifications with the new templates and drops the
 table: every customer would have to turn it on again.
+
+## 00078_plan_changes
+
+File: `migrations/00078_plan_changes.sql`. Design:
+[wallet.md](../modules/wallet.md#changing-the-plan),
+[ADR-0056](../architecture/architecture-decisions/0056-plan-changes.md).
+It adds `terms_from`, `terms_base` and `terms_first_bytes` to [`subscriptions`](#subscriptions),
+lets `subscription_history.event` be `plan_changed`
+(`subscription_history_event_valid`, `NOT VALID`), and extends
+[`wallet_auto_renewals`](#wallet_auto_renewals) by the plan the next renewal
+changes to. All three are NULL, or none is
+(`wallet_auto_renewals_next_consistency`); the application role may update
+them.
+
+| Column | Type | Notes |
+|---|---|---|
+| `next_plan_id` | uuid | FK `plans` **RESTRICT** (`wallet_auto_renewals_next_plan_fk`); partial index `wallet_auto_renewals_next_plan_idx`. NULL: the next renewal is of the current plan. Set: it renews although `enabled` is false |
+| `next_minor` | bigint | 1…10¹²: the highest price of a term of that plan they agreed to |
+| `next_days` | integer | ≥ 1: the length of the term they agreed to |
+
+Trigger `wallet_auto_renewals_off_drops_next` (BEFORE UPDATE, function of the
+same name): when `enabled` goes from true to false for the same subscription
+and the plan of the next renewal is not touched, the `next_*` columns become
+NULL. The application clears them itself; the release before does not know
+them.
+
+**Down** drops the trigger and the columns: changes that wait are lost, and the traffic of a
+changed subscription counts from its start again. History rows
+`plan_changed` stay.

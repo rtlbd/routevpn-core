@@ -29,6 +29,14 @@ func (o *optInt64) UnmarshalJSON(b []byte) error {
 	return json.Unmarshal(b, &o.Value)
 }
 
+// ptr is the value, or nil when it is null or missing.
+func (o optInt64) ptr() *int64 {
+	if !o.Set || o.Null {
+		return nil
+	}
+	return &o.Value
+}
+
 // --- plans -------------------------------------------------------------------
 
 func (h *handlers) catalogue(w http.ResponseWriter, r *http.Request) error {

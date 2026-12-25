@@ -278,6 +278,9 @@ func TestFleetRevocationReasons(t *testing.T) {
 		{ReasonSubscriptionEnded, `UPDATE subscriptions SET status = 'expired', ended_at = now(), end_reason = 'expired' WHERE user_id = $1`},
 		{ReasonBandwidthExceeded, `INSERT INTO usage_terms (subscription_id, term, bytes, limit_bytes, exceeded_at)
 			SELECT id, 0, 1000000, 1000000, now() FROM subscriptions WHERE user_id = $1`},
+		// The days before the first full term of a changed plan (ADR-0056).
+		{ReasonBandwidthExceeded, `, c AS (UPDATE subscriptions SET terms_from = now() + interval '5 days', terms_base = 2, terms_first_bytes = 10 WHERE user_id = $1 RETURNING id)
+			INSERT INTO usage_terms (subscription_id, term, bytes, limit_bytes, exceeded_at) SELECT id, 1, 10, 10, now() FROM c`},
 		{RevokeIdle, `UPDATE device_addresses SET reclaim_requested_at = now() WHERE device_id = $2`},
 		{RevokeNodeDrained, `UPDATE subscriptions SET tier = 'premium' WHERE user_id = $1`},
 		{RevokeNodeDrained, `UPDATE subscriptions SET allowed_regions = '{de}' WHERE user_id = $1`},

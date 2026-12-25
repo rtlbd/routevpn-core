@@ -126,6 +126,7 @@ func newWalletPurchaseView(p *payments.WalletPurchase) walletPurchaseView {
 type autoRenewView struct {
 	Enabled      bool       `json:"enabled"`
 	Status       string     `json:"status"`
+	ChangesPlan  bool       `json:"changes_plan"`
 	PlanID       *uuid.UUID `json:"plan_id"`
 	PlanName     *string    `json:"plan_name"`
 	DurationDays *int       `json:"duration_days"`
@@ -134,15 +135,54 @@ type autoRenewView struct {
 	AgreedDays   *int       `json:"agreed_days"`
 	MissingMinor int64      `json:"missing_minor"`
 	PendingMinor int64      `json:"pending_minor"`
+	Excess       int        `json:"excess_devices"`
 	Currency     string     `json:"currency"`
 	RenewsAt     *time.Time `json:"renews_at"`
 	EndsAt       *time.Time `json:"ends_at"`
 }
 
 func newAutoRenewView(a *payments.AutoRenew) autoRenewView {
-	return autoRenewView{Enabled: a.Enabled, Status: a.Status, PlanID: a.PlanID, PlanName: a.PlanName, DurationDays: a.DurationDays,
-		AmountMinor: a.AmountMinor, AgreedMinor: a.AgreedMinor, AgreedDays: a.AgreedDays, MissingMinor: a.MissingMinor, PendingMinor: a.PendingMinor, Currency: payments.WalletCurrency,
+	return autoRenewView{Enabled: a.Enabled, Status: a.Status, ChangesPlan: a.ChangesPlan, PlanID: a.PlanID, PlanName: a.PlanName, DurationDays: a.DurationDays,
+		AmountMinor: a.AmountMinor, AgreedMinor: a.AgreedMinor, AgreedDays: a.AgreedDays, MissingMinor: a.MissingMinor, PendingMinor: a.PendingMinor, Excess: a.ExcessDevices, Currency: payments.WalletCurrency,
 		RenewsAt: utcPtr(a.RenewsAt), EndsAt: utcPtr(a.EndsAt)}
+}
+
+// planChangeView is what changing to one plan costs now (ADR-0056).
+type planChangeView struct {
+	PlanID        uuid.UUID  `json:"plan_id"`
+	Starts        string     `json:"starts"`
+	AmountMinor   int64      `json:"amount_minor"`
+	PriceMinor    int64      `json:"price_minor"`
+	DurationDays  int        `json:"duration_days"`
+	DaysLeft      int        `json:"days_left"`
+	ExtraBytes    *int64     `json:"extra_bytes"`
+	Currency      string     `json:"currency"`
+	EndsAt        time.Time  `json:"ends_at"`
+	RenewsAt      *time.Time `json:"renews_at"`
+	ExcessDevices int        `json:"excess_devices"`
+	Scheduled     bool       `json:"scheduled"`
+}
+
+func newPlanChangeView(c *payments.PlanChange) planChangeView {
+	return planChangeView{PlanID: c.PlanID, Starts: c.Starts, AmountMinor: c.AmountMinor, PriceMinor: c.PriceMinor, DurationDays: c.DurationDays,
+		DaysLeft: c.DaysLeft, ExtraBytes: c.ExtraBytes, Currency: payments.WalletCurrency, EndsAt: c.EndsAt.UTC(), RenewsAt: utcPtr(c.RenewsAt),
+		ExcessDevices: c.ExcessDevices, Scheduled: c.Scheduled}
+}
+
+// planChangedView is a change that was made or scheduled; Purchase is null
+// for the latter.
+type planChangedView struct {
+	Purchase  *walletPurchaseView `json:"purchase"`
+	AutoRenew autoRenewView       `json:"auto_renew"`
+}
+
+func newPlanChangedView(c *payments.PlanChanged) planChangedView {
+	out := planChangedView{AutoRenew: newAutoRenewView(c.AutoRenew)}
+	if c.Purchase != nil {
+		v := newWalletPurchaseView(c.Purchase)
+		out.Purchase = &v
+	}
+	return out
 }
 
 type walletSummaryView struct {

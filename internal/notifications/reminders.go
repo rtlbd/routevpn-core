@@ -45,6 +45,8 @@ type Renewal struct {
 	MissingMinor int64
 	PendingMinor int64
 	Currency     string
+	// PlanName is the plan of the next term when it is another one.
+	PlanName string
 }
 
 // Renewals returns the renewals of those of the users whose plan can renew
@@ -93,6 +95,9 @@ func (d *dueReminder) reminder(r Renewal, renews bool) (Template, map[string]str
 		return SubscriptionExpiring, data
 	}
 	data["currency"] = r.Currency
+	if r.PlanName != "" {
+		data["plan_name"] = r.PlanName
+	}
 	switch r.State {
 	case RenewalScheduled:
 		return "", nil

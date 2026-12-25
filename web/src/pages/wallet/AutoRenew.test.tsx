@@ -5,10 +5,12 @@ import { AutoRenew } from "./AutoRenew";
 import { NO_PLAN, OFFER, call, fail, ok, renewal, show } from "./testing";
 
 const m = vi.hoisted(() => ({ GET: vi.fn(), PUT: vi.fn() }));
+vi.mock("@tanstack/react-router", () => ({ Link: ({ to, children }: { to: string; children: React.ReactNode }) => <a href={to}>{children}</a> }));
 vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/api/client")>()), api: { GET: m.GET, PUT: m.PUT } }));
 
 const off = renewal({ enabled: false, status: "off", agreed_minor: null, agreed_days: null });
 const past = "2027-02-13T05:00:00Z";
+const next = (over = {}) => renewal({ changes_plan: true, plan_id: "n", plan_name: "Small", ...over });
 let auto: unknown;
 const onTopUp = vi.fn();
 
@@ -33,6 +35,12 @@ const isOn = (el: HTMLElement) => el.getAttribute("aria-checked") === "true";
 
 describe("automatic renewal", () => {
   it.each([
+    ["another plan next", next(), "১৯ ফেব্রুয়ারি Small চালু হবে, ৩০০৳ কাটবে।", "Small starts on 19 February for ৳300."],
+    ["another plan today", next({ renews_at: past }), "আজ Small চালু হবে, ৩০০৳ কাটবে।", "Small starts today for ৳300."],
+    ["another plan, short of money", next({ status: "needs_money", missing_minor: 5_000 }), "Small চালু হতে আরো ৫০৳ লাগবে।", "৳50 more is needed for Small to start."],
+    ["another plan, dearer", next({ status: "needs_agreement", amount_minor: 35_000 }), "Small এখন ৩০ দিনে ৩৫০৳।", "Small is now ৳350 for 30 days."],
+    ["another plan, too many devices", next({ status: "needs_devices", excess_devices: 2 }), "Small চালু হতে আগে ২টি ডিভাইস সরান।", "Remove 2 devices for Small to start."],
+    ["another plan, off sale", next({ status: "unavailable", renews_at: null }), "Small এখন আর চালু করা যাবে না।", "Small is no longer available."],
     ["off", off, "মেয়াদ শেষের ১ দিন আগে ব্যালেন্স থেকে ৩০০৳ কেটে ৩০ দিন রিনিউ হবে।", "One day before the end, ৳300 is taken from your balance to renew for 30 days."],
     ["off, a short term now, a long one next", { ...off, renews_at: "2027-02-19T11:00:00Z" }, "১৯ ফেব্রুয়ারি ব্যালেন্স থেকে ৩০০৳ কেটে ৩০ দিন রিনিউ হবে।", "On 19 February, ৳300 is taken from your balance to renew for 30 days."],
     ["off, a long term now, a short one next", { ...off, duration_days: 3 }, "মেয়াদ শেষের ১ দিন আগে ব্যালেন্স থেকে ৩০০৳ কেটে ৩ দিন রিনিউ হবে।", "One day before the end, ৳300 is taken from your balance to renew for 3 days."],

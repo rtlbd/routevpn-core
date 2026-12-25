@@ -56,10 +56,18 @@ export async function resellerApi({ staff, phone, password, stamp, origin, info 
       if (to) code = code.replaceAll(from!, to);
     const program = code.replace("console.log((await r.json()).data)", "console.log(JSON.stringify((await r.json()).data))");
     expect(program).not.toBe(code);
-    const { stdout } = await run(process.execPath, ["--input-type=module", "-e", program], { env: { API_KEY: key }, timeout: 20_000 }).catch((e: Error & { stderr?: string }) => {
-      throw new Error(`${id}: ${e.stderr ?? e.message}`.replaceAll(key, "rvk_…"));
-    });
-    return JSON.parse(stdout);
+    // Nginx limits requests per address, and the whole suite shares one: a
+    // refused sample never reached the API, so it is safe to run again.
+    for (let tries = 1; ; tries++) {
+      try {
+        const { stdout } = await run(process.execPath, ["--input-type=module", "-e", program], { env: { API_KEY: key }, timeout: 20_000 });
+        return JSON.parse(stdout);
+      } catch (e) {
+        const why = (e as { stderr?: string }).stderr || (e as Error).message;
+        if (tries === 5 || !why.includes('"rate_limited"')) throw new Error(`${id}: ${why}`.replaceAll(key, "rvk_…"));
+        await phone.waitForTimeout(1000 * tries);
+      }
+    }
   };
   ids.plan = (await call("plans"))[0].plan_id;
   const cards = await call("make");

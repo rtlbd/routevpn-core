@@ -372,7 +372,10 @@ type Service struct{ pool *pgxpool.Pool }
 func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
 
 // Catalogue returns the active, public plans (no authentication required).
-func (s *Service) Catalogue(ctx context.Context) ([]*Plan, error) { return list(ctx, s.pool, true) }
+func (s *Service) Catalogue(ctx context.Context) ([]*Plan, error) { return Catalogue(ctx, s.pool) }
+
+// Catalogue is Service.Catalogue in the caller's transaction.
+func Catalogue(ctx context.Context, db database.DBTX) ([]*Plan, error) { return list(ctx, db, true) }
 
 // AdminList returns every plan, including archived and non-public ones.
 func (s *Service) AdminList(ctx context.Context, actor *authctx.Principal) ([]*Plan, error) {
