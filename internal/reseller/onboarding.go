@@ -15,6 +15,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -147,7 +148,7 @@ func (s *Service) CreateReseller(ctx context.Context, actor *authctx.Principal, 
 		}
 	}
 	var out *Reseller
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		userID := n.UserID
 		if hash != "" {
 			u, err := s.inviter.CreateAccount(ctx, tx, users.NewAccount{Email: email, PasswordHash: hash, DisplayName: displayName}, actor.UserID)

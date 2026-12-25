@@ -368,8 +368,8 @@ var idempotentRoutes = map[string]bool{
 	// /admin/cards/{cardID}/reveal, POST /reseller/cards/{cardID}/reveal,
 	// POST /reseller/api-keys or POST /cards/activate: their responses hold
 	// secrets (an enrolment token, card numbers, an API key, session tokens)
-	// that must never be stored. POST /reseller/card-batches takes a
-	// reference instead (ADR-0052). Not POST /admin/backups/restores or
+	// that must never be stored. A batch that a reseller pays for takes a
+	// reference instead (ADR-0052, ADR-0057). Not POST /admin/backups/restores or
 	// /admin/backups/verifications: they are confirmed with a one-time
 	// authenticator code, so a retry needs a new code anyway.
 }

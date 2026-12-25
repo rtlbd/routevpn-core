@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, idem, unwrap } from "@/api/client";
+import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { bytes, date, relative } from "@/lib/format";
 import { Badge, Checkbox, DefList, Empty, Field, Panel, Select } from "@/ui";
@@ -47,7 +47,10 @@ export function SubscriptionPanel({ userId, self }: { userId: string; self: bool
                 title={t("admin.extend")}
                 reason
                 reasonRequired={false}
-                action={(reason) => unwrap(api.POST("/api/v1/admin/subscriptions/{subscriptionID}/extend", { params: { path, header: idem() }, body: { days: Number(days), ...(reason ? { reason } : {}) } }))}
+                action={(reason, key) => {
+                  const body = { days: Number(days), ...(reason ? { reason } : {}) };
+                  return key.send(body, (header) => api.POST("/api/v1/admin/subscriptions/{subscriptionID}/extend", { params: { path, header }, body }));
+                }}
                 invalidate={inv}
               >
                 <NumberField label={t("admin.days")} value={days} onChange={setDays} min={1} />
@@ -83,9 +86,10 @@ export function SubscriptionPanel({ userId, self }: { userId: string; self: bool
                 body={t("admin.grantBody")}
                 reason
                 reasonRequired={false}
-                action={(reason) =>
-                  unwrap(api.POST("/api/v1/admin/subscriptions", { params: { header: idem() }, body: { user_id: userId, plan_id: planId || plans.data[0]!.id, ...(reason ? { reason } : {}) } }))
-                }
+                action={(reason, key) => {
+                  const body = { user_id: userId, plan_id: planId || plans.data[0]!.id, ...(reason ? { reason } : {}) };
+                  return key.send(body, (header) => api.POST("/api/v1/admin/subscriptions", { params: { header }, body }));
+                }}
                 invalidate={inv}
               >
                 <Field label={t("overview.plan")}>

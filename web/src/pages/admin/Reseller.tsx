@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, idem, unwrap, type Schemas } from "@/api/client";
+import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, dateTime, money, toMinor } from "@/lib/format";
 import { useBeforePages } from "@/lib/paging";
@@ -70,12 +70,20 @@ export default function Reseller() {
           {write && (
             <div className="mt-4 flex flex-wrap gap-2">
               <ActionButton label={t("adminRes.credit")} variant="primary" title={t("adminRes.creditTitle", { name: a.name })} body={t("adminRes.creditBody")} reason done={t("adminRes.credited")}
-                action={(reason) => unwrap(api.POST("/api/v1/admin/resellers/{resellerID}/credit", { params: { path: { resellerID: resellerId }, header: idem() }, body: { amount_minor: toMinor(amount, a.currency), reason } })).then(() => setAmount(""))}
+                action={(reason, key) => {
+                  const body = { amount_minor: toMinor(amount, a.currency), reason };
+                  return key.send(body, (header) => api.POST("/api/v1/admin/resellers/{resellerID}/credit", { params: { path: { resellerID: resellerId }, header }, body }));
+                }}
+                onDone={() => setAmount("")}
                 invalidate={[...inv, ["admin", "reseller", resellerId, "ledger"]]}>
                 <NumberField label={t("adminRes.amount", { cur: a.currency })} value={amount} onChange={setAmount} min={0.01} step="0.01" />
               </ActionButton>
               <ActionButton label={t("adminRes.adjust")} title={t("adminRes.adjustTitle", { name: a.name })} body={t("adminRes.adjustBody")} reason
-                action={(reason) => unwrap(api.POST("/api/v1/admin/resellers/{resellerID}/adjust", { params: { path: { resellerID: resellerId }, header: idem() }, body: { amount_minor: toMinor(amount, a.currency), reason } })).then(() => setAmount(""))}
+                action={(reason, key) => {
+                  const body = { amount_minor: toMinor(amount, a.currency), reason };
+                  return key.send(body, (header) => api.POST("/api/v1/admin/resellers/{resellerID}/adjust", { params: { path: { resellerID: resellerId }, header }, body }));
+                }}
+                onDone={() => setAmount("")}
                 invalidate={[...inv, ["admin", "reseller", resellerId, "ledger"]]}>
                 <NumberField label={t("adminRes.amountSigned", { cur: a.currency })} value={amount} onChange={setAmount} step="0.01" />
               </ActionButton>

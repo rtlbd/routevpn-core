@@ -22,6 +22,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/queue"
 	"github.com/rtlbd/routevpn-core/internal/provisioning"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -240,7 +241,7 @@ func (s *Service) Grant(ctx context.Context, actor *authctx.Principal, userID, p
 		return nil, err
 	}
 	var out *Subscription
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		out, err = s.GrantTx(ctx, tx, actor, userID, planID, reason)
 		return err
@@ -313,7 +314,7 @@ func (s *Service) manage(ctx context.Context, actor *authctx.Principal, id uuid.
 	if !actor.Has(PermWrite) {
 		return ErrForbidden
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		return s.manageTx(ctx, tx, actor, id, fn)
 	})
 }

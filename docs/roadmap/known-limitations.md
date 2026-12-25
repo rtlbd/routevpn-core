@@ -105,10 +105,10 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   - API keys (ADR-0052) do not expire, there are no webhooks and no alert
     on unusual use, and a refunded or removed batch still counts towards
     the 24-hour limit.
-  - If a sale's request is cut off (a timeout or a lost connection) while
-    the database commits it, the sale can be recorded although the answer is
-    an error, and a retry with the same `Idempotency-Key` sells a second term. Card orders
-    are safe: their `reference` is stored with the purchase.
+  - The dashboard repeats a sale, a card order or a wallet credit whose
+    answer was lost as the same request (ADR-0057), but only until the page
+    is loaded again. After that the customer's end date, the batch list or
+    the wallet's history shows whether it went through.
 - **Scratch cards** (ADR-0032).
   - One plan term per card. Removing a reseller's batch does not refund the
     wallet; adjust it by hand.
@@ -579,7 +579,8 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
 - Idempotency-Key covers the endpoints listed in
   [api-conventions.md](../api/api-conventions.md#idempotency), not the Phase 2
   endpoints. A crash between a handler's commit and storing its response
-  blocks that key for 24 hours (accepted risk A8).
+  blocks that key for 24 hours, or answers `already_done` when the operation
+  records that it was carried out (ADR-0057; accepted risk A8).
 
 ## Identity (Phase 2)
 

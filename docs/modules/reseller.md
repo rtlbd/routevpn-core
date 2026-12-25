@@ -116,8 +116,11 @@ A reseller's website or bot can use the endpoints above with a key,
 - **`reference`** (required with a key, optional in a session) makes a card
   order safe to repeat: `reseller_card_orders` holds it with the batch. A
   repeated order returns the numbers of the cards still unused
-  (`ExportCards`: audited, 30 an hour) and debits nothing; the same
-  reference with other contents, or from another key, is `409 conflict`.
+  (audited, 30 an hour) and debits nothing; the same reference with other
+  contents, or from another key, is `409 conflict`. Administrators can send
+  one too when they issue cards to a reseller (`IssueCards`, ADR-0057); the
+  dashboard always does. Both name orders in the same list: a reference
+  the reseller used for the same name, plan and count answers with that batch.
 - **A key's reach into the stock.** It exports only batches it bought
   (`boughtWithKey`; others are `404`) and finds cards by their last 1–4
   digits, not by the full number.

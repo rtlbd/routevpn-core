@@ -142,25 +142,23 @@ function Change({
   const after = w.balance_minor + minor;
   const show = (n: number) => moneyShort(n, w.currency);
   const path = { userID: userId };
-  const m = useMutation<unknown>({
-    mutationFn: () => {
+  const m = useMutation({
+    mutationFn: (): Promise<{ repeated: boolean }> => {
       if (fix) {
         const body = { amount_minor: minor, reason: text.trim() };
-        return unwrap(api.POST("/api/v1/admin/users/{userID}/wallet/adjust", { params: { path, header: requestKey.header(body) }, body }));
+        return requestKey.send(body, (header) => api.POST("/api/v1/admin/users/{userID}/wallet/adjust", { params: { path, header }, body }));
       }
       const body = { method, amount_minor: minor, reference: method === "bkash" || method === "nagad" ? trxId(text) : text.trim().toUpperCase() };
-      return unwrap(api.POST("/api/v1/admin/users/{userID}/wallet/topups", { params: { path, header: requestKey.header(body) }, body }));
+      return requestKey.send(body, (header) => api.POST("/api/v1/admin/users/{userID}/wallet/topups", { params: { path, header }, body }));
     },
-    onSuccess: () => {
-      requestKey.done();
+    onSuccess: (r) => {
       onUnsure(false);
-      toast(fix ? t("common.saved") : t("adminWallet.approved", { amount: show(minor) }));
+      toast(r.repeated ? t("errors.already_done") : fix ? t("common.saved") : t("adminWallet.approved", { amount: show(minor) }));
       onDone();
     },
     onError: (e) => {
-      requestKey.failed(e);
       if (unknownOutcome(e)) onUnsure(true);
-      else if (!(e instanceof ApiError && e.code === "conflict")) onUnsure(false);
+      else if (!requestKey.unsure) onUnsure(false);
     },
     onSettled: refresh,
   });

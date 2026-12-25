@@ -35,6 +35,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -530,7 +531,7 @@ func (s *Service) RecordManual(ctx context.Context, actor *authctx.Principal, us
 		return nil, err
 	}
 	var out *Payment
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		out, err = s.RecordManualTx(ctx, tx, actor, userID, planID, currency, reference, note)
 		return err
@@ -670,7 +671,7 @@ func (s *Service) Refund(ctx context.Context, actor *authctx.Principal, id uuid.
 		return nil, err
 	}
 	var out *Payment
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		customer, pay, err := s.authorise(ctx, tx, actor, id, PermRefund)
 		if err != nil {
 			return err

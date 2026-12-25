@@ -14,6 +14,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -110,7 +111,7 @@ func (s *Service) PayWithWallet(ctx context.Context, p *authctx.Principal, planI
 		return nil, err
 	}
 	var out *WalletPurchase
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		out, err = s.payWithWallet(ctx, tx, p, planID, amountMinor, expectedEndsAt)
 		return err

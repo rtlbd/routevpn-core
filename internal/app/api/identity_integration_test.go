@@ -122,6 +122,13 @@ func randomHex(n int) string {
 func newStack(t *testing.T, extraEnv ...map[string]string) *stack {
 	t.Helper()
 	pool, dsn := dbtest.NewMigratedPool(t)
+	return newStackOn(t, pool, pool, dsn, extraEnv...)
+}
+
+// newStackOn is newStack with a pool of their own for the services behind
+// the router; the queue runner and the test's fixtures use pool.
+func newStackOn(t *testing.T, services, pool *pgxpool.Pool, dsn string, extraEnv ...map[string]string) *stack {
+	t.Helper()
 	addr := os.Getenv("ROUTEVPN_TEST_VALKEY_ADDR")
 	if addr == "" {
 		t.Skip("integration test skipped: ROUTEVPN_TEST_VALKEY_ADDR is not set")
@@ -146,7 +153,7 @@ func newStack(t *testing.T, extraEnv ...map[string]string) *stack {
 	}
 	t.Cleanup(vk.Close)
 	reg := prometheus.NewRegistry()
-	deps, err := NewIdentity(cfg, pool, vk, reg, logger.Discard())
+	deps, err := NewIdentity(cfg, services, vk, reg, logger.Discard())
 	if err != nil {
 		t.Fatal(err)
 	}

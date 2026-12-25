@@ -115,6 +115,7 @@ export const DOC_ERRORS = [
   [409, "insufficient_balance"],
   [409, "spend_limit_reached"],
   [409, "conflict"],
+  [409, "already_done"],
   [422, "validation_failed"],
   [429, "rate_limited"],
 ] as const satisfies readonly (readonly [number, Schemas["ErrorCode"]])[];

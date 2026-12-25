@@ -6432,7 +6432,7 @@ paths:
       operationId: adminCreateCardBatch
       summary: Create a batch of scratch cards
       description: |
-        Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+        Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. A reseller's batch takes a `reference` instead: the same order with the same reference answers `200` with the batch bought the first time and debits nothing. `numbers` then holds only the cards that are still unused, and counts as an export. The same reference with another name, plan or count is `409 conflict`. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
       requestBody:
         required: true
         content:
@@ -6446,7 +6446,15 @@ paths:
                 plan_id: { type: string, format: uuid }
                 count: { type: integer, minimum: 1, maximum: 10000 }
                 reseller_id: { type: string, format: uuid, description: "Issue the batch to this reseller: its wholesale price is debited from the reseller's wallet (needs resellers:write too)." }
+                reference: { type: string, minLength: 1, maxLength: 100, description: "Only with `reseller_id`. A name for the order, unique among the reseller's, so that repeating it is not paid twice." }
       responses:
+        "200":
+          description: The `reference` was used before. The earlier batch with its cards that are still unused; nothing was debited.
+          headers:
+            Idempotent-Replayed: { $ref: "#/components/headers/Idempotent-Replayed" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/CardBatchCreated" }
         "201":
           description: The batch with its card numbers.
           content:
@@ -8375,8 +8383,10 @@ components:
         a repeat with the same body returns the stored response with
         `Idempotent-Replayed: true`. The same key with a different body, or
         while the first request is still running (or its outcome is unknown),
-        returns 409 `conflict`. 5xx responses are not stored, so retrying them
-        is safe. Only operations that list this parameter honour it. A key
+        returns 409 `conflict`. After a 5xx response a retry runs the request
+        again if nothing was carried out. If it was carried out and its
+        response was lost, the answer is 409 `already_done`: read the current
+        state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
         with spaces or other characters outside printable ASCII is rejected
         with 400 `invalid_request`.
       schema:
@@ -9143,6 +9153,7 @@ components:
         - spend_limit_reached
         - wallet_limit_reached
         - price_changed
+        - already_done
         - reference_already_used
         - bandwidth_limit_reached
         - card_in_use

@@ -106,6 +106,7 @@ endpoints honour it (`idempotentRoutes` in
 | `POST /api/v1/payments` | start a checkout (Phase 6) |
 | `POST /api/v1/wallet/topups` | submit a wallet top-up (ADR-0054) |
 | `POST /api/v1/wallet/purchases` | buy a plan with the wallet (ADR-0054) |
+| `POST /api/v1/wallet/plan-changes` | change the plan (ADR-0056) |
 | `POST /api/v1/admin/users/{userID}/wallet/topups` | add money to a customer's wallet (ADR-0054) |
 | `POST /api/v1/admin/users/{userID}/wallet/adjust` | correct a customer's wallet (ADR-0054) |
 | `POST /api/v1/cards/redeem` | redeem a scratch card (ADR-0032) |
@@ -126,8 +127,8 @@ lost simply calls again. The same applies to `POST
 /api/v1/admin/card-batches` and `POST /api/v1/reseller/card-batches`:
 their responses hold the plaintext card numbers. A retry creates (and, for
 a reseller, pays for) a **new** batch, so clients must not retry them
-blindly. Check the batch list first, or, on the reseller endpoint, send a
-`reference`: the same order with the same reference is paid once
+blindly. A batch that a reseller pays for takes a `reference` on both
+endpoints: the same order with the same reference is paid once
 ([ADR-0052](../architecture/architecture-decisions/0052-reseller-api-keys.md)).
 `POST /api/v1/reseller/api-keys` ignores the header too: its response holds
 the key.
@@ -160,8 +161,15 @@ Behaviour:
   same key returns the same 409 even if a device slot has been freed in the
   meantime, and a replayed 422 stays a 422. After changing state or fixing
   the request, send it with a **new** key.
-- **5xx responses are not stored**, so a retry with the same key runs the
-  request again.
+- **5xx responses are not stored.** A retry with the same key runs the
+  request again if nothing was carried out.
+- **Carried out, but the answer was lost.** Operations that move money or
+  add time record in their own transaction that they were carried out
+  ([ADR-0057](../architecture/architecture-decisions/0057-charge-once.md)).
+  If such a request then fails, for example because the connection to the
+  database broke during the commit, it and every repeat with the key get 409
+  `already_done`. Treat it as success and read the current state; a new key
+  would do it a second time.
 - **Different body.** The same key with a different body (or query string)
   returns 409 `conflict` ("this Idempotency-Key was already used with a
   different request"). The comparison uses an HMAC-SHA256 of the query

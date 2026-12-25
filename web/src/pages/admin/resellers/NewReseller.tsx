@@ -133,7 +133,10 @@ function CreateForm({ onClose, onCreated }: { onClose: () => void; onCreated: (c
       // A definite answer is stored with its key (ADR-0015), so the next try
       // needs a new one. An unknown outcome (network, 5xx) keeps the key:
       // sending the same form again then cannot create the reseller twice.
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) attempt.current = null;
+      // So does one that still runs.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.retryAfter === undefined) attempt.current = null;
+      // The reseller exists. The form stays open: it holds the password.
+      if (err instanceof ApiError && err.code === "already_done") void qc.invalidateQueries({ queryKey: ["admin"] });
     },
   });
 
@@ -152,7 +155,7 @@ function CreateForm({ onClose, onCreated }: { onClose: () => void; onCreated: (c
   const err = m.error;
   const code = err instanceof ApiError ? err.code : undefined;
   const fe = fieldErrors(err);
-  const conflict = code === "conflict";
+  const conflict = code === "conflict" && err instanceof ApiError && err.retryAfter === undefined;
   const missing = code === "not_found" && sentWho === "existing";
   const errs = {
     email: fe["account.email"] ?? fe.email ?? (conflict && sentWho === "new" ? t("people.emailTaken") : undefined),

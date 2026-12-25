@@ -1,4 +1,4 @@
-import { ApiError, randomUUID, type Schemas } from "@/api/client";
+import { ApiError, randomUUID, unwrap, type Result, type Schemas } from "@/api/client";
 
 /** The wallet's only currency (ADR-0054). */
 export const WALLET_CURRENCY = "BDT";
@@ -64,6 +64,15 @@ export function recentRejected<T extends Pick<Schemas["WalletTopup"], "decided_a
 /** No answer, or a failure of the server: the request may have been carried out. */
 export const unknownOutcome = (err: unknown) => !(err instanceof ApiError) || err.status === 0 || err.status >= 500;
 
+/** What `RequestKey.send` answers. */
+export type Sent<T> = {
+  /** Missing when an earlier try was carried out and its answer is lost. */
+  data?: T;
+  /** An earlier try was carried out; this one did nothing. */
+  repeated: boolean;
+};
+export const isRepeated = (r: unknown): boolean => typeof r === "object" && r !== null && (r as Partial<Sent<unknown>>).repeated === true;
+
 /**
  * The Idempotency-Key of one form. A retry of the same request keeps its key
  * while the outcome is unknown (network, 5xx, or a conflict, which may mean
@@ -77,7 +86,7 @@ export class RequestKey {
   /** An earlier try may have been carried out. */
   private unknown = false;
 
-  header(body: unknown): { "Idempotency-Key": string } {
+  private header(body: unknown): { "Idempotency-Key": string } {
     const json = JSON.stringify(body);
     if (this.current?.json !== json) {
       this.current = { json, key: randomUUID() };
@@ -86,9 +95,40 @@ export class RequestKey {
     this.running = true;
     return { "Idempotency-Key": this.current.key };
   }
-  failed(err: unknown) {
+  /**
+   * Sends the request, with the key of an earlier try whose outcome is
+   * unknown. If that one was carried out, this resolves too: nothing is left
+   * to do, and nothing was charged again (ADR-0057).
+   */
+  async send<T>(body: unknown, call: (header: { "Idempotency-Key": string }) => Promise<Result<T>>): Promise<Sent<T>> {
+    const header = this.header(body);
+    // A later request may have replaced this one when its answer comes.
+    const mine = this.current;
+    const settle = (fn: () => void) => this.current === mine && fn();
+    let replayed = false;
+    try {
+      const data = await unwrap(
+        call(header).then((r) => {
+          replayed = r.response.headers.get("Idempotent-Replayed") === "true";
+          return r;
+        }),
+      );
+      settle(() => this.done());
+      return { data, repeated: replayed };
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "already_done") {
+        settle(() => this.done());
+        return { repeated: true };
+      }
+      settle(() => (replayed ? this.done() : this.failed(e)));
+      throw e;
+    }
+  }
+  private failed(err: unknown) {
     this.running = false;
     if (unknownOutcome(err)) this.unknown = true;
+    // Refused at the door: says nothing about an earlier try.
+    else if (this.unknown && err instanceof ApiError && (err.status === 401 || err.status === 429)) return;
     else if (!(err instanceof ApiError && err.code === "conflict")) this.done();
   }
   /** The last request may have been carried out: a retry must be the same request. */
@@ -104,4 +144,12 @@ export class RequestKey {
   closed() {
     if (!this.unsure) this.done();
   }
+}
+
+const kept = new Map<string, RequestKey>();
+/** One RequestKey for a form whose page may be left and opened again (not reloaded) before the outcome is known. */
+export function keptRequestKey(form: string): RequestKey {
+  let k = kept.get(form);
+  if (!k) kept.set(form, (k = new RequestKey()));
+  return k;
 }

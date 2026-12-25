@@ -201,6 +201,31 @@ type cardBatchRequest struct {
 	PlanID     string `json:"plan_id"`
 	Count      int    `json:"count"`
 	ResellerID string `json:"reseller_id"`
+	// Reference makes an order paid from a reseller's wallet safe to repeat.
+	Reference *string `json:"reference"`
+}
+
+// order is the batch as an order paid from a reseller's wallet.
+func (b cardBatchRequest) order(planID uuid.UUID) (reseller.CardOrder, error) {
+	o := reseller.CardOrder{Name: b.Name, PlanID: planID, Count: b.Count}
+	if b.Reference != nil {
+		if o.Reference = *b.Reference; strings.TrimSpace(o.Reference) == "" {
+			return o, validation("reference", "must not be empty")
+		}
+	}
+	return o, nil
+}
+
+// writeCardOrder answers an order paid from a reseller's wallet: 201, or 200
+// when its reference shows that it was made before and nothing was paid now.
+func writeCardOrder(w http.ResponseWriter, r *http.Request, buy *reseller.CardPurchase) error {
+	w.Header().Set("Cache-Control", "no-store")
+	status := http.StatusCreated
+	if buy.Replayed {
+		w.Header().Set(idempotency.HeaderReplayed, "true")
+		status = http.StatusOK
+	}
+	return writeData(w, r, status, newCardPurchaseView(buy.Batch, buy.Numbers, buy))
 }
 
 func (b cardBatchRequest) parse(allowReseller bool) (planID, resellerID uuid.UUID, err error) {
@@ -399,23 +424,28 @@ func (h *handlers) adminCreateCardBatch(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	var v map[string]any
-	var id uuid.UUID
+	const location = "/api/v1/admin/card-batches/"
 	if resellerID != uuid.Nil {
-		buy, err := h.Reseller.IssueCards(r.Context(), p, resellerID, req.Name, planID, req.Count)
+		o, err := req.order(planID)
 		if err != nil {
 			return err
 		}
-		v, id = newCardPurchaseView(buy.Batch, buy.Numbers, buy), buy.Batch.ID
-	} else {
-		b, numbers, err := h.Cards.CreateBatch(r.Context(), p, cards.NewBatch{Name: req.Name, PlanID: planID, Count: req.Count})
+		buy, err := h.Reseller.IssueCards(r.Context(), p, resellerID, o)
 		if err != nil {
 			return err
 		}
-		v, id = newCardPurchaseView(b, numbers, nil), b.ID
+		w.Header().Set("Location", location+buy.Batch.ID.String())
+		return writeCardOrder(w, r, buy)
 	}
-	w.Header().Set("Location", "/api/v1/admin/card-batches/"+id.String())
-	return writeData(w, r, http.StatusCreated, v)
+	if req.Reference != nil {
+		return validation("reference", "needs reseller_id: a batch of the staff costs nothing")
+	}
+	b, numbers, err := h.Cards.CreateBatch(r.Context(), p, cards.NewBatch{Name: req.Name, PlanID: planID, Count: req.Count})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Location", location+b.ID.String())
+	return writeData(w, r, http.StatusCreated, newCardPurchaseView(b, numbers, nil))
 }
 
 func (h *handlers) adminGetCardBatch(w http.ResponseWriter, r *http.Request) error {
@@ -653,10 +683,7 @@ func (h *handlers) resellerBuyCards(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	var req struct {
-		cardBatchRequest
-		Reference *string `json:"reference"`
-	}
+	var req cardBatchRequest
 	if err := decode(r, &req); err != nil {
 		return err
 	}
@@ -664,24 +691,15 @@ func (h *handlers) resellerBuyCards(w http.ResponseWriter, r *http.Request) erro
 	if err != nil {
 		return err
 	}
-	o := reseller.CardOrder{Name: req.Name, PlanID: planID, Count: req.Count}
-	if req.Reference != nil {
-		if o.Reference = *req.Reference; strings.TrimSpace(o.Reference) == "" {
-			return validation("reference", "must not be empty")
-		}
+	o, err := req.order(planID)
+	if err != nil {
+		return err
 	}
 	buy, err := h.Reseller.OrderCards(r.Context(), p, o)
 	if err != nil {
 		return err
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	status := http.StatusCreated
-	if buy.Replayed {
-		// The order was made before: nothing was created or paid now.
-		w.Header().Set(idempotency.HeaderReplayed, "true")
-		status = http.StatusOK
-	}
-	return writeData(w, r, status, newCardPurchaseView(buy.Batch, buy.Numbers, buy))
+	return writeCardOrder(w, r, buy)
 }
 
 func (h *handlers) resellerCardBatch(w http.ResponseWriter, r *http.Request) error {

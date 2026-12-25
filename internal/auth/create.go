@@ -9,6 +9,7 @@ import (
 
 	"github.com/rtlbd/routevpn-core/internal/audit"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
 
@@ -117,7 +118,7 @@ func (s *Service) CreateUser(ctx context.Context, actor *authctx.Principal, n Ne
 		}
 	}
 	var out *users.User
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		var u *users.User
 		var err error
 		if hash != "" {

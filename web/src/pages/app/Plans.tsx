@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, api, idem, unwrap, type Schemas } from "@/api/client";
+import { ApiError, api, unwrap, type Schemas } from "@/api/client";
 import { CARD_DIGITS, cardDigits, formatCard } from "@/lib/card";
 import { bytes, dayMonth, moneyShort, num, regionName } from "@/lib/format";
 import { RequestKey, WALLET_CURRENCY, planPrice, topupFor } from "@/lib/wallet";
@@ -243,16 +243,14 @@ function BuyDialog({
   const m = useMutation({
     mutationFn: () => {
       const body = { plan_id: plan.id, amount_minor: price.minor, ...(endsAt && { expected_ends_at: endsAt }) };
-      return unwrap(api.POST("/api/v1/wallet/purchases", { params: { header: requestKey.header(body) }, body }));
+      return requestKey.send(body, (header) => api.POST("/api/v1/wallet/purchases", { params: { header }, body }));
     },
-    onSuccess: () => {
-      requestKey.done();
+    onSuccess: (r) => {
       for (const k of ["wallet", "subscription", "subscriptions", "invoices", "usage", "notifications"]) void qc.invalidateQueries({ queryKey: [k] });
-      toast(renew ? t("plans.renewed") : t("plans.bought"));
+      toast(r.repeated ? t("errors.already_done") : renew ? t("plans.renewed") : t("plans.bought"));
       onClose();
     },
     onError: async (e) => {
-      requestKey.failed(e);
       const code = e instanceof ApiError ? e.code : undefined;
       if (renew && code === "conflict" && !stillRuns(e)) {
         // It was renewed meanwhile, by itself or elsewhere: nothing was bought.
@@ -319,11 +317,15 @@ function Redeem() {
   const qc = useQueryClient();
   const toast = useToast();
   const [code, setCode] = useState("");
+  const [requestKey] = useState(() => new RequestKey());
   const m = useMutation({
-    mutationFn: () => unwrap(api.POST("/api/v1/cards/redeem", { params: { header: idem() }, body: { code: cardDigits(code) } })),
-    onSuccess: (r) => {
+    mutationFn: () => {
+      const body = { code: cardDigits(code) };
+      return requestKey.send(body, (header) => api.POST("/api/v1/cards/redeem", { params: { header }, body }));
+    },
+    onSuccess: ({ data }) => {
       setCode("");
-      toast(r.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
+      toast(!data ? t("errors.already_done") : data.data.created ? t("plans.redeemedNew") : t("plans.redeemedExtended"));
       void qc.invalidateQueries({ queryKey: ["subscription"] });
       void qc.invalidateQueries({ queryKey: ["usage"] });
       void qc.invalidateQueries({ queryKey: ["wallet"] });
