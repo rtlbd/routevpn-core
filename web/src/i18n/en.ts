@@ -701,7 +701,7 @@ const en = {
     notEnough: "Your balance is too low for this sale.",
     balanceWillBe: "Your balance after this sale: {{amount}}",
     payFromWallet: "Pay {{amount}} from wallet",
-    sold: "Done. The customer's plan is active.",
+    sold: "Done. {{email}} has the plan.",
     spending: "Spending and profit",
     thisMonth: "This month",
     lastMonth: "Last month",

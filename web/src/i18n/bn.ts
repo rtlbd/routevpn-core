@@ -703,7 +703,7 @@ const bn: Dict = {
     notEnough: "এই বিক্রির জন্য ব্যালেন্স যথেষ্ট নয়।",
     balanceWillBe: "বিক্রির পর ব্যালেন্স: {{amount}}",
     payFromWallet: "ওয়ালেট থেকে {{amount}} দিন",
-    sold: "হয়েছে। গ্রাহকের প্ল্যান চালু।",
+    sold: "হয়েছে। {{email}}-এর প্ল্যান চালু।",
     spending: "খরচ ও লাভ",
     thisMonth: "এই মাস",
     lastMonth: "গত মাস",

@@ -37,7 +37,7 @@ export function Sell({
       return requestKey.send(body, (header) => api.POST("/api/v1/reseller/customers/{userID}/subscriptions", { params: { path: { userID: customer.user_id }, header }, body }));
     },
     onSuccess: (r) => {
-      toast(r.repeated ? t("errors.already_done") : t("reseller.sold"));
+      toast(r.repeated ? t("errors.already_done") : t("reseller.sold", { email: customer.email }));
       onClose();
     },
     // Also after an error: the sale may have been made.

@@ -148,6 +148,27 @@ describe("a reseller's customers", () => {
     fireEvent.click(within(screen.getByRole("table")).getByText("soon@example.com"));
     await screen.findByText("customer page");
   });
+
+  it("a late answer closes only its own customer's dialog, and names the customer", async () => {
+    customers = () => ok([person("slow"), person("next")]);
+    let arrive = (_: unknown) => {};
+    m.POST.mockImplementation(() => new Promise((r) => (arrive = r)));
+    show("/reseller/customers");
+    const table = await screen.findByRole("table");
+    const sell = (id: string) => fireEvent.click(within(within(table).getByText(`${id}@example.com`).closest("tr")!).getByRole("button", { name: "Add a term" }));
+    sell("slow");
+    const dialog = () => within(screen.getByRole("dialog"));
+    fireEvent.click(await dialog().findByRole("button", { name: /^Pay / }));
+    await waitFor(() => expect(m.POST).toHaveBeenCalledTimes(1));
+    fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    sell("next");
+    await dialog().findByText("next@example.com");
+    arrive(await answer({ data: {} }, 201));
+    await screen.findByText("Done. slow@example.com has the plan.");
+    dialog().getByText("next@example.com");
+    expect(m.POST).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a reseller's first page", () => {

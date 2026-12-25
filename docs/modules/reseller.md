@@ -92,7 +92,8 @@ the listing, so each count is the length of the list it stands for. The
 money is summed from the ledger per calendar month in `Asia/Dhaka`: plans
 sold, cards bought, and the margin at the **suggested** retail prices. The
 Core does not know what a reseller really charged; purchases without a
-suggested price count as no margin. Index `reseller_transactions_time_idx`
+suggested price count as no margin. Corrections by staff
+(`adjustment`) are not subtracted. Index `reseller_transactions_time_idx`
 (00080) keeps the sums to the rows of two months.
 
 ## API keys (00073, ADR-0052)

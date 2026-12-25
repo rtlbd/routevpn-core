@@ -29,6 +29,8 @@ export default function Customers() {
   );
   // Neither closing the dialog nor leaving the page loses the key of a sale whose outcome is unknown.
   const requestKey = selling && keptRequestKey(`sale:${selling.user_id}`);
+  // A late answer closes only its own customer's dialog, not one opened since.
+  const close = (id: string) => setSelling((now) => (now?.user_id === id ? null : now));
   return (
     <>
       <PageHeader
@@ -59,7 +61,7 @@ export default function Customers() {
       />
       <CreateUser mode="reseller" open={creating} onClose={() => setCreating(false)} />
       {selling && requestKey && (
-        <Sell customer={selling} currentPlanId={selling.subscription?.plan_id} requestKey={requestKey} onClose={() => (requestKey.closed(), setSelling(null))} />
+        <Sell key={selling.user_id} customer={selling} currentPlanId={selling.subscription?.plan_id} requestKey={requestKey} onClose={() => (requestKey.closed(), close(selling.user_id))} />
       )}
     </>
   );
