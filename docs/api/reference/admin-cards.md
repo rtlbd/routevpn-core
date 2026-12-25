@@ -260,7 +260,10 @@ curl -sS -X POST "$API/api/v1/admin/card-batches" \
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   },
   "meta": {
@@ -325,7 +328,10 @@ curl -sS -X POST "$API/api/v1/admin/card-batches" \
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   },
   "meta": {

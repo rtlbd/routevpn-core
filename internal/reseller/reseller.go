@@ -193,14 +193,9 @@ type Transaction struct {
 	// a session.
 	APIKeyID  *uuid.UUID
 	CreatedAt time.Time
-}
-
-// Customer is an account that belongs to a reseller.
-type Customer struct {
-	UserID    uuid.UUID
-	Email     string
-	Status    users.Status
-	CreatedAt time.Time
+	// PlanName, CustomerEmail and CardBatchName name what PlanID,
+	// CustomerID and CardBatchID refer to, as they are called now.
+	PlanName, CustomerEmail, CardBatchName *string
 }
 
 // Manager authorises administrative actions on a user (*users.Service).
@@ -367,15 +362,16 @@ func apply(ctx context.Context, tx pgx.Tx, r *Reseller, t Transaction) (*Transac
 	}
 	r.BalanceMinor = after
 	t.ResellerID, t.BalanceAfter, t.Currency = r.ID, after, r.Currency
-	err := tx.QueryRow(ctx, `INSERT INTO reseller_transactions (reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity,
+	out, err := scanTransaction(tx.QueryRow(ctx, `WITH t AS (INSERT INTO reseller_transactions (reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity,
 		unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id, api_key_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING id, created_at`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) RETURNING *)
+		SELECT `+transactionColumns+` FROM t`+transactionNames,
 		t.ResellerID, t.Kind, t.AmountMinor, t.BalanceAfter, t.Currency, t.PlanID, t.Quantity, t.UnitWholesaleMinor, t.RetailMinor,
-		t.MarginMinor, t.SubscriptionID, t.CustomerID, t.CardBatchID, t.Description, t.ActorID, t.APIKeyID).Scan(&t.ID, &t.CreatedAt)
+		t.MarginMinor, t.SubscriptionID, t.CustomerID, t.CardBatchID, t.Description, t.ActorID, t.APIKeyID))
 	if err != nil {
 		return nil, err
 	}
-	return &t, nil
+	return out, nil
 }
 
 func purchase(pl *Plan, quantity int) (unit int64, retail, margin *int64) {
@@ -486,32 +482,6 @@ func (s *Service) CreateCustomer(ctx context.Context, p *authctx.Principal, c Ne
 	return out, nil
 }
 
-func customer(ctx context.Context, db database.DBTX, resellerID, userID uuid.UUID) (*Customer, error) {
-	var c Customer
-	var status string
-	err := db.QueryRow(ctx, `SELECT u.id, u.email, u.status, rc.created_at FROM reseller_customers rc JOIN users u ON u.id = rc.user_id
-		WHERE rc.reseller_id = $1 AND rc.user_id = $2`, resellerID, userID).Scan(&c.UserID, &c.Email, &status, &c.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrCustomerNotFound
-	}
-	c.Status = users.Status(status)
-	return &c, err
-}
-
-// Customer returns one of the caller's customers.
-func (s *Service) Customer(ctx context.Context, p *authctx.Principal, userID uuid.UUID) (*Customer, *subscriptions.Subscription, error) {
-	r, err := me(ctx, s.pool, p, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	c, err := customer(ctx, s.pool, r.ID, userID)
-	if err != nil {
-		return nil, nil, err
-	}
-	sub, err := s.subs.Current(ctx, userID)
-	return c, sub, err
-}
-
 // MaxListed bounds listings.
 const MaxListed = 200
 
@@ -520,35 +490,6 @@ func limitOf(n int) int {
 		return MaxListed
 	}
 	return n
-}
-
-func customers(ctx context.Context, db database.DBTX, resellerID uuid.UUID, limit int) ([]*Customer, error) {
-	rows, err := db.Query(ctx, `SELECT u.id, u.email, u.status, rc.created_at FROM reseller_customers rc JOIN users u ON u.id = rc.user_id
-		WHERE rc.reseller_id = $1 ORDER BY rc.created_at DESC, rc.user_id LIMIT $2`, resellerID, limitOf(limit))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []*Customer{}
-	for rows.Next() {
-		var c Customer
-		var status string
-		if err := rows.Scan(&c.UserID, &c.Email, &status, &c.CreatedAt); err != nil {
-			return nil, err
-		}
-		c.Status = users.Status(status)
-		out = append(out, &c)
-	}
-	return out, rows.Err()
-}
-
-// Customers lists the caller's customers, newest first.
-func (s *Service) Customers(ctx context.Context, p *authctx.Principal, limit int) ([]*Customer, error) {
-	r, err := me(ctx, s.pool, p, false)
-	if err != nil {
-		return nil, err
-	}
-	return customers(ctx, s.pool, r.ID, limit)
 }
 
 // Sale is the result of selling a term.
@@ -777,8 +718,8 @@ func (s *Service) repeatOrder(ctx context.Context, r *Reseller, p *authctx.Princ
 	if !same {
 		return nil, ErrReferenceUsed
 	}
-	t, err := scanTransaction(s.pool.QueryRow(ctx, `SELECT `+transactionColumns+` FROM reseller_transactions
-		WHERE reseller_id = $1 AND card_batch_id = $2`, r.ID, batchID))
+	t, err := scanTransaction(s.pool.QueryRow(ctx, `SELECT `+transactionColumns+` FROM reseller_transactions t`+transactionNames+`
+		WHERE t.reseller_id = $1 AND t.card_batch_id = $2`, r.ID, batchID))
 	if err != nil {
 		return nil, err
 	}
@@ -978,14 +919,20 @@ const (
 	plansByName      = `p.name, p.id`
 )
 
-const transactionColumns = `id, reseller_id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor,
-	retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, description, actor_id, api_key_id, created_at`
+// transactionColumns are read by scanTransaction from reseller_transactions
+// as t, joined with transactionNames.
+const transactionColumns = `t.id, t.reseller_id, t.kind, t.amount_minor, t.balance_after, t.currency, t.plan_id, t.quantity,
+	t.unit_wholesale_minor, t.retail_minor, t.margin_minor, t.subscription_id, t.customer_id, t.card_batch_id, t.description, t.actor_id,
+	t.api_key_id, t.created_at, tp.name, tu.email, tb.name`
+
+const transactionNames = ` LEFT JOIN plans tp ON tp.id = t.plan_id LEFT JOIN users tu ON tu.id = t.customer_id
+	LEFT JOIN card_batches tb ON tb.id = t.card_batch_id`
 
 func scanTransaction(row pgx.Row) (*Transaction, error) {
 	var t Transaction
 	err := row.Scan(&t.ID, &t.ResellerID, &t.Kind, &t.AmountMinor, &t.BalanceAfter, &t.Currency, &t.PlanID, &t.Quantity,
 		&t.UnitWholesaleMinor, &t.RetailMinor, &t.MarginMinor, &t.SubscriptionID, &t.CustomerID, &t.CardBatchID, &t.Description,
-		&t.ActorID, &t.APIKeyID, &t.CreatedAt)
+		&t.ActorID, &t.APIKeyID, &t.CreatedAt, &t.PlanName, &t.CustomerEmail, &t.CardBatchName)
 	return &t, err
 }
 
@@ -1002,10 +949,10 @@ func transactions(ctx context.Context, db database.DBTX, resellerID uuid.UUID, f
 	if f.APIKeyID != uuid.Nil {
 		// Not "$4 IS NULL OR ...": only a plain comparison lets the query use
 		// the partial index on purchases made with keys.
-		q, args = " AND api_key_id = $4", append(args, f.APIKeyID)
+		q, args = " AND t.api_key_id = $4", append(args, f.APIKeyID)
 	}
 	rows, err := db.Query(ctx, `SELECT `+transactionColumns+`
-		FROM reseller_transactions WHERE reseller_id = $1 AND ($2 = 0 OR id < $2)`+q+` ORDER BY id DESC LIMIT $3`, args...)
+		FROM reseller_transactions t`+transactionNames+` WHERE t.reseller_id = $1 AND ($2 = 0 OR t.id < $2)`+q+` ORDER BY t.id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1224,17 +1171,6 @@ func (s *Service) AdminTransactions(ctx context.Context, actor *authctx.Principa
 		return nil, err
 	}
 	return transactions(ctx, s.pool, id, f)
-}
-
-// AdminCustomers lists a reseller's customers (resellers:read).
-func (s *Service) AdminCustomers(ctx context.Context, actor *authctx.Principal, id uuid.UUID, limit int) ([]*Customer, error) {
-	if !actor.Has(PermRead) {
-		return nil, ErrForbidden
-	}
-	if _, err := get(ctx, s.pool, id); err != nil {
-		return nil, err
-	}
-	return customers(ctx, s.pool, id, limit)
 }
 
 // Reconcile checks every wallet against its ledger: the balance equals the

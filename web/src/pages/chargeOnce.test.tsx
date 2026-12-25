@@ -14,7 +14,7 @@ import Reseller from "./admin/Reseller";
 
 const m = vi.hoisted(() => ({ GET: vi.fn(), POST: vi.fn(), params: {} as Record<string, string> }));
 vi.mock("@/auth/session", () => ({ useAuth: () => ({ can: () => true }) }));
-vi.mock("@tanstack/react-router", () => ({ useParams: () => m.params, Link: ({ children }: { children: ReactNode }) => <a href="#x">{children}</a> }));
+vi.mock("@tanstack/react-router", () => ({ useParams: () => m.params, useNavigate: () => vi.fn(), Link: ({ children }: { children: ReactNode }) => <a href="#x">{children}</a> }));
 vi.mock("./admin/resellers/ApiPanel", () => ({ ApiPanel: () => null }));
 vi.mock("@/api/client", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/api/client")>();
@@ -43,6 +43,8 @@ function get(path: string) {
       return ok([{ id: "p1", name: "Monthly", status: "active", duration_days: 30, prices: [] }], 200);
     case "/api/v1/reseller/customers/{userID}":
       return ok({ customer: { user_id: "u2", email: "c@example.com", status: "active", created_at: "2026-12-01T00:00:00Z" }, subscription: null }, 200);
+    case "/api/v1/admin/resellers/{resellerID}/business":
+      return ok({ currency: "BDT", customers: { total: 0, ending: 0, without_plan: 0 } }, 200);
     default:
       return ok([], 200);
   }

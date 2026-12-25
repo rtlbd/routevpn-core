@@ -3531,6 +3531,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/reseller/business": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Customers and purchases at a glance
+         * @description How many customers the reseller has, and what it spent this month and
+         *     the month before. Requires a reseller account.
+         */
+        get: operations["resellerBusiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/reseller/transactions": {
         parameters: {
             query?: never;
@@ -3580,7 +3601,8 @@ export interface paths {
         };
         /**
          * The reseller's customers
-         * @description Newest first. Requires an active reseller account.
+         * @description Cursor-paginated, newest first unless `term` is `ending`. The
+         *     filters combine. Requires a reseller account.
          */
         get: operations["resellerCustomers"];
         put?: never;
@@ -4943,6 +4965,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/resellers/{resellerID}/business": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+            };
+            cookie?: never;
+        };
+        /**
+         * A reseller's customers and purchases at a glance
+         * @description Permission: `resellers:read`. What the reseller itself sees.
+         */
+        get: operations["adminResellerBusiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/resellers/{resellerID}/customers": {
         parameters: {
             query?: never;
@@ -4954,7 +4998,8 @@ export interface paths {
         };
         /**
          * A reseller's customers
-         * @description Permission: `resellers:read`.
+         * @description Permission: `resellers:read`. Cursor-paginated, newest first
+         *     unless `term` is `ending`. The filters combine.
          */
         get: operations["adminResellerCustomers"];
         put?: never;
@@ -6095,6 +6140,50 @@ export interface components {
             description: string;
             /** Format: date-time */
             created_at: string;
+            /** @description The plan's name now. */
+            plan_name: string | null;
+            /** @description The customer's e-mail address now. */
+            customer_email: string | null;
+            card_batch_name: string | null;
+        };
+        ResellerBusiness: {
+            /** @description The wallet's currency. */
+            currency: string;
+            /** @description Without deleted accounts. Each count is the length of the list of customers with that `term`. */
+            customers: {
+                total: number;
+                /** @description Their subscription ends within 7 days. */
+                ending: number;
+                without_plan: number;
+            };
+            month: components["schemas"]["ResellerMonth"];
+            last_month: components["schemas"]["ResellerMonth"];
+        };
+        /**
+         * @description Purchases of one calendar month (Asia/Dhaka) from the wallet ledger;
+         *     `month` runs until now, `last_month` is the whole month before.
+         */
+        ResellerMonth: {
+            /**
+             * Format: int64
+             * @description Paid for plans sold to customers.
+             */
+            plans_minor: number;
+            /**
+             * Format: int64
+             * @description Paid for scratch cards.
+             */
+            cards_minor: number;
+            /**
+             * Format: int64
+             * @description Both together.
+             */
+            spent_minor: number;
+            /**
+             * Format: int64
+             * @description What the purchases earn when sold at the suggested retail prices. Those without a suggested price count as 0.
+             */
+            margin_minor: number;
         };
         ResellerAPI: {
             /** @description An administrator turned the API on for this reseller. */
@@ -6181,6 +6270,29 @@ export interface components {
             status: components["schemas"]["UserStatus"];
             /** Format: date-time */
             created_at: string;
+        };
+        ListedCustomer: {
+            /** Format: uuid */
+            user_id: string;
+            email: string;
+            status: components["schemas"]["UserStatus"];
+            /** Format: date-time */
+            created_at: string;
+            /** @description The current subscription; null without one. */
+            subscription: {
+                /** Format: uuid */
+                plan_id: string;
+                plan_name: string;
+                /** @enum {string} */
+                status: "active" | "suspended";
+                /** Format: date-time */
+                ends_at: string;
+            } | null;
+            /**
+             * Format: date-time
+             * @description When the last subscription ended, for a customer without a current one who had one before.
+             */
+            last_ended_at: string | null;
         };
         UsageTerm: {
             /** Format: uuid */
@@ -9495,6 +9607,15 @@ export interface components {
         PaymentID: string;
         InvoiceID: string;
         BatchID: string;
+        /**
+         * @description `any`: every customer; `ending`: customers whose subscription ends
+         *     within 7 days, the first to end first; `none`: customers without a
+         *     current subscription. Each leaves out deleted accounts, which are
+         *     listed only without this parameter.
+         */
+        CustomerTerm: "any" | "ending" | "none";
+        /** @description Case-insensitive part of the e-mail address. */
+        CustomerSearch: string;
         ResellerID: string;
         NotificationID: string;
         FilterUserID: string;
@@ -14367,6 +14488,32 @@ export interface operations {
             429: components["responses"]["RateLimited"];
         };
     };
+    resellerBusiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The figures. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerBusiness"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["ResellerForbidden"];
+            429: components["responses"]["RateLimited"];
+        };
+    };
     resellerTransactions: {
         parameters: {
             query?: {
@@ -14430,6 +14577,17 @@ export interface operations {
     resellerCustomers: {
         parameters: {
             query?: {
+                /**
+                 * @description `any`: every customer; `ending`: customers whose subscription ends
+                 *     within 7 days, the first to end first; `none`: customers without a
+                 *     current subscription. Each leaves out deleted accounts, which are
+                 *     listed only without this parameter.
+                 */
+                term?: components["parameters"]["CustomerTerm"];
+                /** @description Case-insensitive part of the e-mail address. */
+                q?: components["parameters"]["CustomerSearch"];
+                /** @description Opaque pagination cursor returned as `meta.pagination.next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
                 /** @description Page size. */
                 limit?: components["parameters"]["Limit"];
             };
@@ -14439,14 +14597,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Customers. */
+            /** @description One page of customers. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        data: components["schemas"]["Customer"][];
+                        data: components["schemas"]["ListedCustomer"][];
                         meta?: components["schemas"]["Meta"];
                     };
                 };
@@ -16922,9 +17080,49 @@ export interface operations {
             422: components["responses"]["ValidationFailed"];
         };
     };
+    adminResellerBusiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                resellerID: components["parameters"]["ResellerID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The figures. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        data: components["schemas"]["ResellerBusiness"];
+                        meta?: components["schemas"]["Meta"];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["AdminForbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     adminResellerCustomers: {
         parameters: {
             query?: {
+                /**
+                 * @description `any`: every customer; `ending`: customers whose subscription ends
+                 *     within 7 days, the first to end first; `none`: customers without a
+                 *     current subscription. Each leaves out deleted accounts, which are
+                 *     listed only without this parameter.
+                 */
+                term?: components["parameters"]["CustomerTerm"];
+                /** @description Case-insensitive part of the e-mail address. */
+                q?: components["parameters"]["CustomerSearch"];
+                /** @description Opaque pagination cursor returned as `meta.pagination.next_cursor`. */
+                cursor?: components["parameters"]["Cursor"];
                 /** @description Page size. */
                 limit?: components["parameters"]["Limit"];
             };
@@ -16936,14 +17134,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Customers. */
+            /** @description One page of customers. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
-                        data: components["schemas"]["Customer"][];
+                        data: components["schemas"]["ListedCustomer"][];
                         meta?: components["schemas"]["Meta"];
                     };
                 };

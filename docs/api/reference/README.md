@@ -46,7 +46,7 @@ times are fixed, and nullable fields are shown as `null` when they are
 usually empty (for example `revoked_at` of a live object). Lists show one
 item.
 
-## All endpoints (243)
+## All endpoints (245)
 
 ### [Operations](operations.md)
 
@@ -192,6 +192,7 @@ item.
 | Method | Path | Summary | Access |
 |---|---|---|---|
 | `GET` | `/api/v1/reseller/account` | [The caller's reseller account](reseller.md#the-callers-reseller-account) | reseller |
+| `GET` | `/api/v1/reseller/business` | [Customers and purchases at a glance](reseller.md#customers-and-purchases-at-a-glance) | reseller |
 | `GET` | `/api/v1/reseller/transactions` | [The wallet ledger](reseller.md#the-wallet-ledger) | reseller |
 | `GET` | `/api/v1/reseller/plans` | [Plans the reseller may sell](reseller.md#plans-the-reseller-may-sell) | reseller |
 | `GET` | `/api/v1/reseller/customers` | [The reseller's customers](reseller.md#the-resellers-customers) | reseller |
@@ -373,6 +374,7 @@ item.
 | `GET` | `/api/v1/admin/resellers/{resellerID}/plans` | [A reseller's plans](admin-resellers.md#a-resellers-plans) | `resellers:read` |
 | `PUT` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Set a reseller's own price for a plan](admin-resellers.md#set-a-resellers-own-price-for-a-plan) | `resellers:write` |
 | `DELETE` | `/api/v1/admin/resellers/{resellerID}/plans/{planID}` | [Remove a reseller's own price](admin-resellers.md#remove-a-resellers-own-price) | `resellers:write` |
+| `GET` | `/api/v1/admin/resellers/{resellerID}/business` | [A reseller's customers and purchases at a glance](admin-resellers.md#a-resellers-customers-and-purchases-at-a-glance) | `resellers:read` |
 | `GET` | `/api/v1/admin/resellers/{resellerID}/customers` | [A reseller's customers](admin-resellers.md#a-resellers-customers) | `resellers:read` |
 | `GET` | `/api/v1/admin/resellers/{resellerID}/api` | [A reseller's API settings and keys](admin-resellers.md#a-resellers-api-settings-and-keys) | `resellers:read` |
 | `PUT` | `/api/v1/admin/resellers/{resellerID}/api` | [Turn a reseller's use of the API on or off](admin-resellers.md#turn-a-resellers-use-of-the-api-on-or-off) | `resellers:write` |

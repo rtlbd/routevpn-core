@@ -165,16 +165,20 @@ test("staff create a reseller in one step, and the reseller works without two-fa
   await expect(phone.getByText("Turn on two-factor authentication first")).toHaveCount(0);
   const offer = phone.getByRole("region", { name: /Turn on two-factor/ });
   await expect(offer).toContainText("(optional)");
-  await expect(phone.getByText(/5,000\.00/).first()).toBeVisible();
-  // The plan with its margin (retail less wholesale: 50.00).
-  await expect(phone.getByText(planName).filter({ visible: true }).first()).toBeVisible();
-  await expect(phone.getByText(/50\.00/).filter({ visible: true }).first()).toBeVisible();
+  await expect(phone.getByText(/^\D*5,000$/).first()).toBeVisible();
+  // The plan with its profit (retail less wholesale: 50).
+  await expect(phone.getByRole("row").filter({ hasText: planName }).getByRole("cell").last()).toHaveText(/^\D*50$/);
   await phone.screenshot({ path: info.outputPath("reseller-phone.png") });
   await offer.getByRole("button", { name: "Later" }).click();
   await expect(offer).toHaveCount(0);
   // Put away for this tab, also after moving between pages.
   await phone.getByRole("link", { name: "Customers" }).click();
   await expect(phone.getByRole("region", { name: /Turn on two-factor/ })).toHaveCount(0);
+  // Nobody yet, counted by the server; the list in use is in the address.
+  await phone.getByRole("button", { name: /^Ending in 7 days/ }).click();
+  await expect(phone).toHaveURL(/[?&]term=ending/);
+  await expect(phone.getByRole("button", { name: "Ending in 7 days 0" })).toHaveAttribute("aria-pressed", "true");
+  await expect(phone.getByText("Nobody's plan ends in the next 7 days.")).toBeVisible();
 
   await resellerApi({ staff: page, phone, password, stamp, origin: new URL(info.project.use.baseURL!).origin, info });
   await ctx.close();

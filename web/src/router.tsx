@@ -15,6 +15,7 @@ import {
   validateNodesSearch,
   validatePaymentsSearch,
   validatePeersSearch,
+  validateCustomersSearch,
   validateResellersSearch,
   validateSessionsSearch,
   validateSubscriptionsSearch,
@@ -97,7 +98,7 @@ const reseller = createRoute({
   component: ResellerArea,
 });
 const resR0 = createRoute({ getParentRoute: () => reseller, path: "/", component: lazyRouteComponent(() => import("@/pages/reseller/Wallet")) });
-const resR1 = createRoute({ getParentRoute: () => reseller, path: "/customers", component: lazyRouteComponent(() => import("@/pages/reseller/Customers")) });
+const resR1 = createRoute({ getParentRoute: () => reseller, path: "/customers", validateSearch: validateCustomersSearch, component: lazyRouteComponent(() => import("@/pages/reseller/Customers")) });
 const resR2 = createRoute({ getParentRoute: () => reseller, path: "/customers/$userId", component: lazyRouteComponent(() => import("@/pages/reseller/Customer")) });
 const resR3 = createRoute({ getParentRoute: () => reseller, path: "/cards", component: lazyRouteComponent(() => import("@/pages/reseller/Cards")) });
 const resR4 = createRoute({ getParentRoute: () => reseller, path: "/api", validateSearch: validateResellerApiSearch, component: lazyRouteComponent(() => import("@/pages/reseller/Api")) });

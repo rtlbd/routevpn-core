@@ -48,7 +48,7 @@
 | `cards:write` | Create, approve, suspend, reactivate and remove card batches; reset, suspend and reactivate one card (ADR-0032, ADR-0041; was `vouchers:write`). A staff batch needs a second holder to approve it (migration 00032), unless its creator holds `cards:approve_own`. Suspending a card in use also suspends its subscription, which needs `subscriptions:write`. |
 | `cards:reveal` | Show the full number of any card, one at a time with a reason; audited and limited to 20 an hour (ADR-0041, migration 00042) |
 | `cards:approve_own` | Make staff card batches that are approved when they are made, and approve one's own pending batch (ADR-0041, migration 00042) |
-| `resellers:read` | View resellers, their wallets, plans and customers (Phase 6) |
+| `resellers:read` | View resellers, their wallets, plans and customers (Phase 6), including the customers' e-mail addresses, current plan and end date, without `users:read` or `subscriptions:read` |
 | `resellers:write` | Create, suspend and edit resellers, credit or adjust their wallets and set their plans (Phase 6) |
 | `usage:read` | View users' traffic usage (Phase 6) |
 | `app:read` | View the links and texts the mobile apps show (ADR-0038, migration 00037) |

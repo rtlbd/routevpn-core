@@ -162,5 +162,5 @@ TypeScript 7.
   yet: the plans page explains this and offers scratch cards instead.
 - The admin overview is built from existing list endpoints; there is no
   aggregated statistics endpoint yet, so the figures cover the loaded data.
-- The reseller ledger's "this month" figures are computed from the loaded
-  pages of the ledger.
+- A reseller's profit is worked out from the suggested retail prices; the
+  Core does not know what the shop really charged.

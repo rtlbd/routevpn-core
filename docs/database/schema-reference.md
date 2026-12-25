@@ -3902,3 +3902,11 @@ them.
 **Down** drops the trigger and the columns: changes that wait are lost, and the traffic of a
 changed subscription counts from its start again. History rows
 `plan_changed` stay.
+
+## 00080_reseller_ledger_time_idx
+
+File: `migrations/00080_reseller_ledger_time_idx.sql` (no transaction).
+Builds `reseller_transactions_time_idx (reseller_id, created_at)`
+`CONCURRENTLY`, for the purchases of a reseller in this month and the month
+before ([reseller.md](../modules/reseller.md#figures)). **Down** drops the
+index.

@@ -2623,7 +2623,9 @@ The notification object has:
 | `GET /api/v1/reseller/account` | 200 reseller with `balance_minor` | — | `read` |
 | `GET /api/v1/reseller/transactions` | 200 wallet ledger; `api_key_id` keeps one key's purchases | — | `read` |
 | `GET /api/v1/reseller/plans` | 200 offered plans with `wholesale_minor`, `retail_minor`, `price_source` (`custom`, `default` or `retail`; ADR-0046) | — | `read` |
-| `GET /api/v1/reseller/customers`, `GET …/{userID}` | 200; the detail adds the current `subscription` | — | `read` |
+| `GET /api/v1/reseller/business` | 200 customer counts and the purchases of this month and last month | — | `read` |
+| `GET /api/v1/reseller/customers?term&q&cursor&limit` | 200 one page, each with its current `subscription`; `term`: `any`, `ending`, `none` | — | `read` |
+| `GET /api/v1/reseller/customers/{userID}` | 200 `{customer, subscription}` | — | `read` |
 | `POST /api/v1/reseller/customers` `{email, name?, password?, plan_id?}` | 201 new customer: `active` with a password (and one term of `plan_id` sold from the wallet in the same transaction; 409 `insufficient_balance` creates nothing), otherwise invited by e-mail (409 if the address exists; 50/hour; ADR-0045) | yes | `customers` |
 | `POST /api/v1/reseller/customers/{userID}/subscriptions` `{plan_id}` | 201 `{created, subscription, transaction}` | yes; required with a key | `customers` |
 | `GET /api/v1/reseller/api-keys` | 200 `{enabled, base_url, daily_limit_minor, spent_24h_minor, currency, max_keys, keys}` | — | — |
@@ -2665,7 +2667,7 @@ Sale:
 | `GET /api/v1/admin/resellers/summary` | `resellers:read` | 200 `{total, active, suspended, zero_balance}` | — |
 | `GET /api/v1/admin/resellers/default-plans?currency=` | `resellers:read` | 200 plans a new reseller in that currency is offered (ADR-0046) | — |
 | `GET /api/v1/admin/resellers/{resellerID}` | `resellers:read` | 200 | — |
-| `GET …/{resellerID}/transactions`, `…/plans`, `…/customers` | `resellers:read` | 200 | — |
+| `GET …/{resellerID}/transactions`, `…/plans`, `…/customers` (`term`, `q`, `cursor` as above), `…/business` | `resellers:read` | 200 | — |
 | `POST /api/v1/admin/resellers` `{user_id \| account{email, password, name?}, name, currency, deposit?{amount_minor, reason}}` | `resellers:write` (+ `users:create` for `account`) | 201, one transaction (ADR-0046); a taken address is 409 | yes |
 | `PATCH /api/v1/admin/resellers/{resellerID}` `{name}` | `resellers:write` | 200 | — |
 | `POST …/suspend` `{reason}`, `POST …/reactivate` | `resellers:write` | 200 | — |

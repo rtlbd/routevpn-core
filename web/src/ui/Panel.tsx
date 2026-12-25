@@ -34,14 +34,17 @@ export function PageHeader({
   description,
   actions,
   back,
+  inline,
 }: {
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
   back?: ReactNode;
+  /** One short action: beside the title on phones too. */
+  inline?: boolean;
 }) {
   return (
-    <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+    <div className={cx("mb-5 flex justify-between gap-3", inline ? "items-center" : "flex-col sm:flex-row sm:items-end")}>
       <div className="min-w-0">
         {back}
         <h1 className="text-xl font-semibold tracking-tight sm:text-[22px]">{title}</h1>

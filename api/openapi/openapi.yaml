@@ -4994,6 +4994,31 @@ paths:
         "403": { $ref: "#/components/responses/ResellerForbidden" }
 
         "429": { $ref: "#/components/responses/RateLimited" }
+  /api/v1/reseller/business:
+    get:
+      tags: [Reseller]
+      operationId: resellerBusiness
+      security:
+        - bearerAuth: []
+        - resellerKey: [read]
+      summary: Customers and purchases at a glance
+      description: |
+        How many customers the reseller has, and what it spent this month and
+        the month before. Requires a reseller account.
+      responses:
+        "200":
+          description: The figures.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerBusiness" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ResellerForbidden" }
+        "429": { $ref: "#/components/responses/RateLimited" }
   /api/v1/reseller/transactions:
     get:
       tags: [Reseller]
@@ -5062,12 +5087,16 @@ paths:
         - resellerKey: [read]
       summary: The reseller's customers
       description: |
-        Newest first. Requires an active reseller account.
+        Cursor-paginated, newest first unless `term` is `ending`. The
+        filters combine. Requires a reseller account.
       parameters:
+        - { $ref: "#/components/parameters/CustomerTerm" }
+        - { $ref: "#/components/parameters/CustomerSearch" }
+        - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
-          description: Customers.
+          description: One page of customers.
           content:
             application/json:
               schema:
@@ -5076,7 +5105,7 @@ paths:
                 properties:
                   data:
                     type: array
-                    items: { $ref: "#/components/schemas/Customer" }
+                    items: { $ref: "#/components/schemas/ListedCustomer" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/ResellerForbidden" }
@@ -7462,6 +7491,31 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "422": { $ref: "#/components/responses/ValidationFailed" }
 
+  /api/v1/admin/resellers/{resellerID}/business:
+    parameters:
+      - { $ref: "#/components/parameters/ResellerID" }
+    get:
+      tags: [Admin]
+      operationId: adminResellerBusiness
+      summary: A reseller's customers and purchases at a glance
+      description: |
+        Permission: `resellers:read`. What the reseller itself sees.
+      responses:
+        "200":
+          description: The figures.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: "#/components/schemas/ResellerBusiness" }
+                  meta: { $ref: "#/components/schemas/Meta" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/AdminForbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
   /api/v1/admin/resellers/{resellerID}/customers:
     parameters:
       - { $ref: "#/components/parameters/ResellerID" }
@@ -7470,12 +7524,16 @@ paths:
       operationId: adminResellerCustomers
       summary: A reseller's customers
       description: |
-        Permission: `resellers:read`.
+        Permission: `resellers:read`. Cursor-paginated, newest first
+        unless `term` is `ending`. The filters combine.
       parameters:
+        - { $ref: "#/components/parameters/CustomerTerm" }
+        - { $ref: "#/components/parameters/CustomerSearch" }
+        - { $ref: "#/components/parameters/Cursor" }
         - { $ref: "#/components/parameters/Limit" }
       responses:
         "200":
-          description: Customers.
+          description: One page of customers.
           content:
             application/json:
               schema:
@@ -7484,7 +7542,7 @@ paths:
                 properties:
                   data:
                     type: array
-                    items: { $ref: "#/components/schemas/Customer" }
+                    items: { $ref: "#/components/schemas/ListedCustomer" }
                   meta: { $ref: "#/components/schemas/Meta" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
@@ -8326,6 +8384,20 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    CustomerTerm:
+      name: term
+      in: query
+      description: |
+        `any`: every customer; `ending`: customers whose subscription ends
+        within 7 days, the first to end first; `none`: customers without a
+        current subscription. Each leaves out deleted accounts, which are
+        listed only without this parameter.
+      schema: { type: string, enum: [any, ending, none] }
+    CustomerSearch:
+      name: q
+      in: query
+      description: Case-insensitive part of the e-mail address.
+      schema: { type: string, minLength: 1, maxLength: 100 }
     ResellerID:
       name: resellerID
       in: path
@@ -8930,7 +9002,7 @@ components:
     WalletTransaction:
       type: object
       additionalProperties: false
-      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, api_key_id, description, created_at]
+      required: [id, kind, amount_minor, balance_after, currency, plan_id, quantity, unit_wholesale_minor, retail_minor, margin_minor, subscription_id, customer_id, card_batch_id, api_key_id, description, created_at, plan_name, customer_email, card_batch_name]
       properties:
         id: { type: integer }
         kind: { type: string, enum: [credit, adjustment, subscription, card_batch, voucher_batch], description: "`voucher_batch`: purchases made before the voucher system was removed." }
@@ -8948,6 +9020,38 @@ components:
         api_key_id: { type: [string, "null"], format: uuid, description: The API key that made the purchase; null for one made in the dashboard. }
         description: { type: string }
         created_at: { type: string, format: date-time }
+        plan_name: { type: [string, "null"], description: The plan's name now. }
+        customer_email: { type: [string, "null"], description: The customer's e-mail address now. }
+        card_batch_name: { type: [string, "null"] }
+    ResellerBusiness:
+      type: object
+      additionalProperties: false
+      required: [currency, customers, month, last_month]
+      properties:
+        currency: { type: string, description: The wallet's currency. }
+        customers:
+          type: object
+          additionalProperties: false
+          description: Without deleted accounts. Each count is the length of the list of customers with that `term`.
+          required: [total, ending, without_plan]
+          properties:
+            total: { type: integer, minimum: 0 }
+            ending: { type: integer, minimum: 0, description: Their subscription ends within 7 days. }
+            without_plan: { type: integer, minimum: 0 }
+        month: { $ref: "#/components/schemas/ResellerMonth" }
+        last_month: { $ref: "#/components/schemas/ResellerMonth" }
+    ResellerMonth:
+      type: object
+      additionalProperties: false
+      description: |
+        Purchases of one calendar month (Asia/Dhaka) from the wallet ledger;
+        `month` runs until now, `last_month` is the whole month before.
+      required: [plans_minor, cards_minor, spent_minor, margin_minor]
+      properties:
+        plans_minor: { type: integer, format: int64, minimum: 0, description: Paid for plans sold to customers. }
+        cards_minor: { type: integer, format: int64, minimum: 0, description: Paid for scratch cards. }
+        spent_minor: { type: integer, format: int64, minimum: 0, description: Both together. }
+        margin_minor: { type: integer, format: int64, description: What the purchases earn when sold at the suggested retail prices. Those without a suggested price count as 0. }
     ResellerAPI:
       type: object
       additionalProperties: false
@@ -9020,6 +9124,26 @@ components:
         email: { type: string }
         status: { $ref: "#/components/schemas/UserStatus" }
         created_at: { type: string, format: date-time }
+    ListedCustomer:
+      type: object
+      additionalProperties: false
+      required: [user_id, email, status, created_at, subscription, last_ended_at]
+      properties:
+        user_id: { type: string, format: uuid }
+        email: { type: string }
+        status: { $ref: "#/components/schemas/UserStatus" }
+        created_at: { type: string, format: date-time }
+        subscription:
+          type: [object, "null"]
+          additionalProperties: false
+          description: The current subscription; null without one.
+          required: [plan_id, plan_name, status, ends_at]
+          properties:
+            plan_id: { type: string, format: uuid }
+            plan_name: { type: string }
+            status: { type: string, enum: [active, suspended] }
+            ends_at: { type: string, format: date-time }
+        last_ended_at: { type: [string, "null"], format: date-time, description: "When the last subscription ended, for a customer without a current one who had one before." }
     UsageTerm:
       type: object
       additionalProperties: false

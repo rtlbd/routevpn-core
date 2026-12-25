@@ -216,12 +216,16 @@ type walletTransactionView struct {
 	APIKeyID           *uuid.UUID `json:"api_key_id"`
 	Description        string     `json:"description"`
 	CreatedAt          time.Time  `json:"created_at"`
+	PlanName           *string    `json:"plan_name"`
+	CustomerEmail      *string    `json:"customer_email"`
+	CardBatchName      *string    `json:"card_batch_name"`
 }
 
 func newWalletTransactionView(t *reseller.Transaction) walletTransactionView {
 	return walletTransactionView{ID: t.ID, Kind: t.Kind, AmountMinor: t.AmountMinor, BalanceAfter: t.BalanceAfter, Currency: t.Currency,
 		PlanID: t.PlanID, Quantity: t.Quantity, UnitWholesaleMinor: t.UnitWholesaleMinor, RetailMinor: t.RetailMinor, MarginMinor: t.MarginMinor,
-		SubscriptionID: t.SubscriptionID, CustomerID: t.CustomerID, CardBatchID: t.CardBatchID, APIKeyID: t.APIKeyID, Description: t.Description, CreatedAt: t.CreatedAt}
+		SubscriptionID: t.SubscriptionID, CustomerID: t.CustomerID, CardBatchID: t.CardBatchID, APIKeyID: t.APIKeyID, Description: t.Description, CreatedAt: t.CreatedAt,
+		PlanName: t.PlanName, CustomerEmail: t.CustomerEmail, CardBatchName: t.CardBatchName}
 }
 
 func newWalletTransactionViews(list []*reseller.Transaction) []walletTransactionView {
@@ -239,12 +243,58 @@ type customerView struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-func newCustomerViews(list []*reseller.Customer) []customerView {
-	out := make([]customerView, len(list))
-	for i, c := range list {
-		out[i] = customerView{UserID: c.UserID, Email: c.Email, Status: string(c.Status), CreatedAt: c.CreatedAt}
+func newCustomerView(c *reseller.Customer) customerView {
+	return customerView{UserID: c.UserID, Email: c.Email, Status: string(c.Status), CreatedAt: c.CreatedAt}
+}
+
+type listedCustomerView struct {
+	customerView
+	Subscription *customerPlanView `json:"subscription"`
+	LastEndedAt  *time.Time        `json:"last_ended_at"`
+}
+
+type customerPlanView struct {
+	PlanID   uuid.UUID `json:"plan_id"`
+	PlanName string    `json:"plan_name"`
+	Status   string    `json:"status"`
+	EndsAt   time.Time `json:"ends_at"`
+}
+
+func newListedCustomerView(c *reseller.ListedCustomer) listedCustomerView {
+	out := listedCustomerView{customerView: newCustomerView(&c.Customer), LastEndedAt: c.LastEndedAt}
+	if s := c.Plan; s != nil {
+		out.Subscription = &customerPlanView{PlanID: s.PlanID, PlanName: s.PlanName, Status: s.Status, EndsAt: s.EndsAt}
 	}
 	return out
+}
+
+type resellerBusinessView struct {
+	Currency  string             `json:"currency"`
+	Customers customerCountsView `json:"customers"`
+	Month     monthTotalsView    `json:"month"`
+	LastMonth monthTotalsView    `json:"last_month"`
+}
+
+type customerCountsView struct {
+	Total       int64 `json:"total"`
+	Ending      int64 `json:"ending"`
+	WithoutPlan int64 `json:"without_plan"`
+}
+
+type monthTotalsView struct {
+	PlansMinor  int64 `json:"plans_minor"`
+	CardsMinor  int64 `json:"cards_minor"`
+	SpentMinor  int64 `json:"spent_minor"`
+	MarginMinor int64 `json:"margin_minor"`
+}
+
+func newResellerBusinessView(b *reseller.Business) resellerBusinessView {
+	month := func(m reseller.MonthTotals) monthTotalsView {
+		return monthTotalsView{PlansMinor: m.PlansMinor, CardsMinor: m.CardsMinor, SpentMinor: m.SpentMinor(), MarginMinor: m.MarginMinor}
+	}
+	return resellerBusinessView{Currency: b.Currency,
+		Customers: customerCountsView{Total: b.Customers.Total, Ending: b.Customers.Ending, WithoutPlan: b.Customers.WithoutPlan},
+		Month:     month(b.Month), LastMonth: month(b.LastMonth)}
 }
 
 // --- usage and notifications ---------------------------------------------------------
