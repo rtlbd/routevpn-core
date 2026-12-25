@@ -65,6 +65,9 @@ curl -sS -X GET "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a"
     "last_country": "BD",
     "last_city": "Dhaka",
     "last_location_at": "2026-12-11T09:28:41Z",
+    "vpn_ip": "203.0.113.24",
+    "vpn_country": "BD",
+    "vpn_seen_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": null,
     "created_at": "2026-12-11T09:30:00Z",
@@ -218,6 +221,9 @@ curl -sS -X POST "$API/api/v1/admin/devices/01933f9c-8cda-7f36-8a2d-55fefb8d778a
     "last_country": "BD",
     "last_city": "Dhaka",
     "last_location_at": "2026-12-11T09:28:41Z",
+    "vpn_ip": "203.0.113.24",
+    "vpn_country": "BD",
+    "vpn_seen_at": "2026-12-11T09:28:41Z",
     "revoked_at": null,
     "revoked_reason": null,
     "created_at": "2026-12-11T09:30:00Z",
@@ -494,7 +500,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `peers:read` |
 | Operation ID | `adminListVPNSessions` |
 
-Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200).
+Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200). The `email` filter also needs `users:read`.
 
 ### Parameters
 
@@ -504,6 +510,7 @@ Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200
 | `device_id` | query | string (uuid) | no |  |
 | `node_id` | query | string (uuid) | no |  |
 | `connection_id` | query | string (uuid) | no |  |
+| `email` | query | string | no | Part of the account's e-mail address, case-insensitive. Needs `users:read` (403 without it). Card and deleted accounts never match. |
 | `open` | query | boolean | no |  |
 | `limit` | query | integer | no |  |
 
@@ -530,8 +537,15 @@ curl -sS -X GET "$API/api/v1/admin/vpn-sessions" \
       "last_handshake_at": "2026-12-11T09:28:41Z",
       "ended_at": null,
       "end_reason": "timeout",
+      "ip": "203.0.113.24",
+      "country": "BD",
+      "first_ip": "198.51.100.77",
+      "first_country": "BD",
       "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
-      "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659"
+      "node_id": "01936668-1b0e-77eb-8f1a-e331d4ad0659",
+      "user_kind": "email",
+      "user_email": "customer@example.com",
+      "device_name": "Example"
     }
   ],
   "meta": {

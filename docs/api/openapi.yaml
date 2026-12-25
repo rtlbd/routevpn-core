@@ -4089,12 +4089,16 @@ paths:
       tags: [Admin]
       operationId: adminListVPNSessions
       summary: List VPN sessions
-      description: "Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200)."
+      description: "Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200). The `email` filter also needs `users:read`."
       parameters:
         - { name: user_id, in: query, schema: { type: string, format: uuid } }
         - { name: device_id, in: query, schema: { type: string, format: uuid } }
         - { name: node_id, in: query, schema: { type: string, format: uuid } }
         - { name: connection_id, in: query, schema: { type: string, format: uuid } }
+        - name: email
+          in: query
+          description: Part of the account's e-mail address, case-insensitive. Needs `users:read` (403 without it). Card and deleted accounts never match.
+          schema: { type: string, minLength: 1, maxLength: 320 }
         - { name: open, in: query, schema: { type: boolean } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200 } }
       responses:
@@ -9995,7 +9999,7 @@ components:
     Device:
       type: object
       additionalProperties: false
-      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, revoked_at, revoked_reason, created_at, updated_at]
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, vpn_ip, vpn_country, vpn_seen_at, revoked_at, revoked_reason, created_at, updated_at]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -10019,6 +10023,12 @@ components:
         last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of the last connect with a known location (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [BD] }
         last_city: { type: [string, "null"], maxLength: 100, description: "City of the last connect with a known location. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [Dhaka] }
         last_location_at: { type: [string, "null"], format: date-time, description: When `last_country` and `last_city` were recorded. }
+        vpn_ip:
+          type: [string, "null"]
+          description: Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Goes with the session after `RETENTION_VPN_SESSIONS_DAYS`.
+          examples: ["203.0.113.24"]
+        vpn_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of `vpn_ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com).", examples: [BD] }
+        vpn_seen_at: { type: [string, "null"], format: date-time, description: Latest handshake of the session `vpn_ip` is from. }
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"], enum: [user, admin, account_deleted, card_reset, card_signin, null] }
         created_at: { type: string, format: date-time }
@@ -10062,9 +10072,9 @@ components:
 
     AdminDevice:
       type: object
-      description: A device as staff see it. The last address and location are null when its owner holds a permission the caller lacks (ADR-0049).
+      description: A device as staff see it. The addresses and locations are null when its owner holds a permission the caller lacks (ADR-0049).
       additionalProperties: false
-      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
+      required: [id, name, platform, app_version, status, public_key, key_id, key_created_at, private_key_stored, last_seen_at, last_ip, last_via_node, last_country, last_city, last_location_at, vpn_ip, vpn_country, vpn_seen_at, revoked_at, revoked_reason, created_at, updated_at, user_id, revoked_by]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -10085,6 +10095,12 @@ components:
         last_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of the last connect with a known location (ISO 3166-1 alpha-2). Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [BD] }
         last_city: { type: [string, "null"], maxLength: 100, description: "City of the last connect with a known location. Reported by Cloudflare (ADR-0049); null when unknown or when the request came through one of our nodes.", examples: [Dhaka] }
         last_location_at: { type: [string, "null"], format: date-time, description: When `last_country` and `last_city` were recorded. }
+        vpn_ip:
+          type: [string, "null"]
+          description: Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Goes with the session after `RETENTION_VPN_SESSIONS_DAYS`.
+          examples: ["203.0.113.24"]
+        vpn_country: { type: [string, "null"], pattern: "^[A-Z]{2}$", description: "Country of `vpn_ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com).", examples: [BD] }
+        vpn_seen_at: { type: [string, "null"], format: date-time, description: Latest handshake of the session `vpn_ip` is from. }
         revoked_at: { type: [string, "null"], format: date-time }
         revoked_reason: { type: [string, "null"] }
         created_at: { type: string, format: date-time }
@@ -11537,7 +11553,7 @@ components:
     VPNSession:
       type: object
       additionalProperties: false
-      required: [id, connection_id, device_id, status, started_at, last_handshake_at, ended_at, end_reason]
+      required: [id, connection_id, device_id, status, started_at, last_handshake_at, ended_at, end_reason, ip, country, first_ip, first_country]
       properties:
         id: { type: string, format: uuid }
         connection_id: { type: string, format: uuid }
@@ -11547,14 +11563,43 @@ components:
         last_handshake_at: { type: string, format: date-time }
         ended_at: { type: [string, "null"], format: date-time }
         end_reason: { type: [string, "null"], enum: [timeout, peer_revoked, null] }
+        ip:
+          type: [string, "null"]
+          description: Latest address the device connected to its VPN server from, as the server saw it (ADR-0058). Null when the server does not report addresses.
+          examples: ["203.0.113.24"]
+        country:
+          type: [string, "null"]
+          pattern: "^[A-Z]{2}$"
+          description: "Country of `ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com). Null when unknown."
+          examples: [BD]
+        first_ip:
+          type: [string, "null"]
+          description: The address at the start of the session (the first one the server reported). Differs from `ip` when the device changed networks.
+          examples: ["198.51.100.77"]
+        first_country:
+          type: [string, "null"]
+          pattern: "^[A-Z]{2}$"
+          description: Country of `first_ip`; null when unknown.
+          examples: [BD]
     AdminVPNSession:
+      description: A session as staff see it. The addresses and countries are null without `devices:read`, and when the account holds a permission the caller lacks (ADR-0058).
       allOf:
         - { $ref: "#/components/schemas/VPNSession" }
         - type: object
-          required: [user_id, node_id]
+          required: [user_id, node_id, user_kind, user_email, device_name]
           properties:
             user_id: { type: string, format: uuid }
             node_id: { type: string, format: uuid }
+            user_kind:
+              type: string
+              enum: [email, card, deleted]
+              description: "`email`: signs in with its e-mail address; `card`: a card account; `deleted`: the account was deleted."
+            user_email:
+              type: [string, "null"]
+              description: The account's e-mail address. Null for card and deleted accounts, and without `users:read`.
+            device_name:
+              type: [string, "null"]
+              description: The device's name. Null without `devices:read`.
     AdminPeer:
       type: object
       additionalProperties: false
