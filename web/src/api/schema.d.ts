@@ -2983,7 +2983,7 @@ export interface paths {
         };
         /**
          * List VPN sessions
-         * @description Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200).
+         * @description Permission: `peers:read`. Newest first, at most `limit` (default and maximum 200). The `email` filter also needs `users:read`.
          */
         get: operations["adminListVPNSessions"];
         put?: never;
@@ -7028,6 +7028,21 @@ export interface components {
              * @description When `last_country` and `last_city` were recorded.
              */
             last_location_at: string | null;
+            /**
+             * @description Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Cleared `RETENTION_DEVICE_CONNECTIONS_DAYS` after its session ends.
+             * @example 203.0.113.24
+             */
+            vpn_ip: string | null;
+            /**
+             * @description Country of `vpn_ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com).
+             * @example BD
+             */
+            vpn_country: string | null;
+            /**
+             * Format: date-time
+             * @description Latest handshake of the session `vpn_ip` is from.
+             */
+            vpn_seen_at: string | null;
             /** Format: date-time */
             revoked_at: string | null;
             /** @enum {string|null} */
@@ -7093,7 +7108,7 @@ export interface components {
             node_id: string | null;
             node_name: string | null;
         };
-        /** @description A device as staff see it. The last address and location are null when its owner holds a permission the caller lacks (ADR-0049). */
+        /** @description A device as staff see it. The addresses and locations are null when its owner holds a permission the caller lacks (ADR-0049). */
         AdminDevice: {
             /** Format: uuid */
             id: string;
@@ -7130,6 +7145,21 @@ export interface components {
              * @description When `last_country` and `last_city` were recorded.
              */
             last_location_at: string | null;
+            /**
+             * @description Address the device's latest VPN connection came from, as its VPN server saw it (ADR-0058); null when none was reported. Cleared `RETENTION_DEVICE_CONNECTIONS_DAYS` after its session ends.
+             * @example 203.0.113.24
+             */
+            vpn_ip: string | null;
+            /**
+             * @description Country of `vpn_ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com).
+             * @example BD
+             */
+            vpn_country: string | null;
+            /**
+             * Format: date-time
+             * @description Latest handshake of the session `vpn_ip` is from.
+             */
+            vpn_seen_at: string | null;
             /** Format: date-time */
             revoked_at: string | null;
             revoked_reason: string | null;
@@ -8793,12 +8823,42 @@ export interface components {
             ended_at: string | null;
             /** @enum {string|null} */
             end_reason: "timeout" | "peer_revoked" | null;
+            /**
+             * @description Latest address the device connected to its VPN server from, as the server saw it (ADR-0058). Null when the server does not report addresses.
+             * @example 203.0.113.24
+             */
+            ip: string | null;
+            /**
+             * @description Country of `ip` (ISO 3166-1 alpha-2), worked out from the address; it can be wrong. IP data by [DB-IP](https://db-ip.com). Null when unknown.
+             * @example BD
+             */
+            country: string | null;
+            /**
+             * @description The address at the start of the session (the first one the server reported). Differs from `ip` when the device changed networks.
+             * @example 198.51.100.77
+             */
+            first_ip: string | null;
+            /**
+             * @description Country of `first_ip`; null when unknown.
+             * @example BD
+             */
+            first_country: string | null;
         };
+        /** @description A session as staff see it. The addresses and countries are null without `devices:read`, and when the account holds a permission the caller lacks (ADR-0058). */
         AdminVPNSession: components["schemas"]["VPNSession"] & {
             /** Format: uuid */
             user_id: string;
             /** Format: uuid */
             node_id: string;
+            /**
+             * @description `email`: signs in with its e-mail address; `card`: a card account; `deleted`: the account was deleted.
+             * @enum {string}
+             */
+            user_kind: "email" | "card" | "deleted";
+            /** @description The account's e-mail address. Null for card and deleted accounts, and without `users:read`. */
+            user_email: string | null;
+            /** @description The device's name. Null without `devices:read`. */
+            device_name: string | null;
         };
         AdminPeer: {
             /** Format: uuid */
@@ -13535,6 +13595,8 @@ export interface operations {
                 device_id?: string;
                 node_id?: string;
                 connection_id?: string;
+                /** @description Part of the account's e-mail address, case-insensitive. Needs `users:read` (403 without it). Card and deleted accounts never match. */
+                email?: string;
                 open?: boolean;
                 limit?: number;
             };

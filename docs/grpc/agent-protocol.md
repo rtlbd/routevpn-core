@@ -72,6 +72,15 @@ not routed through Nginx):
      `command_id`. It applies commands in the order received.
    - **Events.** The Agent sends `Event`s on the same stream: handshakes,
      engine restarts, drift, and usage ([PeerUsage](#peerusage)).
+   - **Where a peer connects from** (`PeerHandshake.endpoint_ip`,
+     [ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)).
+     The address of the peer's endpoint as the engine shows it, in text form:
+     IPv4 or IPv6, no port, no brackets, no zone. Empty when the engine does
+     not report one (3x-ui) or the peer has none. It is personal data: the
+     Agent neither logs it nor writes it to disk. The field is optional and
+     needs no capability. The Core drops a value that is malformed, zoned,
+     unspecified, loopback, multicast or link-local, without an error; the
+     handshake still counts.
    - **One stream per node.** A new stream from the same node replaces the
      old one, on any gateway; the old one ends with `ABORTED`. On gateway
      shutdown, streams end with `UNAVAILABLE`.

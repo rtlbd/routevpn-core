@@ -3,7 +3,9 @@ package v1
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -181,17 +183,27 @@ type vpnSessionView struct {
 	LastHandshakeAt time.Time       `json:"last_handshake_at"`
 	EndedAt         *time.Time      `json:"ended_at"`
 	EndReason       *string         `json:"end_reason"`
+	// Where the device connected from, latest and first, as its node
+	// reported it (ADR-0058).
+	IP           *string `json:"ip"`
+	Country      *string `json:"country"`
+	FirstIP      *string `json:"first_ip"`
+	FirstCountry *string `json:"first_country"`
 }
 
 func newVPNSessionView(s *sessions.Session, now time.Time) vpnSessionView {
 	return vpnSessionView{ID: s.ID, PeerID: s.PeerID, DeviceID: s.DeviceID, Status: s.StatusAt(now), StartedAt: s.StartedAt,
-		LastHandshakeAt: s.LastHandshakeAt, EndedAt: s.EndedAt, EndReason: s.EndReason}
+		LastHandshakeAt: s.LastHandshakeAt, EndedAt: s.EndedAt, EndReason: s.EndReason,
+		IP: s.LastIP, Country: s.LastCountry, FirstIP: s.FirstIP, FirstCountry: s.FirstCountry}
 }
 
 type adminVPNSessionView struct {
 	vpnSessionView
-	UserID uuid.UUID `json:"user_id"`
-	NodeID uuid.UUID `json:"node_id"`
+	UserID     uuid.UUID `json:"user_id"`
+	NodeID     uuid.UUID `json:"node_id"`
+	UserKind   string    `json:"user_kind"`
+	UserEmail  *string   `json:"user_email"`
+	DeviceName *string   `json:"device_name"`
 }
 
 type poolView struct {
@@ -510,6 +522,12 @@ func (h *handlers) adminListVPNSessions(w http.ResponseWriter, r *http.Request) 
 	var fc fieldCheck
 	f := sessions.Filter{UserID: optionalUUID(r, "user_id", &fc), DeviceID: optionalUUID(r, "device_id", &fc),
 		NodeID: optionalUUID(r, "node_id", &fc), PeerID: optionalUUID(r, "connection_id", &fc), Limit: listLimit(r, sessions.MaxListed, &fc)}
+	if q := r.URL.Query(); q.Has("email") {
+		f.Email = q.Get("email")
+		if n := utf8.RuneCountInString(f.Email); n < 1 || n > 320 || !utf8.ValidString(f.Email) || strings.ContainsRune(f.Email, 0) {
+			fc = append(fc, httpx.FieldError{Field: "email", Reason: "must be 1-320 characters of valid UTF-8"})
+		}
+	}
 	switch r.URL.Query().Get("open") {
 	case "", "false":
 	case "true":
@@ -527,7 +545,8 @@ func (h *handlers) adminListVPNSessions(w http.ResponseWriter, r *http.Request) 
 	now := h.Now()
 	out := make([]adminVPNSessionView, len(list))
 	for i, s := range list {
-		out[i] = adminVPNSessionView{newVPNSessionView(s, now), s.UserID, s.NodeID}
+		out[i] = adminVPNSessionView{vpnSessionView: newVPNSessionView(&s.Session, now), UserID: s.UserID, NodeID: s.NodeID,
+			UserKind: s.UserKind, UserEmail: s.UserEmail, DeviceName: s.DeviceName}
 	}
 	return writeData(w, r, http.StatusOK, out)
 }

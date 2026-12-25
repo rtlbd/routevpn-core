@@ -36,6 +36,8 @@ LABEL org.opencontainers.image.title="routevpn-core" \
       org.opencontainers.image.description="RouteVPN Core control plane (API, worker, node gateway, migrate, admin CLI)" \
       org.opencontainers.image.source="https://github.com/rtlbd/routevpn-core"
 COPY --from=build /out/ /app/
+# The licence of the country list built into the binaries (ADR-0058).
+COPY internal/ipcountry/countries.LICENSE /app/licenses/dbip-country-lite.txt
 USER nonroot:nonroot
 EXPOSE 8080 9091 9443
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 CMD ["/app/api", "healthcheck"]

@@ -61,6 +61,12 @@ Two workflows prepare the tag that runs `release.yml`
    - the release notes at the top of [CHANGELOG.md](../../CHANGELOG.md),
      also in the pull request's description.
 
+   Before this step, now and then (every few months is enough), refresh
+   the built-in country list
+   ([ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)):
+   set the version and hash at the top of `scripts/ip-countries.sh`, run
+   `make ip-countries` and merge the result.
+
    Running it again for the same version rebuilds that branch from the
    current `main` and updates the pull request.
 2. **Review and merge** the pull request once its checks pass. Edit the
@@ -640,6 +646,17 @@ leaves revision sync on its new stream and is reconciled in full by the
 mailbox (one `Reconcile` per node). The Agents can stay on their release.
 A Core rollback to a release without revision sync needs this first,
 while the release that knows the switch is still running.
+
+## Upgrading to VPN connection addresses
+
+The first release with [ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)
+keeps the address and country each VPN connection comes from.
+
+1. Say so in the privacy policy (Dashboard → App info → Pages): the
+   address and country of the VPN connection are kept until
+   `RETENTION_DEVICE_CONNECTIONS_DAYS` (180) after the connection ends.
+2. Deploy the Core, then the Agents. An older Agent keeps working; its
+   sessions show no address. Nodes on 3x-ui never report one.
 
 ## Rollback
 

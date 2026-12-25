@@ -53,10 +53,10 @@ type Raw = Record<string, unknown>;
 
 // Admin users.
 export const USER_STATUSES = ["active", "pending_verification", "suspended", "deleted"] as const satisfies readonly Schemas["UserStatus"][];
-export const EMAIL_PREFIX_MAX = 320;
+export const EMAIL_MAX = 320;
 export type UsersSearch = { q?: string; status?: (typeof USER_STATUSES)[number] };
 export function validateUsersSearch(raw: Raw): UsersSearch {
-  return { q: textParam(raw.q, EMAIL_PREFIX_MAX), status: enumParam(raw.status, USER_STATUSES) };
+  return { q: textParam(raw.q, EMAIL_MAX), status: enumParam(raw.status, USER_STATUSES) };
 }
 
 // Admin nodes.
@@ -84,15 +84,15 @@ export function validatePeersSearch(raw: Raw): PeersSearch {
   };
 }
 
-// Fleet VPN sessions: open ones by default. Same user field as peers.
+// Fleet VPN sessions: open ones by default. `q` is a part of the account's email.
 export const SESSION_STATUSES = ["open", "all"] as const;
 export const SESSION_STATUS_DEFAULT = "open";
-export type SessionsSearch = { status?: (typeof SESSION_STATUSES)[number]; node?: string; user?: string };
+export type SessionsSearch = { status?: (typeof SESSION_STATUSES)[number]; node?: string; q?: string };
 export function validateSessionsSearch(raw: Raw): SessionsSearch {
   return {
     status: omitDefault(enumParam(raw.status, SESSION_STATUSES), SESSION_STATUS_DEFAULT),
     node: uuidParam(raw.node),
-    user: textParam(raw.user, PEER_USER_MAX),
+    q: textParam(raw.q, EMAIL_MAX),
   };
 }
 

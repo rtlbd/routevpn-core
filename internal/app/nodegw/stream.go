@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -393,6 +394,31 @@ func (s *server) receive(sess *streamSession, stream grpc.BidiStreamingServer[ag
 	}
 }
 
+// maxEndpointLen is the longest text form of an address without a zone (an
+// IPv4-mapped IPv6 address written out in full).
+const maxEndpointLen = 45
+
+// endpointAddr parses PeerHandshake.endpoint_ip (ADR-0058 §2). It returns
+// the zero Addr for "" and for anything a device cannot connect from over a
+// network: a malformed or zoned value, and an unspecified, loopback,
+// multicast or link-local address. The handshake counts either way.
+// Private addresses are kept: a node can serve a private network. The value
+// is personal data: it is never logged, nor is the reason it was dropped.
+func endpointAddr(s string) netip.Addr {
+	if s == "" || len(s) > maxEndpointLen {
+		return netip.Addr{}
+	}
+	a, err := netip.ParseAddr(s)
+	if err != nil || a.Zone() != "" {
+		return netip.Addr{}
+	}
+	a = a.Unmap()
+	if a.IsUnspecified() || a.IsLoopback() || a.IsMulticast() || a.IsLinkLocalUnicast() {
+		return netip.Addr{}
+	}
+	return a
+}
+
 func (s *server) handleMessage(ctx context.Context, sess *streamSession, msg *agentv1.ConnectRequest) (err error) {
 	nodeID := sess.nodeID
 	defer func() {
@@ -429,7 +455,7 @@ func (s *server) handleMessage(ctx context.Context, sess *streamSession, msg *ag
 				if err != nil || h.GetLatestHandshake() == nil {
 					continue
 				}
-				hs = append(hs, sessions.Handshake{PeerID: id, At: h.GetLatestHandshake().AsTime()})
+				hs = append(hs, sessions.Handshake{PeerID: id, At: h.GetLatestHandshake().AsTime(), IP: endpointAddr(h.GetEndpointIp())})
 			}
 			probes, err := s.probePeers(ctx, nodeID, len(hs))
 			if err != nil {

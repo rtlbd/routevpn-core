@@ -496,6 +496,10 @@ erDiagram
     timestamptz last_handshake_at
     timestamptz ended_at
     text end_reason "timeout|peer_revoked"
+    inet first_ip "nullable (00081)"
+    text first_country "nullable"
+    inet last_ip "nullable, with first_ip"
+    text last_country "nullable"
   }
 ```
 

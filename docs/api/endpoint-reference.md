@@ -1103,8 +1103,11 @@ key and holds its private key, so the configuration can be shown again),
 `last_city`, `last_location_at` (the last successful connect's address
 and, from the last connect with a known location, its country and city;
 `last_via_node` is true when the last connect came through one of our
-nodes; cleared after `RETENTION_DEVICE_CONNECTIONS_DAYS`), `revoked_at`, `revoked_reason` (`user`, `admin`, `account_deleted`, or
-`null`), `created_at`, `updated_at`.
+nodes; cleared after `RETENTION_DEVICE_CONNECTIONS_DAYS`), `vpn_ip`,
+`vpn_country`, `vpn_seen_at` (the address the device's latest VPN connection
+came from, as its server reported it, its country, and that session's latest
+handshake; `null` when none was reported), `revoked_at`, `revoked_reason`
+(`user`, `admin`, `account_deleted`, or `null`), `created_at`, `updated_at`.
 
 #### `GET /api/v1/devices` — the caller's devices
 
@@ -2377,7 +2380,12 @@ caller's), 415, 422.
 #### `GET /api/v1/vpn/sessions` — connection history
 
 The caller's 50 most recent sessions, newest first. Sessions come from
-the node's handshake reports, not from connect calls.
+the node's handshake reports, not from connect calls. `ip` and `country` say
+where the device last connected to its VPN server from, `first_ip` and
+`first_country` where at the start of the session; `null` when the server
+does not report addresses or the country is unknown. The country is worked
+out from the address and can be wrong
+([ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)).
 
 ### Admin (Phase 5)
 
@@ -2465,8 +2473,17 @@ Errors: 401, 403, 404.
 #### `GET /api/v1/admin/vpn-sessions` — list sessions
 
 Filters: `user_id`, `device_id`, `node_id`, `connection_id`, `open`
-(`true`/`false`), `limit` (at most 200). Session objects add `user_id` and
-`node_id`. Errors: 401, 403, 422.
+(`true`/`false`), `email` (part of the account's e-mail address, 1–320
+characters, in any case; card and deleted accounts never match), `limit` (at
+most 200). Session objects add `user_id`, `node_id`, `user_kind` (`email`,
+`card` or `deleted`), `user_email` and `device_name`.
+
+- **Permissions.** `email` also needs `users:read` (403). Without it
+  `user_email` is `null`; without `devices:read` `device_name` and the
+  addresses and countries are `null`. The addresses and countries are also
+  `null` when the account holds a permission the caller lacks.
+
+Errors: 401, 403, 422.
 
 ## Phase 6 — payments, resellers, usage, notifications
 

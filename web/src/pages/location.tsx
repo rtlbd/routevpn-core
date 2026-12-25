@@ -73,3 +73,58 @@ export function LocationNote({ mine }: { mine?: boolean }): ReactNode {
   const { t } = useTranslation();
   return <p className="border-t border-line px-4 py-2.5 text-[12.5px] text-muted">{mine ? t("location.noteMine") : t("location.noteStaff")}</p>;
 }
+
+/**
+ * Where a VPN connection comes from, as its server saw it (ADR-0058): the
+ * country, the address below it and, when the device changed networks, the
+ * address the session started with. A dash when no address was reported.
+ */
+export function VpnOrigin({
+  ip,
+  country,
+  firstIp,
+  firstCountry,
+}: {
+  ip: string | null;
+  country: string | null;
+  firstIp?: string | null;
+  firstCountry?: string | null;
+}): ReactNode {
+  const { t } = useTranslation();
+  if (!ip) return <span className="text-muted">—</span>;
+  const firstPlace = firstCountry !== country && place(firstCountry);
+  return (
+    <span className="block break-words md:max-w-60">
+      <span className="block">{place(country) ?? <span className="text-muted">{t("location.unknown")}</span>}</span>
+      <span className="block font-mono text-[12.5px] text-muted" translate="no">
+        {ip}
+      </span>
+      {firstIp && firstIp !== ip && (
+        <span className="mt-0.5 block text-[12.5px] text-muted">
+          {t("location.first")}: {firstPlace && `${firstPlace} · `}
+          <span className="font-mono" translate="no">
+            {firstIp}
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** The one note under a list with `VpnOrigin`. The list's licence requires the link (ADR-0058 §5). */
+export function VpnOriginNote(): ReactNode {
+  const { t } = useTranslation();
+  return (
+    <p className="border-t border-line px-4 py-2.5 text-[12.5px] text-muted">
+      {t("location.noteVpn")}{" "}
+      <a
+        href="https://db-ip.com"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="whitespace-nowrap underline decoration-line-strong underline-offset-2 hover:decoration-ink"
+      >
+        {t("location.dbIp")}
+      </a>
+    </p>
+  );
+}

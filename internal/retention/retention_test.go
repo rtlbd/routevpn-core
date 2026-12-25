@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -218,7 +219,7 @@ func TestRetentionWindowBoundaries(t *testing.T) {
 	}
 	// Nothing is left to delete, and every table is reported.
 	again := f.run(minimum)
-	if len(again) != 9 {
+	if len(again) != 10 {
 		t.Fatalf("second run: %v", again)
 	}
 	for table, n := range again {
@@ -485,5 +486,96 @@ func TestDeviceConnectionsRetention(t *testing.T) {
 	}
 	if again := f.run(minimum); again["device_connections"] != 0 || again["devices"] != 0 {
 		t.Fatalf("second run: %v", again)
+	}
+}
+
+// Where VPN connections came from (ADR-0058 §7): an ended session loses its
+// addresses after the window and stays itself, also when sessions are kept
+// forever; open and recent ones keep theirs; what an earlier release left on
+// a deleted account's sessions goes whatever its age.
+func TestSessionAddressesRetention(t *testing.T) {
+	f := newFixture(t)
+	session := func(user uuid.UUID, startedDays int, endedDays *int) uuid.UUID {
+		var id uuid.UUID
+		f.scan(&id, `INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason,
+				first_ip, first_country, last_ip, last_country)
+			VALUES ($1, $2, $3, $4, now() - make_interval(days => $5), now() - make_interval(days => COALESCE($6::int, 0)),
+				now() - make_interval(days => $6::int), CASE WHEN $6::int IS NOT NULL THEN 'timeout' END,
+				'198.51.100.7', 'BD', '203.0.113.9', NULL) RETURNING id`, f.peer, user, f.dev, f.node, startedDays, endedDays)
+		return id
+	}
+	gone := f.newUser()
+	old := session(f.user, 9, ptr(8))
+	recent := session(f.user, 9, ptr(6))
+	open := session(f.user, 30, nil)
+	orphaned := session(gone, 3, ptr(2))
+	f.exec(`UPDATE users SET status = 'deleted', deleted_at = now() WHERE id = $1`, gone)
+
+	cfg := minimum
+	cfg.VPNSessionsDays = 0 // sessions are kept forever
+	if out := f.run(cfg); out["vpn_session_addresses"] != 2 || out["vpn_sessions"] != 0 {
+		t.Fatalf("cleared: %v", out)
+	}
+	for id, want := range map[uuid.UUID]int{old: 0, orphaned: 0, recent: 1, open: 1} {
+		if got := f.count(`SELECT count(*) FROM vpn_sessions WHERE id = $1 AND first_ip IS NOT NULL AND first_country = 'BD' AND last_ip IS NOT NULL`, id); got != want {
+			t.Errorf("session %s: addresses kept %d, want %d", id, got, want)
+		}
+		if n := f.count(`SELECT count(*) FROM vpn_sessions WHERE id = $1 AND (first_ip IS NOT NULL OR num_nulls(first_country, last_ip, last_country) = 3)`, id); n != 1 {
+			t.Errorf("session %s is gone or half cleared", id)
+		}
+	}
+	if again := f.run(cfg); again["vpn_session_addresses"] != 0 {
+		t.Fatalf("second run: %v", again)
+	}
+}
+
+// Neither rule over vpn_sessions waits for a session another transaction
+// holds (an account's deletion erases addresses in peer order, the rules
+// work in order of age): the others are done, the held one is left as it is
+// for the next run.
+func TestSessionRulesSkipLockedSessions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		sessionsDays int
+		table        string
+	}{
+		"addresses": {0, "vpn_session_addresses"},
+		"sessions":  {7, "vpn_sessions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.exec(`INSERT INTO vpn_sessions (peer_id, user_id, device_id, node_id, started_at, last_handshake_at, ended_at, end_reason, first_ip, last_ip)
+				SELECT $1, $2, $3, $4, t, t, t, 'timeout', '198.51.100.7', '198.51.100.7'
+				FROM (SELECT now() - make_interval(days => d) AS t FROM generate_series(8, 10) d)`, f.peer, f.user, f.dev, f.node)
+			cfg := minimum
+			cfg.VPNSessionsDays = tc.sessionsDays
+			tx, err := f.owner.Begin(f.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(f.ctx) }()
+			// The middle one, so that rows before and after it are done.
+			if tag, err := tx.Exec(f.ctx, `SELECT 1 FROM vpn_sessions WHERE ended_at < now() - interval '8 days 12 hours'
+				AND ended_at > now() - interval '9 days 12 hours' FOR UPDATE`); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("held %d sessions, %v", tag.RowsAffected(), err)
+			}
+			// A rule that waits fails here instead of hanging the test.
+			parent := f.ctx
+			ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+			defer cancel()
+			f.ctx = ctx
+			if out := f.run(cfg); out[tc.table] != 2 {
+				t.Fatalf("with one of 3 sessions held: %v", out)
+			}
+			if n := f.count(`SELECT count(*) FROM vpn_sessions WHERE first_ip IS NOT NULL`); n != 1 {
+				t.Fatalf("%d sessions with an address, want the held one", n)
+			}
+			f.ctx = parent
+			if err := tx.Rollback(f.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if out := f.run(cfg); out[tc.table] != 1 {
+				t.Fatalf("the next run: %v", out)
+			}
+		})
 	}
 }

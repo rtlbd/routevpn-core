@@ -679,7 +679,11 @@ curl -sS -X GET "$API/api/v1/vpn/sessions" \
       "started_at": "2026-12-11T09:30:00Z",
       "last_handshake_at": "2026-12-11T09:28:41Z",
       "ended_at": null,
-      "end_reason": "timeout"
+      "end_reason": "timeout",
+      "ip": "203.0.113.24",
+      "country": "BD",
+      "first_ip": "198.51.100.77",
+      "first_country": "BD"
     }
   ],
   "meta": {

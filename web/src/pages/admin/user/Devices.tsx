@@ -6,7 +6,7 @@ import { useAuth } from "@/auth/session";
 import { relative } from "@/lib/format";
 import { Button, DataTable, Empty, Panel } from "@/ui";
 import { ConnectHistory } from "../../ConnectHistory";
-import { LocationNote, Origin } from "../../location";
+import { VpnOrigin, VpnOriginNote } from "../../location";
 import { Status } from "../../status";
 import { ActionButton } from "../common";
 
@@ -30,16 +30,7 @@ export function Devices({ userId }: { userId: string }) {
         columns={[
           { key: "name", header: t("devices.name"), primary: true, cell: (d) => <span className="font-medium">{d.name}</span> },
           { key: "p", header: t("devices.platform"), cell: (d) => t(`platform.${d.platform}`) },
-          {
-            key: "from",
-            header: t("location.lastConnectFrom"),
-            cell: (d) =>
-              d.last_ip == null && d.last_country == null && d.last_city == null ? (
-                <span className="text-muted">{t("location.noConnect")}</span>
-              ) : (
-                <Origin ip={d.last_ip} country={d.last_country} city={d.last_city} viaNode={d.last_via_node} at={d.last_location_at} />
-              ),
-          },
+          { key: "from", header: t("location.from"), cell: (d) => <VpnOrigin ip={d.vpn_ip} country={d.vpn_country} /> },
           { key: "seen", header: t("devices.lastSeen"), cell: (d) => (d.last_seen_at ? relative(d.last_seen_at) : t("devices.never")) },
           { key: "s", header: t("common.status"), cell: (d) => <Status value={d.status} /> },
           {
@@ -59,7 +50,7 @@ export function Devices({ userId }: { userId: string }) {
           },
         ]}
         empty={<Empty title={t("devices.none")} />}
-        footer={<LocationNote />}
+        footer={<VpnOriginNote />}
       />
       <ConnectHistory admin device={history} onClose={() => setHistory(null)} />
     </Panel>

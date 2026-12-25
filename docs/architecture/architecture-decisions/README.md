@@ -64,5 +64,6 @@ ADR-NNNN*.
 | [0055](0055-automatic-renewal.md) | Automatic renewal from the wallet | Accepted (extended by 0056) |
 | [0056](0056-plan-changes.md) | Changing the plan of a current subscription | Accepted |
 | [0057](0057-charge-once.md) | A lost answer never charges twice | Accepted (amends 0015, extends 0052) |
+| [0058](0058-vpn-connection-origin.md) | Where a VPN connection comes from | Accepted (extends 0049) |
 
 New ADRs: copy [template.md](template.md) and take the next number.

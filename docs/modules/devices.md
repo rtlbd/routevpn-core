@@ -132,10 +132,19 @@ done at once.
 peers (session telemetry, [sessions.md](sessions.md)). It stays null until
 the device first connects. The device views also carry `last_ip`,
 `last_via_node`, `last_country`, `last_city` and `last_location_at`;
-`last_lat` / `last_lon` are never returned. Resellers see none of this.
-Staff follow the session hierarchy: for an account holding permissions
-the reader lacks, the admin device views carry no address or location and
-the admin connect history answers `404`.
+`last_lat` / `last_lon` are never returned. `vpn_ip`, `vpn_country` and
+`vpn_seen_at` say where the tunnel itself came from
+([ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)):
+the latest address of the device's latest session that has one, and that
+session's latest handshake. Nothing of it is copied to `devices`; it goes
+with the session, and deleting the account erases it
+([sessions.md](sessions.md#where-a-connection-comes-from)).
+
+Resellers see none of this. Staff follow the session hierarchy: for an
+account holding permissions the reader lacks, the admin device views carry
+no address or location and the admin connect history answers `404`. The
+answer to `POST /api/v1/admin/devices/{id}/revoke` carries none either for
+staff who hold `devices:revoke` but not `devices:read`.
 
 ## Audit and metrics
 

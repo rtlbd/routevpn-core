@@ -1335,13 +1335,18 @@ Indexes: `agent_commands_pending_idx (node_id, created_at) WHERE status = 'pendi
 | `started_at`, `last_handshake_at` | timestamptz | no | `last_handshake_at >= started_at` |
 | `ended_at` | timestamptz | yes | `>= started_at` |
 | `end_reason` | text | yes | `timeout` or `peer_revoked`; set exactly when `ended_at` is |
+| `first_ip`, `last_ip` | inet | yes | 00081: the address the device connected from, first and latest reported; set together. Personal data |
+| `first_country`, `last_country` | text | yes | 00081: country of that address (`^[A-Z]{2}$`), only with it |
 
 Indexes:
 - `vpn_sessions_one_open_per_peer_uq`: UNIQUE `(peer_id) WHERE ended_at IS NULL`.
 - `vpn_sessions_open_handshake_idx`: `(last_handshake_at) WHERE ended_at IS NULL`, for the sweep.
 - `vpn_sessions_peer_handshake_idx` (00024): `(peer_id, last_handshake_at DESC)`, for the idle peer sweep.
+- `vpn_sessions_origin_ended_idx` (00082): `(ended_at) WHERE ended_at IS NOT NULL AND first_ip IS NOT
+  NULL`, for the retention of the addresses.
 - `vpn_sessions_user_idx`, `vpn_sessions_node_idx`: `(…, started_at DESC)`.
 - `vpn_sessions_device_idx`: `(device_id)`.
+- `vpn_sessions_device_origin_idx` (00082): `(device_id, last_handshake_at DESC) WHERE last_ip IS NOT NULL`, for the device views.
 
 Down: drops the five new tables, removes the stream columns, and restores
 `max_peers` 1…100000.
@@ -3910,3 +3915,35 @@ Builds `reseller_transactions_time_idx (reseller_id, created_at)`
 `CONCURRENTLY`, for the purchases of a reseller in this month and the month
 before ([reseller.md](../modules/reseller.md#figures)). **Down** drops the
 index.
+
+## 00081_vpn_session_origin
+
+File: `migrations/00081_vpn_session_origin.sql`. Where a VPN connection
+comes from ([ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)).
+`vpn_sessions` gets four nullable columns, NULL in every existing row:
+
+| Column | Type | Notes |
+|---|---|---|
+| `first_ip` | inet | the address when the node first reported one for the session |
+| `first_country` | text | its country (ISO 3166-1 alpha-2, DB-IP Lite); NULL when unknown |
+| `last_ip` | inet | the latest address |
+| `last_country` | text | its country; NULL when unknown |
+
+Constraints, added `NOT VALID`: `vpn_sessions_ip_pair` (both addresses or
+none), `vpn_sessions_first_country_valid` and
+`vpn_sessions_last_country_valid` (two capital letters, only with the
+address). Personal data: cleared by `data_retention`
+`RETENTION_DEVICE_CONNECTIONS_DAYS` after the session ends, erased when the
+account is deleted.
+
+**Down** drops the columns: the recorded addresses are lost.
+
+## 00082_vpn_session_origin_validate
+
+File: `migrations/00082_vpn_session_origin_validate.sql` (no transaction).
+Validates the three constraints of 00081 and builds
+`vpn_sessions_device_origin_idx (device_id, last_handshake_at DESC) WHERE
+last_ip IS NOT NULL` (the device views) and
+`vpn_sessions_origin_ended_idx (ended_at) WHERE ended_at IS NOT NULL AND
+first_ip IS NOT NULL` (retention) `CONCURRENTLY`. **Down** drops the
+indexes.

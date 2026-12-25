@@ -1153,6 +1153,31 @@ since (ADR-0028; the Agent's move to 3x-ui v3.12.0 on 2026-12-06):
   retention rule runs can lose the address it just wrote on the device
   (the history row stays); the next connect writes it again.
 
+## Where VPN connections come from (ADR-0058)
+
+- **Needs a new Agent, on `awg` nodes.** Sessions show no address until the
+  node's Agent sends `PeerHandshake.endpoint_ip`. The 3x-ui API does not
+  return a peer's endpoint, so nodes with that backend never show one. The
+  Core side is tested with an in-process Agent; the real one only by the
+  `agent-e2e` workflow, once its release sends the field.
+- **The country is an estimate** from the DB-IP Lite list of the release
+  (mobile carriers, CGNAT and other VPNs show their own country). It is not
+  evidence of who or where somebody is, and there is no city.
+- **Only the first and the latest address of a session are kept.** The
+  networks in between are not. The latest one is as new as the latest
+  handshake (about every 2 minutes during traffic).
+- **An open session keeps its addresses.** Their retention counts from the
+  session's end, so the first address of a tunnel that never drops stays as
+  long as the tunnel does.
+- **A stored answer can outlast a deleted account by up to 24 hours.** The
+  answer to `POST /api/v1/devices/{id}/keys` sent with an `Idempotency-Key`
+  contains the device with its addresses (`last_ip`, `vpn_ip`) and is kept in
+  `idempotency_keys` until it expires. Nobody can read it through the API
+  after the deletion.
+- **An account deleted by the previous release** (a rollback, or during a
+  rolling upgrade) keeps its sessions' addresses until a worker of this
+  release runs `data_retention` (hourly).
+
 ## High availability (Phase 8)
 
 - **Drilled on one host only.** Fencing uses `docker compose stop` and

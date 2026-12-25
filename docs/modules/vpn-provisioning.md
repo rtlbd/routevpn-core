@@ -347,7 +347,7 @@ session peer when that is `active`, else the device's most recently used
 |---|---|---|
 | `GET /api/v1/admin/peers`, `GET /api/v1/admin/peers/{peerID}` (with events) | `peers:read` | — |
 | `POST /api/v1/admin/peers/{peerID}/revoke` | `peers:revoke` + may manage the owner | `admin.peer_revoked` |
-| `GET /api/v1/admin/vpn-sessions` | `peers:read` | — |
+| `GET /api/v1/admin/vpn-sessions` ([what else it needs](sessions.md#api)) | `peers:read` | — |
 | `GET/PUT /api/v1/admin/nodes/{nodeID}/ip-pool` (the `default` engine's IPv4 pool) | `nodes:read` / `nodes:write` | `admin.node_ip_pool_set` (PUT) |
 | `GET /api/v1/admin/nodes/{nodeID}/ip-pools` | `nodes:read` | — |
 | `PUT /api/v1/admin/nodes/{nodeID}/engines/{engineID}/ip-pools/{family}` | `nodes:write` | `admin.node_ip_pool_set` |

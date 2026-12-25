@@ -2,9 +2,12 @@ import { useQuery } from "@tanstack/react-query";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
+import { useAuth } from "@/auth/session";
 import { dateTime, relative, shortId } from "@/lib/format";
-import { isUuid, PEER_USER_MAX, SESSION_STATUS_DEFAULT, useDebouncedParam, validateSessionsSearch } from "@/lib/search";
-import { DataTable, Empty, Input, PageHeader, Panel, Select } from "@/ui";
+import { EMAIL_MAX, SESSION_STATUS_DEFAULT, useDebouncedParam, validateSessionsSearch } from "@/lib/search";
+import { cx, DataTable, Empty, Input, PageHeader, Panel, Select } from "@/ui";
+import { ownerLabel } from "../cards/manager/shared";
+import { VpnOrigin, VpnOriginNote } from "../location";
 import { Status } from "../status";
 import { Filters } from "./common";
 import { nodesQuery } from "./Nodes";
@@ -19,20 +22,23 @@ const route = getRouteApi("/authed/admin/sessions");
 /**
  * VPN sessions across the fleet, from the handshakes Agents report
  * (permission `peers:read`). The API returns the newest sessions only, so
- * the list is not sortable and no totals are derived from it.
+ * the list is not sortable and no totals are derived from it. Searching by
+ * email needs `users:read`; without it a row names its account by ID.
  */
 export default function Sessions() {
   const { t } = useTranslation();
+  const { can } = useAuth();
+  const canSearch = can("users:read");
   const search = route.useSearch();
   const setSearch = route.useNavigate();
   const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateSessionsSearch({ ...prev, ...patch }), replace: true });
   const open = search.status ?? SESSION_STATUS_DEFAULT;
   const node = search.node ?? "";
-  const [user, setUser] = useDebouncedParam(search.user ?? "", (v) => update({ user: v }), PEER_USER_MAX);
-  const userId = search.user && isUuid(search.user) ? search.user.toLowerCase() : undefined;
+  const [q, setQ] = useDebouncedParam(search.q ?? "", (v) => update({ q: v }), EMAIL_MAX);
+  const email = canSearch ? (search.q ?? "").toLowerCase() : "";
   const nodes = useQuery(nodesQuery());
   const sessions = useQuery({
-    queryKey: ["admin", "vpn-sessions", { open, node, userId }],
+    queryKey: ["admin", "vpn-sessions", { open, node, email }],
     queryFn: () =>
       unwrap(
         api.GET("/api/v1/admin/vpn-sessions", {
@@ -41,7 +47,7 @@ export default function Sessions() {
               limit: LIMIT,
               ...(open === "open" ? { open: true } : {}),
               ...(node ? { node_id: node } : {}),
-              ...(userId ? { user_id: userId } : {}),
+              ...(email ? { email } : {}),
             },
           },
         }),
@@ -58,28 +64,28 @@ export default function Sessions() {
         flush
         actions={
           <Filters>
-            <Input
-              value={user}
-              onChange={(e) => setUser(e.target.value)}
-              maxLength={PEER_USER_MAX}
-              placeholder={t("peers.userId")}
-              aria-label={t("peers.userId")}
-              aria-invalid={user.trim() !== "" && !isUuid(user.trim()) ? true : undefined}
-              className="h-9 w-full font-mono text-[13px] sm:w-72"
-            />
-            <Select value={node} onChange={(e) => update({ node: e.target.value })} className="h-9 w-auto" aria-label={t("nodes.node")}>
-              <option value="">{t("peers.anyNode")}</option>
-              {nodes.data?.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.name}
-                </option>
-              ))}
-              {node && nodes.data && !nodes.data.some((n) => n.id === node) && <option value={node}>{shortId(node)}</option>}
-            </Select>
-            <Select value={open} onChange={(e) => update({ status: e.target.value })} className="h-9 w-auto" aria-label={t("common.status")}>
-              <option value="open">{t("vpnSessions.open")}</option>
-              <option value="all">{t("vpnSessions.all")}</option>
-            </Select>
+            {canSearch && (
+              <div className="w-full sm:w-72">
+                <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} maxLength={EMAIL_MAX} placeholder={t("customers.search")} aria-label={t("customers.search")} className="h-9" />
+              </div>
+            )}
+            <div className="w-full sm:w-40">
+              <Select value={node} onChange={(e) => update({ node: e.target.value })} className="h-9" aria-label={t("nodes.node")}>
+                <option value="">{t("peers.anyNode")}</option>
+                {nodes.data?.map((n) => (
+                  <option key={n.id} value={n.id}>
+                    {n.name}
+                  </option>
+                ))}
+                {node && nodes.data && !nodes.data.some((n) => n.id === node) && <option value={node}>{shortId(node)}</option>}
+              </Select>
+            </div>
+            <div className="w-full sm:w-52">
+              <Select value={open} onChange={(e) => update({ status: e.target.value })} className="h-9" aria-label={t("common.status")}>
+                <option value="open">{t("vpnSessions.open")}</option>
+                <option value="all">{t("vpnSessions.all")}</option>
+              </Select>
+            </div>
           </Filters>
         }
       >
@@ -94,22 +100,10 @@ export default function Sessions() {
               key: "user",
               header: t("admin.user"),
               primary: true,
-              cell: (s) => (
-                <span className="flex flex-col">
-                  <Link
-                    to="/admin/users/$userId"
-                    params={{ userId: s.user_id }}
-                    className="font-mono text-[13px] underline decoration-line-strong underline-offset-2 hover:decoration-ink"
-                  >
-                    {shortId(s.user_id)}
-                  </Link>
-                  <span className="text-[12px] font-normal text-muted">
-                    {t("servers.device")} <span className="font-mono">{shortId(s.device_id)}</span>
-                  </span>
-                </span>
-              ),
+              cell: (s) => <Account s={s} />,
             },
-            { key: "node", header: t("nodes.node"), cell: (s) => nodeName(s.node_id) },
+            { key: "from", header: t("location.from"), cell: (s) => <VpnOrigin ip={s.ip} country={s.country} firstIp={s.first_ip} firstCountry={s.first_country} /> },
+            { key: "node", header: t("nodes.node"), className: "whitespace-nowrap", cell: (s) => nodeName(s.node_id) },
             {
               key: "status",
               header: t("common.status"),
@@ -120,14 +114,41 @@ export default function Sessions() {
                 </span>
               ),
             },
-            { key: "start", header: t("servers.started"), cell: (s) => dateTime(s.started_at) },
+            { key: "start", header: t("servers.started"), className: "whitespace-nowrap", cell: (s) => dateTime(s.started_at) },
             { key: "hs", header: t("servers.lastHandshake"), cell: (s) => relative(s.last_handshake_at) },
-            { key: "end", header: t("vpnSessions.ended"), desktopOnly: true, cell: (s) => (s.ended_at ? dateTime(s.ended_at) : "—") },
+            ...(open === "all"
+              ? [{ key: "end", header: t("vpnSessions.ended"), desktopOnly: true, className: "whitespace-nowrap", cell: (s: Session) => (s.ended_at ? dateTime(s.ended_at) : "—") }]
+              : []),
           ]}
           empty={<Empty title={t("vpnSessions.none")}>{open === "open" ? t("vpnSessions.noneOpen") : undefined}</Empty>}
-          footer={full ? <p className="border-t border-line px-4 py-2.5 text-[13px] text-muted">{t("vpnSessions.newestOnly", { n: LIMIT })}</p> : undefined}
+          footer={
+            <>
+              {full && <p className="border-t border-line px-4 py-2.5 text-[13px] text-muted">{t("vpnSessions.newestOnly", { n: LIMIT })}</p>}
+              <VpnOriginNote />
+            </>
+          }
         />
       </Panel>
     </>
+  );
+}
+
+/** The account (its short ID when the API leaves the email out) and the device. */
+function Account({ s }: { s: Session }) {
+  const { t } = useTranslation();
+  const label = ownerLabel({ id: s.user_id, kind: s.user_kind, email: s.user_email }, t);
+  return (
+    <span className="flex flex-col md:max-w-72">
+      <Link to="/admin/users/$userId" params={{ userId: s.user_id }} className={cx("break-words hover:underline", label ? "font-medium" : "font-mono text-[13px]")}>
+        {label || shortId(s.user_id)}
+      </Link>
+      <span className="text-[12.5px] text-muted">
+        {s.device_name ?? (
+          <>
+            {t("servers.device")} <span className="font-mono">{shortId(s.device_id)}</span>
+          </>
+        )}
+      </span>
+    </span>
   );
 }
