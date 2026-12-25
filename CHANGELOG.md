@@ -9,6 +9,87 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.6 (2026-12-25)
+
+Changes since v0.3.5: 9.
+
+### Features
+
+- feat(web): small printed cards, single cards and a tidier card manager ([#141](https://github.com/rtlbd/routevpn-core/pull/141))
+- feat(reseller): API keys with spending limits ([#142](https://github.com/rtlbd/routevpn-core/pull/142))
+- feat(web): reseller API page with keys and docs, and a request limit per key ([#143](https://github.com/rtlbd/routevpn-core/pull/143))
+- feat(app): FAQ, privacy policy and terms written in the dashboard ([#144](https://github.com/rtlbd/routevpn-core/pull/144))
+- feat(wallet): prepaid customer wallets ([#145](https://github.com/rtlbd/routevpn-core/pull/145))
+- feat(wallet): automatic renewal from the wallet ([#147](https://github.com/rtlbd/routevpn-core/pull/147))
+- feat(wallet): customers can change their plan ([#148](https://github.com/rtlbd/routevpn-core/pull/148))
+
+### Fixes
+
+- fix(web): wait and read again when the edge limits an IP address ([#146](https://github.com/rtlbd/routevpn-core/pull/146))
+- fix(billing): a lost answer never charges twice ([#149](https://github.com/rtlbd/routevpn-core/pull/149))
+
+### Before upgrading
+
+- **Database migrations** (7), applied by `make up` and the CI deploy before the services start:
+  - `00073_reseller_api_keys.sql`
+  - `00074_reseller_api_keys_validate.sql`
+  - `00075_app_pages.sql`
+  - `00076_customer_wallets.sql`
+  - `00077_wallet_auto_renewals.sql`
+  - `00078_plan_changes.sql`
+  - `00079_idempotency_applied.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `DELETE /api/v1/wallet/plan-changes`
+  - Added: `GET /api/v1/admin/app-pages`
+  - Added: `GET /api/v1/admin/resellers/{resellerID}/api`
+  - Added: `GET /api/v1/admin/users/{userID}/wallet`
+  - Added: `GET /api/v1/admin/users/{userID}/wallet/auto-renew`
+  - Added: `GET /api/v1/admin/users/{userID}/wallet/transactions`
+  - Added: `GET /api/v1/admin/wallet/settings`
+  - Added: `GET /api/v1/admin/wallet/summary`
+  - Added: `GET /api/v1/admin/wallet/topups`
+  - Added: `GET /api/v1/app/pages/{page}`
+  - Added: `GET /api/v1/reseller/api-keys`
+  - Added: `GET /api/v1/wallet`
+  - Added: `GET /api/v1/wallet/auto-renew`
+  - Added: `GET /api/v1/wallet/plan-changes`
+  - Added: `GET /api/v1/wallet/topups`
+  - Added: `GET /api/v1/wallet/transactions`
+  - Added: `POST /api/v1/admin/resellers/{resellerID}/api-keys/{keyID}/revoke`
+  - Added: `POST /api/v1/admin/users/{userID}/wallet/adjust`
+  - Added: `POST /api/v1/admin/users/{userID}/wallet/topups`
+  - Added: `POST /api/v1/admin/wallet/topups/{topupID}/approve`
+  - Added: `POST /api/v1/admin/wallet/topups/{topupID}/reject`
+  - Added: `POST /api/v1/reseller/api-keys`
+  - Added: `POST /api/v1/reseller/api-keys/{keyID}/revoke`
+  - Added: `POST /api/v1/wallet/plan-changes`
+  - Added: `POST /api/v1/wallet/purchases`
+  - Added: `POST /api/v1/wallet/topups`
+  - Added: `POST /api/v1/wallet/topups/{topupID}/cancel`
+  - Added: `PUT /api/v1/admin/app-pages/{page}`
+  - Added: `PUT /api/v1/admin/resellers/{resellerID}/api`
+  - Added: `PUT /api/v1/admin/wallet/settings`
+  - Added: `PUT /api/v1/wallet/auto-renew`
+- **Agent protocol:** unchanged.
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- Changed: ADR-0015: Idempotency-Key store in PostgreSQL (`docs/architecture/architecture-decisions/0015-idempotency-key-store.md`)
+- Changed: ADR-0032: Scratch cards replace vouchers; the card manager (`docs/architecture/architecture-decisions/0032-card-manager-replaces-vouchers.md`)
+- Changed: ADR-0048: Instant Connect — node revision sync, fleet-wide peers and local switching (`docs/architecture/architecture-decisions/0048-instant-connect-fleet-wide-peers.md`)
+- New: ADR-0052: API keys for resellers (`docs/architecture/architecture-decisions/0052-reseller-api-keys.md`)
+- New: ADR-0053: The FAQ, privacy policy and terms are stored in the Core (`docs/architecture/architecture-decisions/0053-faq-privacy-and-terms-pages.md`)
+- New: ADR-0054: Prepaid wallets for customers (`docs/architecture/architecture-decisions/0054-customer-wallet.md`)
+- New: ADR-0055: Automatic renewal from the wallet (`docs/architecture/architecture-decisions/0055-automatic-renewal.md`)
+- New: ADR-0056: Changing the plan of a current subscription (`docs/architecture/architecture-decisions/0056-plan-changes.md`)
+- New: ADR-0057: A lost answer never charges twice (`docs/architecture/architecture-decisions/0057-charge-once.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.3.5...v0.3.6
+
 ## v0.3.5 (2026-12-24)
 
 Changes since v0.3.4: 1.
