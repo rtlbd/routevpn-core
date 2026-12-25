@@ -4384,7 +4384,7 @@ export interface paths {
         put?: never;
         /**
          * Create a batch of scratch cards
-         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+         * @description Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. A reseller's batch takes a `reference` instead: the same order with the same reference answers `200` with the batch bought the first time and debits nothing. `numbers` then holds only the cards that are still unused, and counts as an export. The same reference with another name, plan or count is `409 conflict`. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
          */
         post: operations["adminCreateCardBatch"];
         delete?: never;
@@ -6267,7 +6267,7 @@ export interface components {
          * @description Stable machine-readable error code. See docs/api/error-codes.md.
          * @enum {string}
          */
-        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "wallet_limit_reached" | "price_changed" | "reference_already_used" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
+        ErrorCode: "invalid_request" | "validation_failed" | "unauthenticated" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "payload_too_large" | "unsupported_media_type" | "rate_limited" | "internal_error" | "service_unavailable" | "timeout" | "invalid_credentials" | "account_suspended" | "invalid_token" | "invalid_mfa_code" | "mfa_enrollment_required" | "subscription_required" | "device_limit_reached" | "no_server_available" | "payment_provider_unavailable" | "invalid_card" | "insufficient_balance" | "spend_limit_reached" | "wallet_limit_reached" | "price_changed" | "already_done" | "reference_already_used" | "bandwidth_limit_reached" | "card_in_use" | "invalid_login_code" | "config_unavailable";
         FieldError: {
             /** @example email */
             field: string;
@@ -9522,8 +9522,10 @@ export interface components {
          *     a repeat with the same body returns the stored response with
          *     `Idempotent-Replayed: true`. The same key with a different body, or
          *     while the first request is still running (or its outcome is unknown),
-         *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-         *     is safe. Only operations that list this parameter honour it. A key
+         *     returns 409 `conflict`. After a 5xx response a retry runs the request
+         *     again if nothing was carried out. If it was carried out and its
+         *     response was lost, the answer is 409 `already_done`: read the current
+         *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
          *     with spaces or other characters outside printable ASCII is rejected
          *     with 400 `invalid_request`.
          */
@@ -10506,8 +10508,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -10701,8 +10705,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -11353,8 +11359,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -11466,8 +11474,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -11668,8 +11678,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -11790,8 +11802,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -11891,8 +11905,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -12151,8 +12167,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -12834,8 +12852,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -13461,8 +13481,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -13754,8 +13776,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -13904,8 +13928,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -13990,8 +14016,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -14159,8 +14187,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -14438,8 +14468,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -14533,8 +14565,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -15076,8 +15110,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -15203,8 +15239,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -15549,8 +15587,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -15604,8 +15644,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -15827,10 +15869,22 @@ export interface operations {
                      * @description Issue the batch to this reseller: its wholesale price is debited from the reseller's wallet (needs resellers:write too).
                      */
                     reseller_id?: string;
+                    /** @description Only with `reseller_id`. A name for the order, unique among the reseller's, so that repeating it is not paid twice. */
+                    reference?: string;
                 };
             };
         };
         responses: {
+            /** @description The `reference` was used before. The earlier batch with its cards that are still unused; nothing was debited. */
+            200: {
+                headers: {
+                    "Idempotent-Replayed": components["headers"]["Idempotent-Replayed"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CardBatchCreated"];
+                };
+            };
             /** @description The batch with its card numbers. */
             201: {
                 headers: {
@@ -16371,8 +16425,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -16634,8 +16690,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -16687,8 +16745,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -17308,8 +17368,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */
@@ -17473,8 +17535,10 @@ export interface operations {
                  *     a repeat with the same body returns the stored response with
                  *     `Idempotent-Replayed: true`. The same key with a different body, or
                  *     while the first request is still running (or its outcome is unknown),
-                 *     returns 409 `conflict`. 5xx responses are not stored, so retrying them
-                 *     is safe. Only operations that list this parameter honour it. A key
+                 *     returns 409 `conflict`. After a 5xx response a retry runs the request
+                 *     again if nothing was carried out. If it was carried out and its
+                 *     response was lost, the answer is 409 `already_done`: read the current
+                 *     state instead of sending the request with a new key. Only operations that list this parameter honour it. A key
                  *     with spaces or other characters outside printable ASCII is rejected
                  *     with 400 `invalid_request`.
                  */

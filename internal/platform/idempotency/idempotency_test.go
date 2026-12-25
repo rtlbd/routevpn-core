@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
@@ -317,5 +318,153 @@ func TestExpiryAndCleanup(t *testing.T) {
 	_ = f.pool.QueryRow(context.Background(), `SELECT count(*) FROM idempotency_keys`).Scan(&left)
 	if left != 1 {
 		t.Fatalf("left %d", left)
+	}
+}
+
+// charging is a fixture whose handler adds a row to a table in Apply and
+// answers 500 when that fails, over a pool whose commits can be cut.
+func charging(t *testing.T, inner func(ctx context.Context, tx pgx.Tx) error) (*fixture, *dbtest.Commits, func() int) {
+	t.Helper()
+	var faults *dbtest.Commits
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		err := Apply(r.Context(), faults.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(r.Context(), `INSERT INTO users (email, password_hash) VALUES (gen_random_uuid() || '@charged.test', '!')`); err != nil {
+				return err
+			}
+			if inner != nil {
+				return inner(r.Context(), tx)
+			}
+			return nil
+		})
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		created(w, r)
+	})
+	faults = dbtest.NewCommits(t, f.pool.Config().ConnString())
+	return f, faults, func() int {
+		t.Helper()
+		var n int
+		if err := f.pool.QueryRow(context.Background(), `SELECT count(*) FROM users WHERE email LIKE '%@charged.test'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+}
+
+func TestLostCommitIsNotCarriedOutAgain(t *testing.T) {
+	for name, fault := range map[string]dbtest.CommitFault{"answer lost": dbtest.AnswerLost, "commit late": dbtest.CommitLate} {
+		t.Run(name, func(t *testing.T) {
+			f, faults, charged := charging(t, nil)
+			u := f.user()
+			faults.Fail(fault)
+			// The first answer already says what happened, and so does every
+			// repeat.
+			for range 3 {
+				if rec := f.do(u, "/x", "key-lost-0001", `{}`); rec.Code != 409 || errCode(t, rec) != "already_done" || rec.Header().Get("Retry-After") != "" {
+					t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+				}
+			}
+			if faults.Failed() != 1 || charged() != 1 || f.calls.Load() != 1 {
+				t.Fatalf("faults %d, charged %d, calls %d", faults.Failed(), charged(), f.calls.Load())
+			}
+			if rec := f.do(u, "/x", "key-lost-0001", `{"a":1}`); errCode(t, rec) != "conflict" {
+				t.Fatalf("another request with the key: %d %s", rec.Code, rec.Body.String())
+			}
+			// Another key is another operation.
+			if rec := f.do(u, "/x", "key-lost-0002", `{}`); rec.Code != 201 || charged() != 2 {
+				t.Fatalf("new key: %d, charged %d", rec.Code, charged())
+			}
+		})
+	}
+}
+
+func TestNothingCommittedRunsAgain(t *testing.T) {
+	t.Run("commit lost", func(t *testing.T) {
+		f, faults, charged := charging(t, nil)
+		u := f.user()
+		faults.Fail(dbtest.CommitLost)
+		if rec := f.do(u, "/x", "key-lost-0003", `{}`); rec.Code != 500 || charged() != 0 {
+			t.Fatalf("first: %d, charged %d", rec.Code, charged())
+		}
+		if rec := f.do(u, "/x", "key-lost-0003", `{}`); rec.Code != 201 || charged() != 1 {
+			t.Fatalf("retry: %d, charged %d", rec.Code, charged())
+		}
+		if rec := f.do(u, "/x", "key-lost-0003", `{}`); rec.Header().Get(HeaderReplayed) != "true" || charged() != 1 {
+			t.Fatalf("replay: %d, charged %d", rec.Code, charged())
+		}
+	})
+	t.Run("operation failed", func(t *testing.T) {
+		var fail atomic.Bool
+		fail.Store(true)
+		f, _, charged := charging(t, func(context.Context, pgx.Tx) error {
+			if fail.Load() {
+				return errors.New("no")
+			}
+			return nil
+		})
+		u := f.user()
+		if rec := f.do(u, "/x", "key-lost-0004", `{}`); rec.Code != 500 || charged() != 0 {
+			t.Fatalf("first: %d, charged %d", rec.Code, charged())
+		}
+		fail.Store(false)
+		if rec := f.do(u, "/x", "key-lost-0004", `{}`); rec.Code != 201 || charged() != 1 {
+			t.Fatalf("retry: %d, charged %d", rec.Code, charged())
+		}
+	})
+	t.Run("without a key", func(t *testing.T) {
+		f, _, charged := charging(t, nil)
+		u := f.user()
+		for range 2 {
+			if rec := f.do(u, "/x", "", `{}`); rec.Code != 201 {
+				t.Fatal(rec.Code)
+			}
+		}
+		if charged() != 2 {
+			t.Fatalf("charged %d", charged())
+		}
+	})
+}
+
+// A failure after the commit, or a panic, does not free the key either.
+func TestFailureAfterTheCommit(t *testing.T) {
+	var pool *pgxpool.Pool
+	var crash atomic.Bool
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := Apply(r.Context(), pool, func(pgx.Tx) error { return nil }); err != nil {
+			t.Error(err)
+		}
+		if crash.Load() {
+			panic("boom")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	})
+	pool = f.pool
+	u := f.user()
+	if rec := f.do(u, "/x", "key-lost-0005", `{}`); errCode(t, rec) != "already_done" {
+		t.Fatalf("503 after the commit: %d %s", rec.Code, rec.Body.String())
+	}
+	crash.Store(true)
+	func() {
+		defer func() { _ = recover() }()
+		f.do(u, "/x", "key-lost-0006", `{}`)
+	}()
+	if rec := f.do(u, "/x", "key-lost-0006", `{}`); errCode(t, rec) != "already_done" || f.calls.Load() != 2 {
+		t.Fatalf("after a panic: %d %s, calls %d", rec.Code, rec.Body.String(), f.calls.Load())
+	}
+}
+
+// The response of a slow request is stored as well.
+func TestSlowRequestIsStored(t *testing.T) {
+	f := newFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(1500 * time.Millisecond)
+		created(w, r)
+	})
+	f.store.bookkeeping = time.Second
+	u := f.user()
+	first := f.do(u, "/x", "key-slow-0001", `{}`)
+	if rec := f.do(u, "/x", "key-slow-0001", `{}`); rec.Header().Get(HeaderReplayed) != "true" || rec.Body.String() != first.Body.String() {
+		t.Fatalf("replay: %d %s", rec.Code, rec.Body.String())
 	}
 }

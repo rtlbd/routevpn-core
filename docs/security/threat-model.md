@@ -50,7 +50,7 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
 | T24 | Data | TOTP secret disclosure from a DB dump (I) | AES-256-GCM with a key outside the database, bound to the user ID. Recovery codes hashed. | **M** (tested) |
 | T25 | Client → API | Exceeding the device limit with concurrent registrations (E) | Count and insert under a `FOR UPDATE` lock on the active subscription row. | **M** (tested, 12 concurrent requests) |
 | T26 | Client → API | Weak or duplicate WireGuard keys: low-order points, non-canonical encodings, reused or another user's key (S/T) | Canonical 32-byte X25519 only, low-order points rejected via `crypto/ecdh`, public keys unique forever. | **M** (tested) |
-| T27 | Client → API | Duplicate side effects from retried requests (T) | Idempotency-Key store scoped to principal, method and path; unknown outcomes block rather than re-execute; natural uniqueness (one current subscription, unique keys) as a second line. | **M** (tested) |
+| T27 | Client → API | Duplicate side effects from retried requests (T) | Idempotency-Key store scoped to principal, method and path; unknown outcomes block rather than re-execute; operations that move money or add time record in their own transaction that they were carried out, so an answer lost during the commit never releases the key (ADR-0057); card orders are paid once per `reference`; natural uniqueness (one current subscription, unique keys) as a second line. | **M** (tested) |
 | T28 | Client → API | Self-granted or escalated entitlements (E) | No client-writable subscription state; admin grants follow the privilege hierarchy and forbid self-administration. | **M** (tested) |
 | T30 | Core ↔ Agent | Theft of the issuing CA key (S) | Held only by the separate node gateway process (not the internet-facing API); certificates minted with a stolen key are refused because only recorded certificates authenticate. Root key offline; startup refuses a root as issuing CA. | **M** |
 | T31 | Core ↔ Agent | Stolen node key or certificate (S) | 30-day lifetime; a new key for every certificate (unique SPKI); revocation effective on the next call, also on open connections; re-enrolment revokes all earlier certificates. | **M** (tested) |
@@ -153,8 +153,10 @@ identities and certificates. 3x-ui credentials (node-local). Signing keys
   fleet node, and `VPN_FLEET_MODE=off`, remove installations only through
   revision sync, at most 4,096 per node per minute.
 - **A8:** A crash between a handler's commit and storing its idempotent
-  response blocks that key for 24 hours (409) instead of re-executing; the
-  client must check state and use a new key.
+  response blocks that key for 24 hours (409 `already_done` where the
+  operation records that it was carried out, else `conflict`; ADR-0057)
+  instead of re-executing; the client must check state and use a new key
+  only if nothing happened.
 - **A9:** The enrolment rate limit is per source address as the gateway sees
   it. Behind NAT or Docker's userland proxy (connections to a published port
   from the same host) all callers share one address and one limit.

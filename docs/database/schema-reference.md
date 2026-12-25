@@ -525,6 +525,7 @@ duplicate side effects. Written by `internal/platform/idempotency`.
 | `created_at` | timestamptz | no | `now()` | |
 | `completed_at` | timestamptz | yes | | |
 | `expires_at` | timestamptz | no | | `> created_at` |
+| `applied_at` | timestamptz | yes | | 00079: set in the transaction of the operation itself, so it is set exactly when the operation committed (ADR-0057). NULL: not carried out, or an operation that does not record it |
 
 Constraints:
 

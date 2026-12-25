@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { RequestKey, latinDigits, mobileNumber, planPrice, recentRejected, showMobile, takaDecimalInput, takaInput, topupFor, trxId, validMobile, validTrxId } from "./wallet";
+import { RequestKey, isRepeated, latinDigits, mobileNumber, planPrice, recentRejected, showMobile, takaDecimalInput, takaInput, topupFor, trxId, validMobile, validTrxId } from "./wallet";
 
 const LIMITS = { min_minor: 1000, max_minor: 1_000_000 };
 
@@ -69,42 +69,83 @@ describe("recentRejected", () => {
 });
 
 describe("RequestKey", () => {
-  const err = (status: number, code: string) => new ApiError(status, status ? { error: { code, message: code } } : undefined);
-  const key = (k: RequestKey, body: unknown = { a: 1 }) => k.header(body)["Idempotency-Key"];
-  it("keeps the key while the outcome is unknown, also after closing", () => {
+  type Answer = { data?: { id: number }; error?: unknown; response: Response };
+  const ok = (replayed = false): Answer => ({ data: { id: 1 }, response: new Response(null, { status: 200, headers: replayed ? { "Idempotent-Replayed": "true" } : {} }) });
+  const err = (status: number, code: string, headers: Record<string, string> = {}): Answer => ({ error: { error: { code, message: code } }, response: new Response(null, { status, headers }) });
+  /** Sends and returns the key it was sent with; `null` is no answer. */
+  const send = async (k: RequestKey, answer: Answer | null, body: unknown = { a: 1 }) => {
+    let key = "";
+    let code = "";
+    const sent = await k
+      .send(body, (h) => {
+        key = h["Idempotency-Key"];
+        return answer ? Promise.resolve(answer) : Promise.reject(new TypeError("offline"));
+      })
+      .catch((e: unknown) => void (code = e instanceof ApiError ? e.code : "?"));
+    return { key, code, sent };
+  };
+  it("keeps the key while the outcome is unknown, also after closing", async () => {
     const k = new RequestKey();
-    const first = key(k);
+    const { key, code } = await send(k, null);
+    expect(code).toBe("network_error");
     expect(k.unsure).toBe(true);
-    k.failed(err(0, ""));
-    expect(k.unsure).toBe(true);
-    expect(key(k)).toBe(first);
-    k.failed(err(503, "service_unavailable"));
-    expect(key(k)).toBe(first);
-    k.failed(err(409, "conflict"));
-    k.closed();
-    expect(key(k)).toBe(first);
-  });
-  it("takes a new key for another request, after a refusal and after success", () => {
-    const k = new RequestKey();
-    const first = key(k);
-    expect(key(k, { a: 2 })).not.toBe(first);
-    const second = key(k);
-    k.failed(err(409, "insufficient_balance"));
+    // Being refused at the door, or a first try that still runs, says nothing about it.
+    for (const a of [err(503, "service_unavailable"), err(429, "rate_limited"), err(401, "unauthenticated"), err(409, "conflict", { "Retry-After": "1" })]) {
+      expect((await send(k, a)).key).toBe(key);
+      expect(k.unsure).toBe(true);
+      k.closed();
+    }
+    expect((await send(k, ok())).key).toBe(key);
     expect(k.unsure).toBe(false);
-    const third = key(k);
-    expect(third).not.toBe(second);
-    k.done();
-    expect(key(k)).not.toBe(third);
+    expect((await send(k, ok())).key).not.toBe(key);
   });
-  it("forgets a refused conflict when the form closes, not a running request", () => {
+  it("resolves when the earlier try was carried out", async () => {
     const k = new RequestKey();
-    const first = key(k);
+    const { key } = await send(k, null);
+    const again = await send(k, err(409, "already_done"));
+    expect(again).toMatchObject({ key, sent: { repeated: true } });
+    expect(isRepeated(again.sent)).toBe(true);
+    expect((again.sent as { data?: unknown }).data).toBeUndefined();
+    const next = await send(k, null);
+    expect(next.key).not.toBe(key);
+    expect(await send(k, ok(true))).toMatchObject({ key: next.key, sent: { data: { id: 1 }, repeated: true } });
+    expect((await send(k, ok())).sent).toMatchObject({ repeated: false });
+  });
+  it("takes a new key for another request and after a refusal", async () => {
+    const k = new RequestKey();
+    const first = await send(k, null);
+    const other = await send(k, err(409, "insufficient_balance"), { a: 2 });
+    expect(other).toMatchObject({ code: "insufficient_balance" });
+    expect(other.key).not.toBe(first.key);
+    expect(k.unsure).toBe(false);
+    const third = await send(k, null, { a: 2 });
+    expect(third.key).not.toBe(other.key);
+    // A refusal that was stored for the first try is its answer.
+    expect((await send(k, err(409, "conflict", { "Idempotent-Replayed": "true" }), { a: 2 })).key).toBe(third.key);
+    expect((await send(k, null, { a: 2 })).key).not.toBe(third.key);
+  });
+  it("is not changed by the answer to a request that another one replaced", async () => {
+    const k = new RequestKey();
+    let answer: (a: Answer) => void = () => {};
+    const first = k.send({ a: 1 }, () => new Promise<Answer>((r) => (answer = r)));
+    const second = await send(k, null, { a: 2 });
+    answer(ok());
+    await first;
+    expect(k.unsure).toBe(true);
+    expect((await send(k, ok(), { a: 2 })).key).toBe(second.key);
+  });
+  it("forgets a refused conflict when the form closes, not a running request", async () => {
+    const k = new RequestKey();
+    let answer: (a: Answer) => void = () => {};
+    let running = "";
+    const first = k.send({ a: 1 }, (h) => ((running = h["Idempotency-Key"]), new Promise<Answer>((r) => (answer = r))));
     k.closed();
-    expect(key(k)).toBe(first);
+    expect((await send(k, null)).key).toBe(running);
+    answer(ok());
+    await first;
     const other = new RequestKey();
-    const a = key(other);
-    other.failed(err(409, "conflict"));
+    const { key } = await send(other, err(409, "conflict"));
     other.closed();
-    expect(key(other)).not.toBe(a);
+    expect((await send(other, ok())).key).not.toBe(key);
   });
 });

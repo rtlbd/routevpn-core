@@ -45,16 +45,14 @@ export function ChangeDialog({
   const m = useMutation({
     mutationFn: () => {
       const body = { plan_id: q.plan_id, starts: q.starts, amount_minor: q.amount_minor, price_minor: q.price_minor, duration_days: q.duration_days, extra_bytes: q.extra_bytes, expected_ends_at: q.ends_at, renews: q.renews_at !== null };
-      return unwrap(api.POST("/api/v1/wallet/plan-changes", { params: { header: requestKey.header(body) }, body }));
+      return requestKey.send(body, (header) => api.POST("/api/v1/wallet/plan-changes", { params: { header }, body }));
     },
-    onSuccess: () => {
-      requestKey.done();
+    onSuccess: (r) => {
       for (const k of CHANGED) void qc.invalidateQueries({ queryKey: [k] });
-      toast(now ? t("plans.changed", { plan: plan.name }) : t("plans.scheduled", { plan: plan.name, date: day }));
+      toast(r.repeated ? t("errors.already_done") : now ? t("plans.changed", { plan: plan.name }) : t("plans.scheduled", { plan: plan.name, date: day }));
       onClose();
     },
     onError: async (e) => {
-      requestKey.failed(e);
       if (e instanceof ApiError && e.code === "conflict" && e.retryAfter === undefined) {
         requestKey.done();
         toast(t("wallet.auto.changed"), "danger");

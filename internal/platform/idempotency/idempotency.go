@@ -8,7 +8,9 @@
 //     "Idempotent-Replayed: true";
 //   - the same key with a different body, or while the first request is still
 //     running, gets 409 conflict;
-//   - 5xx responses are not stored, so the client can retry.
+//   - 5xx responses are not stored, so the client can retry, unless the
+//     operation was carried out all the same (Apply, ADR-0057): then the
+//     answer is 409 already_done, now and for every repeat.
 //
 // The request is compared by a keyed hash (HMAC-SHA-256 under a key derived
 // from a server secret, DeriveKey), never stored itself: some bodies hold a
@@ -84,6 +86,9 @@ type Store struct {
 	pool *pgxpool.Pool
 	ttl  time.Duration
 	key  []byte
+	// bookkeeping bounds what is stored about a request after its handler
+	// returned.
+	bookkeeping time.Duration
 }
 
 // NewStore returns a store using pool that hashes requests under key
@@ -92,7 +97,7 @@ func NewStore(pool *pgxpool.Pool, key []byte) (*Store, error) {
 	if len(key) != KeySize {
 		return nil, ErrKey
 	}
-	return &Store{pool: pool, ttl: TTL, key: bytes.Clone(key)}, nil
+	return &Store{pool: pool, ttl: TTL, key: bytes.Clone(key), bookkeeping: 5 * time.Second}, nil
 }
 
 // ValidKey reports whether k is an acceptable key: 8-200 printable ASCII
@@ -116,6 +121,7 @@ type record struct {
 	RespStatus  *int
 	RespHeaders map[string]string
 	RespBody    []byte
+	Applied     bool
 	Expired     bool
 }
 
@@ -149,9 +155,9 @@ func (s *Store) claim(ctx context.Context, principal uuid.UUID, method, path, ke
 		var rec record
 		var headers []byte
 		err = s.pool.QueryRow(ctx, `
-			SELECT id, status, request_hash, response_status, response_headers, response_body, expires_at <= now()
+			SELECT id, status, request_hash, response_status, response_headers, response_body, applied_at IS NOT NULL, expires_at <= now()
 			FROM idempotency_keys WHERE principal_id = $1 AND method = $2 AND path = $3 AND key = $4`,
-			principal, method, path, key).Scan(&rec.ID, &rec.Status, &rec.RequestHash, &rec.RespStatus, &headers, &rec.RespBody, &rec.Expired)
+			principal, method, path, key).Scan(&rec.ID, &rec.Status, &rec.RequestHash, &rec.RespStatus, &headers, &rec.RespBody, &rec.Applied, &rec.Expired)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue // deleted concurrently; try again
 		}
@@ -192,9 +198,59 @@ func (s *Store) complete(ctx context.Context, id int64, status int, headers map[
 	return nil
 }
 
-func (s *Store) release(ctx context.Context, id int64) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE id = $1 AND status = 'in_progress'`, id)
-	return err
+// release frees the key of a request that failed, unless its operation was
+// carried out (applied). A transaction of Apply whose commit is still on its
+// way holds the row: the DELETE waits for it and then sees how it
+// ended. If that takes longer than ctx allows, the key stays blocked.
+func (s *Store) release(ctx context.Context, id int64) (applied bool, err error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM idempotency_keys WHERE id = $1 AND status = 'in_progress' AND applied_at IS NULL`, id)
+	if err != nil {
+		return false, fmt.Errorf("idempotency: release: %w", err)
+	}
+	if tag.RowsAffected() == 1 {
+		return false, nil
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM idempotency_keys WHERE id = $1 AND applied_at IS NOT NULL)`, id).
+		Scan(&applied); err != nil {
+		return false, fmt.Errorf("idempotency: release: %w", err)
+	}
+	return applied, nil
+}
+
+// claimKey is the context key of the ID of the request's record.
+type claimKey struct{}
+
+// Apply runs fn in a transaction, as pgx.BeginFunc does, and records in the
+// same transaction that the operation of the request was carried out. An
+// operation that moves money or adds time uses it: the effect and the record
+// commit together or not at all, so a retry after a lost commit is answered
+// instead of carried out again (ADR-0057). Use it for the one transaction of
+// an operation, after which nothing can fail. Without an Idempotency-Key, and
+// outside a request, it is pgx.BeginFunc.
+func Apply(ctx context.Context, pool *pgxpool.Pool, fn func(tx pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		// Last, so that the record is locked after the rows of the operation
+		// and only for the commit.
+		return mark(ctx, tx)
+	})
+}
+
+func mark(ctx context.Context, tx pgx.Tx) error {
+	id, ok := ctx.Value(claimKey{}).(int64)
+	if !ok {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `UPDATE idempotency_keys SET applied_at = now() WHERE id = $1 AND status = 'in_progress' AND applied_at IS NULL`, id)
+	if err != nil {
+		return fmt.Errorf("idempotency: mark: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("idempotency: the record is gone, or already marked")
+	}
+	return nil
 }
 
 // DeleteExpired removes expired records in batches; it returns how many
@@ -240,6 +296,13 @@ func (r *recorder) Write(b []byte) (int, error) {
 
 func conflict(msg string) *httpx.Error {
 	return httpx.NewError(http.StatusConflict, httpx.CodeConflict, msg)
+}
+
+// alreadyDone answers a request whose operation was carried out although its
+// response was lost.
+func alreadyDone() *httpx.Error {
+	return httpx.NewError(http.StatusConflict, httpx.CodeAlreadyDone,
+		"this request was already carried out, but its response was lost; read the current state before you send another")
 }
 
 // Middleware enforces the contract on the routes it wraps. It must run after
@@ -290,6 +353,8 @@ func (s *Store) Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 				switch {
 				case !bytes.Equal(existing.RequestHash, hash):
 					httpx.WriteError(w, r, log, conflict("this Idempotency-Key was already used with a different request"))
+				case existing.Status != "completed" && existing.Applied:
+					httpx.WriteError(w, r, log, alreadyDone())
 				case existing.Status != "completed":
 					e := conflict("a request with this Idempotency-Key is still being processed, or its outcome is unknown")
 					e.RetryAfter = "1"
@@ -309,28 +374,42 @@ func (s *Store) Middleware(log *slog.Logger) func(http.Handler) http.Handler {
 			rec := &recorder{w: w}
 			finished := false
 			// Post-handler bookkeeping must not depend on the client still
-			// being connected.
-			bg, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-			defer cancel()
+			// being connected, nor on how long the handler took.
+			bookkeeping := func() (context.Context, context.CancelFunc) {
+				return context.WithTimeout(context.WithoutCancel(r.Context()), s.bookkeeping)
+			}
 			defer func() {
 				if finished {
 					return
 				}
 				// The handler panicked: nothing was sent, so allow a retry.
-				if err := s.release(bg, id); err != nil {
+				bg, cancel := bookkeeping()
+				defer cancel()
+				if _, err := s.release(bg, id); err != nil {
 					log.ErrorContext(r.Context(), "idempotency: release after panic failed", slog.String("error", err.Error()))
 				}
 			}()
-			next.ServeHTTP(rec, r)
+			next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), claimKey{}, id)))
 			finished = true
+			bg, cancel := bookkeeping()
+			defer cancel()
 			if rec.status == 0 {
 				rec.status = http.StatusOK
 			}
 
 			switch {
 			case rec.status >= 500:
-				if err := s.release(bg, id); err != nil {
+				applied, err := s.release(bg, id)
+				if err != nil {
 					log.ErrorContext(r.Context(), "idempotency: release failed", slog.String("error", err.Error()))
+				}
+				if applied {
+					// The error is not the whole truth: say what happened.
+					log.WarnContext(r.Context(), "idempotency: the operation was carried out although it answered with an error",
+						slog.Int("status", rec.status))
+					w.Header().Del("Retry-After")
+					httpx.WriteError(w, r, log, alreadyDone())
+					return
 				}
 			case rec.body.Len() > maxStoredBody:
 				// Cannot be replayed: keep the key blocked rather than allowing

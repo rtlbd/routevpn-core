@@ -1,6 +1,6 @@
 # ADR-0015: Idempotency-Key store in PostgreSQL
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [ADR-0057](0057-charge-once.md): an operation that committed keeps its key)
 - **Date:** 2026-11-27
 
 ## Context

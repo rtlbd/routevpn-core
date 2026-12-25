@@ -1,7 +1,8 @@
 import { createHmac } from "node:crypto";
-import { devices, expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { devices, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { resellerApi } from "./support/resellerApi";
 import { watchProblems } from "./support/console";
+import { test } from "./support/test";
 
 /*
  * Reseller onboarding (ADR-0046) as staff and the new reseller see it: a

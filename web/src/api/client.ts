@@ -183,7 +183,8 @@ const auth: Middleware = {
 export const api = createClient<paths>({ baseUrl: "", credentials: "same-origin" });
 api.use(auth);
 
-type Result<T> = { data?: T; error?: unknown; response: Response };
+/** What a call of `api` answers. */
+export type Result<T> = { data?: T; error?: unknown; response: Response };
 
 /** Returns `data` of a successful call or throws an ApiError. */
 export async function unwrap<T>(p: Promise<Result<T>>): Promise<T> {

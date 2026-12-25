@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy as CopyIcon, Download, Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { money, num } from "@/lib/format";
+import { RequestKey } from "@/lib/wallet";
 import { Button, DefList, Dialog, DialogActions, ErrorNote, Field, fieldErrors, Input, Select, useToast } from "@/ui";
 import { serialText, type CardSheet, type ExportFormat } from "../export";
 import { groupNumber } from "./CardActions";
@@ -62,7 +63,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
   const [planId, setPlanId] = useState("");
   const [resellerId, setResellerId] = useState(defaultReseller);
   const [format, setFormat] = useState<ExportFormat>("pdf");
-  const [result, setResult] = useState<{ sheet: CardSheet; id: string; pending: boolean; selfApproved: boolean } | null>(null);
+  const [result, setResult] = useState<{ sheet: CardSheet; id: string; pending: boolean; selfApproved: boolean; repeated: boolean } | null>(null);
   const [open, setOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
   useEffect(() => setResellerId(defaultReseller), [defaultReseller]);
@@ -111,19 +112,37 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
   const currency = wallet?.currency ?? "BDT";
   const short = after !== undefined && after < 0;
 
+  // An order that is paid carries a reference: if its answer is lost, the next
+  // click asks for the same cards instead of buying others. The name goes with
+  // it, because one made from the time is another a minute later.
+  const [orderKey] = useState(() => new RequestKey());
+  const named = useRef({ reference: "", name: "" });
   const m = useMutation({
     mutationFn: async () => {
-      const body = { name: name.trim() || autoBatchName(n), plan_id: plan!.id, count: n };
-      return admin
-        ? unwrap(api.POST("/api/v1/admin/card-batches", { body: resellerId ? { ...body, reseller_id: resellerId } : body })).then((r) => r.data)
-        : unwrap(api.POST("/api/v1/reseller/card-batches", { body })).then((r) => r.data);
+      const own = name.trim();
+      const order = { plan_id: plan!.id, count: n };
+      if (!paid) return { d: (await unwrap(api.POST("/api/v1/admin/card-batches", { body: { ...order, name: own || autoBatchName(n) } }))).data, repeated: false };
+      const { data, repeated } = await orderKey.send({ ...order, own, resellerId }, (header) => {
+        const reference = header["Idempotency-Key"];
+        if (named.current.reference !== reference) named.current = { reference, name: own || autoBatchName(n) };
+        const body = { ...order, name: named.current.name, reference };
+        return admin ? api.POST("/api/v1/admin/card-batches", { body: { ...body, reseller_id: resellerId } }) : api.POST("/api/v1/reseller/card-batches", { body });
+      });
+      return { d: data!.data, repeated };
     },
-    onSuccess: async (d) => {
+    onSettled: () => {
       void qc.invalidateQueries({ queryKey: [mode, "cards"] });
       void qc.invalidateQueries({ queryKey: admin ? ["admin", "resellers"] : ["reseller"] });
+    },
+    onSuccess: async ({ d, repeated }) => {
+      // Some of them are used already: which ones is in the batch, not here.
+      if (d.numbers.length < d.batch.count) {
+        toast(t("errors.already_done"));
+        return close();
+      }
       const sheet: CardSheet = { cards: d.numbers.map((number, i) => ({ serial: i + 1, number })), batchName: d.batch.name, planName: d.batch.plan_name, planDays: d.batch.plan_duration_days };
-      setResult({ sheet, id: d.batch.id, pending: d.batch.status === "pending", selfApproved: d.batch.self_approved });
-      toast(t("cards.created", { count: d.numbers.length, n: num(d.numbers.length) }));
+      setResult({ sheet, id: d.batch.id, pending: d.batch.status === "pending", selfApproved: d.batch.self_approved, repeated });
+      if (!repeated) toast(t("cards.created", { count: d.numbers.length, n: num(d.numbers.length) }));
       setName("");
       // One card is mostly sent as a number, so no file is saved unasked.
       if (sheet.cards.length > 1) await exportAs(format, sheet, d.batch.id);
@@ -145,6 +164,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
     setOpen(false);
     setResult(null);
     m.reset();
+    orderKey.closed();
   }
 
   return (
@@ -231,6 +251,7 @@ export function Generate({ mode, defaultReseller }: { mode: Mode; defaultReselle
           ) : (
             <p className="rounded-[var(--radius)] border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">{t("cards.onceOnly")}</p>
           )}
+          {result.repeated && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("errors.already_done")}</p>}
           {result.pending && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.pendingNote")}</p>}
           {result.selfApproved && !single && <p className="mt-2 rounded-[var(--radius)] border border-line bg-surface-2 px-3 py-2.5 text-sm">{t("cards.selfApprovedNote")}</p>}
           {!single && (

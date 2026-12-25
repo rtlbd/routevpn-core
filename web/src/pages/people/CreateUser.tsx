@@ -131,7 +131,10 @@ function CreateForm({ mode, onClose, onCreated }: { mode: PeopleMode; onClose: (
       // A definite answer is stored with its key (ADR-0015), so the next try
       // needs a new one. An unknown outcome (network, 5xx) keeps the key:
       // sending the same form again then cannot create the account twice.
-      if (err instanceof ApiError && err.status >= 400 && err.status < 500) attempt.current = null;
+      // So does one that still runs.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.retryAfter === undefined) attempt.current = null;
+      // The account exists. The form stays open: it holds the password.
+      if (err instanceof ApiError && err.code === "already_done") void qc.invalidateQueries({ queryKey: [mode] });
     },
   });
 
@@ -156,7 +159,7 @@ function CreateForm({ mode, onClose, onCreated }: { mode: PeopleMode; onClose: (
   const err = m.error;
   const code = err instanceof ApiError ? err.code : undefined;
   const fe = fieldErrors(err);
-  const emailTaken = code === "conflict" && !sentPaid;
+  const emailTaken = code === "conflict" && !sentPaid && err instanceof ApiError && err.retryAfter === undefined;
   const short = code === "insufficient_balance";
   const used = code === "reference_already_used";
   const errs: Errs = {

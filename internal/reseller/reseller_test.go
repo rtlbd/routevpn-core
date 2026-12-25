@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -572,15 +573,31 @@ func TestAdminIssuesCardsForReseller(t *testing.T) {
 	f := newFixture(t)
 	r, _ := f.newReseller(250)
 	clerk := f.staff(admin.RoleSupport)
-	if _, err := f.svc.IssueCards(f.ctx, clerk, r.ID, "x", f.plan.ID, 1); !errors.Is(err, reseller.ErrForbidden) {
+	if _, err := f.svc.IssueCards(f.ctx, clerk, r.ID, reseller.CardOrder{Name: "x", PlanID: f.plan.ID, Count: 1}); !errors.Is(err, reseller.ErrForbidden) {
 		t.Fatalf("without cards:write: %v", err)
 	}
-	if _, err := f.svc.IssueCards(f.ctx, f.boss, r.ID, "Too many", f.plan.ID, 3); !errors.Is(err, reseller.ErrInsufficientBalance) {
+	if _, err := f.svc.IssueCards(f.ctx, f.boss, r.ID, reseller.CardOrder{Name: "Too many", PlanID: f.plan.ID, Count: 3}); !errors.Is(err, reseller.ErrInsufficientBalance) {
 		t.Fatalf("over the balance: %v", err)
 	}
-	buy, err := f.svc.IssueCards(f.ctx, f.boss, r.ID, "Counter", f.plan.ID, 2)
+	buy, err := f.svc.IssueCards(f.ctx, f.boss, r.ID, reseller.CardOrder{Name: "Counter", PlanID: f.plan.ID, Count: 2, Reference: "desk-1"})
 	if err != nil || buy.BalanceBefore != 250 || buy.Transaction.BalanceAfter != 50 || *buy.Batch.ResellerID != r.ID {
 		t.Fatalf("issue: %+v %v", buy, err)
+	}
+	// Repeated: the same batch, and nothing is paid.
+	again, err := f.svc.IssueCards(f.ctx, f.boss, r.ID, reseller.CardOrder{Name: "Counter", PlanID: f.plan.ID, Count: 2, Reference: " desk-1 "})
+	if err != nil || !again.Replayed || again.Batch.ID != buy.Batch.ID || !slices.Equal(again.Numbers, buy.Numbers) {
+		t.Fatalf("repeat: %+v %v", again, err)
+	}
+	if _, err := f.svc.IssueCards(f.ctx, clerk, r.ID, reseller.CardOrder{Name: "Counter", PlanID: f.plan.ID, Count: 2, Reference: "desk-1"}); !errors.Is(err, reseller.ErrForbidden) {
+		t.Fatalf("repeat without cards:write: %v", err)
+	}
+	if _, err := f.svc.IssueCards(f.ctx, f.boss, r.ID, reseller.CardOrder{Name: "Counter", PlanID: f.plan.ID, Count: 1, Reference: "desk-1"}); !errors.Is(err, reseller.ErrReferenceUsed) {
+		t.Fatalf("another order with the reference: %v", err)
+	}
+	// The reference is the reseller's: another one can have the same.
+	other, _ := f.newReseller(500)
+	if o, err := f.svc.IssueCards(f.ctx, f.boss, other.ID, reseller.CardOrder{Name: "Counter", PlanID: f.plan.ID, Count: 2, Reference: "desk-1"}); err != nil || o.Replayed || o.Batch.ID == buy.Batch.ID {
+		t.Fatalf("another reseller: %+v %v", o, err)
 	}
 	f.reconciled()
 }

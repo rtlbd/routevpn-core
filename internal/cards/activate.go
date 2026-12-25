@@ -15,6 +15,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/devices"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/platform/reqctx"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
@@ -356,7 +357,7 @@ func (s *Service) Redeem(ctx context.Context, p *authctx.Principal, input string
 		return nil, ErrInvalidCard
 	}
 	var out *Redemption
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		// The account is checked before the card, so this answer cannot
 		// tell whether a number is valid.
 		var status string

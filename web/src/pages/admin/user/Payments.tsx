@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, idem, unwrap } from "@/api/client";
+import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { money } from "@/lib/format";
 import { Field, Input, Panel, Select } from "@/ui";
@@ -36,14 +36,10 @@ export function Payments({ userId, self }: { userId: string; self: boolean }) {
             body={t("admin.recordPaymentBody")}
             reason
             reasonRequired={false}
-            action={(note) =>
-              unwrap(
-                api.POST("/api/v1/admin/payments", {
-                  params: { header: idem() },
-                  body: { user_id: userId, plan_id: plan!.id, currency: plan!.prices[0]!.currency, reference: ref.trim(), ...(note ? { note } : {}) },
-                }),
-              )
-            }
+            action={(note, key) => {
+              const body = { user_id: userId, plan_id: plan!.id, currency: plan!.prices[0]!.currency, reference: ref.trim(), ...(note ? { note } : {}) };
+              return key.send(body, (header) => api.POST("/api/v1/admin/payments", { params: { header }, body }));
+            }}
             invalidate={[key, ["admin", "user", userId, "subscriptions"], userWalletKey(userId)]}
           >
             <Field label={t("overview.plan")}>

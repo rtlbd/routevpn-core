@@ -57,8 +57,11 @@ const (
 	// Customer wallets (ADR-0054). CodePriceChanged: the price is no longer
 	// the one the customer agreed to. CodeReferenceAlreadyUsed: a TrxID or
 	// other payment reference is accepted once.
-	CodeWalletLimitReached   ErrorCode = "wallet_limit_reached"
-	CodePriceChanged         ErrorCode = "price_changed"
+	CodeWalletLimitReached ErrorCode = "wallet_limit_reached"
+	CodePriceChanged       ErrorCode = "price_changed"
+	// CodeAlreadyDone: a request with an Idempotency-Key was carried out, but
+	// its response was lost (ADR-0057).
+	CodeAlreadyDone          ErrorCode = "already_done"
 	CodeReferenceAlreadyUsed ErrorCode = "reference_already_used"
 
 	// Scratch cards and e-mail sign-in codes (ADR-0031).

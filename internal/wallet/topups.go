@@ -16,6 +16,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/billing"
 	"github.com/rtlbd/routevpn-core/internal/notifications"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/users"
 )
@@ -67,7 +68,7 @@ func (s *Service) Submit(ctx context.Context, p *authctx.Principal, method strin
 		return nil, err
 	}
 	var out *Topup
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		// The user row lock makes concurrent submissions count each other.
 		u, err := users.GetByIDForUpdate(ctx, tx, p.UserID)
 		if err != nil {
@@ -287,7 +288,7 @@ func (s *Service) TopUp(ctx context.Context, actor *authctx.Principal, userID uu
 		return nil, err
 	}
 	var out *AdminTopup
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := s.manage(ctx, tx, actor, userID); err != nil {
 			return err
 		}
@@ -351,7 +352,7 @@ func (s *Service) Adjust(ctx context.Context, actor *authctx.Principal, userID u
 		return nil, err
 	}
 	var out *Transaction
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := s.manage(ctx, tx, actor, userID); err != nil {
 			return err
 		}

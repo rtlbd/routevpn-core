@@ -15,6 +15,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -229,7 +230,7 @@ func (s *Service) ChangePlan(ctx context.Context, p *authctx.Principal, r PlanCh
 		return nil, err
 	}
 	var out *PlanChanged
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		out, err = s.changePlan(ctx, tx, p, r)
 		return err

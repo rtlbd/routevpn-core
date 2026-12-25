@@ -18,6 +18,8 @@ export function useErrorText() {
   const { t, i18n } = useTranslation();
   return (err: unknown): string => {
     if (err instanceof ApiError) {
+      // The first try with this Idempotency-Key may still run.
+      if (err.code === "conflict" && err.retryAfter !== undefined) return t("errors.service_unavailable");
       const key = `errors.${err.code}`;
       if (i18n.exists(key)) return t(key, { seconds: err.retryAfter ?? 60 });
       return err.message;

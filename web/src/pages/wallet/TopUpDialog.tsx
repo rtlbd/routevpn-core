@@ -1,7 +1,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ApiError, api, unwrap, type Schemas } from "@/api/client";
+import { ApiError, api, type Schemas } from "@/api/client";
 import { moneyShort } from "@/lib/format";
 import { QUICK_TAKA, RequestKey, WALLET_CURRENCY, showMobile, takaInput, trxId, validTrxId } from "@/lib/wallet";
 import { Button, Copy, Dialog, ErrorNote, Field, Input, fieldErrors, useToast } from "@/ui";
@@ -38,14 +38,13 @@ function Form({ offer, startMinor, onDone }: { offer: Offer; startMinor: number;
   const m = useMutation({
     mutationFn: () => {
       const body = { method: chosen.method, amount_minor: minor, reference: trxId(trx) };
-      return unwrap(api.POST("/api/v1/wallet/topups", { params: { header: requestKey.header(body) }, body }));
+      return requestKey.send(body, (header) => api.POST("/api/v1/wallet/topups", { params: { header }, body }));
     },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["wallet"] });
       toast(t("wallet.sent"));
       onDone();
     },
-    onError: (e) => requestKey.failed(e),
   });
   const fe = fieldErrors(m.error);
   const code = m.error instanceof ApiError ? m.error.code : undefined;

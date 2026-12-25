@@ -20,6 +20,9 @@ export default defineConfig({
   testDir: "e2e",
   timeout: 60_000,
   fullyParallel: true,
+  // One at a time in CI: Nginx limits requests per address, and tests side by
+  // side share one. A form that is refused is not sent again by itself.
+  workers: process.env.CI ? 1 : undefined,
   forbidOnly: !!process.env.CI,
   reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {

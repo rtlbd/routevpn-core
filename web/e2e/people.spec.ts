@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, type APIRequestContext, type Page } from "@playwright/test";
 import { watchProblems } from "./support/console";
+import { test } from "./support/test";
 
 /*
  * Quick user creation (ADR-0045) as staff use it: a superadmin made with

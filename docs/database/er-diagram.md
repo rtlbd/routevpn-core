@@ -218,6 +218,7 @@ erDiagram
     text key "8-200 printable ASCII"
     bytea request_hash "32 bytes"
     text status "in_progress|completed"
+    timestamptz applied_at "the operation committed (00079)"
     int response_status "200-499, never 5xx"
     jsonb response_headers
     bytea response_body "max 1 MiB"

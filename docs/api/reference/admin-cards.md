@@ -179,7 +179,7 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Permission | `cards:write` |
 | Operation ID | `adminCreateCardBatch` |
 
-Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
+Permission: `cards:write`. Creates `count` cards for an active plan, in one transaction (all or none). With `reseller_id` the batch is the reseller's and its wholesale price is debited from the reseller's wallet (also needs `resellers:write`). A staff batch (no `reseller_id`) is created `pending`: its cards can be neither activated nor redeemed until another administrator approves it (`POST /admin/card-batches/{batchID}/approve`); a reseller's batch is approved when it is made, and so is the staff batch of a holder of `cards:approve_own` (superadmin; `self_approved`, audited, ADR-0041). Cards never expire with their batch. The numbers are stored only as a keyed hash and sealed (AES-GCM); this endpoint does not accept `Idempotency-Key`, so they are never kept in a replay store. A reseller's batch takes a `reference` instead: the same order with the same reference answers `200` with the batch bought the first time and debits nothing. `numbers` then holds only the cards that are still unused, and counts as an export. The same reference with another name, plan or count is `409 conflict`. The batch's unused cards can be downloaded again with `POST /admin/card-batches/{batchID}/export`.
 
 ### Request body
 
@@ -189,6 +189,7 @@ Permission: `cards:write`. Creates `count` cards for an active plan, in one tran
 | `plan_id` | string (uuid) | yes |  |
 | `count` | integer | yes |  |
 | `reseller_id` | string (uuid) | no | Issue the batch to this reseller: its wholesale price is debited from the reseller's wallet (needs resellers:write too). |
+| `reference` | string | no | Only with `reseller_id`. A name for the order, unique among the reseller's, so that repeating it is not paid twice. |
 
 ### Example request
 
@@ -200,11 +201,77 @@ curl -sS -X POST "$API/api/v1/admin/card-batches" \
   "name": "December retail",
   "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
   "count": 10,
-  "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b"
+  "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
+  "reference": "BKASH-TRX-8F3K2Q"
 }'
 ```
 
 ### Example response
+
+`200 OK` (`application/json`): The `reference` was used before. The earlier batch with its cards that are still unused; nothing was debited.
+
+```json
+{
+  "data": {
+    "batch": {
+      "id": "0193701e-16e9-7aae-8eb8-163a49611da4",
+      "name": "December retail",
+      "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+      "plan_name": "Monthly 2 devices",
+      "plan_duration_days": 30,
+      "reseller_id": "0193e138-4bfc-7370-886a-f6e6ea03790b",
+      "reseller_name": "Dhaka Mobile Point",
+      "count": 10,
+      "status": "pending",
+      "counts": {
+        "not_active": 1,
+        "active": 1,
+        "expired": 1,
+        "pending": 1,
+        "suspended": 1
+      },
+      "created_by": "01933d9b-eaff-7947-89f3-62a8c25beba7",
+      "created_at": "2026-12-11T09:30:00Z",
+      "approved_at": "2026-12-11T09:30:00Z",
+      "approved_by": "0193d148-7c4a-7100-876f-9a0229d34da6",
+      "self_approved": false,
+      "suspended_at": null,
+      "suspend_reason": null,
+      "removed_at": "2026-12-11T09:30:00Z",
+      "remove_reason": null
+    },
+    "numbers": [
+      "482915734821"
+    ],
+    "balance_before_minor": 50000,
+    "transaction": {
+      "id": 1,
+      "kind": "credit",
+      "amount_minor": 50000,
+      "balance_after": 0,
+      "currency": "BDT",
+      "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+      "quantity": 10,
+      "unit_wholesale_minor": 50000,
+      "retail_minor": 50000,
+      "margin_minor": 50000,
+      "subscription_id": "01938840-1532-76b2-80f6-59e584cd94b7",
+      "customer_id": "0193c894-7506-7b85-84a3-6d6f063cb33a",
+      "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
+      "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
+      "description": "Monthly plan, 2 devices",
+      "created_at": "2026-12-11T09:30:00Z"
+    }
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
 
 `201 Created` (`application/json`): The batch with its card numbers.
 

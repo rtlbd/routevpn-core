@@ -92,6 +92,11 @@ bought (`409 conflict`, counted as `refused`). So a customer who presses the
 button on an old page does not buy a second term after an automatic renewal.
 Without it there is no such check.
 
+**Once.** Every operation of the wallet records in its own transaction that
+the request's `Idempotency-Key` was carried out. If the answer is lost, a
+repeat with the key gets `409 already_done` and pays nothing
+([ADR-0057](../architecture/architecture-decisions/0057-charge-once.md)).
+
 **Refunds.** `POST /admin/payments/{id}/refund` of a `wallet` payment puts
 the money back into the wallet in the same transaction. The subscription
 stays, as for every refund.

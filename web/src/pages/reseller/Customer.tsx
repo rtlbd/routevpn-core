@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, idem, unwrap, type Schemas } from "@/api/client";
+import { api, unwrap, type Schemas } from "@/api/client";
 import { date, dateTime, money } from "@/lib/format";
 import { margin } from "@/lib/resellers";
+import { keptRequestKey, type RequestKey } from "@/lib/wallet";
 import { Button, DefList, Dialog, DialogActions, Empty, ErrorNote, PageHeader, Panel, cx, useToast } from "@/ui";
 import { BackLink } from "../BackLink";
 import { Status } from "../status";
@@ -15,6 +16,8 @@ export default function Customer() {
   const { t } = useTranslation();
   const { userId } = useParams({ strict: false }) as { userId: string };
   const [selling, setSelling] = useState(false);
+  // Neither closing the dialog nor leaving the page loses the key of a sale whose outcome is unknown.
+  const requestKey = keptRequestKey(`sale:${userId}`);
   const q = useQuery({
     queryKey: ["reseller", "customer", userId],
     queryFn: () => unwrap(api.GET("/api/v1/reseller/customers/{userID}", { params: { path: { userID: userId } } })).then((r) => r.data),
@@ -63,12 +66,12 @@ export default function Customer() {
           )}
         </Panel>
       </div>
-      {selling && c && <Sell customer={c} current={s ?? null} onClose={() => setSelling(false)} />}
+      {selling && c && <Sell customer={c} current={s ?? null} requestKey={requestKey} onClose={() => (requestKey.closed(), setSelling(false))} />}
     </>
   );
 }
 
-function Sell({ customer, current, onClose }: { customer: Schemas["Customer"]; current: Schemas["Subscription"] | null; onClose: () => void }) {
+function Sell({ customer, current, requestKey, onClose }: { customer: Schemas["Customer"]; current: Schemas["Subscription"] | null; requestKey: RequestKey; onClose: () => void }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const toast = useToast();
@@ -80,18 +83,16 @@ function Sell({ customer, current, onClose }: { customer: Schemas["Customer"]; c
   const cur = acct.data?.currency ?? "BDT";
   const after = acct.data && chosen ? acct.data.balance_minor - chosen.wholesale_minor : null;
   const m = useMutation({
-    mutationFn: () =>
-      unwrap(
-        api.POST("/api/v1/reseller/customers/{userID}/subscriptions", {
-          params: { path: { userID: customer.user_id }, header: idem() },
-          body: { plan_id: chosen!.plan_id },
-        }),
-      ),
-    onSuccess: () => {
-      toast(t("reseller.sold"));
-      void qc.invalidateQueries({ queryKey: ["reseller"] });
+    mutationFn: () => {
+      const body = { plan_id: chosen!.plan_id };
+      return requestKey.send(body, (header) => api.POST("/api/v1/reseller/customers/{userID}/subscriptions", { params: { path: { userID: customer.user_id }, header }, body }));
+    },
+    onSuccess: (r) => {
+      toast(r.repeated ? t("errors.already_done") : t("reseller.sold"));
       onClose();
     },
+    // Also after an error: the sale may have been made.
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["reseller"] }),
   });
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} title={current ? t("reseller.extend") : t("reseller.sell")} description={customer.email}>

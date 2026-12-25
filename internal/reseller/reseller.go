@@ -36,6 +36,7 @@ import (
 	"github.com/rtlbd/routevpn-core/internal/plans"
 	"github.com/rtlbd/routevpn-core/internal/platform/authctx"
 	"github.com/rtlbd/routevpn-core/internal/platform/database"
+	"github.com/rtlbd/routevpn-core/internal/platform/idempotency"
 	"github.com/rtlbd/routevpn-core/internal/platform/ratelimit"
 	"github.com/rtlbd/routevpn-core/internal/subscriptions"
 	"github.com/rtlbd/routevpn-core/internal/users"
@@ -446,7 +447,7 @@ func (s *Service) CreateCustomer(ctx context.Context, p *authctx.Principal, c Ne
 		}
 	}
 	var out *Customer
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err = idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := active(ctx, tx, p)
 		if err != nil {
 			return err
@@ -564,7 +565,7 @@ func (s *Service) SellTerm(ctx context.Context, p *authctx.Principal, customerID
 		return nil, ErrForbidden
 	}
 	var out *Sale
-	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	err := idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := active(ctx, tx, p)
 		if err != nil {
 			return err
@@ -689,10 +690,8 @@ func (s *Service) OrderCards(ctx context.Context, p *authctx.Principal, o CardOr
 		return nil, ErrForbidden
 	}
 	if o.Reference != "" || p.APIKey != nil {
-		var ok bool
-		if o.Reference, ok = cleanText(o.Reference, maxReferenceChars); !ok {
-			return nil, &users.ValidationError{Fields: []users.FieldError{{Field: "reference",
-				Reason: fmt.Sprintf("is required with an API key: 1-%d characters without control characters", maxReferenceChars)}}}
+		if err := o.cleanReference(); err != nil {
+			return nil, err
 		}
 	}
 	var out *CardPurchase
@@ -701,24 +700,8 @@ func (s *Service) OrderCards(ctx context.Context, p *authctx.Principal, o CardOr
 		if err != nil {
 			return err
 		}
-		if o.Reference != "" {
-			var taken bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM reseller_card_orders WHERE reseller_id = $1 AND reference = $2)`,
-				r.ID, o.Reference).Scan(&taken); err != nil {
-				return err
-			}
-			if taken {
-				return errOrderExists
-			}
-		}
-		if out, err = s.buyCards(ctx, tx, r, p, o.Name, o.PlanID, o.Count); err != nil {
+		if out, err = s.order(ctx, tx, r, p, o); err != nil {
 			return err
-		}
-		if o.Reference != "" {
-			if _, err := tx.Exec(ctx, `INSERT INTO reseller_card_orders (reseller_id, reference, batch_id) VALUES ($1, $2, $3)`,
-				r.ID, o.Reference, out.Batch.ID); err != nil {
-				return fmt.Errorf("reseller: insert card order: %w", err)
-			}
 		}
 		planID, count := o.PlanID, o.Count
 		return audit.Record(ctx, tx, audit.User(p.UserID, "reseller.cards_bought").Target("card_batch", out.Batch.ID.String()).
@@ -726,7 +709,11 @@ func (s *Service) OrderCards(ctx context.Context, p *authctx.Principal, o CardOr
 			With("amount_minor", -out.Transaction.AmountMinor))
 	})
 	if errors.Is(err, errOrderExists) {
-		return s.repeatOrder(ctx, p, o)
+		r, err := s.mine(ctx, p)
+		if err != nil {
+			return nil, err
+		}
+		return s.repeatOrder(ctx, r, p, o)
 	}
 	if err != nil {
 		return nil, err
@@ -734,14 +721,48 @@ func (s *Service) OrderCards(ctx context.Context, p *authctx.Principal, o CardOr
 	return out, nil
 }
 
-// repeatOrder answers an order whose reference was used before. The numbers
-// come from ExportCards: only cards that are still unused (the number of an
-// activated card signs in to its customer's account), audited and within
-// the export limit.
-func (s *Service) repeatOrder(ctx context.Context, p *authctx.Principal, o CardOrder) (*CardPurchase, error) {
-	r, err := s.mine(ctx, p)
+func (o *CardOrder) cleanReference() error {
+	var ok bool
+	if o.Reference, ok = cleanText(o.Reference, maxReferenceChars); !ok {
+		return &users.ValidationError{Fields: []users.FieldError{{Field: "reference",
+			Reason: fmt.Sprintf("is required with an API key: 1-%d characters without control characters", maxReferenceChars)}}}
+	}
+	return nil
+}
+
+// order is buyCards, once per reference of the reseller (locked): a taken
+// one is errOrderExists.
+func (s *Service) order(ctx context.Context, tx pgx.Tx, r *Reseller, actor *authctx.Principal, o CardOrder) (*CardPurchase, error) {
+	if o.Reference != "" {
+		var taken bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM reseller_card_orders WHERE reseller_id = $1 AND reference = $2)`,
+			r.ID, o.Reference).Scan(&taken); err != nil {
+			return nil, err
+		}
+		if taken {
+			return nil, errOrderExists
+		}
+	}
+	out, err := s.buyCards(ctx, tx, r, actor, o.Name, o.PlanID, o.Count)
 	if err != nil {
 		return nil, err
+	}
+	if o.Reference != "" {
+		if _, err := tx.Exec(ctx, `INSERT INTO reseller_card_orders (reseller_id, reference, batch_id) VALUES ($1, $2, $3)`,
+			r.ID, o.Reference, out.Batch.ID); err != nil {
+			return nil, fmt.Errorf("reseller: insert card order: %w", err)
+		}
+	}
+	return out, nil
+}
+
+// repeatOrder answers an order of r whose reference was used before; the
+// caller authorised p for r. The numbers are only those of cards that are
+// still unused (the number of an activated card signs in to its customer's
+// account), audited and within the export limit.
+func (s *Service) repeatOrder(ctx context.Context, r *Reseller, p *authctx.Principal, o CardOrder) (*CardPurchase, error) {
+	if r.Status != StatusActive {
+		return nil, ErrSuspended
 	}
 	var (
 		batchID uuid.UUID
@@ -764,7 +785,7 @@ func (s *Service) repeatOrder(ctx context.Context, p *authctx.Principal, o CardO
 	if p.APIKey != nil && (t.APIKeyID == nil || *t.APIKeyID != p.APIKey.ID) {
 		return nil, ErrReferenceUsed
 	}
-	x, err := s.ExportCards(ctx, p, batchID)
+	x, err := s.cards.ExportUnused(ctx, p.UserID, r.ID, batchID)
 	if err != nil {
 		return nil, err
 	}
@@ -777,22 +798,36 @@ func (s *Service) repeatOrder(ctx context.Context, p *authctx.Principal, o CardO
 
 // IssueCards is BuyCards on a reseller's behalf, by an administrator with
 // both cards:write and resellers:write: the batch belongs to the reseller
-// and its wholesale price is debited from the reseller's wallet.
-func (s *Service) IssueCards(ctx context.Context, actor *authctx.Principal, resellerID uuid.UUID, name string, planID uuid.UUID, count int) (*CardPurchase, error) {
+// and its wholesale price is debited from the reseller's wallet. An order
+// repeated with the same reference is answered as OrderCards does.
+func (s *Service) IssueCards(ctx context.Context, actor *authctx.Principal, resellerID uuid.UUID, o CardOrder) (*CardPurchase, error) {
 	if !actor.Has(cards.PermWrite) {
 		return nil, ErrForbidden
 	}
+	if o.Reference != "" {
+		if err := o.cleanReference(); err != nil {
+			return nil, err
+		}
+	}
 	var out *CardPurchase
+	var of *Reseller
 	err := s.manage(ctx, actor, resellerID, func(tx pgx.Tx, r *Reseller) error {
 		var err error
-		if out, err = s.buyCards(ctx, tx, r, actor, name, planID, count); err != nil {
+		of = r
+		if out, err = s.order(ctx, tx, r, actor, o); err != nil {
 			return err
 		}
 		return audit.Record(ctx, tx, audit.User(actor.UserID, "admin.card_batch_created").Target("card_batch", out.Batch.ID.String()).
-			With("reseller_id", r.ID.String()).With("name", out.Batch.Name).With("plan_id", planID.String()).With("count", count).
+			With("reseller_id", r.ID.String()).With("name", out.Batch.Name).With("plan_id", o.PlanID.String()).With("count", o.Count).
 			With("amount_minor", -out.Transaction.AmountMinor))
 	})
-	return out, err
+	if errors.Is(err, errOrderExists) {
+		return s.repeatOrder(ctx, of, actor, o)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // mine returns the caller's reseller record (any status).
@@ -1003,7 +1038,7 @@ func (s *Service) manage(ctx context.Context, actor *authctx.Principal, id uuid.
 	if !actor.Has(PermWrite) {
 		return ErrForbidden
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	return idempotency.Apply(ctx, s.pool, func(tx pgx.Tx) error {
 		r, err := get(ctx, tx, id)
 		if err != nil {
 			return err

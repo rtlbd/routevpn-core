@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, idem, unwrap, type Schemas } from "@/api/client";
+import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { dateTime, money, toMinor } from "@/lib/format";
 import { DataTable, Empty } from "@/ui";
@@ -47,9 +47,10 @@ export function PaymentTable({
               )}
               {(p.status === "succeeded" || p.status === "review") && can("payments:refund") && p.refunded_minor < p.amount_minor && (
                 <ActionButton size="sm" variant="danger" label={p.status === "review" ? t("admin.return") : t("admin.refund")} title={t("admin.refundPayment")} body={t("admin.refundBody")} reason
-                  action={(reason) =>
-                    unwrap(api.POST("/api/v1/admin/payments/{paymentID}/refund", { params: { path: { paymentID: p.id }, header: idem() }, body: { amount_minor: amount ? toMinor(amount, p.currency) : p.amount_minor - p.refunded_minor, reason } }))
-                  }
+                  action={(reason, key) => {
+                    const body = { amount_minor: amount ? toMinor(amount, p.currency) : p.amount_minor - p.refunded_minor, reason };
+                    return key.send(body, (header) => api.POST("/api/v1/admin/payments/{paymentID}/refund", { params: { path: { paymentID: p.id }, header }, body }));
+                  }}
                   invalidate={invalidate}
                 >
                   <NumberField label={t("admin.refundAmount")} hint={t("admin.refundAmountHint", { max: money(p.amount_minor - p.refunded_minor, p.currency) })} value={amount} onChange={setAmount} min={0} step="0.01" />
