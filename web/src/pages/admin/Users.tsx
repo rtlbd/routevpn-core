@@ -5,7 +5,7 @@ import { api, unwrap } from "@/api/client";
 import { useAuth } from "@/auth/session";
 import { date, relative } from "@/lib/format";
 import { useCursorPages } from "@/lib/paging";
-import { EMAIL_PREFIX_MAX, USER_STATUSES, useDebouncedParam, validateUsersSearch } from "@/lib/search";
+import { EMAIL_MAX, USER_STATUSES, useDebouncedParam, validateUsersSearch } from "@/lib/search";
 import { Button, DataTable, Empty, Input, LoadMore, PageHeader, Panel, Select } from "@/ui";
 import { CreateUser } from "../people/CreateUser";
 import { Status } from "../status";
@@ -21,7 +21,7 @@ export default function Users() {
   const search = route.useSearch();
   const setSearch = route.useNavigate();
   const update = (patch: Record<string, unknown>) => void setSearch({ search: (prev) => validateUsersSearch({ ...prev, ...patch }), replace: true });
-  const [q, setQ] = useDebouncedParam(search.q ?? "", (v) => update({ q: v }), EMAIL_PREFIX_MAX);
+  const [q, setQ] = useDebouncedParam(search.q ?? "", (v) => update({ q: v }), EMAIL_MAX);
   const status = search.status;
   const [creating, setCreating] = useState(false);
   const prefix = (search.q ?? "").toLowerCase();
@@ -48,7 +48,7 @@ export default function Users() {
         flush
         actions={
           <Filters>
-            <Input type="search" placeholder={t("admin.emailStarts")} aria-label={t("admin.emailStarts")} value={q} onChange={(e) => setQ(e.target.value)} maxLength={EMAIL_PREFIX_MAX} className="h-9 min-w-0 flex-1 sm:w-64" />
+            <Input type="search" placeholder={t("admin.emailStarts")} aria-label={t("admin.emailStarts")} value={q} onChange={(e) => setQ(e.target.value)} maxLength={EMAIL_MAX} className="h-9 min-w-0 flex-1 sm:w-64" />
             <Select value={status ?? ""} onChange={(e) => update({ status: e.target.value })} className="h-9 w-auto" aria-label={t("common.status")}>
               <option value="">{t("admin.anyStatus")}</option>
               {USER_STATUSES.map((s) => (

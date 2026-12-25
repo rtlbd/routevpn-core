@@ -81,7 +81,7 @@ describe("route validators", () => {
     expect(validateUsersSearch(junk)).toEqual({ q: undefined, status: undefined });
     expect(validateNodesSearch(junk)).toEqual({ health: undefined, state: undefined, gone: undefined });
     expect(validatePeersSearch(junk)).toEqual({ status: undefined, node: undefined, user: undefined, scope: undefined });
-    expect(validateSessionsSearch(junk)).toEqual({ status: undefined, node: undefined, user: undefined });
+    expect(validateSessionsSearch(junk)).toEqual({ status: undefined, node: undefined, q: undefined });
     expect(validateSubscriptionsSearch(junk)).toEqual({ status: undefined });
     expect(validatePaymentsSearch(junk)).toEqual({ status: undefined, tab: undefined });
     expect(validateAuditSearch(junk)).toEqual({ action: "false", target: undefined });
@@ -96,7 +96,7 @@ describe("route validators", () => {
     expect(validateNodesSearch({ gone: false }).gone).toBeUndefined();
     expect(validateNodesSearch({ gone: "yes" }).gone).toBeUndefined();
     expect(validatePeersSearch({ status: "all", node: ID, user: "0f8f" })).toEqual({ status: "all", node: ID, user: "0f8f", scope: undefined });
-    expect(validateSessionsSearch({ status: "all", node: ID, user: ID })).toEqual({ status: "all", node: ID, user: ID });
+    expect(validateSessionsSearch({ status: "all", node: ID, q: " rahim@ " })).toEqual({ status: "all", node: ID, q: "rahim@" });
     expect(validateSubscriptionsSearch({ status: "expired" })).toEqual({ status: "expired" });
     expect(validateSubscriptionsSearch({ status: "any" })).toEqual({ status: "any" });
     expect(validatePaymentsSearch({ status: "review", tab: "invoices" })).toEqual({ status: "review", tab: "invoices" });

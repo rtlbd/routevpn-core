@@ -8,7 +8,7 @@ import { api, unwrap, type Schemas } from "@/api/client";
 import { dateTime, regionName, relative } from "@/lib/format";
 import { Button, Checkbox, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, fieldErrors, Input, PageHeader, Panel, Select, useToast } from "@/ui";
 import { ConnectHistory } from "../ConnectHistory";
-import { LocationNote, Origin } from "../location";
+import { VpnOrigin, VpnOriginNote } from "../location";
 import { Status } from "../status";
 import { ConfigFlow, ShowConfig } from "./ConfigFlow";
 import { useCurrent } from "./Overview";
@@ -104,16 +104,7 @@ export default function Devices() {
                 return c.server ? `${regionName(c.server.country_code)} · ${c.server.city}` : <Status value={c.status} />;
               },
             },
-            {
-              key: "from",
-              header: t("devices.connectedFrom"),
-              cell: (d) =>
-                d.last_ip == null && d.last_country == null && d.last_city == null ? (
-                  <span className="text-muted">{t("location.noConnect")}</span>
-                ) : (
-                  <Origin ip={d.last_ip} country={d.last_country} city={d.last_city} viaNode={d.last_via_node} at={d.last_location_at} showIp={false} />
-                ),
-            },
+            { key: "from", header: t("location.from"), cell: (d) => <VpnOrigin ip={d.vpn_ip} country={d.vpn_country} /> },
             { key: "seen", header: t("devices.lastSeen"), cell: (d) => (d.last_seen_at ? <span title={dateTime(d.last_seen_at)}>{relative(d.last_seen_at)}</span> : <span className="text-muted">{t("devices.never")}</span>) },
             { key: "status", header: t("common.status"), cell: (d) => <Status value={d.status} /> },
             {
@@ -129,7 +120,7 @@ export default function Devices() {
               {t("devices.noneBody")}
             </Empty>
           }
-          footer={<LocationNote mine />}
+          footer={<VpnOriginNote />}
         />
       </Panel>
 

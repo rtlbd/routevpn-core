@@ -294,8 +294,11 @@ test("staff generate, approve, export, export again, reveal, suspend and remove 
   await page.getByRole("link", { name: "Sessions" }).first().click();
   await expect(page.getByRole("heading", { level: 1, name: "Sessions" })).toBeVisible();
   await expect(page.getByRole("table").or(page.getByText("No sessions match."))).toBeVisible();
-  await page.getByLabel("User ID").fill("not-a-uuid");
-  await expect(page.getByLabel("User ID")).toHaveAttribute("aria-invalid", "true");
+  const searched = page.waitForResponse((r) => r.url().includes("/api/v1/admin/vpn-sessions?") && new URL(r.url()).searchParams.get("email") === "nobody-has-this@");
+  await page.getByLabel("Find an email").fill("nobody-has-this@");
+  expect((await searched).status()).toBe(200);
+  await expect(page.getByText("No sessions match.")).toBeVisible();
+  await expect(page).toHaveURL(/\/admin\/sessions\?q=nobody-has-this/);
 
   expect(problems).toEqual([]);
 });

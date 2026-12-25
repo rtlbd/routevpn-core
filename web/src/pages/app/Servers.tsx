@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { api, unwrap } from "@/api/client";
 import { dateTime, regionName, relative } from "@/lib/format";
 import { Badge, Button, Copy, DataTable, Empty, PageHeader, Panel, useToast } from "@/ui";
+import { VpnOrigin, VpnOriginNote } from "../location";
 import { Status } from "../status";
 
 export default function Servers() {
@@ -115,11 +116,13 @@ export default function Servers() {
             rowKey={(s) => s.id}
             columns={[
               { key: "device", header: t("servers.device"), primary: true, cell: (s) => deviceName(s.device_id) },
+              { key: "from", header: t("location.from"), cell: (s) => <VpnOrigin ip={s.ip} country={s.country} firstIp={s.first_ip} firstCountry={s.first_country} /> },
               { key: "start", header: t("servers.started"), cell: (s) => dateTime(s.started_at) },
               { key: "hs", header: t("servers.lastHandshake"), cell: (s) => relative(s.last_handshake_at) },
               { key: "status", header: t("common.status"), cell: (s) => <Status value={s.status} /> },
             ]}
             empty={<Empty title={t("servers.noSessions")} />}
+            footer={<VpnOriginNote />}
           />
         </Panel>
       </div>

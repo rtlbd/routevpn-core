@@ -1,8 +1,9 @@
 import { cleanup, render, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import "@/i18n";
 import i18n from "i18next";
-import { LocationNote, Origin, staleLocation } from "./location";
+import { LocationNote, Origin, staleLocation, VpnOrigin, VpnOriginNote } from "./location";
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
@@ -71,5 +72,53 @@ describe("LocationNote", () => {
     cleanup();
     render(<LocationNote mine />);
     expect(screen.getByText(/With the VPN on, your location is not recorded/)).toBeTruthy();
+  });
+});
+
+describe("VpnOrigin", () => {
+  const text = (el: ReactElement) => render(el).container.textContent;
+
+  it("shows the country and the address below it", () => {
+    expect(text(<VpnOrigin ip="203.0.113.24" country="BD" />)).toBe("Bangladesh203.0.113.24");
+    expect(screen.getByText("203.0.113.24").getAttribute("translate")).toBe("no");
+  });
+
+  it("shows only a dash when no address was reported", () => {
+    expect(text(<VpnOrigin ip={null} country={null} firstIp={null} firstCountry={null} />)).toBe("—");
+  });
+
+  it("says the country is unknown for an address without one", () => {
+    expect(text(<VpnOrigin ip="203.0.113.24" country={null} />)).toBe("Unknown location203.0.113.24");
+  });
+
+  it("says nothing of the start when the address is the same", () => {
+    expect(text(<VpnOrigin ip="203.0.113.24" country="BD" firstIp="203.0.113.24" firstCountry="BD" />)).toBe("Bangladesh203.0.113.24");
+  });
+
+  it("adds the first address, with its country only when that is another one", () => {
+    expect(text(<VpnOrigin ip="203.0.113.24" country="BD" firstIp="198.51.100.77" firstCountry="BD" />)).toBe("Bangladesh203.0.113.24At first: 198.51.100.77");
+    cleanup();
+    expect(text(<VpnOrigin ip="203.0.113.90" country="MY" firstIp="203.0.113.24" firstCountry="BD" />)).toBe("Malaysia203.0.113.90At first: Bangladesh · 203.0.113.24");
+    cleanup();
+    expect(text(<VpnOrigin ip="203.0.113.90" country="MY" firstIp="203.0.113.24" firstCountry={null} />)).toBe("Malaysia203.0.113.90At first: 203.0.113.24");
+  });
+
+  it("speaks Bangla", () => {
+    document.documentElement.lang = "bn";
+    void i18n.changeLanguage("bn");
+    expect(text(<VpnOrigin ip="203.0.113.90" country="MY" firstIp="203.0.113.24" firstCountry="BD" />)).toBe("মালয়েশিয়া203.0.113.90শুরুতে: বাংলাদেশ · 203.0.113.24");
+  });
+});
+
+describe("VpnOriginNote", () => {
+  it.each([
+    ["en", "The country is worked out from the IP address and can be wrong. IP data by DB-IP"],
+    ["bn", "IP দেখে দেশ বের করা হয়েছে, কখনো কখনো ভুল হতে পারে। IP data by DB-IP"],
+  ])("credits DB-IP with a link in %s", (lng, want) => {
+    void i18n.changeLanguage(lng);
+    expect(render(<VpnOriginNote />).container.textContent).toBe(want);
+    const link = screen.getByRole("link", { name: "IP data by DB-IP" });
+    expect(link.getAttribute("href")).toBe("https://db-ip.com");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 });

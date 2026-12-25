@@ -81,6 +81,10 @@ Shared pieces outside `ui/`:
   a translated label. Add new statuses there, not in pages. `TopupStatus`
   is the same for wallet top-ups, where pending means that staff must act.
 - `pages/BackLink.tsx`: the back link of detail pages.
+- `pages/location.tsx`: `Origin` with `LocationNote` for where a request came
+  from (Cloudflare, ADR-0049), `VpnOrigin` with `VpnOriginNote` for where a
+  VPN connection comes from (DB-IP, ADR-0058). Each list shows the note of
+  its own source; the DB-IP link is a licence condition.
 - `pages/wallet/`: what the customer's and the staff's wallet pages share:
   `Choice` (one of a few options as buttons), `Line` (label and figure),
   `Moves` (the ledger), `TopUpDialog`, `AutoRenew` (the switch and what the
