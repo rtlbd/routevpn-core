@@ -504,6 +504,10 @@ migrate-validate: deps-up ## Apply, fully roll back and re-apply all migrations 
 openapi-sync: ## Copy the canonical OpenAPI spec into docs/api/
 	cp api/openapi/openapi.yaml docs/api/openapi.yaml
 
+.PHONY: ip-countries
+ip-countries: ## Rebuild the built-in country list from the package pinned in scripts/ip-countries.sh
+	GO="$(GO)" scripts/ip-countries.sh
+
 .PHONY: api-docs
 api-docs: ## Regenerate the endpoint reference in docs/api/reference/ from the spec
 	ROUTEVPN_UPDATE_API_DOCS=1 $(GO) test -count=1 -run TestAPIReferenceIsInSync ./internal/app/api/

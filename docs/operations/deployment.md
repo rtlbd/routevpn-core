@@ -61,6 +61,12 @@ Two workflows prepare the tag that runs `release.yml`
    - the release notes at the top of [CHANGELOG.md](../../CHANGELOG.md),
      also in the pull request's description.
 
+   Before this step, now and then (every few months is enough), refresh
+   the built-in country list
+   ([ADR-0058](../architecture/architecture-decisions/0058-vpn-connection-origin.md)):
+   set the version and hash at the top of `scripts/ip-countries.sh`, run
+   `make ip-countries` and merge the result.
+
    Running it again for the same version rebuilds that branch from the
    current `main` and updates the pull request.
 2. **Review and merge** the pull request once its checks pass. Edit the
