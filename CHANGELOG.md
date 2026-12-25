@@ -9,6 +9,36 @@ Releases up to v0.2.4 are described only on the repository's Releases page.
 
 <!-- New releases go below this line (scripts/release.sh prepare). -->
 
+## v0.3.7 (2026-12-25)
+
+Changes since v0.3.6: 2.
+
+### Features
+
+- feat(reseller): all customers, their terms and monthly figures ([#151](https://github.com/rtlbd/routevpn-core/pull/151))
+- feat(sessions): show where a VPN connection comes from ([#152](https://github.com/rtlbd/routevpn-core/pull/152))
+
+### Before upgrading
+
+- **Database migrations** (3), applied by `make up` and the CI deploy before the services start:
+  - `00080_reseller_ledger_time_idx.sql`
+  - `00081_vpn_session_origin.sql`
+  - `00082_vpn_session_origin_validate.sql`
+- **REST API** (`api/openapi/openapi.yaml`):
+  - Added: `GET /api/v1/admin/resellers/{resellerID}/business`
+  - Added: `GET /api/v1/reseller/business`
+- **Agent protocol:** changed (`api/proto/routevpn/agent/v1/agent.proto`).
+- **Minimum Agent version:** 0.1.0 (unchanged).
+- **Settings:** none added or removed in `.env.example`.
+
+### Details
+
+Architecture decisions:
+
+- New: ADR-0058: Where a VPN connection comes from (`docs/architecture/architecture-decisions/0058-vpn-connection-origin.md`)
+
+**Full changelog:** https://github.com/rtlbd/routevpn-core/compare/v0.3.6...v0.3.7
+
 ## v0.3.6 (2026-12-25)
 
 Changes since v0.3.5: 9.
