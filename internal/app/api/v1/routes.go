@@ -242,6 +242,7 @@ func (h *handlers) adminRoutes() []AdminRoute {
 		{http.MethodPut, "/resellers/{resellerID}/plans/{planID}", admin.PermResellersWrite, h.adminSetResellerPlan},
 		{http.MethodDelete, "/resellers/{resellerID}/plans/{planID}", admin.PermResellersWrite, h.adminRemoveResellerPlan},
 		{http.MethodGet, "/resellers/{resellerID}/customers", admin.PermResellersRead, h.adminResellerCustomers},
+		{http.MethodGet, "/resellers/{resellerID}/business", admin.PermResellersRead, h.adminResellerBusiness},
 		// The reseller's use of the API (ADR-0052).
 		{http.MethodGet, "/resellers/{resellerID}/api", admin.PermResellersRead, h.adminResellerAPI},
 		{http.MethodPut, "/resellers/{resellerID}/api", admin.PermResellersWrite, h.adminSetResellerAPI},
@@ -304,6 +305,7 @@ func (h *handlers) resellerRoutes() []ResellerRoute {
 	)
 	return []ResellerRoute{
 		{http.MethodGet, "/account", read, h.resellerMe},
+		{http.MethodGet, "/business", read, h.resellerBusiness},
 		{http.MethodGet, "/transactions", read, h.resellerTransactions},
 		{http.MethodGet, "/plans", read, h.resellerPlans},
 		{http.MethodGet, "/customers", read, h.resellerCustomers},

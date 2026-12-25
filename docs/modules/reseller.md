@@ -76,12 +76,24 @@
 | Endpoint | Effect |
 |---|---|
 | `GET /reseller/account` | Wallet and status |
-| `GET /reseller/transactions` | Wallet ledger |
+| `GET /reseller/transactions` | Wallet ledger; each row names its plan, customer and card batch as they are called now |
+| `GET /reseller/business` | How many customers (all, ending within 7 days, without a plan) and what the purchases of this month and last month cost, see [Figures](#figures) |
 | `GET /reseller/plans` | Offered plans with prices |
-| `GET /reseller/customers`, `GET /reseller/customers/{userID}` | Own customers only (others: `404`), with their current subscription |
+| `GET /reseller/customers?term&q&cursor&limit` | Own customers with their current subscription, in pages. `term`: `any`, `ending` (within 7 days, the first to end first) or `none` (no current subscription), each without deleted accounts; `q`: part of the e-mail address |
+| `GET /reseller/customers/{userID}` | One own customer (others: `404`) |
 | `POST /reseller/customers {email, name?, password?, plan_id?}` | Create a **new** account (ADR-0045). With `password` the account is `active` at once (its address counts as confirmed on the reseller's word; no e-mail about the password) and audited as `reseller.customer_created`; `plan_id` then sells it one term of an offered plan in the same transaction, like the endpoint below (not enough balance: `409 insufficient_balance`, nothing created). Without `password` it uses `auth.Service.Invite`: the customer gets an invitation e-mail to choose a password, audited as `reseller.customer_invited`. An existing address gives `409 conflict`. Resellers can therefore tell whether an address has an account. This is accepted: resellers are vetted partners, the rate limit is 50 per reseller per hour for both, and every creation is audited. |
 | `POST /reseller/customers/{userID}/subscriptions {plan_id}` | Sell one term of an offered plan to an own customer, through `subscriptions.Fulfil` with source `reseller`. Debits the wholesale price. The customer must be active: created with a password, or an invitation accepted. Audited as `reseller.term_sold`. |
 | Card manager: `GET /reseller/card-stats`, `GET /reseller/card-batches[/{batchID}]`, `POST /reseller/card-batches {name, plan_id, count}`, `GET /reseller/cards`, `POST /reseller/cards/reset`, `POST /reseller/cards/{cardID}/reset`, `POST /reseller/cards/{cardID}/reveal` | Buy scratch cards for an offered plan (debits wholesale × count; the numbers are returned once, with the balance before and after; audited as `reseller.cards_bought`), and follow and reset the cards of its own batches. Each card shows its owner: the full address for the reseller's own customers, a partly hidden one otherwise. The number of an unused card can be shown again, one card at a time (`reseller.card_revealed`, 20 per hour). See [cards.md](cards.md). |
+
+### Figures
+
+`Business` (`customers.go`) counts customers with the same conditions as
+the listing, so each count is the length of the list it stands for. The
+money is summed from the ledger per calendar month in `Asia/Dhaka`: plans
+sold, cards bought, and the margin at the **suggested** retail prices. The
+Core does not know what a reseller really charged; purchases without a
+suggested price count as no margin. Index `reseller_transactions_time_idx`
+(00080) keeps the sums to the rows of two months.
 
 ## API keys (00073, ADR-0052)
 
@@ -100,7 +112,7 @@ A reseller's website or bot can use the endpoints above with a key,
 
   | Permission | Opens |
   |---|---|
-  | every key | account, transactions, plans, customers, card statistics, batches and cards |
+  | every key | account, business, transactions, plans, customers, card statistics, batches and cards |
   | `cards` | `POST /reseller/card-batches`, `…/{batchID}/export` |
   | `customers` | `POST /reseller/customers`, `…/{userID}/subscriptions` |
   | none (session only) | card reset, showing a card's number, everything about keys |
@@ -145,7 +157,7 @@ A reseller's website or bot can use the endpoints above with a key,
 | `GET /admin/resellers?q&status&balance&currency&sort&cursor&limit` | `resellers:read`. Search (shop name or e-mail), filters and sort, cursor-paginated |
 | `GET /admin/resellers/summary` | `resellers:read`. Total, active, suspended and zero-balance counts |
 | `GET /admin/resellers/default-plans?currency=` | `resellers:read`. What a new reseller in that currency would be offered, at what price |
-| `GET /admin/resellers/{id}`, `…/transactions`, `…/plans`, `…/customers` | `resellers:read` |
+| `GET /admin/resellers/{id}`, `…/transactions`, `…/plans`, `…/customers`, `…/business` | `resellers:read` |
 | `POST /admin/resellers {user_id \| account, name, currency, deposit?}` | `resellers:write`, plus `users:create` for `account`. One transaction: an existing active account (`user_id`) or a new one with a password (`account {email, password, name?}`, created as in ADR-0045), the `reseller` role, the wallet and an optional opening `deposit {amount_minor, reason}` recorded as a `credit` |
 | `PATCH /admin/resellers/{id} {name}`, `POST …/suspend {reason}`, `POST …/reactivate` | `resellers:write` |
 | `POST …/credit {amount_minor, reason}`, `POST …/adjust {amount_minor, reason}` | `resellers:write` |

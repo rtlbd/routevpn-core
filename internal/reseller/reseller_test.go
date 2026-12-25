@@ -349,7 +349,7 @@ func TestSalesScopeAndWallet(t *testing.T) {
 	if me, _ := f.svc.Me(f.ctx, rp); me.BalanceMinor != 50 || me.ID != r.ID {
 		t.Fatalf("balance: %+v", me)
 	}
-	list, err := f.svc.Customers(f.ctx, rp, 0)
+	list, _, err := f.svc.Customers(f.ctx, rp, reseller.CustomerFilter{})
 	if err != nil || len(list) != 1 || list[0].UserID != cust {
 		t.Fatalf("customers: %v %v", list, err)
 	}

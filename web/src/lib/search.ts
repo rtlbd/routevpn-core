@@ -209,6 +209,20 @@ export function hasResellerFilters(s: ResellersSearch): boolean {
   return !!(s.q || s.status || s.balance || s.currency);
 }
 
+// A reseller's customers: which list, and part of the e-mail address.
+export const CUSTOMER_TERMS = ["any", "ending", "none"] as const;
+export type CustomerTerm = (typeof CUSTOMER_TERMS)[number];
+export const CUSTOMER_Q_MAX = 100;
+export type CustomersSearch = { term?: CustomerTerm; q?: string };
+export function validateCustomersSearch(raw: Raw): CustomersSearch {
+  return { term: omitDefault(enumParam(raw.term, CUSTOMER_TERMS), "any"), q: textParam(raw.q, CUSTOMER_Q_MAX) };
+}
+
+/** The query of the customers' listing (without paging): always one of the counted lists. */
+export function customersQuery(s: CustomersSearch) {
+  return { term: s.term ?? "any", ...(s.q ? { q: s.q } : {}) };
+}
+
 // Audit log. Limits follow the API (action ≤ 100, target_id ≤ 200).
 export const AUDIT_ACTION_MAX = 100;
 export const AUDIT_TARGET_MAX = 200;

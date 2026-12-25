@@ -11,6 +11,7 @@ Conventions, authentication and how to run the examples: [the reference index](R
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/v1/reseller/account` | [The caller's reseller account](#the-callers-reseller-account) |
+| `GET` | `/api/v1/reseller/business` | [Customers and purchases at a glance](#customers-and-purchases-at-a-glance) |
 | `GET` | `/api/v1/reseller/transactions` | [The wallet ledger](#the-wallet-ledger) |
 | `GET` | `/api/v1/reseller/plans` | [Plans the reseller may sell](#plans-the-reseller-may-sell) |
 | `GET` | `/api/v1/reseller/customers` | [The reseller's customers](#the-resellers-customers) |
@@ -87,6 +88,71 @@ curl -sS -X GET "$API/api/v1/reseller/account" \
 
 Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
 
+## Customers and purchases at a glance
+
+`GET /api/v1/reseller/business`
+
+| | |
+|---|---|
+| Authentication | Bearer access token of a reseller account, or a reseller API key (`rvk_…`) with the permission `read` |
+| Operation ID | `resellerBusiness` |
+
+How many customers the reseller has, and what it spent this month and
+the month before. Requires a reseller account.
+
+### Example request
+
+```bash
+curl -sS -X GET "$API/api/v1/reseller/business" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+### Example response
+
+`200 OK` (`application/json`): The figures.
+
+```json
+{
+  "data": {
+    "currency": "BDT",
+    "customers": {
+      "total": 3,
+      "ending": 0,
+      "without_plan": 0
+    },
+    "month": {
+      "plans_minor": 50000,
+      "cards_minor": 50000,
+      "spent_minor": 50000,
+      "margin_minor": 50000
+    },
+    "last_month": {
+      "plans_minor": 50000,
+      "cards_minor": 50000,
+      "spent_minor": 50000,
+      "margin_minor": 50000
+    }
+  },
+  "meta": {
+    "request_id": "286a0563953b490715ac106be32fab1b",
+    "pagination": {
+      "next_cursor": "eyJpZCI6IjAxOTNiNGMyLTdkMTAtN2MzZS05YTUxLTNmMGU4ZDJiNmM0MSJ9",
+      "limit": 20
+    }
+  }
+}
+```
+
+### Errors
+
+| Status | When |
+|---|---|
+| `401 Unauthorized` | Missing, expired or invalid access token. |
+| `403 Forbidden` | `forbidden` (not a reseller, or the reseller is suspended). |
+| `429 Too Many Requests` | Too many requests. |
+
+Error bodies use the [error envelope](README.md#errors); codes are listed in [error-codes.md](../error-codes.md).
+
 ## The wallet ledger
 
 `GET /api/v1/reseller/transactions`
@@ -136,7 +202,10 @@ curl -sS -X GET "$API/api/v1/reseller/transactions" \
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   ],
   "meta": {
@@ -228,12 +297,16 @@ Error bodies use the [error envelope](README.md#errors); codes are listed in [er
 | Authentication | Bearer access token of a reseller account, or a reseller API key (`rvk_…`) with the permission `read` |
 | Operation ID | `resellerCustomers` |
 
-Newest first. Requires an active reseller account.
+Cursor-paginated, newest first unless `term` is `ending`. The
+filters combine. Requires a reseller account.
 
 ### Parameters
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
+| `term` | query | enum: `any`, `ending`, `none` | no | `any`: every customer; `ending`: customers whose subscription ends within 7 days, the first to end first; `none`: customers without a current subscription. Each leaves out deleted accounts, which are listed only without this parameter. |
+| `q` | query | string | no | Case-insensitive part of the e-mail address. |
+| `cursor` | query | string | no | Opaque pagination cursor returned as `meta.pagination.next_cursor`. |
 | `limit` | query | integer | no | Page size. |
 
 ### Example request
@@ -245,7 +318,7 @@ curl -sS -X GET "$API/api/v1/reseller/customers" \
 
 ### Example response
 
-`200 OK` (`application/json`): Customers.
+`200 OK` (`application/json`): One page of customers.
 
 ```json
 {
@@ -254,7 +327,14 @@ curl -sS -X GET "$API/api/v1/reseller/customers" \
       "user_id": "0193ea39-da1e-7986-8f74-693b98c60983",
       "email": "customer@example.com",
       "status": "pending_verification",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "subscription": {
+        "plan_id": "01934cd2-7196-79d8-81b9-87c2dbcbe89c",
+        "plan_name": "Monthly 2 devices",
+        "status": "active",
+        "ends_at": "2027-01-10T09:30:00Z"
+      },
+      "last_ended_at": "2026-12-11T09:28:41Z"
     }
   ],
   "meta": {
@@ -546,7 +626,10 @@ curl -sS -X POST "$API/api/v1/reseller/customers/0193ea39-da1e-7986-8f74-693b98c
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   },
   "meta": {
@@ -604,7 +687,10 @@ curl -sS -X POST "$API/api/v1/reseller/customers/0193ea39-da1e-7986-8f74-693b98c
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   },
   "meta": {
@@ -866,7 +952,10 @@ curl -sS -X POST "$API/api/v1/reseller/card-batches" \
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   },
   "meta": {
@@ -931,7 +1020,10 @@ curl -sS -X POST "$API/api/v1/reseller/card-batches" \
       "card_batch_id": "0193701e-16e9-7aae-8eb8-163a49611da4",
       "api_key_id": "01930236-75f0-775c-877c-34d04ce21d89",
       "description": "Monthly plan, 2 devices",
-      "created_at": "2026-12-11T09:30:00Z"
+      "created_at": "2026-12-11T09:30:00Z",
+      "plan_name": "Monthly 2 devices",
+      "customer_email": "customer@example.com",
+      "card_batch_name": "Example"
     }
   },
   "meta": {

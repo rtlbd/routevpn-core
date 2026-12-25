@@ -1,14 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, unwrap, type Schemas } from "@/api/client";
 import { useAuth } from "@/auth/session";
-import { date, dateTime, money, toMinor } from "@/lib/format";
-import { useBeforePages } from "@/lib/paging";
+import { date, dateTime, money, num, toMinor } from "@/lib/format";
+import { useBeforePages, useCursorPages } from "@/lib/paging";
 import { priceSourceKey, priceSourceTone } from "@/lib/resellers";
+import { CUSTOMER_Q_MAX, customersQuery, useDebouncedParam, type CustomersSearch } from "@/lib/search";
 import { Badge, Button, DataTable, Dialog, DialogActions, Empty, ErrorNote, Field, Input, LoadMore, PageHeader, Panel, Select, Stat, StatRow, cx, useToast } from "@/ui";
 import { BackLink } from "../BackLink";
+import { CustomerTable } from "../people/CustomerTable";
 import { Status } from "../status";
 import { ActionButton, NumberField } from "./common";
 import { ApiPanel } from "./resellers/ApiPanel";
@@ -19,7 +21,7 @@ export default function Reseller() {
   const { resellerId } = useParams({ strict: false }) as { resellerId: string };
   const id = { params: { path: { resellerID: resellerId } } };
   const r = useQuery({ queryKey: ["admin", "reseller", resellerId], queryFn: () => unwrap(api.GET("/api/v1/admin/resellers/{resellerID}", id)).then((x) => x.data) });
-  const customers = useQuery({ queryKey: ["admin", "reseller", resellerId, "customers"], queryFn: () => unwrap(api.GET("/api/v1/admin/resellers/{resellerID}/customers", { ...id, params: { ...id.params, query: { limit: 100 } } })).then((x) => x.data) });
+  const business = useQuery({ queryKey: ["admin", "reseller", resellerId, "business"], queryFn: () => unwrap(api.GET("/api/v1/admin/resellers/{resellerID}/business", id)).then((x) => x.data) });
   const ledger = useBeforePages<Schemas["WalletTransaction"], number>(["admin", "reseller", resellerId, "ledger"], (before, limit) =>
     unwrap(api.GET("/api/v1/admin/resellers/{resellerID}/transactions", { params: { path: { resellerID: resellerId }, query: { before, limit } } })).then((x) => x.data),
   );
@@ -56,7 +58,7 @@ export default function Reseller() {
         <>
           <StatRow>
             <Stat label={t("reseller.balance")} value={money(a.balance_minor, a.currency)} />
-            <Stat label={t("nav.customers")} value={customers.data ? String(customers.data.length) : "—"} />
+            <Stat label={t("nav.customers")} value={business.data ? num(business.data.customers.total) : "—"} />
             <Stat label={t("common.status")} value={<Status value={a.status} />} />
             <Stat
               label={t("adminRes.owner")}
@@ -90,24 +92,10 @@ export default function Reseller() {
               <Rename reseller={a} />
             </div>
           )}
-          <div className="mt-5 grid gap-5 lg:grid-cols-[2fr_3fr]">
+          <div className="mt-5">
             <PlanPrices reseller={a} />
-            <Panel title={t("nav.customers")} flush>
-              <DataTable
-                rows={customers.data}
-                loading={customers.isLoading}
-                error={customers.error}
-                onRetry={() => void customers.refetch()}
-                rowKey={(c) => c.user_id}
-                columns={[
-                  { key: "e", header: t("auth.email"), primary: true, cell: (c) => <Link to="/admin/users/$userId" params={{ userId: c.user_id }} className="hover:underline">{c.email}</Link> },
-                  { key: "s", header: t("common.status"), cell: (c) => <Status value={c.status} /> },
-                  { key: "d", header: t("adminRes.since"), cell: (c) => date(c.created_at) },
-                ]}
-                empty={<Empty title={t("reseller.noCustomers")} />}
-              />
-            </Panel>
           </div>
+          <Customers resellerId={resellerId} counts={business.data?.customers} />
           <ApiPanel reseller={a} />
           <Panel title={t("reseller.ledger")} flush className="mt-5">
             <DataTable
@@ -140,6 +128,32 @@ export default function Reseller() {
       )}
       {r.error && <ErrorNote error={r.error} />}
     </>
+  );
+}
+
+/** The reseller's customers as the reseller lists them; a row opens the account. */
+function Customers({ resellerId, counts }: { resellerId: string; counts: Schemas["ResellerBusiness"]["customers"] | undefined }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [search, setSearch] = useState<CustomersSearch>({});
+  const [text, setText] = useDebouncedParam(search.q ?? "", (q) => setSearch((s) => ({ ...s, q: q || undefined })), CUSTOMER_Q_MAX);
+  const query = customersQuery(search);
+  const list = useCursorPages(["admin", "reseller", resellerId, "customers", query], (cursor) =>
+    unwrap(api.GET("/api/v1/admin/resellers/{resellerID}/customers", { params: { path: { resellerID: resellerId }, query: { ...query, cursor, limit: 25 } } })),
+  );
+  return (
+    <section className="mt-5" aria-label={t("nav.customers")}>
+      <h2 className="mb-2 text-[13px] font-semibold tracking-[0.06em] text-ink-2 uppercase">{t("nav.customers")}</h2>
+      <CustomerTable
+        list={list}
+        counts={counts}
+        search={search}
+        text={text}
+        onText={setText}
+        onTerm={(term) => setSearch((s) => ({ ...s, term }))}
+        onOpen={(c) => void navigate({ to: "/admin/users/$userId", params: { userId: c.user_id } })}
+      />
+    </section>
   );
 }
 

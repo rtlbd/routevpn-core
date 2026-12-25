@@ -69,16 +69,65 @@ func (h *handlers) resellerCustomers(w http.ResponseWriter, r *http.Request) err
 	if err != nil {
 		return err
 	}
-	var fc fieldCheck
-	limit := listLimit(r, reseller.MaxListed, &fc)
-	if err := fc.err(); err != nil {
-		return err
-	}
-	list, err := h.Reseller.Customers(r.Context(), p, limit)
+	f, err := customerFilter(r)
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newCustomerViews(list))
+	list, next, err := h.Reseller.Customers(r.Context(), p, f)
+	if err != nil {
+		return err
+	}
+	return writeCustomers(w, r, f, list, next)
+}
+
+// customerFilter reads the query of a listing of a reseller's customers.
+func customerFilter(r *http.Request) (reseller.CustomerFilter, error) {
+	q := r.URL.Query()
+	var fc fieldCheck
+	f := reseller.CustomerFilter{
+		Query: q.Get("q"),
+		Term:  oneOf(r, "term", &fc, reseller.TermAny, reseller.TermEnding, reseller.TermNone),
+		Limit: listLimit(r, reseller.MaxListed, &fc),
+	}
+	fc.optional("q", f.Query, reseller.MaxQueryLength*4)
+	if err := fc.err(); err != nil {
+		return f, err
+	}
+	if c := q.Get("cursor"); c != "" {
+		var cur reseller.CustomerCursor
+		if herr := httpx.DecodeCursor(c, &cur); herr != nil {
+			return f, herr
+		}
+		f.After = &cur
+	}
+	return f, nil
+}
+
+func writeCustomers(w http.ResponseWriter, r *http.Request, f reseller.CustomerFilter, list []*reseller.ListedCustomer, next *reseller.CustomerCursor) error {
+	out := make([]listedCustomerView, len(list))
+	for i, c := range list {
+		out[i] = newListedCustomerView(c)
+	}
+	meta := &httpx.Meta{Pagination: &httpx.Pagination{Limit: f.Limit}}
+	if next != nil {
+		var err error
+		if meta.Pagination.NextCursor, err = httpx.EncodeCursor(next); err != nil {
+			return err
+		}
+	}
+	return httpx.WriteData(w, r, http.StatusOK, out, meta)
+}
+
+func (h *handlers) resellerBusiness(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	b, err := h.Reseller.Business(r.Context(), p)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newResellerBusinessView(b))
 }
 
 func (h *handlers) resellerInviteCustomer(w http.ResponseWriter, r *http.Request) error {
@@ -117,7 +166,7 @@ func (h *handlers) resellerInviteCustomer(w http.ResponseWriter, r *http.Request
 		return err
 	}
 	w.Header().Set("Location", "/api/v1/reseller/customers/"+out.UserID.String())
-	return writeData(w, r, http.StatusCreated, newCustomerViews([]*reseller.Customer{out})[0])
+	return writeData(w, r, http.StatusCreated, newCustomerView(out))
 }
 
 func (h *handlers) resellerGetCustomer(w http.ResponseWriter, r *http.Request) error {
@@ -133,7 +182,7 @@ func (h *handlers) resellerGetCustomer(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return err
 	}
-	out := map[string]any{"customer": newCustomerViews([]*reseller.Customer{c})[0], "subscription": nil}
+	out := map[string]any{"customer": newCustomerView(c), "subscription": nil}
 	if sub != nil {
 		out["subscription"] = newSubscriptionView(sub)
 	}
@@ -536,14 +585,29 @@ func (h *handlers) adminResellerCustomers(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	var fc fieldCheck
-	limit := listLimit(r, reseller.MaxListed, &fc)
-	if err := fc.err(); err != nil {
-		return err
-	}
-	list, err := h.Reseller.AdminCustomers(r.Context(), p, id, limit)
+	f, err := customerFilter(r)
 	if err != nil {
 		return err
 	}
-	return writeData(w, r, http.StatusOK, newCustomerViews(list))
+	list, next, err := h.Reseller.AdminCustomers(r.Context(), p, id, f)
+	if err != nil {
+		return err
+	}
+	return writeCustomers(w, r, f, list, next)
+}
+
+func (h *handlers) adminResellerBusiness(w http.ResponseWriter, r *http.Request) error {
+	p, err := principal(r)
+	if err != nil {
+		return err
+	}
+	id, err := uuidParam(r, "resellerID", "reseller ID")
+	if err != nil {
+		return err
+	}
+	b, err := h.Reseller.AdminBusiness(r.Context(), p, id)
+	if err != nil {
+		return err
+	}
+	return writeData(w, r, http.StatusOK, newResellerBusinessView(b))
 }
